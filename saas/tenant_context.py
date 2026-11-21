@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 from typing import Any, Iterator
 
+from . import db_errors
 from .config import TENANT_CONTEXT_SETTING
 from .db import connect
 
@@ -47,10 +48,17 @@ def tenant_transaction(tenant_id: str | None, url: str | None = None) -> Iterato
             )
             # Inside this transaction app.current_tenant_id() returns the value above, so
             # every RLS policy is filtered to this tenant for the rest of the block.
+            # S1: bound every statement and row-lock wait (e.g. the conversation lock
+            # taken by outbound_dispatch) for this transaction only.
+            db_errors.apply_session_limits(cursor)
             yield cursor
         conn.commit()
-    except Exception:
-        conn.rollback()
+    except Exception as error:
+        db_errors.note(error, "query")
+        try:
+            conn.rollback()
+        except Exception as rollback_error:  # noqa: BLE001 - keep the original error
+            db_errors.note(rollback_error, "query")
         raise
     finally:
         conn.close()

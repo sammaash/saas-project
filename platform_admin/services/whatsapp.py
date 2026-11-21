@@ -18,11 +18,29 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+import contextvars
+
+from saas import db_errors
 from saas.db import connect
 from saas.tenant_context import tenant_transaction
 
 from ..config import Settings
 from .validation import ServiceError
+
+# Messages the provider accepted during the current request (S1). The database-
+# unavailable fallback reads it so it can never follow a reply that already went out.
+_sent_in_request: contextvars.ContextVar[int] = contextvars.ContextVar(
+    "whatsapp_sent_in_request", default=0
+)
+
+
+def reset_request_sends() -> None:
+    _sent_in_request.set(0)
+
+
+def sent_in_request() -> int:
+    return _sent_in_request.get()
+
 
 PHONE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{3,64}$")
 # Meta's message ids look like "wamid.HBgMMjU0NzIzNTk1MzM0FQIAERgSRjk2NDBCNUIwQzFGQkI5RkQyAA==".
@@ -266,6 +284,7 @@ def parse_status_events(payload: Any) -> list[dict[str, str]]:
 def resolve_channel(settings: Settings, phone_number_id: str) -> dict[str, Any] | None:
     with connect(settings.app_database_url) as connection:
         with connection.cursor() as cursor:
+            db_errors.apply_session_limits(cursor)
             cursor.execute(
                 "select * from app.resolve_whatsapp_channel(%s)", (phone_number_id,)
             )
@@ -563,6 +582,22 @@ def require_sendable_channel(settings: Settings, tenant_id: str, phone_number_id
         )
 
 
+def _channel_already_verified(
+    channel: dict[str, Any] | None, tenant_id: str, phone_number_id: str
+) -> bool:
+    """True for a channel row ``resolve_channel`` returned earlier in this same request.
+
+    Only the database-unavailable fallback (S1) passes one: that row already proved the
+    channel and tenant active, and re-resolving it would need the database that has just
+    failed. Every other caller passes nothing and keeps the per-send check.
+    """
+    if not isinstance(channel, dict):
+        return False
+    return str(channel.get("tenant_id")) == str(tenant_id) and str(
+        channel.get("phone_number_id") or ""
+    ) == str(phone_number_id)
+
+
 def _post_message(
     settings: Settings,
     *,
@@ -570,6 +605,7 @@ def _post_message(
     tenant_id: str,
     credentials_ref: str | None,
     payload: dict[str, Any],
+    verified_channel: dict[str, Any] | None = None,
 ) -> str:
     """POST one message payload to Meta and return the wamid.
 
@@ -578,7 +614,8 @@ def _post_message(
     """
     if not settings.whatsapp_send_enabled:
         raise ServiceError("WhatsApp sending is disabled in this environment.", 503)
-    require_sendable_channel(settings, tenant_id, phone_number_id)
+    if not _channel_already_verified(verified_channel, tenant_id, phone_number_id):
+        require_sendable_channel(settings, tenant_id, phone_number_id)
     token = access_token(settings, tenant_id, credentials_ref)
     outbound = urllib.request.Request(
         f"https://graph.facebook.com/{settings.whatsapp_graph_api_version}/"
@@ -587,7 +624,14 @@ def _post_message(
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
         method="POST",
     )
-    response_body = _open_json(outbound)
+    try:
+        response_body = _open_json(outbound)
+    except Exception as error:
+        if getattr(error, "ambiguous", False):
+            # The provider may have delivered it: count it as sent for this request.
+            _sent_in_request.set(_sent_in_request.get() + 1)
+        raise
+    _sent_in_request.set(_sent_in_request.get() + 1)
     messages = response_body.get("messages") if isinstance(response_body, dict) else None
     message_id = messages[0].get("id") if isinstance(messages, list) and messages else None
     if not isinstance(message_id, str):
@@ -607,6 +651,7 @@ def send_text(
     recipient: str,
     text: str,
     reply_to_row_id: str | None = None,
+    verified_channel: dict[str, Any] | None = None,
 ) -> str:
     """Send one free-form text message and return its wamid.
 
@@ -634,6 +679,7 @@ def send_text(
         tenant_id=tenant_id,
         credentials_ref=credentials_ref,
         payload=payload,
+        verified_channel=verified_channel,
     )
 
 
