@@ -43,11 +43,19 @@ Migration 0045 (`conversation_state`), delivered in S3. No new migration in S4.
 
 ### Test results (PostgreSQL 18)
 
-Not completed in this environment. The local PostgreSQL 18 installation has never had
-the project migrations/roles applied and its `postgres` superuser password is not present
-in authorised local access configuration (no `PGPASSWORD`, `pgpass` or `pg_service`).
-Establishing access would require resetting the password or modifying `pg_hba.conf`,
-which was not done. Recorded as an outstanding limitation.
+Verified with a separate, disposable PostgreSQL 18 cluster (v18.6), created and removed
+for this run only — the existing PostgreSQL 18 installation, credentials, configuration
+and data directory were not modified. The disposable cluster used its own data directory,
+port 5434 and `scram-sha-256` authentication; migrations 0001–0045 + local roles + seed
+were applied through the project runner.
+
+- **Focused S4 (+ S3 structural/RLS/permission):** 70 passed, 63 subtests passed.
+- **Full suite:** 1387 passed, 8 failed, 1373 subtests passed (12:32). The eight failures
+  are the same expected outstanding D-tests (D2, D3, D4 ×2, D5, D6, D9, D10) — no new
+  non-D-test failures, no unexpected subtests, no database crashes.
+
+The disposable cluster was removed after verification; it contained only reproducible
+migrations and seed data, no other project data.
 
 ### Security and tenant-isolation verification
 
@@ -58,6 +66,7 @@ which was not done. Recorded as an outstanding limitation.
 
 ### Operational confirmation
 
-- No push, merge or deploy occurred; branch remains local (6 commits ahead of `origin/main`).
-- Production and staging untouched; migration 0045 was applied only to a disposable
-  local test database.
+- No push, merge or deploy occurred; branch remains local-only (ahead of `origin/main`).
+- Production and staging untouched; migrations were applied only to disposable local
+  test databases (PostgreSQL 17 `saas_platform`, and a throwaway PostgreSQL 18 cluster
+  on port 5434 that was removed afterwards).
