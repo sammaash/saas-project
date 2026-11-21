@@ -101,30 +101,6 @@ def get_state(
         return (str(row[0]), bool(row[1])) if row else None
 
 
-def ai_active_for_customer(
-    settings: Settings, tenant_id: str, channel_id: str, customer_key: str
-) -> bool:
-    """Read-only: may automation speak to this customer on this channel? (S1)
-
-    Used only when the conversation row itself could not be loaded. Conservative: True
-    only when every open conversation for the customer on the channel is ``ai_active``,
-    or when none exists yet (a new conversation starts ``ai_active``). Any database
-    problem propagates, so the caller treats the mode as unknown and stays silent.
-    """
-    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
-        cursor.execute(
-            "select count(*), coalesce(bool_and(c.ai_mode = 'ai_active'), true) "
-            "from public.conversations c "
-            "join public.customers cu "
-            "  on cu.id = c.customer_id and cu.tenant_id = c.tenant_id "
-            "where c.tenant_id = app.current_tenant_id() "
-            "  and c.channel_id = %s and cu.wa_id = %s and c.status = 'open'",
-            (channel_id, customer_key),
-        )
-        row = cursor.fetchone()
-        return bool(row and row[1])
-
-
 def clear_attention_locked(
     cursor: Any, conversation_id: str, actor_user_id: str | None, source: str
 ) -> None:

@@ -1335,9 +1335,12 @@ def _db_unavailable_turn(settings, accepted: dict, *, stage: str, mode_verified:
     """Finish an ACCEPTED message while the database is unavailable (S1, DB-5/DB-6).
 
     No model, tools, menu, quotation or handover. The one possible customer message is
-    the fixed approved notice, sent only when (a) automation is verifiably allowed for
-    the conversation, (b) nothing was already sent for this message, and (c) no notice
-    went to this conversation in the last 10 minutes. Always HTTP 200: the message is
+    the fixed approved notice, and only through
+    :func:`degraded.send_locked_notice`, which locks the conversation row, re-reads
+    ``ai_mode`` and checks the database ledger in the same transaction as the send.
+    Silence whenever that cannot be done: no conversation row, mode unverified earlier
+    in this request, a lock timeout, any database error, a reply already sent, or a
+    notice already sent in the last 10 minutes. Always HTTP 200: the message is
     claimed, so a redelivery would only be dropped as a duplicate.
     Logs carry the tenant, the inbound wamid, a hashed conversation reference, the
     stage and the reason, never the customer's text or phone number.
@@ -1350,27 +1353,7 @@ def _db_unavailable_turn(settings, accepted: dict, *, stage: str, mode_verified:
     scope = f"{channel_id}:{customer_key}"
     conversation_ref = degraded_service.short_hash(scope)
 
-    allowed = bool(mode_verified)
-    if not allowed and conversation is None:
-        # No conversation row was loaded, so the mode was never read. One read-only
-        # lookup; if that fails too the mode is unknown and nothing is sent.
-        try:
-            allowed = conversation_control.ai_active_for_customer(
-                settings, tenant_id, channel_id, customer_key
-            )
-        except Exception as error:  # noqa: BLE001 - unknown mode: stay silent
-            db_errors.note(error, "mode_lookup")
-            allowed = False
-
-    reason = None
-    if not allowed:
-        reason = "mode_unverified"
-    elif whatsapp_service.sent_in_request():
-        reason = "reply_already_sent"
-    elif not degraded_service.claim_notice(tenant_id, scope):
-        reason = "rate_limited"
-
-    if reason is not None:
+    def _silent(reason: str):
         logger.error(
             "DB UNAVAILABLE: automated turn stopped, no customer message "
             "tenant=%s inbound=%s conversation_ref=%s stage=%s reason=db_unavailable "
@@ -1384,72 +1367,52 @@ def _db_unavailable_turn(settings, accepted: dict, *, stage: str, mode_verified:
         _mark_db_unavailable(settings, tenant_id, message_id)
         return jsonify(ok=True, degraded=True, replied=False, detail=reason)
 
+    if conversation is None or not mode_verified:
+        # Without a conversation row there is nothing to lock and no mode to re-read.
+        return _silent("mode_unverified")
+    if whatsapp_service.sent_in_request():
+        return _silent("reply_already_sent")
+
     channel = accepted["channel"]
     try:
-        wamid = whatsapp_service.send_text(
+        outcome = degraded_service.send_locked_notice(
             settings,
-            phone_number_id=accepted["phone_number_id"],
             tenant_id=tenant_id,
-            credentials_ref=channel.get("credentials_ref"),
-            recipient=customer_key,
-            text=degraded_service.FALLBACK_TEXT,
-            verified_channel={**channel, "phone_number_id": accepted["phone_number_id"]},
-        )
-    except Exception as error:  # noqa: BLE001
-        logger.error(
-            "DB UNAVAILABLE: fallback notice not sent tenant=%s inbound=%s "
-            "conversation_ref=%s stage=%s reason=db_unavailable error=%s",
-            tenant_id,
-            message_id,
-            conversation_ref,
-            stage,
-            type(error).__name__,
-        )
-        _mark_db_unavailable(settings, tenant_id, message_id)
-        return jsonify(ok=True, degraded=True, replied=False, detail="send_failed")
-
-    recorded = False
-    record_error = "no_conversation"
-    if conversation:
-        try:
-            customer_service.save_message(
+            channel_id=channel_id,
+            conversation_id=str(conversation["id"]),
+            inbound_message_id=message_id,
+            scope=scope,
+            send=lambda: whatsapp_service.send_text(
                 settings,
-                tenant_id,
-                channel_id,
-                str(conversation["id"]),
-                direction="outbound",
-                sender_type="system",
-                provider_message_id=wamid,
-                message_type="text",
-                body_text=degraded_service.FALLBACK_TEXT,
-                payload={"kind": "db_unavailable_notice"},
-                delivery_status="sent",
-            )
-            recorded = True
-        except Exception as error:  # noqa: BLE001
-            db_errors.note(error, "notice_record")
-            record_error = type(error).__name__
-    if not recorded:
-        logger.error(
-            "UNRECORDED OUTBOUND: database-unavailable notice was sent but its message "
-            "row could not be saved tenant=%s inbound=%s conversation_ref=%s wamid=%s "
-            "error=%s",
-            tenant_id,
-            message_id,
-            conversation_ref,
-            wamid,
-            record_error,
+                phone_number_id=accepted["phone_number_id"],
+                tenant_id=tenant_id,
+                credentials_ref=channel.get("credentials_ref"),
+                recipient=customer_key,
+                text=degraded_service.FALLBACK_TEXT,
+                verified_channel={**channel, "phone_number_id": accepted["phone_number_id"]},
+            ),
         )
+    except Exception as error:  # noqa: BLE001 - mode/ledger unverifiable: silence
+        db_errors.note(error, "notice")
+        return _silent(
+            "lock_timeout" if db_errors.is_lock_timeout(error) else "notice_unverifiable"
+        )
+
+    if outcome.kind not in ("sent", "sent_unrecorded"):
+        detail = {"no_conversation": "mode_unverified"}.get(outcome.kind, outcome.kind)
+        return _silent(detail)
+
     logger.error(
         "DB UNAVAILABLE: fallback notice sent tenant=%s inbound=%s conversation_ref=%s "
-        "stage=%s reason=db_unavailable",
+        "stage=%s reason=db_unavailable recorded=%s",
         tenant_id,
         message_id,
         conversation_ref,
         stage,
+        outcome.kind == "sent",
     )
-    _mark_db_unavailable(settings, tenant_id, message_id, wamid)
-    return jsonify(ok=True, degraded=True, replied=True, message_id=wamid)
+    _mark_db_unavailable(settings, tenant_id, message_id, outcome.wamid)
+    return jsonify(ok=True, degraded=True, replied=True, message_id=outcome.wamid)
 
 
 @whatsapp_bp.post("/webhooks/whatsapp")

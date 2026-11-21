@@ -30,7 +30,9 @@ import sys
 import tempfile
 import threading
 import time
+import contextlib
 import unittest
+import uuid
 from pathlib import Path
 from unittest.mock import patch
 
@@ -39,6 +41,7 @@ from psycopg import errors as pg_errors
 
 from platform_admin.app import create_app
 from platform_admin.config import Settings
+from platform_admin.services import conversation_control
 from platform_admin.services import degraded
 from platform_admin.services import outbound_dispatch
 from platform_admin.services import whatsapp as whatsapp_service
@@ -457,6 +460,7 @@ class WebhookResilienceTests(SaasDatabaseTestCase):
             item.start()
         degraded.reset_for_tests()
         self.sent: list[str] = []
+        self.extra_dirs: list[str] = []
         self.wamid_seq = 0
         self.provider = _FakeProvider()
         self.app = create_app(self._settings(), bot_provider=self.provider)
@@ -467,6 +471,8 @@ class WebhookResilienceTests(SaasDatabaseTestCase):
             item.stop()
         degraded.reset_for_tests()
         shutil.rmtree(self.state_dir, ignore_errors=True)
+        for extra in self.extra_dirs:
+            shutil.rmtree(extra, ignore_errors=True)
         self._cleanup()
 
     # --------------------------------------------------------------- helpers
@@ -542,6 +548,64 @@ class WebhookResilienceTests(SaasDatabaseTestCase):
                 (mode, TENANT_ONE_ID),
             )
         conn.close()
+
+    def _prime(self, message_id="wamid.s1-prime-0"):
+        """One normal turn so the customer has an ai_active conversation row."""
+        self._normal_turn(message_id)
+        self.sent.clear()
+        self.provider.requests.clear()
+        return self._conversation_id()
+
+    def _history_fails(self, before=None):
+        def side_effect(*_args, **_kwargs):
+            if before is not None:
+                before()
+            raise pg_errors.ConnectionTimeout("connection timeout expired")
+
+        return patch(
+            "platform_admin.routes.whatsapp_service.conversation_history",
+            side_effect=side_effect,
+        )
+
+    def _mode(self, conversation_id):
+        conn = _connect()
+        with conn.cursor() as cur:
+            cur.execute(
+                "select ai_mode from public.conversations where id = %s", (conversation_id,)
+            )
+            value = cur.fetchone()[0]
+        conn.close()
+        return value
+
+    def _notice_rows(self):
+        conn = _connect()
+        with conn.cursor() as cur:
+            cur.execute(
+                "select delivery_status, provider_message_id from public.messages "
+                "where tenant_id = %s and sender_type = 'system' "
+                "and payload ->> 'kind' = 'db_unavailable_notice' order by received_at",
+                (TENANT_ONE_ID,),
+            )
+            rows = cur.fetchall()
+        conn.close()
+        return rows
+
+    def _age_notices(self, minutes):
+        conn = _connect()
+        with conn, conn.cursor() as cur:
+            cur.execute(
+                "update public.messages set received_at = received_at - make_interval(mins => %s) "
+                "where tenant_id = %s and payload ->> 'kind' = 'db_unavailable_notice'",
+                (minutes, TENANT_ONE_ID),
+            )
+        conn.close()
+
+    def _restart_container(self):
+        """A restart or another container: fresh local disk and process memory."""
+        new_dir = tempfile.mkdtemp(prefix="s1_container_")
+        self.extra_dirs.append(new_dir)
+        degraded.reset_for_tests()
+        return patch.dict(os.environ, {degraded.STATE_DIR_ENV: new_dir})
 
     def _normal_turn(self, message_id):
         response = self._post(_payload(message_id, "hello"))
@@ -621,13 +685,14 @@ class WebhookResilienceTests(SaasDatabaseTestCase):
         self.assertEqual(self.sent, [])
 
     # --------------------------------------------- after acceptance: fixed notice only
-    def test_persistence_failure_after_acceptance_sends_only_the_approved_notice(self):
+    def test_persistence_failure_without_a_conversation_is_silent(self):
+        # Option D: no conversation row means nothing to lock and no mode to re-read.
         with patch(
             "platform_admin.routes.customer_service.get_or_create_customer",
             side_effect=pg_errors.ConnectionTimeout("connection timeout expired"),
         ):
             response = self._post(_payload("wamid.s1-post-1"))
-        self._assert_fallback_only(response, "wamid.s1-post-1")
+        self._assert_silent(response, "wamid.s1-post-1", detail="mode_unverified")
 
     def test_history_read_failure_sends_the_notice_and_never_runs_the_model(self):
         with patch(
@@ -677,11 +742,8 @@ class WebhookResilienceTests(SaasDatabaseTestCase):
 
     # --------------------------------------------- rate limiting
     def test_notice_is_sent_at_most_once_per_conversation_per_ten_minutes(self):
-        failing = patch(
-            "platform_admin.routes.customer_service.get_or_create_customer",
-            side_effect=pg_errors.ConnectionTimeout("x"),
-        )
-        with failing:
+        self._prime()
+        with self._history_fails():
             first = self._post(_payload("wamid.s1-rl-1"))
             second = self._post(_payload("wamid.s1-rl-2"))
             third = self._post(_payload("wamid.s1-rl-3"))
@@ -691,9 +753,11 @@ class WebhookResilienceTests(SaasDatabaseTestCase):
             self.assertEqual(response.json["detail"], "rate_limited")
             self.assertEqual(self._event(message_id)[:2], ("failed", "db_unavailable"))
         self.assertEqual(self.sent, [APPROVED_TEXT])
-        # Eleven minutes later the window has passed.
+        self.assertEqual(len(self._notice_rows()), 1)
+        # Eleven minutes later (database clock and local guard) the window has passed.
+        self._age_notices(11)
         later = time.time() + 660
-        with failing, patch.object(degraded.time, "time", return_value=later):
+        with self._history_fails(), patch.object(degraded.time, "time", return_value=later):
             fourth = self._post(_payload("wamid.s1-rl-4"))
         self.assertTrue(fourth.json["replied"])
         self.assertEqual(self.sent, [APPROVED_TEXT, APPROVED_TEXT])
@@ -724,11 +788,11 @@ class WebhookResilienceTests(SaasDatabaseTestCase):
         self._assert_silent(response, "wamid.s1-mu-1", detail="mode_unverified")
 
     def test_no_conversation_and_unreadable_mode_produces_no_reply(self):
+        # The customer already has an ai_active conversation, but this request could
+        # not load it: the notice is never sent without locking that row.
+        self._prime()
         with patch(
-            "platform_admin.routes.customer_service.get_or_create_customer",
-            side_effect=pg_errors.ConnectionTimeout("x"),
-        ), patch(
-            "platform_admin.routes.conversation_control.ai_active_for_customer",
+            "platform_admin.routes.customer_service.get_or_create_conversation",
             side_effect=pg_errors.ConnectionTimeout("x"),
         ):
             response = self._post(_payload("wamid.s1-mu-2"))
@@ -770,10 +834,8 @@ class WebhookResilienceTests(SaasDatabaseTestCase):
         self.assertTrue(self.sent[0].startswith("MODEL TEXT"))
 
     def test_redelivery_after_a_degraded_turn_is_a_duplicate(self):
-        with patch(
-            "platform_admin.routes.customer_service.get_or_create_customer",
-            side_effect=pg_errors.ConnectionTimeout("x"),
-        ):
+        self._prime()
+        with self._history_fails():
             first = self._post(_payload("wamid.s1-dup-1"))
         self.assertTrue(first.json["replied"])
         again = self._post(_payload("wamid.s1-dup-1"))
@@ -796,6 +858,203 @@ class WebhookResilienceTests(SaasDatabaseTestCase):
         self.assertEqual(len(self.provider.requests), 1)
         self.assertTrue(self.sent[-1].startswith("MODEL TEXT"))
         self.assertEqual(self._event("wamid.s1-rcv-2")[0], "processed")
+
+    # --------------------------------------------- option D regression scenarios
+    def test_committed_takeover_after_the_mode_read_prevents_the_notice(self):
+        """Staff take over (separate connection and thread) AFTER the webhook read
+        ai_active and BEFORE the database failure: the locked re-read sees it."""
+        conversation_id = self._prime()
+        mode_read_done = threading.Event()
+        takeover_done = threading.Event()
+        errors: list[BaseException] = []
+
+        def staff():
+            try:
+                mode_read_done.wait(30)
+                conversation_control.set_mode(
+                    self._settings(),
+                    actor_user_id=str(uuid.uuid4()),
+                    tenant_id=TENANT_ONE_ID,
+                    conversation_id=conversation_id,
+                    new_mode="human",
+                )
+            except BaseException as error:  # noqa: BLE001
+                errors.append(error)
+            finally:
+                takeover_done.set()
+
+        def after_mode_read():
+            mode_read_done.set()
+            takeover_done.wait(30)
+
+        worker = threading.Thread(target=staff)
+        worker.start()
+        with self._history_fails(before=after_mode_read):
+            response = self._post(_payload("wamid.s1-race-1"))
+        worker.join(30)
+        self.assertEqual(errors, [])
+        self.assertEqual(self._mode(conversation_id), "human")
+        self._assert_silent(response, "wamid.s1-race-1", detail="mode_changed")
+        self.assertEqual(self._notice_rows(), [])
+
+    def test_in_flight_takeover_holding_the_lock_prevents_the_notice(self):
+        """Staff hold the row lock with an uncommitted ai_mode='human'. The notice must
+        wait for the lock and, unable to verify the mode, stay silent."""
+        conversation_id = self._prime()
+        locked = threading.Event()
+        release = threading.Event()
+        finished = threading.Event()
+
+        def staff_holding_lock():
+            conn = _connect()
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "select 1 from public.conversations where id = %s for update",
+                        (conversation_id,),
+                    )
+                    cur.execute(
+                        "update public.conversations set ai_mode = 'human' where id = %s",
+                        (conversation_id,),
+                    )
+                locked.set()
+                release.wait(60)
+                conn.commit()
+            finally:
+                conn.close()
+                finished.set()
+
+        def start_takeover():
+            threading.Thread(target=staff_holding_lock, daemon=True).start()
+            locked.wait(30)
+
+        started = time.monotonic()
+        with patch.dict(os.environ, {db_errors.LOCK_TIMEOUT_ENV: "1"}), self._history_fails(
+            before=start_takeover
+        ):
+            response = self._post(_payload("wamid.s1-race-2"))
+        elapsed = time.monotonic() - started
+        sent_while_locked = list(self.sent)
+        release.set()
+        finished.wait(30)
+        self.assertEqual(sent_while_locked, [], "nothing may be sent during a takeover")
+        self._assert_silent(response, "wamid.s1-race-2", detail="lock_timeout")
+        self.assertGreaterEqual(elapsed, 0.9, "the notice waited for the lock")
+        self.assertEqual(self._mode(conversation_id), "human")
+        self.assertEqual(self._notice_rows(), [])
+
+    def test_restart_does_not_permit_a_second_notice_within_ten_minutes(self):
+        self._prime()
+        with self._history_fails():
+            first = self._post(_payload("wamid.s1-rst-1"))
+        self.assertTrue(first.json["replied"])
+        with self._restart_container(), self._history_fails():
+            second = self._post(_payload("wamid.s1-rst-2"))
+        self.assertFalse(second.json["replied"])
+        self.assertEqual(second.json["detail"], "rate_limited")
+        self.assertEqual(self.sent, [APPROVED_TEXT])
+
+    def test_concurrent_containers_send_exactly_one_notice(self):
+        """Two containers (no shared disk: the local guard always allows) handle two
+        messages for the same conversation at the same time. The row lock and the
+        database ledger let exactly one notice out."""
+        self._prime()
+        barrier = threading.Barrier(2)
+        results: dict[str, object] = {}
+
+        def request(message_id):
+            try:
+                barrier.wait(30)
+                with self.app.test_client() as client:
+                    results[message_id] = self._post(_payload(message_id), client=client).json
+            except BaseException as error:  # noqa: BLE001
+                results[message_id] = error
+
+        with patch.object(degraded, "claim_notice", return_value=True), self._history_fails():
+            threads = [
+                threading.Thread(target=request, args=(f"wamid.s1-cc-{n}",)) for n in (1, 2)
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(60)
+        replies = [value for value in results.values() if isinstance(value, dict)]
+        self.assertEqual(len(replies), 2, results)
+        self.assertEqual(sorted(bool(r["replied"]) for r in replies), [False, True])
+        self.assertEqual(self.sent, [APPROVED_TEXT])
+        self.assertEqual(len(self._notice_rows()), 1)
+
+    # --------------------------------------------- failure window after Meta accepted
+    def test_meta_accepted_then_record_save_failed_is_reported_and_blocks_this_container(self):
+        self._prime()
+        with self._history_fails(), patch.object(
+            degraded, "_record_sent",
+            side_effect=psycopg.OperationalError("server closed the connection unexpectedly"),
+        ), self.assertLogs("platform_admin.playground", level="ERROR") as logs:
+            first = self._post(_payload("wamid.s1-win-1"))
+        self.assertTrue(first.json["replied"], "the customer did receive it")
+        self.assertEqual(self.sent, [APPROVED_TEXT])
+        self.assertIn("UNRECORDED OUTBOUND", "\n".join(logs.output))
+        self.assertEqual(self._notice_rows(), [], "the database lost the record")
+        # Same container: the local guard written before the send still blocks.
+        with self._history_fails():
+            second = self._post(_payload("wamid.s1-win-2"))
+        self.assertFalse(second.json["replied"])
+        self.assertEqual(second.json["detail"], "rate_limited")
+        self.assertEqual(self.sent, [APPROVED_TEXT])
+
+    def test_meta_accepted_then_commit_failed_leaves_a_documented_duplicate_risk(self):
+        """Not exactly-once: after a lost commit, a restarted (or another) container
+        can send one more notice inside the window. This pins the known residual."""
+        self._prime()
+        real = degraded.tenant_transaction
+
+        @contextlib.contextmanager
+        def commit_fails(tenant_id, url=None):
+            from saas.config import TENANT_CONTEXT_SETTING
+            from saas.db import connect
+            from saas.tenant_context import SET_TENANT_CONTEXT_SQL
+
+            conn = connect(url)
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(SET_TENANT_CONTEXT_SQL, (TENANT_CONTEXT_SETTING, str(tenant_id)))
+                    db_errors.apply_session_limits(cur)
+                    yield cur
+                conn.rollback()
+                raise psycopg.OperationalError("commit failed: connection lost")
+            finally:
+                conn.close()
+
+        with self._history_fails(), patch.object(degraded, "tenant_transaction", commit_fails):
+            first = self._post(_payload("wamid.s1-win-3"))
+        self.assertIs(degraded.tenant_transaction, real)
+        self.assertTrue(first.json["replied"])
+        self.assertEqual(self._notice_rows(), [])
+        # Same container: blocked by the local guard.
+        with self._history_fails():
+            same = self._post(_payload("wamid.s1-win-4"))
+        self.assertFalse(same.json["replied"])
+        # Restarted / other container within the window: the residual duplicate.
+        with self._restart_container(), self._history_fails():
+            other = self._post(_payload("wamid.s1-win-5"))
+        self.assertTrue(other.json["replied"])
+        self.assertEqual(self.sent, [APPROVED_TEXT, APPROVED_TEXT])
+
+    def test_send_failure_is_recorded_and_never_retried_in_the_window(self):
+        self._prime()
+        with self._history_fails(), patch.object(
+            whatsapp_service, "_open_json",
+            side_effect=ServiceError("WhatsApp message delivery failed.", 502),
+        ):
+            first = self._post(_payload("wamid.s1-sf-1"))
+        self.assertFalse(first.json["replied"])
+        self.assertEqual(first.json["detail"], "send_failed")
+        self.assertEqual(self._notice_rows(), [("failed", None)])
+        with self._history_fails():
+            second = self._post(_payload("wamid.s1-sf-2"))
+        self.assertFalse(second.json["replied"], "local guard: no retry inside the window")
+        self.assertEqual(self.sent, [])
 
     # --------------------------------------------- logging
     def test_failure_logs_carry_the_reason_but_no_customer_content(self):
