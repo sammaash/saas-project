@@ -448,7 +448,7 @@ def verify_database_roles(settings: Settings) -> None:
 # (0006 tenant_settings, 0017 product_variants, 0026 catalogue imports + catalogue_version +
 # quotations, 0028 whatsapp webhook tables, 0031 product_variants fields, 0032 orders and
 # payments, 0033 customers/conversations/messages, 0034 handover_requests, 0037 quotation
-# briefs and deliveries, 0044 stored quotation documents).
+# briefs and deliveries, 0044 stored quotation documents, 0045 conversation state).
 # Note: this contract can only name tables and columns. Objects a migration creates beside
 # them -- indexes, triggers, policies -- are covered by the structural tests instead.
 REQUIRED_SCHEMA: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -471,6 +471,7 @@ REQUIRED_SCHEMA: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("public.order_items", ()),
     ("public.order_payments", ()),
     ("public.handover_requests", ()),
+    ("public.conversation_state", ("state", "revision")),
     ("public.platform_user_directory", ()),
     ("public.password_reset_requests", ()),
 )
