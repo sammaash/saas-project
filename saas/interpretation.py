@@ -73,6 +73,13 @@ _CORRECTION_RES = (
         r"\b(?:change|update|set)\s+(?:it|that|them)\s+to\s+" + _COUNT_TOKEN + r"\b",
         re.I,
     ),
+    # "make it four" / "make that four" / "actually make it four" -- a quantity, unless a
+    # kilogram unit follows ("make it two kilos" is a size, not a count).
+    re.compile(
+        r"\b(?:actually\s+)?make\s+(?:it|that|them)\s+" + _COUNT_TOKEN
+        + r"\b(?!\s*" + _UNIT + r"\b)",
+        re.I,
+    ),
 )
 
 

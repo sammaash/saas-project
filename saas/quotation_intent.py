@@ -114,7 +114,9 @@ class MatchResult:
 
 def _normalize(value: Any) -> str:
     text = str(value or "").lower()
-    text = re.sub(r"[^a-z0-9]+", " ", text)
+    # Keep the decimal point so a fractional size ("1.5 kg") is never split into two
+    # numbers and misread as a count (S5, defect carried from S2).
+    text = re.sub(r"[^a-z0-9.]+", " ", text)
     return re.sub(r"\s+", " ", text).strip()
 
 
