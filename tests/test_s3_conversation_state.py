@@ -49,9 +49,13 @@ def _code(path: Path) -> str:
 # Static: the file itself
 # =====================================================================================
 class Migration0045FileTests(unittest.TestCase):
-    def test_file_is_0045_and_the_latest(self):
+    def test_file_is_0045_and_in_sequence(self):
+        # S6 (0046) follows 0045; this asserts 0045's place in the chain rather than
+        # that it is the newest file, which stopped being true when 0046 was added.
         files = sorted(p.name for p in MIGRATION.parent.glob("*.sql"))
-        self.assertEqual(files[-1], "0045_conversation_state.sql")
+        index = files.index("0045_conversation_state.sql")
+        self.assertTrue(files[index - 1].startswith("0044_"))
+        self.assertTrue(files[index + 1].startswith("0046_"))
 
     def test_security_statements_are_present(self):
         code = _code(MIGRATION)
@@ -365,25 +369,35 @@ class ConversationStateCascadeTests(_DbCase):
                     (conv,))
         return cur.fetchone()[0]
 
-    def test_deleting_the_conversation_as_backend_removes_its_state(self):
+    def test_deleting_the_conversation_removes_its_state(self):
+        # Since 0046 (F46-2, Stage 2) only the privileged migration role deletes conversations.
         with self.tx() as (cur, fx):
             _, conv1 = fx.conversation(TENANT_ONE_ID)
             fx.state(TENANT_ONE_ID, conv1)
-            self.act_as(cur, "app_backend", TENANT_ONE_ID)
             self.assertEqual(self._count(cur, conv1), 1)
             cur.execute("delete from public.conversations where id = %s", (conv1,))
             self.assertEqual(self._count(cur, conv1), 0)
 
-    def test_deleting_the_customer_as_backend_removes_its_state(self):
-        # The test suites' _cleanup deletes customers; that must not be blocked.
+    def test_deleting_the_customer_removes_its_state(self):
+        # The test suites' _cleanup deletes customers with the migration-level connection.
+        with self.tx() as (cur, fx):
+            customer, conv1 = fx.conversation(TENANT_ONE_ID)
+            fx.state(TENANT_ONE_ID, conv1)
+            cur.execute("delete from public.customers where id = %s", (customer,))
+            self.assertEqual(cur.rowcount, 1)
+            self.assertEqual(self._count(cur, conv1), 0)
+
+    def test_backend_cannot_delete_the_conversation_or_the_customer(self):
+        import psycopg
         with self.tx() as (cur, fx):
             customer, conv1 = fx.conversation(TENANT_ONE_ID)
             fx.state(TENANT_ONE_ID, conv1)
             self.act_as(cur, "app_backend", TENANT_ONE_ID)
-            cur.execute("delete from public.customers where id = %s "
-                        "and tenant_id = app.current_tenant_id()", (customer,))
-            self.assertEqual(cur.rowcount, 1)
-            self.assertEqual(self._count(cur, conv1), 0)
+            with self.raises(cur, psycopg.errors.InsufficientPrivilege):
+                cur.execute("delete from public.conversations where id = %s", (conv1,))
+            with self.raises(cur, psycopg.errors.InsufficientPrivilege):
+                cur.execute("delete from public.customers where id = %s", (customer,))
+            self.assertEqual(self._count(cur, conv1), 1)
 
     def test_other_conversations_keep_their_state(self):
         with self.tx() as (cur, fx):

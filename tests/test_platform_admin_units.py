@@ -437,11 +437,15 @@ class RequiredSchemaTests(unittest.TestCase):
         self.assertIn("public.quotation_briefs", required)
         self.assertIn("public.quotation_deliveries", required)
 
-    def test_the_quotation_tables_are_required_by_existence_only(self):
-        """0037 creates each table in one atomic script, so no partial columns exist."""
+    def test_the_quotation_tables_are_required_with_the_0046_dispatch_columns(self):
+        """quotation_briefs (0037) is required by existence. quotation_deliveries also needs the
+        0046 dispatch columns: 0037 created the table and 0046 altered it, so existence alone
+        would accept a database on which 0046 is missing."""
         required = dict(REQUIRED_SCHEMA)
         self.assertEqual(required["public.quotation_briefs"], ())
-        self.assertEqual(required["public.quotation_deliveries"], ())
+        self.assertEqual(
+            required["public.quotation_deliveries"], ("dispatch_seq", "dispatch_state", "late_media_id")
+        )
 
     def test_startup_fails_closed_when_a_quotation_table_is_missing(self):
         for table in ("public.quotation_briefs", "public.quotation_deliveries"):

@@ -448,7 +448,8 @@ def verify_database_roles(settings: Settings) -> None:
 # (0006 tenant_settings, 0017 product_variants, 0026 catalogue imports + catalogue_version +
 # quotations, 0028 whatsapp webhook tables, 0031 product_variants fields, 0032 orders and
 # payments, 0033 customers/conversations/messages, 0034 handover_requests, 0037 quotation
-# briefs and deliveries, 0044 stored quotation documents, 0045 conversation state).
+# briefs and deliveries, 0044 stored quotation documents, 0045 conversation state, 0046 dispatch
+# FIFO and recovery).
 # Note: this contract can only name tables and columns. Objects a migration creates beside
 # them -- indexes, triggers, policies -- are covered by the structural tests instead.
 REQUIRED_SCHEMA: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -457,21 +458,24 @@ REQUIRED_SCHEMA: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("public.quotations", ()),
     ("public.quotation_lines", ()),
     ("public.quotation_briefs", ()),
-    ("public.quotation_deliveries", ()),
+    ("public.quotation_deliveries", ("dispatch_seq", "dispatch_state", "late_media_id")),
     ("public.quotation_documents", ()),
     ("public.catalogue_import_batches", ()),
-    ("public.whatsapp_webhook_events", ()),
+    ("public.whatsapp_webhook_events", ("lease_token", "lease_generation", "outbound_intent_count")),
     ("public.whatsapp_conversations", ()),
     ("public.customers", ()),
     ("public.conversations", ("ai_mode", "needs_attention")),
     ("public.conversation_control_events", ()),
-    ("public.messages", ()),
+    ("public.messages", ("dispatch_seq", "dispatch_state", "send_policy", "source_event_id")),
     ("public.tenant_order_sequences", ()),
     ("public.orders", ()),
     ("public.order_items", ()),
     ("public.order_payments", ()),
     ("public.handover_requests", ()),
     ("public.conversation_state", ("state", "revision")),
+    ("public.conversation_dispatch", ("next_dispatch_seq",)),
+    ("public.dispatch_allocations", ()),
+    ("public.dispatch_reconciliation_events", ()),
     ("public.platform_user_directory", ()),
     ("public.password_reset_requests", ()),
 )

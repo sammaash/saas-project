@@ -570,12 +570,15 @@ class QuotationSchemaFrom0037Tests(SaasDatabaseTestCase):
             for table_name, grantee, privilege in cursor.fetchall():
                 granted.setdefault((table_name, grantee), set()).add(privilege)
 
+        # 0046 (F46-2) revokes DELETE on quotation_deliveries: delivery records leave only
+        # through audited state transitions, never by deletion.
+        expected = {
+            "quotation_briefs": {"SELECT", "INSERT", "UPDATE", "DELETE"},
+            "quotation_deliveries": {"SELECT", "INSERT", "UPDATE"},
+        }
         for table in self.TABLES:
             with self.subTest(table=table):
-                self.assertEqual(
-                    granted.get((table, "app_backend")),
-                    {"SELECT", "INSERT", "UPDATE", "DELETE"},
-                )
+                self.assertEqual(granted.get((table, "app_backend")), expected[table])
                 for exposed in ("anon", "authenticated", "service_role"):
                     self.assertNotIn(
                         (table, exposed), granted, f"{exposed} must hold no grant on {table}"

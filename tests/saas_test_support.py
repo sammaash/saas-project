@@ -94,6 +94,11 @@ TENANT_SCOPED_TABLES: tuple[tuple[str, str], ...] = (
     ("handover_requests", "tenant_id"),
     # Migration 0045: server-owned conversation state (backend only, no DELETE grant).
     ("conversation_state", "tenant_id"),
+    # Migration 0046: dispatch counter, allocation registry and reconciliation audit
+    # (backend only; the audit is insert-only and immutable).
+    ("conversation_dispatch", "tenant_id"),
+    ("dispatch_allocations", "tenant_id"),
+    ("dispatch_reconciliation_events", "tenant_id"),
     ("tenant_order_sequences", "tenant_id"),
     # Migration 0040. The encrypted credential vault is tenant-owned, but it is the one
     # table NO application role may read directly -- see APP_BACKEND_INACCESSIBLE_TABLES.
@@ -130,6 +135,10 @@ AUTHENTICATED_INACCESSIBLE_TABLES = frozenset(
         "channel_credentials",
         # 0045: app_backend only (post-0030 rule, DP-8).
         "conversation_state",
+        # 0046: app_backend only.
+        "conversation_dispatch",
+        "dispatch_allocations",
+        "dispatch_reconciliation_events",
     }
 )
 
