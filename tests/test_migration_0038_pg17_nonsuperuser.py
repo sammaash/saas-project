@@ -44,6 +44,8 @@ sys.path.insert(0, str(REPO))
 from db import run_migrations as runner  # noqa: E402  (the real migration runner)
 from db.build_migration_bundle import build_bundle  # noqa: E402
 from db.build_tenant_reset import build_reset  # noqa: E402
+sys.path.insert(0, str(REPO / "tests"))
+from pg_role_emulation import drop_census_writer  # noqa: E402  (OD-S2-H1)
 
 MIGRATIONS_DIR = REPO / "db" / "migrations"
 MIGRATION_0038 = MIGRATIONS_DIR / "0038_my_active_tenants.sql"
@@ -62,6 +64,12 @@ DOCUMENTED_OPERATOR_OWNED_DEFINERS = {
     "app.is_tenant_member(uuid)",
     "app.is_tenant_owner(uuid)",
     "app.resolve_whatsapp_channel(text)",
+}
+# After the S6 0048 objects: plus the census population definer, owned by the dedicated NOLOGIN
+# census writer role (not the operator); owner and uniqueness are enforced by CA3/T11 and the
+# S6 inventory. Used where the WHOLE migration chain has been applied. (registration_0038.diff)
+DOCUMENTED_OPERATOR_OWNED_DEFINERS_LATEST = DOCUMENTED_OPERATOR_OWNED_DEFINERS | {
+    "app.populate_inbound_gate_census()",
 }
 # Production at rest (A3 inspection, rows 72/73): ADMIN-only self-grant from the bootstrap.
 PRODUCTION_MEMBERSHIP = [
@@ -215,6 +223,8 @@ class Migration0038NonSuperuserPg17Tests(unittest.TestCase):
     def _fresh_runner_database(self, from_template: bool = True) -> str:
         with self._connect(BOOTSTRAP, "postgres", autocommit=True) as conn:
             conn.execute(f"drop database if exists {RUNNER_DATABASE} with (force)")
+            self._drop_other_0048_databases(conn)
+            drop_census_writer(conn)  # OD-S2-H1: production precondition before every install
             template = f" template {PRE_0038_TEMPLATE}" if from_template else ""
             conn.execute(f"create database {RUNNER_DATABASE}{template} owner postgres")
         return RUNNER_DATABASE
@@ -496,7 +506,7 @@ class Migration0038NonSuperuserPg17Tests(unittest.TestCase):
             {path.name: _checksum(path.read_text(encoding="utf-8")) for path in files},
         )
         self.assertEqual(state["function"][0], PROVISIONER)
-        self.assertEqual(state["operator_owned_definers"], DOCUMENTED_OPERATOR_OWNED_DEFINERS)
+        self.assertEqual(state["operator_owned_definers"], DOCUMENTED_OPERATOR_OWNED_DEFINERS_LATEST)
         self._assert_production_at_rest(state, template_acl)
         self.assertEqual(self._exposed_role_violations(database), [])
 
@@ -505,13 +515,23 @@ class Migration0038NonSuperuserPg17Tests(unittest.TestCase):
     BUNDLE_DATABASE = "saas_bundle"
     LAST_PRODUCTION_VERSION = "0037_quotation_briefs_and_deliveries.sql"
     PLATFORM_TABLES = ("password_reset_requests", "plans", "platform_admins", "platform_user_directory",
-                       "reserved_phone_numbers", "saas_schema_migrations")
+                       "reserved_phone_numbers", "saas_schema_migrations",
+                       # S6 0048: platform-level cutover state, never tenant data (registration_0038.diff)
+                       "inbound_worker_gate", "inbound_gate_legacy_census")
 
     def _fresh_database(self, name: str) -> str:
         with self._connect(BOOTSTRAP, "postgres", autocommit=True) as conn:
             conn.execute(f"drop database if exists {name} with (force)")
+            self._drop_other_0048_databases(conn)
+            drop_census_writer(conn)  # OD-S2-H1
             conn.execute(f"create database {name} template {PRE_0038_TEMPLATE} owner postgres")
         return name
+
+    @staticmethod
+    def _drop_other_0048_databases(conn) -> None:
+        """OD-S2-H1: one application database per cluster (AO-5) -- drop the scenario databases."""
+        for name in (RUNNER_DATABASE, "saas_bundle", "h1_r5_a", "h1_r5_b", "h1_r7_a", "h1_r7_b"):
+            conn.execute(f"drop database if exists {name} with (force)")
 
     def _execute_script(self, user: str, dbname: str, sql: str):
         """Run a whole script (with its own begin/commit) the way the SQL editor does."""
@@ -557,17 +577,51 @@ class Migration0038NonSuperuserPg17Tests(unittest.TestCase):
     def test_bundle_produces_exactly_the_runner_result_as_a_non_superuser(self):
         runner_db = self._fresh_runner_database()
         self.assertIsNone(self._run_with_runner(runner_db, MIGRATIONS_DIR, elevate=True))
+        # OD-S2-H1: capture the runner result, then free the cluster (AO-5: one 0048 database).
+        runner_snapshot = self._snapshot(runner_db)
         bundle_db = self._fresh_database(self.BUNDLE_DATABASE)
         baseline_acl = self._state(bundle_db)["app_acl"]
 
         error = self._execute_script("postgres", bundle_db, build_bundle(self.LAST_PRODUCTION_VERSION))
 
         self.assertIsNone(error, repr(error))
-        self.assertEqual(self._snapshot(bundle_db), self._snapshot(runner_db))
+        self.assertEqual(self._snapshot(bundle_db), runner_snapshot)
         state = self._state(bundle_db)
         self._assert_production_at_rest(state, baseline_acl)
         self.assertEqual(state["function"][0], PROVISIONER)
-        self.assertEqual(state["operator_owned_definers"], DOCUMENTED_OPERATOR_OWNED_DEFINERS)
+        self.assertEqual(state["operator_owned_definers"], DOCUMENTED_OPERATOR_OWNED_DEFINERS_LATEST)
+
+    # ------------------------------------------------ OD-S2-H1: AO-5 rule as repository tests
+    def _install_latest(self, name: str):
+        with self._connect(BOOTSTRAP, "postgres", autocommit=True) as conn:
+            conn.execute(f"create database {name} template {PRE_0038_TEMPLATE} owner postgres")
+        return self._run_with_runner(name, MIGRATIONS_DIR, elevate=True)
+
+    def _ledger_has_0048(self, name: str) -> bool:
+        with self._connect(BOOTSTRAP, name) as conn:
+            return conn.execute("select count(*) from public.saas_schema_migrations"
+                                " where version like '0048%%'").fetchone()[0] == 1
+
+    def test_second_database_in_one_cluster_is_refused_by_r5(self):
+        self._fresh_database(self.BUNDLE_DATABASE)  # resets the precondition
+        self.assertIsNone(self._install_latest("h1_r5_a"))
+        error = self._install_latest("h1_r5_b")
+        self.assertIsNotNone(error)
+        self.assertEqual(error.sqlstate, "42501")
+        self.assertIn("pre-check R5", str(error))
+        self.assertIn("referenced in another database of this cluster", str(error))  # A-2: branch 2
+        self.assertFalse(self._ledger_has_0048("h1_r5_b"))
+
+    def test_pre_existing_writer_is_refused_by_r7_for_the_operator(self):
+        self._fresh_database(self.BUNDLE_DATABASE)
+        self.assertIsNone(self._install_latest("h1_r7_a"))
+        with self._connect(BOOTSTRAP, "postgres", autocommit=True) as conn:
+            conn.execute("drop database h1_r7_a with (force)")  # writer kept on purpose
+        error = self._install_latest("h1_r7_b")
+        self.assertIsNotNone(error)
+        self.assertEqual(error.sqlstate, "42501")  # A-1
+        self.assertIn("pre-check R7", str(error))
+        self.assertFalse(self._ledger_has_0048("h1_r7_b"))
 
     def test_bundle_refuses_a_ledger_that_is_not_exactly_the_expected_one(self):
         database = self._fresh_database(self.BUNDLE_DATABASE)

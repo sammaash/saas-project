@@ -220,11 +220,30 @@ class _Db:
         return str(conv)
 
     def event(self, tenant_id=TENANT_ONE_ID, status="processing"):
-        return str(self.one(
-            "insert into public.whatsapp_webhook_events (tenant_id, channel_id, message_id, customer_key, status) "
-            "values (%s, %s, %s, '254700000000', %s) returning id",
-            (tenant_id, CHANNELS[tenant_id], "wamid.in." + uuid.uuid4().hex, status),
+        # A legacy (token-less) event as the live release writes it: inserted processing (0048 rule
+        # I1), then moved to its final status by the old update path (rule U5).
+        event = str(self.one(
+            "insert into public.whatsapp_webhook_events (tenant_id, channel_id, message_id, customer_key) "
+            "values (%s, %s, %s, '254700000000') returning id",
+            (tenant_id, CHANNELS[tenant_id], "wamid.in." + uuid.uuid4().hex),
         )[0])
+        if status != "processing":
+            self.run("update public.whatsapp_webhook_events set status = %s where id = %s", (status, event))
+        return event
+
+    def leased_event(self, tenant_id=TENANT_ONE_ID):
+        """A new-path event holding a valid lease: accepted born expired (0048 I2), then claimed (U2)."""
+        event = str(self.one(
+            "insert into public.whatsapp_webhook_events (tenant_id, channel_id, message_id, customer_key,"
+            " lease_token, lease_generation, lease_expires_at)"
+            " values (%s, %s, %s, '254700000000', gen_random_uuid(), 1, clock_timestamp()) returning id",
+            (tenant_id, CHANNELS[tenant_id], "wamid.in." + uuid.uuid4().hex),
+        )[0])
+        self.run(
+            "update public.whatsapp_webhook_events set lease_token = gen_random_uuid(),"
+            " lease_generation = lease_generation + 1, processing_attempts = processing_attempts + 1,"
+            " lease_expires_at = clock_timestamp() + interval '30 seconds' where id = %s", (event,))
+        return event
 
     def next_seq(self, conv, tenant_id=TENANT_ONE_ID):
         return self.one(
@@ -1231,28 +1250,26 @@ class ActiveMemberRoleTests(_DbTest):
 # Inbound lease guards and channel references
 # =====================================================================================
 class InboundLeaseTests(_DbTest):
+    # The 0046 rules exercised on event shapes that 0048's lease timing guard admits: a new-path
+    # lease (I2 + U2) and a commit that carries the commit witness (0048 item 11). The 0046 rules
+    # themselves are unchanged; the 0048 rules are proven in test_s6_0048_lease_guard.py.
+    COMMIT = ("update public.whatsapp_webhook_events set status = 'business_committed', lease_token = null,"
+              " lease_expires_at = null, lease_commit_token = lease_token")
+
     def _leased(self):
-        event = self.db.event()
-        self.db.run(
-            "update public.whatsapp_webhook_events set lease_token = gen_random_uuid(), lease_generation = 1,"
-            " lease_expires_at = clock_timestamp() + interval '1 minute' where id = %s", (event,))
-        return event
+        return self.db.leased_event()
 
     def test_business_committed_requires_count_and_reason(self):
         event = self._leased()
-        self.assertFails(self.db.fails(
-            "update public.whatsapp_webhook_events set status = 'business_committed', lease_token = null,"
-            " lease_expires_at = null where id = %s", (event,)), "23514")
+        self.assertFails(self.db.fails(self.COMMIT + " where id = %s", (event,)), "23514")
         self.assertSucceeds(self.db.fails(
-            "update public.whatsapp_webhook_events set status = 'business_committed', lease_token = null,"
-            " lease_expires_at = null, business_committed_at = clock_timestamp(),"
+            self.COMMIT + ", business_committed_at = clock_timestamp(),"
             " business_committed_reason = 'normal', outbound_intent_count = 0 where id = %s", (event,)))
 
     def test_committed_event_is_never_reinterpreted(self):
         event = self._leased()
         self.db.run(
-            "update public.whatsapp_webhook_events set status = 'business_committed', lease_token = null,"
-            " lease_expires_at = null, business_committed_at = clock_timestamp(),"
+            self.COMMIT + ", business_committed_at = clock_timestamp(),"
             " business_committed_reason = 'normal', outbound_intent_count = 0 where id = %s", (event,))
         for target in ("processing", "failed", "ignored"):
             self.assertFails(self.db.fails(
@@ -1268,9 +1285,13 @@ class InboundLeaseTests(_DbTest):
             "23514")
         self.assertFails(self.db.fails(
             "update public.whatsapp_webhook_events set lease_generation = 0 where id = %s", (event,)), "23514")
+        # Park (shorten while unexpired, 0048 U1), then claim with the next generation (U2).
+        self.db.run("update public.whatsapp_webhook_events set lease_expires_at = clock_timestamp() where id = %s",
+                    (event,))
         self.assertSucceeds(self.db.fails(
-            "update public.whatsapp_webhook_events set lease_token = gen_random_uuid(), lease_generation = 2,"
-            " lease_expires_at = clock_timestamp() + interval '1 minute' where id = %s", (event,)))
+            "update public.whatsapp_webhook_events set lease_token = gen_random_uuid(),"
+            " lease_generation = lease_generation + 1, processing_attempts = processing_attempts + 1,"
+            " lease_expires_at = clock_timestamp() + interval '30 seconds' where id = %s", (event,)))
 
     def test_lease_only_while_processing(self):
         event = self.db.event(status="processed")
