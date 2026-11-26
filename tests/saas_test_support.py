@@ -99,6 +99,8 @@ TENANT_SCOPED_TABLES: tuple[tuple[str, str], ...] = (
     ("conversation_dispatch", "tenant_id"),
     ("dispatch_allocations", "tenant_id"),
     ("dispatch_reconciliation_events", "tenant_id"),
+    # Migration 0047: append-only staff/platform action audit (backend + provisioner only).
+    ("handover_staff_actions", "tenant_id"),
     ("tenant_order_sequences", "tenant_id"),
     # Migration 0040. The encrypted credential vault is tenant-owned, but it is the one
     # table NO application role may read directly -- see APP_BACKEND_INACCESSIBLE_TABLES.
@@ -139,6 +141,8 @@ AUTHENTICATED_INACCESSIBLE_TABLES = frozenset(
         "conversation_dispatch",
         "dispatch_allocations",
         "dispatch_reconciliation_events",
+        # 0047: app_backend (select/insert) and the provisioner only.
+        "handover_staff_actions",
     }
 )
 
