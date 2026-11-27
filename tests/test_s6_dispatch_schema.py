@@ -426,11 +426,38 @@ class StructureTests(_DbTest):
 # Registry properties P1-P8 (design v3 section 1.3)
 # =====================================================================================
 class RegistryPropertyTests(_DbTest):
+    """P1-P8 are proved at the level of the 0046 foreign keys and unique constraints.
+
+    Since 0050, the H2 counter guards refuse most of these scenarios EARLIER (23514,
+    'dispatch_allocation:'). Each property is therefore proved twice, never weakened (plan
+    F50-04): with the 0050 guards in place (the guard's refusal), and with the 0050 H2 triggers
+    disabled inside this test's own rolled-back transaction (the original 0046 FK/unique-level
+    refusal, exactly as before 0050).
+    """
+
+    _H2_TRIGGERS = (("public.dispatch_allocations", "dispatch_allocations_counter_guard"),
+                    ("public.conversation_dispatch", "conversation_dispatch_step_guard"),
+                    ("public.conversation_dispatch", "conversation_dispatch_consumed_at_commit"))
+
+    @contextlib.contextmanager
+    def without_0050_h2(self):
+        for table, trigger in self._H2_TRIGGERS:
+            self.db.run(f"alter table {table} disable trigger {trigger}")
+        try:
+            yield
+        finally:
+            for table, trigger in self._H2_TRIGGERS:
+                self.db.run(f"alter table {table} enable trigger {trigger}")
+
+    def assertRefusedBothWays(self, scenario, code_0046, h2_contains):
+        self.assertFails(self.db.commits(scenario), "23514", h2_contains)
+        with self.without_0050_h2():
+            self.assertFails(self.db.commits(scenario), code_0046)
+
     def test_p1_sequenced_source_without_registry_entry_cannot_commit(self):
-        error = self.db.commits(lambda: self.db.message(self.conv, register=False))
-        self.assertFails(error, "23503")
-        error = self.db.commits(lambda: self.db.delivery(self.conv, register=False))
-        self.assertFails(error, "23503")
+        for make in (lambda: self.db.message(self.conv, register=False),
+                     lambda: self.db.delivery(self.conv, register=False)):
+            self.assertRefusedBothWays(make, "23503", "dispatch_allocation: H2.4")
 
     def test_p1_success_path(self):
         self.assertSucceeds(self.db.commits(lambda: (self.db.message(self.conv), self.db.delivery(self.conv))))
@@ -439,13 +466,13 @@ class RegistryPropertyTests(_DbTest):
         def scenario():
             mid = self.db.legacy_message(self.conv)
             self.db.register("message", TENANT_ONE_ID, self.conv, 1, mid)
-        self.assertFails(self.db.commits(scenario), "23503")
+        self.assertRefusedBothWays(scenario, "23503", "dispatch_allocation: H2.2")
 
     def test_p3_registry_cannot_point_at_a_different_sequence(self):
         def scenario():
             mid, seq = self.db.message(self.conv, register=False)
             self.db.register("message", TENANT_ONE_ID, self.conv, seq + 5, mid)
-        self.assertFails(self.db.commits(scenario), "23503")
+        self.assertRefusedBothWays(scenario, "23503", "dispatch_allocation: H2.2")
 
     def test_p4_registry_cannot_point_at_another_conversation_or_tenant(self):
         other_conv = self.db.conversation()
@@ -454,14 +481,16 @@ class RegistryPropertyTests(_DbTest):
         def other_conversation():
             mid, seq = self.db.message(self.conv, register=False)
             self.db.register("message", TENANT_ONE_ID, other_conv, seq, mid)
-        self.assertFails(self.db.commits(other_conversation), "23503")
+        self.assertRefusedBothWays(other_conversation, "23503", "dispatch_allocation: H2.2")
 
         def other_tenant():
             mid, seq = self.db.message(self.conv, register=False)
             self.db.register("message", TENANT_TWO_ID, other_tenant_conv, seq, mid)
-        self.assertFails(self.db.commits(other_tenant), "23503")
+        self.assertRefusedBothWays(other_tenant, "23503", "dispatch_allocation: H2.2")
 
     def test_p5_duplicate_sequence_across_tables_cannot_commit(self):
+        # Unchanged by 0050: the second registry row carries the counter value, so H2.2 passes it
+        # and the registry primary key refuses it.
         def scenario():
             _, seq = self.db.message(self.conv)
             self.db.delivery(self.conv, seq=seq)
@@ -471,7 +500,7 @@ class RegistryPropertyTests(_DbTest):
         def scenario():
             mid, seq = self.db.message(self.conv)
             self.db.register("message", TENANT_ONE_ID, self.conv, seq + 1, mid)
-        self.assertFails(self.db.commits(scenario), "23505")
+        self.assertRefusedBothWays(scenario, "23505", "dispatch_allocation: H2.2")
 
     def test_p7_legacy_null_sequence_rows_need_no_registry_entry(self):
         def scenario():
@@ -855,8 +884,8 @@ class TransitionTests(_DbTest):
 # Reconciliation audit (v4 section 5, v5 section 2, v6 section 1, v7 sections 1-2)
 # =====================================================================================
 class ReconciliationTests(_DbTest):
-    def _uncertain_message(self):
-        mid, seq = self.db.message(self.conv)
+    def _uncertain_message(self, conv=None):
+        mid, seq = self.db.message(conv or self.conv)
         _claim(self.db, "messages", mid, "dispatched")
         self.db.run(
             "update public.messages set dispatch_state = 'uncertain', uncertain_stage = 'send',"
@@ -1021,11 +1050,15 @@ class ReconciliationTests(_DbTest):
             (mid,)), "23514", "audited reconciliation")
 
     def test_audit_for_a_different_row_cannot_be_reused(self):
+        # The second uncertain intent lives in another conversation: since 0050 (H1) a conversation
+        # cannot have a second claimed intent behind an uncertain one.
         mid, seq = self._uncertain_message()
-        other, other_seq = self._uncertain_message()
+        other_conv = self.db.conversation()
+        other, other_seq = self._uncertain_message(other_conv)
         self.db.as_backend(TENANT_ONE_ID, TENANT_ONE_OWNER_USER_ID)
         audit = self._audit(kind="message", source=other, seq=other_seq, stage="send", to_state="suppressed",
-                            reason="message_no_longer_needed", user=TENANT_ONE_OWNER_USER_ID, role="owner")
+                            reason="message_no_longer_needed", user=TENANT_ONE_OWNER_USER_ID, role="owner",
+                            conv=other_conv)
         self.assertFails(self.db.fails(
             "update public.messages set dispatch_state = 'suppressed', uncertain_stage = null,"
             " last_reconciliation_event_id = %s where id = %s", (audit, mid)), "23514", "does not match")
