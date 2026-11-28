@@ -30,11 +30,20 @@ S6-2.1 corrections:
   lost when the worker stops or crashes, and a log line is not read back by the system. After a
   restart the intent becomes ``uncertain`` with no provider id recorded (never resent). Durable
   provider evidence needs a separately approved design (S6_2_1_REMAINING_RISKS.md).
+
+G33 (0050 refusal classification): a claim refused by a database guard (SQLSTATE 23514 with a
+``dispatch_head:``, ``dispatch_allocation:`` or ``dispatch_suppression:`` message prefix) is a defect
+in the claiming code, not a transient fault. It is logged at error level as
+``code=FIFO_GUARD_REFUSAL`` (the 0050 H1 head guard) or ``code=DISPATCH_GUARD_REFUSAL`` (the other
+guards), with the guard and rule id only (never the message text, which carries row data), counted
+in ``DispatchSummary.guard_refusals``, and never reaches the provider. The cycle continues with the
+other conversations. Until owner decision Q-W3 picks an alert channel, the log line is the alert.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -67,6 +76,47 @@ logger = logging.getLogger("platform_admin.worker.dispatch")
 #: Backlog entries older than this are dropped (logged with their provider id).
 BACKLOG_MAX_AGE_S = 24 * 3600.0
 
+#: SQLSTATE of every 0050/0051 guard refusal (check_violation).
+GUARD_SQLSTATE = "23514"
+#: Guard prefix -> log code. The H1 head guard is the FIFO guard (spec G33); the others are defects too.
+GUARD_CODES = {
+    "dispatch_head": "FIFO_GUARD_REFUSAL",
+    "dispatch_allocation": "DISPATCH_GUARD_REFUSAL",
+    "dispatch_suppression": "DISPATCH_GUARD_REFUSAL",
+}
+# The guard prefix and, when present, its rule id (e.g. "H1.1", "H2.4"); nothing else is kept.
+_GUARD_MESSAGE = re.compile(r"^(dispatch_head|dispatch_allocation|dispatch_suppression): (?:(H\d+(?:\.\d+)?)\b)?")
+
+
+@dataclass(frozen=True)
+class GuardRefusal:
+    code: str    # FIFO_GUARD_REFUSAL / DISPATCH_GUARD_REFUSAL
+    guard: str   # dispatch_head / dispatch_allocation / dispatch_suppression
+    rule: str    # e.g. H1.1, or "-" when the message names no rule
+
+
+def classify_guard_refusal(error: BaseException | None) -> GuardRefusal | None:
+    """Return the guard refusal carried by ``error`` (or its cause chain), or ``None``.
+
+    Only SQLSTATE 23514 with a known guard prefix counts: an ordinary check constraint (also 23514)
+    or any other error stays unclassified. Reads the server's primary message from the psycopg
+    diagnostic; only the prefix and rule id are returned.
+    """
+    seen: set[int] = set()
+    current = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        sqlstate = getattr(current, "sqlstate", None)
+        diag = getattr(current, "diag", None)
+        primary = getattr(diag, "message_primary", None) if diag is not None else None
+        if sqlstate == GUARD_SQLSTATE and isinstance(primary, str):
+            match = _GUARD_MESSAGE.match(primary)
+            if match:
+                guard = match.group(1)
+                return GuardRefusal(GUARD_CODES[guard], guard, match.group(2) or "-")
+        current = current.__cause__ or current.__context__
+    return None
+
 
 class DispatchJobError(RuntimeError):
     """A J3/J4 run failed; the worker loop reports it as a failed job."""
@@ -86,7 +136,8 @@ class DispatchSummary:
     late_evidence: int = 0   # provider id kept as late evidence on an uncertain row
     deferred: int = 0        # outcome kept in the backlog (database fault while recording)
     backlog_applied: int = 0
-    stopped: bool = False    # the run ended early because shutdown was requested
+    guard_refusals: int = 0  # G33: claims refused by a 0050/0051 database guard (defect alerts)
+    stopped: bool = False   # the run ended early because shutdown was requested
     errors: list[str] = field(default_factory=list)
 
 
@@ -172,6 +223,17 @@ def run_dispatch(
         except Exception as error:  # noqa: BLE001 - a claim fault must not stop the whole tenant cycle
             if db_errors.is_lock_timeout(error):
                 continue  # another worker holds the conversation lock
+            refusal = classify_guard_refusal(error)
+            if refusal is not None:
+                # G33: a defect in the claiming code, not a transient fault. The claim transaction
+                # rolled back, nothing reached the provider; the other conversations continue.
+                summary.guard_refusals += 1
+                summary.errors.append(f"claim {conversation_id}: {refusal.code} {refusal.guard} {refusal.rule}")
+                log.error(
+                    "dispatch code=%s tenant_id=%s conversation=%s guard=%s rule=%s",
+                    refusal.code, tenant_id, conversation_id, refusal.guard, refusal.rule,
+                )
+                continue
             summary.errors.append(f"claim {conversation_id}: {type(error).__name__}")
             log.warning("dispatch code=CLAIM_ERROR tenant_id=%s %s", tenant_id, type(error).__name__)
             continue
