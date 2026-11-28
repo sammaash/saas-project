@@ -10,6 +10,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from typing import Any, Iterator
 
+from . import db_errors
 from .config import (
     app_db_role,
     platform_db_role,
@@ -38,9 +39,17 @@ def _connect_as(url: str, expected_role: str) -> Any:
             "    pip install -r requirements.txt"
         ) from error
 
-    conn = psycopg.connect(url)
+    # Explicit connect timeout (S1): without it psycopg waits 130 s, longer than the
+    # gunicorn worker timeout, so a stalled database would kill the worker instead of
+    # raising an error the caller can handle.
+    try:
+        conn = psycopg.connect(url, connect_timeout=db_errors.connect_timeout_seconds())
+    except Exception as error:
+        db_errors.note(error, "connect")
+        raise
     try:
         with conn.cursor() as cursor:
+            db_errors.apply_session_limits(cursor)
             cursor.execute(
                 """
                                 select current_user,
@@ -87,7 +96,8 @@ def _connect_as(url: str, expected_role: str) -> Any:
                 f"{expected_role!r}, without superuser, BYPASSRLS, public-table ownership, "
                 f"or elevated-role membership; got {actual_role!r}."
             )
-    except Exception:
+    except Exception as error:
+        db_errors.note(error, "connect")
         conn.close()
         raise
     return conn

@@ -206,7 +206,7 @@ class DispatchLockIntegrationTests(unittest.TestCase):
                 require_test_database_url,
             )
         try:
-            require_test_database_url()
+            cls._migration_url = require_test_database_url()
         except Exception as error:  # noqa: BLE001 - skip without a test database
             raise unittest.SkipTest(str(error))
         cls.tenant_id = TENANT_ONE_ID
@@ -248,13 +248,14 @@ class DispatchLockIntegrationTests(unittest.TestCase):
         )
 
         def _cleanup():
-            from saas.tenant_context import tenant_transaction as txn
+            # Since 0046 (F46-2, Stage 2) app_backend holds no DELETE on customers; test
+            # clean-up uses the migration-level connection, scoped to this tenant.
+            import psycopg
 
-            with txn(self.tenant_id, self.settings.app_database_url) as cursor:
+            with psycopg.connect(self._migration_url) as conn, conn.cursor() as cursor:
                 cursor.execute(
-                    "delete from public.customers where id = %s "
-                    "and tenant_id = app.current_tenant_id()",
-                    (str(customer["id"]),),
+                    "delete from public.customers where id = %s and tenant_id = %s",
+                    (str(customer["id"]), str(self.tenant_id)),
                 )
 
         self.addCleanup(_cleanup)  # keep the shared test database count-stable

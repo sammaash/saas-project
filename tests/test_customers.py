@@ -141,12 +141,13 @@ class RequiredSchemaContractTests(unittest.TestCase):
         self.assertEqual(dict(REQUIRED_SCHEMA)["public.handover_requests"], ())
 
     def test_the_quotation_tables_from_migration_0037_are_required(self):
-        """0037 adds the tables the customer quotation workflow writes to."""
+        """0037 adds the tables the customer quotation workflow writes to; 0046 adds the
+        dispatch columns the delivery path needs, so those are required as well."""
         required = dict(REQUIRED_SCHEMA)
-        for table in ("public.quotation_briefs", "public.quotation_deliveries"):
-            with self.subTest(table=table):
-                self.assertIn(table, required)
-                self.assertEqual(required[table], ())
+        self.assertEqual(required["public.quotation_briefs"], ())
+        self.assertEqual(
+            required["public.quotation_deliveries"], ("dispatch_seq", "dispatch_state", "late_media_id")
+        )
 
 
 @patch("platform_admin.routes.outbound_dispatch.dispatch_reply", new=fake_dispatch)

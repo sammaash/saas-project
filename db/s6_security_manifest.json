@@ -1,0 +1,794 @@
+{
+  "column_privileges": [
+    {
+      "acl": [
+        [
+          "id",
+          "saas_inbound_gate_census_writer",
+          "SELECT",
+          false
+        ],
+        [
+          "lease_generation",
+          "saas_inbound_gate_census_writer",
+          "SELECT",
+          false
+        ],
+        [
+          "legacy_resolution",
+          "saas_inbound_gate_census_writer",
+          "SELECT",
+          false
+        ]
+      ],
+      "schema": "public",
+      "table": "whatsapp_webhook_events"
+    },
+    {
+      "acl": [
+        [
+          "enabled_xact_id",
+          "saas_inbound_gate_census_writer",
+          "SELECT",
+          false
+        ],
+        [
+          "id",
+          "app_backend",
+          "SELECT",
+          false
+        ],
+        [
+          "id",
+          "saas_inbound_gate_census_writer",
+          "SELECT",
+          false
+        ],
+        [
+          "quiet_check",
+          "saas_inbound_gate_census_writer",
+          "SELECT",
+          false
+        ],
+        [
+          "worker_enabled_at",
+          "app_backend",
+          "SELECT",
+          false
+        ],
+        [
+          "worker_enabled_at",
+          "saas_inbound_gate_census_writer",
+          "SELECT",
+          false
+        ]
+      ],
+      "schema": "public",
+      "table": "inbound_worker_gate"
+    },
+    {
+      "acl": [
+        [
+          "enabled_xact_id",
+          "saas_inbound_gate_census_writer",
+          "INSERT",
+          false
+        ],
+        [
+          "enabled_xact_id",
+          "saas_inbound_gate_census_writer",
+          "SELECT",
+          false
+        ],
+        [
+          "event_id",
+          "app_backend",
+          "SELECT",
+          false
+        ],
+        [
+          "event_id",
+          "saas_inbound_gate_census_writer",
+          "INSERT",
+          false
+        ],
+        [
+          "event_id",
+          "saas_inbound_gate_census_writer",
+          "SELECT",
+          false
+        ]
+      ],
+      "schema": "public",
+      "table": "inbound_gate_legacy_census"
+    }
+  ],
+  "functions": [
+    {
+      "acl": [
+        [
+          "<owner>",
+          "EXECUTE",
+          false
+        ]
+      ],
+      "args": [],
+      "body_sha256": "dfe8b72e6f768395848e7baa1750e8d71ec94d80469dda69ac7a2a9d180d4b86",
+      "config": null,
+      "kind": "f",
+      "language": "plpgsql",
+      "name": "enforce_webhook_event_lease",
+      "owner": "<owner>",
+      "retset": false,
+      "returns": "pg_catalog.trigger",
+      "schema": "app",
+      "secdef": false,
+      "source": "0046",
+      "volatile": "v"
+    },
+    {
+      "acl": [
+        [
+          "<owner>",
+          "EXECUTE",
+          false
+        ]
+      ],
+      "args": [],
+      "body_sha256": "e885ef0a6049b5c25e092ee8fbcfd2caefb246e8f3423b44e9d2620078449d2b",
+      "config": [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      "kind": "f",
+      "language": "plpgsql",
+      "name": "enforce_webhook_event_lease_timing",
+      "owner": "<owner>",
+      "retset": false,
+      "returns": "pg_catalog.trigger",
+      "schema": "app",
+      "secdef": false,
+      "source": "0048",
+      "volatile": "v"
+    },
+    {
+      "acl": [
+        [
+          "<owner>",
+          "EXECUTE",
+          false
+        ]
+      ],
+      "args": [],
+      "body_sha256": "4fe76f7181320b44462d50021e4e840ce904721f0597ed1b9593de27d874717e",
+      "config": [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      "kind": "f",
+      "language": "plpgsql",
+      "name": "enforce_inbound_worker_gate",
+      "owner": "<owner>",
+      "retset": false,
+      "returns": "pg_catalog.trigger",
+      "schema": "app",
+      "secdef": false,
+      "source": "0048",
+      "volatile": "v"
+    },
+    {
+      "acl": [
+        [
+          "saas_inbound_gate_census_writer",
+          "EXECUTE",
+          false
+        ]
+      ],
+      "args": [],
+      "body_sha256": "539e1f59e5b19d1d4d538ae69d0cf4ceb46cd55855cfdf64c03ee88db42a2fd3",
+      "config": [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      "kind": "f",
+      "language": "plpgsql",
+      "name": "populate_inbound_gate_census",
+      "owner": "saas_inbound_gate_census_writer",
+      "retset": false,
+      "returns": "pg_catalog.trigger",
+      "schema": "app",
+      "secdef": true,
+      "source": "0048",
+      "volatile": "v"
+    },
+    {
+      "acl": [
+        [
+          "<owner>",
+          "EXECUTE",
+          false
+        ]
+      ],
+      "args": [],
+      "body_sha256": "573bdac1947683c9ef0dee19c9615a718b3dbbd0d38bbf9d9d204eb2a6a22f63",
+      "config": [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      "kind": "f",
+      "language": "plpgsql",
+      "name": "reject_inbound_worker_gate_change",
+      "owner": "<owner>",
+      "retset": false,
+      "returns": "pg_catalog.trigger",
+      "schema": "app",
+      "secdef": false,
+      "source": "0048",
+      "volatile": "v"
+    },
+    {
+      "acl": [
+        [
+          "<owner>",
+          "EXECUTE",
+          false
+        ]
+      ],
+      "args": [],
+      "body_sha256": "e329569e9f86ae022423ac13bdd876fb2fe6ce8db5feb08813fabfa0fb9c553f",
+      "config": [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      "kind": "f",
+      "language": "plpgsql",
+      "name": "enforce_inbound_gate_census_insert",
+      "owner": "<owner>",
+      "retset": false,
+      "returns": "pg_catalog.trigger",
+      "schema": "app",
+      "secdef": false,
+      "source": "0048",
+      "volatile": "v"
+    },
+    {
+      "acl": [
+        [
+          "<owner>",
+          "EXECUTE",
+          false
+        ]
+      ],
+      "args": [],
+      "body_sha256": "59b2cece26f714c002f746ea78e6463f991fc98d247617c41d78b4218691b1b8",
+      "config": [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      "kind": "f",
+      "language": "plpgsql",
+      "name": "reject_inbound_gate_census_change",
+      "owner": "<owner>",
+      "retset": false,
+      "returns": "pg_catalog.trigger",
+      "schema": "app",
+      "secdef": false,
+      "source": "0048",
+      "volatile": "v"
+    },
+    {
+      "acl": [
+        [
+          "<owner>",
+          "EXECUTE",
+          false
+        ]
+      ],
+      "args": [],
+      "body_sha256": "ac64f4de100b2e2bfb3858bc3270541c0180fa5b9503f18fe17643dae188d5d7",
+      "config": [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      "kind": "f",
+      "language": "plpgsql",
+      "name": "gate_event_visibility",
+      "owner": "<owner>",
+      "retset": true,
+      "returns": "pg_catalog.record",
+      "schema": "app",
+      "secdef": false,
+      "source": "0048",
+      "volatile": "s"
+    },
+    {
+      "acl": [
+        [
+          "<owner>",
+          "EXECUTE",
+          false
+        ]
+      ],
+      "args": [
+        "pg_catalog.text"
+      ],
+      "body_sha256": "725f8aa6e2cb617fc65f2a3a35dbf84dd3e352394e88f5dc67562b2cd4f3ab42",
+      "config": [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      "kind": "f",
+      "language": "plpgsql",
+      "name": "enable_inbound_worker",
+      "owner": "<owner>",
+      "retset": true,
+      "returns": "pg_catalog.record",
+      "schema": "app",
+      "secdef": false,
+      "source": "0048",
+      "volatile": "v"
+    }
+  ],
+  "manifest_version": 2,
+  "owner_role": {
+    "members": []
+  },
+  "parameter_acl": {
+    "session_replication_role": []
+  },
+  "policies": [
+    {
+      "cmd": "*",
+      "name": "whatsapp_webhook_events_backend_all",
+      "permissive": true,
+      "qual": "(tenant_id = app.current_tenant_id())",
+      "roles": [
+        "app_backend"
+      ],
+      "table": "whatsapp_webhook_events",
+      "table_schema": "public",
+      "with_check": "(tenant_id = app.current_tenant_id())"
+    },
+    {
+      "cmd": "r",
+      "name": "whatsapp_webhook_events_authenticated_select",
+      "permissive": true,
+      "qual": "false",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "whatsapp_webhook_events",
+      "table_schema": "public",
+      "with_check": null
+    },
+    {
+      "cmd": "r",
+      "name": "whatsapp_webhook_events_census_writer_select",
+      "permissive": true,
+      "qual": "true",
+      "roles": [
+        "saas_inbound_gate_census_writer"
+      ],
+      "table": "whatsapp_webhook_events",
+      "table_schema": "public",
+      "with_check": null
+    },
+    {
+      "cmd": "r",
+      "name": "whatsapp_webhook_events_gate_check_select",
+      "permissive": true,
+      "qual": "true",
+      "roles": [
+        "<owner>"
+      ],
+      "table": "whatsapp_webhook_events",
+      "table_schema": "public",
+      "with_check": null
+    },
+    {
+      "cmd": "r",
+      "name": "inbound_worker_gate_backend_select",
+      "permissive": true,
+      "qual": "true",
+      "roles": [
+        "app_backend"
+      ],
+      "table": "inbound_worker_gate",
+      "table_schema": "public",
+      "with_check": null
+    },
+    {
+      "cmd": "r",
+      "name": "inbound_worker_gate_census_writer_select",
+      "permissive": true,
+      "qual": "true",
+      "roles": [
+        "saas_inbound_gate_census_writer"
+      ],
+      "table": "inbound_worker_gate",
+      "table_schema": "public",
+      "with_check": null
+    },
+    {
+      "cmd": "r",
+      "name": "inbound_gate_legacy_census_backend_select",
+      "permissive": true,
+      "qual": "(EXISTS ( SELECT 1\n   FROM public.whatsapp_webhook_events e\n  WHERE (e.id = inbound_gate_legacy_census.event_id)))",
+      "roles": [
+        "app_backend"
+      ],
+      "table": "inbound_gate_legacy_census",
+      "table_schema": "public",
+      "with_check": null
+    },
+    {
+      "cmd": "r",
+      "name": "inbound_gate_legacy_census_writer_select",
+      "permissive": true,
+      "qual": "true",
+      "roles": [
+        "saas_inbound_gate_census_writer"
+      ],
+      "table": "inbound_gate_legacy_census",
+      "table_schema": "public",
+      "with_check": null
+    },
+    {
+      "cmd": "a",
+      "name": "inbound_gate_legacy_census_writer_insert",
+      "permissive": true,
+      "qual": null,
+      "roles": [
+        "saas_inbound_gate_census_writer"
+      ],
+      "table": "inbound_gate_legacy_census",
+      "table_schema": "public",
+      "with_check": "true"
+    }
+  ],
+  "scans": {
+    "allowed_dependencies": [
+      "pg_class public.whatsapp_webhook_events_accept_seq",
+      "pg_constraint messages_source_event_fkey on public.messages",
+      "pg_constraint quotation_deliveries_source_event_fkey on public.quotation_deliveries"
+    ],
+    "names": [
+      "shadow_or_overload",
+      "unexpected_bindings",
+      "unexpected_references",
+      "unexpected_dependencies"
+    ],
+    "protected_tokens": [
+      "enable_inbound_worker",
+      "enforce_inbound_gate_census_insert",
+      "enforce_inbound_worker_gate",
+      "enforce_webhook_event_lease_timing",
+      "gate_event_visibility",
+      "inbound_gate_legacy_census",
+      "inbound_worker_gate",
+      "populate_inbound_gate_census",
+      "reject_inbound_gate_census_change",
+      "reject_inbound_worker_gate_change",
+      "saas_inbound_gate_census_writer"
+    ]
+  },
+  "table_privileges": [
+    {
+      "acl": [
+        [
+          "<owner>",
+          "DELETE",
+          false
+        ],
+        [
+          "<owner>",
+          "INSERT",
+          false
+        ],
+        [
+          "<owner>",
+          "MAINTAIN",
+          false
+        ],
+        [
+          "<owner>",
+          "REFERENCES",
+          false
+        ],
+        [
+          "<owner>",
+          "SELECT",
+          false
+        ],
+        [
+          "<owner>",
+          "TRIGGER",
+          false
+        ],
+        [
+          "<owner>",
+          "TRUNCATE",
+          false
+        ],
+        [
+          "<owner>",
+          "UPDATE",
+          false
+        ],
+        [
+          "app_backend",
+          "INSERT",
+          false
+        ],
+        [
+          "app_backend",
+          "SELECT",
+          false
+        ],
+        [
+          "app_backend",
+          "UPDATE",
+          false
+        ]
+      ],
+      "schema": "public",
+      "table": "whatsapp_webhook_events"
+    },
+    {
+      "acl": [
+        [
+          "<owner>",
+          "DELETE",
+          false
+        ],
+        [
+          "<owner>",
+          "INSERT",
+          false
+        ],
+        [
+          "<owner>",
+          "MAINTAIN",
+          false
+        ],
+        [
+          "<owner>",
+          "REFERENCES",
+          false
+        ],
+        [
+          "<owner>",
+          "SELECT",
+          false
+        ],
+        [
+          "<owner>",
+          "TRIGGER",
+          false
+        ],
+        [
+          "<owner>",
+          "TRUNCATE",
+          false
+        ],
+        [
+          "<owner>",
+          "UPDATE",
+          false
+        ]
+      ],
+      "schema": "public",
+      "table": "inbound_worker_gate"
+    },
+    {
+      "acl": [
+        [
+          "<owner>",
+          "DELETE",
+          false
+        ],
+        [
+          "<owner>",
+          "INSERT",
+          false
+        ],
+        [
+          "<owner>",
+          "MAINTAIN",
+          false
+        ],
+        [
+          "<owner>",
+          "REFERENCES",
+          false
+        ],
+        [
+          "<owner>",
+          "SELECT",
+          false
+        ],
+        [
+          "<owner>",
+          "TRIGGER",
+          false
+        ],
+        [
+          "<owner>",
+          "TRUNCATE",
+          false
+        ],
+        [
+          "<owner>",
+          "UPDATE",
+          false
+        ]
+      ],
+      "schema": "public",
+      "table": "inbound_gate_legacy_census"
+    }
+  ],
+  "tables": [
+    {
+      "force_rls": true,
+      "name": "whatsapp_webhook_events",
+      "relkind": "r",
+      "rls": true,
+      "schema": "public"
+    },
+    {
+      "force_rls": false,
+      "name": "inbound_worker_gate",
+      "relkind": "r",
+      "rls": true,
+      "schema": "public"
+    },
+    {
+      "force_rls": false,
+      "name": "inbound_gate_legacy_census",
+      "relkind": "r",
+      "rls": true,
+      "schema": "public"
+    }
+  ],
+  "triggers": [
+    {
+      "function": [
+        "app",
+        "enforce_webhook_event_lease",
+        []
+      ],
+      "meaning": "BEFORE ROW UPDATE",
+      "name": "whatsapp_webhook_events_lease_guard",
+      "table": "whatsapp_webhook_events",
+      "table_schema": "public",
+      "tgtype": 19
+    },
+    {
+      "function": [
+        "app",
+        "enforce_webhook_event_lease_timing",
+        []
+      ],
+      "meaning": "BEFORE ROW INSERT OR UPDATE",
+      "name": "whatsapp_webhook_events_lease_timing_guard",
+      "table": "whatsapp_webhook_events",
+      "table_schema": "public",
+      "tgtype": 23
+    },
+    {
+      "function": [
+        "app",
+        "enforce_inbound_worker_gate",
+        []
+      ],
+      "meaning": "BEFORE ROW UPDATE",
+      "name": "inbound_worker_gate_guard",
+      "table": "inbound_worker_gate",
+      "table_schema": "public",
+      "tgtype": 19
+    },
+    {
+      "function": [
+        "app",
+        "populate_inbound_gate_census",
+        []
+      ],
+      "meaning": "AFTER ROW UPDATE",
+      "name": "inbound_worker_gate_populate_census",
+      "table": "inbound_worker_gate",
+      "table_schema": "public",
+      "tgtype": 17
+    },
+    {
+      "function": [
+        "app",
+        "reject_inbound_worker_gate_change",
+        []
+      ],
+      "meaning": "BEFORE ROW INSERT OR DELETE",
+      "name": "inbound_worker_gate_immutable_rows",
+      "table": "inbound_worker_gate",
+      "table_schema": "public",
+      "tgtype": 15
+    },
+    {
+      "function": [
+        "app",
+        "reject_inbound_worker_gate_change",
+        []
+      ],
+      "meaning": "BEFORE STATEMENT TRUNCATE",
+      "name": "inbound_worker_gate_no_truncate",
+      "table": "inbound_worker_gate",
+      "table_schema": "public",
+      "tgtype": 34
+    },
+    {
+      "function": [
+        "app",
+        "enforce_inbound_gate_census_insert",
+        []
+      ],
+      "meaning": "BEFORE ROW INSERT",
+      "name": "inbound_gate_legacy_census_insert_guard",
+      "table": "inbound_gate_legacy_census",
+      "table_schema": "public",
+      "tgtype": 7
+    },
+    {
+      "function": [
+        "app",
+        "reject_inbound_gate_census_change",
+        []
+      ],
+      "meaning": "BEFORE ROW UPDATE OR DELETE",
+      "name": "inbound_gate_legacy_census_immutable",
+      "table": "inbound_gate_legacy_census",
+      "table_schema": "public",
+      "tgtype": 27
+    },
+    {
+      "function": [
+        "app",
+        "reject_inbound_gate_census_change",
+        []
+      ],
+      "meaning": "BEFORE STATEMENT TRUNCATE",
+      "name": "inbound_gate_legacy_census_no_truncate",
+      "table": "inbound_gate_legacy_census",
+      "table_schema": "public",
+      "tgtype": 34
+    }
+  ],
+  "writer_role": {
+    "allowed_members": [
+      {
+        "admin": true,
+        "inherit": false,
+        "member": "<owner>",
+        "set": false
+      }
+    ],
+    "attributes": {
+      "bypassrls": false,
+      "canlogin": false,
+      "createdb": false,
+      "createrole": false,
+      "inherit": false,
+      "replication": false,
+      "role_settings": 0,
+      "super": false
+    },
+    "footprint": [
+      "a schema public",
+      "a table column public.inbound_gate_legacy_census.enabled_xact_id",
+      "a table column public.inbound_gate_legacy_census.event_id",
+      "a table column public.inbound_worker_gate.enabled_xact_id",
+      "a table column public.inbound_worker_gate.id",
+      "a table column public.inbound_worker_gate.quiet_check",
+      "a table column public.inbound_worker_gate.worker_enabled_at",
+      "a table column public.whatsapp_webhook_events.id",
+      "a table column public.whatsapp_webhook_events.lease_generation",
+      "a table column public.whatsapp_webhook_events.legacy_resolution",
+      "o function app.populate_inbound_gate_census()",
+      "r policy inbound_gate_legacy_census_writer_insert on public.inbound_gate_legacy_census",
+      "r policy inbound_gate_legacy_census_writer_select on public.inbound_gate_legacy_census",
+      "r policy inbound_worker_gate_census_writer_select on public.inbound_worker_gate",
+      "r policy whatsapp_webhook_events_census_writer_select on public.whatsapp_webhook_events"
+    ],
+    "member_of": [],
+    "name": "saas_inbound_gate_census_writer"
+  }
+}

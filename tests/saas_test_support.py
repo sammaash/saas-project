@@ -92,6 +92,19 @@ TENANT_SCOPED_TABLES: tuple[tuple[str, str], ...] = (
     ("conversation_control_events", "tenant_id"),
     ("messages", "tenant_id"),
     ("handover_requests", "tenant_id"),
+    # Migration 0045: server-owned conversation state (backend only, no DELETE grant).
+    ("conversation_state", "tenant_id"),
+    # Migration 0046: dispatch counter, allocation registry and reconciliation audit
+    # (backend only; the audit is insert-only and immutable).
+    ("conversation_dispatch", "tenant_id"),
+    ("dispatch_allocations", "tenant_id"),
+    ("dispatch_reconciliation_events", "tenant_id"),
+    # Migration 0047: append-only staff/platform action audit (backend + provisioner only).
+    ("handover_staff_actions", "tenant_id"),
+    # Migration 0051: owner bulk-suppression preview tokens and batch audit (backend only;
+    # append-only).
+    ("dispatch_suppression_previews", "tenant_id"),
+    ("dispatch_suppression_batches", "tenant_id"),
     ("tenant_order_sequences", "tenant_id"),
     # Migration 0040. The encrypted credential vault is tenant-owned, but it is the one
     # table NO application role may read directly -- see APP_BACKEND_INACCESSIBLE_TABLES.
@@ -126,6 +139,17 @@ AUTHENTICATED_INACCESSIBLE_TABLES = frozenset(
         # 0039 grants select/insert to app_backend only (staff inbox audit trail).
         "conversation_control_events",
         "channel_credentials",
+        # 0045: app_backend only (post-0030 rule, DP-8).
+        "conversation_state",
+        # 0046: app_backend only.
+        "conversation_dispatch",
+        "dispatch_allocations",
+        "dispatch_reconciliation_events",
+        # 0047: app_backend (select/insert) and the provisioner only.
+        "handover_staff_actions",
+        # 0051: app_backend (select/insert) only.
+        "dispatch_suppression_previews",
+        "dispatch_suppression_batches",
     }
 )
 
