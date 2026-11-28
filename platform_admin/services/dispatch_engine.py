@@ -117,8 +117,12 @@ def claim_head(
             cursor.execute("select ai_mode from public.conversations where id = %s", (conversation_id,))
             ai_mode = cursor.fetchone()[0]
             if ai_mode != "ai_active":
+                # 0051 (C-1): a message suppression must carry its reason, or the
+                # messages_suppression_guard refuses it and the head would never be released.
+                reason = ", suppression_reason = 'mode_ineligible'" if kind == "message" else ""
                 cursor.execute(
-                    f"update {tbl} set dispatch_state = 'suppressed' where id = %s and dispatch_state = 'pending'",
+                    f"update {tbl} set dispatch_state = 'suppressed'{reason}"
+                    " where id = %s and dispatch_state = 'pending'",
                     (source_id,),
                 )
                 continue  # re-evaluate the now-shorter queue

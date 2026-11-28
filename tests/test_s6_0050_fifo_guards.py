@@ -335,8 +335,12 @@ class HeadTests(_G):
         self.assertFails(self.claim_msg(m2), "23514", H1)      # the expired head is uncertain and still blocks
 
     def test_g31_suppressing_the_head_unblocks_the_next(self):
-        m1, m2 = self.msg(), self.msg()
-        self.db.run("update public.messages set dispatch_state = 'suppressed' where id = %s", (m1,))
+        # 0051 (C-6): pending -> suppressed carries a reason; m1 is ai_active_only, m2 any_mode.
+        m1 = self.db.message(self.conv, policy="ai_active_only")[0]
+        m2 = self.msg()
+        self.db.run("update public.conversations set ai_mode = 'human' where id = %s", (self.conv,))
+        self.db.run("update public.messages set dispatch_state = 'suppressed', suppression_reason = 'mode_ineligible'"
+                    " where id = %s", (m1,))
         self.assertSucceeds(self.claim_msg(m2))
 
     def test_g31_claim_head_mode_suppression_releases_the_head(self):

@@ -590,11 +590,14 @@ class OutboundDeleteAndHistoryTests(_DbTest):
                 )
 
     def test_backend_state_transitions_still_work(self):
+        # 0051 (C-6): pending -> suppressed now needs a reason; the J3 one is used here.
         mid, _ = self.db.message(self.conv)
+        self.db.run("update public.conversations set ai_mode = 'human' where id = %s", (self.conv,))
         self.db.run("set constraints all immediate")
         self.db.as_backend(TENANT_ONE_ID)
         self.assertSucceeds(self.db.fails(
-            "update public.messages set dispatch_state = 'suppressed' where id = %s", (mid,)))
+            "update public.messages set dispatch_state = 'suppressed', suppression_reason = 'mode_ineligible'"
+            " where id = %s", (mid,)))
 
     def test_backend_cannot_delete_a_conversation_or_a_customer(self):
         customer = self.db.one("select customer_id from public.conversations where id = %s", (self.conv,))[0]

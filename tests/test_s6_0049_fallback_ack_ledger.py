@@ -404,8 +404,32 @@ class LifecycleTests(_DbTest):
 
     def move_message(self, mid, state):
         self.db.reset()
-        if state in ("suppressed", "failed"):
+        if state == "failed":
             self.db.run("update public.messages set dispatch_state = %s where id = %s", (state, mid))
+            return
+        if state == "suppressed":
+            # 0051 (C-6): an any_mode acknowledgement is never bulk- or mode-suppressed; its only route to
+            # suppressed is the owner's audited uncertain -> suppressed reconciliation (0046).
+            self.move_message(mid, "uncertain")
+            self.db.reset()
+            tenant, conv, seq = self.db.one("select tenant_id, conversation_id, dispatch_seq from public.messages"
+                                            " where id = %s", (mid,))
+            owner = self.db.one("select user_id from public.tenant_users where tenant_id = %s and role = 'owner'"
+                                " and status = 'active' order by user_id limit 1", (tenant,))[0]
+            self.db.run("set local role app_backend")
+            self.db.run("select set_config('app.tenant_id', %s, true)", (str(tenant),))
+            self.db.run("select set_config('request.jwt.claims', %s, true)", ('{"sub": "%s"}' % owner,))
+            audit = self.db.one(
+                "insert into public.dispatch_reconciliation_events (tenant_id, conversation_id, source_kind,"
+                " source_id, dispatch_seq, from_state, from_stage, to_state, actor_user_id, actor_role, reason_code,"
+                " evidence) values (%s, %s, 'message', %s, %s, 'uncertain', 'send', 'suppressed', %s, 'owner',"
+                " 'message_no_longer_needed', '{}'::jsonb) returning id", (tenant, conv, mid, seq, owner))[0]
+            self.db.run("update public.messages set dispatch_state = 'suppressed', uncertain_stage = null,"
+                        " last_reconciliation_event_id = %s where id = %s", (audit, mid))
+            self.db.run("select set_config('request.jwt.claims', '', true)")
+            self.db.reset()
+            self.assertEqual(self.db.one("select dispatch_state from public.messages where id = %s", (mid,))[0],
+                             "suppressed")
             return
         self.db.run("update public.messages set dispatch_state = 'dispatched', claim_token = gen_random_uuid(),"
                     " claim_generation = claim_generation + 1, claim_expires_at = clock_timestamp() + interval '1 minute',"
