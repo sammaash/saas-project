@@ -28,6 +28,7 @@ from .. import csrf
 from ..auth import AuthError
 from ..authz import admin_required, context
 from ..services import catalogue as catalogue_service
+from ..services import operational_alerts as operational_alerts_service
 from ..services import catalogue_import as catalogue_import_service
 from ..services import bot_config as bot_config_service
 from ..services import channels as channel_service
@@ -2657,6 +2658,41 @@ def overview():
     return render_template("overview.html", data=data)
 
 
+# ------------------------------------------------------------------ operational alerts (S6-11)
+@admin_bp.get("/alerts")
+@admin_required
+def operational_alerts():
+    state = request.args.get("state") or "unresolved"
+    if state not in operational_alerts_service.STATES:
+        abort(400)
+    rows = operational_alerts_service.list_alerts(context().settings, g.admin_id, state)
+    return render_template("operational_alerts.html", alerts=rows, state=state,
+                           states=operational_alerts_service.STATES)
+
+
+def _alert_action(action, success: str):
+    try:
+        action()
+        flash(success, "ok")
+    except ServiceError as error:
+        flash(error.message, "error")
+    return redirect(url_for("admin.operational_alerts"))
+
+
+@admin_bp.post("/alerts/<alert_id>/acknowledge")
+@admin_required
+def operational_alert_acknowledge(alert_id):
+    return _alert_action(lambda: operational_alerts_service.acknowledge(context().settings, g.admin_id, alert_id),
+                         "Alert acknowledged.")
+
+
+@admin_bp.post("/alerts/<alert_id>/resolve")
+@admin_required
+def operational_alert_resolve(alert_id):
+    return _alert_action(lambda: operational_alerts_service.resolve(context().settings, g.admin_id, alert_id),
+                         "Alert resolved.")
+
+
 # ------------------------------------------------------------------ tenants
 @admin_bp.get("/tenants")
 @admin_required
@@ -3622,3 +3658,6 @@ def register_routes(app: Flask) -> None:
     app.register_blueprint(auth_bp)
     app.register_blueprint(admin_bp)
     app.register_blueprint(whatsapp_bp)
+    from .health import health_bp  # noqa: PLC0415  (S6-11 worker heartbeat endpoint)
+
+    app.register_blueprint(health_bp)

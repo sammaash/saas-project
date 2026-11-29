@@ -196,11 +196,14 @@ def run_dispatch(
     *,
     should_stop: Callable[[], bool] | None = None,
     backlog: OutcomeBacklog | None = None,
+    alert: Callable[[str, str, str], None] | None = None,
 ) -> DispatchSummary:
     """J3: dispatch the pending message head of each actionable conversation in a tenant.
 
     Raises ``ProviderConfigurationError`` before any claim if the provider is unusable, and
     :class:`AdapterFault` (after recording the single affected intent) on an adapter fault.
+    ``alert(tenant_id, code, key)``, when given (J7 selected), records the G33 defect alert; it
+    never raises.
     """
     log = log or logger
     stop = should_stop or _never_stop
@@ -233,6 +236,8 @@ def run_dispatch(
                     "dispatch code=%s tenant_id=%s conversation=%s guard=%s rule=%s",
                     refusal.code, tenant_id, conversation_id, refusal.guard, refusal.rule,
                 )
+                if alert is not None:
+                    alert(tenant_id, "dispatch_guard_refusal", f"{refusal.guard}.{refusal.rule}")
                 continue
             summary.errors.append(f"claim {conversation_id}: {type(error).__name__}")
             log.warning("dispatch code=CLAIM_ERROR tenant_id=%s %s", tenant_id, type(error).__name__)

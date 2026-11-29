@@ -285,3 +285,22 @@ def expire_claims(cursor: Any, *, tenant_id: str) -> int:
         )
         total += cursor.rowcount
     return total
+
+# ---------------------------------------------------------------------------
+# J7 state-derived alert input (S6-11)
+# ---------------------------------------------------------------------------
+def uncertain_conversation_count(cursor: Any, *, tenant_id: str) -> int:
+    """Number of this tenant's conversations blocked by an ``uncertain`` message or delivery head.
+
+    Runs on the caller's tenant_transaction cursor (RLS-scoped); the explicit tenant predicate is
+    belt and braces, as in :func:`expire_claims`.
+    """
+    cursor.execute(
+        "select (select count(distinct conversation_id) from public.messages"
+        "         where tenant_id = %s and dispatch_state = 'uncertain')"
+        "     + (select count(distinct conversation_id) from public.quotation_deliveries"
+        "         where tenant_id = %s and dispatch_state = 'uncertain')",
+        (tenant_id, tenant_id),
+    )
+    row = cursor.fetchone()
+    return int(row[0] or 0) if row else 0

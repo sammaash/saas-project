@@ -105,6 +105,10 @@ TENANT_SCOPED_TABLES: tuple[tuple[str, str], ...] = (
     # append-only).
     ("dispatch_suppression_previews", "tenant_id"),
     ("dispatch_suppression_batches", "tenant_id"),
+    # Migration 0052 (S6-11): J7 operational alerts. Platform-only: no grant to app_backend or
+    # authenticated (access through SECURITY DEFINER functions); tenant_id is NULL for a
+    # platform alert, so it is also listed in TABLES_WITH_NULLABLE_TENANT_ID.
+    ("operational_alerts", "tenant_id"),
     ("tenant_order_sequences", "tenant_id"),
     # Migration 0040. The encrypted credential vault is tenant-owned, but it is the one
     # table NO application role may read directly -- see APP_BACKEND_INACCESSIBLE_TABLES.
@@ -150,6 +154,8 @@ AUTHENTICATED_INACCESSIBLE_TABLES = frozenset(
         # 0051: app_backend (select/insert) only.
         "dispatch_suppression_previews",
         "dispatch_suppression_batches",
+        # 0052: no grant to any client or backend role (definer functions only).
+        "operational_alerts",
     }
 )
 
@@ -157,7 +163,7 @@ AUTHENTICATED_INACCESSIBLE_TABLES = frozenset(
 # member: the backend reads a credential exclusively through the SECURITY DEFINER accessor
 # `app.channel_credential(uuid)`, so a direct query is refused outright (42501), which is
 # stronger than RLS filtering it to zero rows; the isolation suite asserts the refusal.
-APP_BACKEND_INACCESSIBLE_TABLES = frozenset({"channel_credentials"})
+APP_BACKEND_INACCESSIBLE_TABLES = frozenset({"channel_credentials", "operational_alerts"})
 
 # Tables where FORCE ROW LEVEL SECURITY is deliberately NOT applied, because the
 # SECURITY DEFINER helpers in migration 0010 read them. The tests separately prove that
@@ -170,7 +176,7 @@ PLATFORM_OWNED_TABLES = ("plans",)
 # The one documented exception to tenant_id NOT NULL (requirement for audit_log): a
 # platform-level event has no tenant, so its tenant_id is legitimately NULL. Every other
 # tenant-owned table must be NOT NULL.
-TABLES_WITH_NULLABLE_TENANT_ID = ("audit_log",)
+TABLES_WITH_NULLABLE_TENANT_ID = ("audit_log", "operational_alerts")  # 0052: NULL = platform alert
 
 # ---------------------------------------------------------------------------
 # Connections and identity switching

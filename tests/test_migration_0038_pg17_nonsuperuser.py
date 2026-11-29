@@ -517,7 +517,9 @@ class Migration0038NonSuperuserPg17Tests(unittest.TestCase):
     PLATFORM_TABLES = ("password_reset_requests", "plans", "platform_admins", "platform_user_directory",
                        "reserved_phone_numbers", "saas_schema_migrations",
                        # S6 0048: platform-level cutover state, never tenant data (registration_0038.diff)
-                       "inbound_worker_gate", "inbound_gate_legacy_census")
+                       "inbound_worker_gate", "inbound_gate_legacy_census",
+                       # S6-11 0052: worker liveness, no tenant_id
+                       "worker_heartbeats")
 
     def _fresh_database(self, name: str) -> str:
         with self._connect(BOOTSTRAP, "postgres", autocommit=True) as conn:
@@ -680,6 +682,16 @@ class Migration0038NonSuperuserPg17Tests(unittest.TestCase):
         self.assertIsNone(
             self._execute_script("postgres", database, build_bundle(self.LAST_PRODUCTION_VERSION)))
         self._seed(database)
+        with self._connect(BOOTSTRAP, database) as conn:
+            # S6-11 0052: one tenant alert (removed with its tenant) and one platform-level alert
+            # (tenant_id null), which is not tenant data and must survive the reset untouched.
+            conn.execute(
+                "insert into public.operational_alerts (code, severity, tenant_id, dedupe_key)"
+                " select 'reset_probe', 'warning', id, 'tenant' from public.tenants limit 1")
+            conn.execute(
+                "insert into public.operational_alerts (code, severity, tenant_id, dedupe_key)"
+                " values ('reset_probe', 'critical', null, 'platform')")
+            conn.commit()
         before = self._counts(database)
         tenants = before["tenants"]
         self.assertGreater(tenants, 0)
@@ -706,6 +718,9 @@ class Migration0038NonSuperuserPg17Tests(unittest.TestCase):
                     self.assertEqual(after[table], count, "platform data changed")
                 elif table == "audit_log":
                     self.assertEqual(after[table], count + 1, "audit history must be kept (+1 reset entry)")
+                elif table == "operational_alerts":
+                    self.assertEqual(after[table], 1, "the platform-level alert must stay")
+                    self.assertEqual(backup[table], count - 1, "only the tenant alerts are backed up")
                 else:
                     self.assertEqual(after[table], 0, "tenant data remains")
                     self.assertEqual(backup[table], count, "removed rows were not backed up")

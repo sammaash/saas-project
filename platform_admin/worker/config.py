@@ -62,9 +62,10 @@ JOB_KEYS = (
     "j7_diagnostics",
 )
 
-#: Jobs this build can run. S6-2 enables the FIFO dispatcher (J3) and the claim-expiry sweeper (J4).
-#: Configuring an unknown job still fails closed.
-KNOWN_JOBS: frozenset[str] = frozenset({"j3_fifo", "j4_expiry"})
+#: Jobs this build can run. S6-2 enables the FIFO dispatcher (J3) and the claim-expiry sweeper (J4);
+#: S6-11 enables J7 (operational alerts, heartbeat; needs migration 0052). Configuring an unknown
+#: job still fails closed.
+KNOWN_JOBS: frozenset[str] = frozenset({"j3_fifo", "j4_expiry", "j7_diagnostics"})
 
 _DEFAULT_POLL_INTERVAL_S = 2
 

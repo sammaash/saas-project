@@ -264,9 +264,13 @@ class TenantIsolationTests(SaasDatabaseTestCase):
                 with self.subTest(table=table, role="app_backend"):
                     if table in APP_BACKEND_INACCESSIBLE_TABLES:
                         # No grant at all: Postgres refuses the statement outright,
-                        # which is stronger than RLS returning zero rows.
+                        # which is stronger than RLS returning zero rows. A savepoint keeps
+                        # the transaction usable for the tables after it (there is more than
+                        # one such table since 0052).
+                        cursor.execute("savepoint inaccessible")
                         with self.assertRaises(_denied_error()):
                             cursor.execute(f"select count(*) from public.{table}")
+                        cursor.execute("rollback to savepoint inaccessible")
                         continue
                     cursor.execute(f"select count(*) from public.{table}")
                     self.assertEqual(cursor.fetchone()[0], 0)

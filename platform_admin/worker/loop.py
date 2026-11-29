@@ -159,6 +159,7 @@ class WorkerLoop:
         worker_id: str | None = None,
         provider=None,
         jobs: dict[str, Callable[[str], None]] | None = None,
+        alerts=None,
     ):
         self.config = config
         self._stop_event = stop_event or threading.Event()
@@ -184,6 +185,13 @@ class WorkerLoop:
 
         self._dispatch = dispatch_job
         self._backlog = dispatch_job.OutcomeBacklog(now=now)
+        # J7 (S6-11): alerts, tenant scans, heartbeat and notifications. Only when selected.
+        if alerts is None and "j7_diagnostics" in config.worker_jobs:
+            from .alerts import Alerts  # noqa: PLC0415 - defer import
+
+            alerts = Alerts(config.database_url, worker_id=self.worker_id, heartbeat_s=config.heartbeat_s,
+                            connect=self._connect)
+        self.alerts = alerts if "j7_diagnostics" in config.worker_jobs else None
         self._jobs = jobs if jobs is not None else self._build_jobs()
 
     def _build_jobs(self) -> dict[str, Callable[[str], None]]:
@@ -196,10 +204,12 @@ class WorkerLoop:
                 self._logger,
                 should_stop=self._stop_event.is_set,
                 backlog=self._backlog,
+                alert=self.alerts.raise_tenant if self.alerts is not None else None,
             ),
             "j4_expiry": lambda tenant_id: dispatch_job.run_expiry(
                 tenant_id, self.config, self._logger, should_stop=self._stop_event.is_set
             ),
+            "j7_diagnostics": lambda tenant_id: self.alerts.tenant_scan(tenant_id),
         }
 
     def request_shutdown(self) -> None:
@@ -265,6 +275,13 @@ class WorkerLoop:
                 continue
             self._breakers.record_success(tenant_id)
             ran += 1
+
+        if self.alerts is not None and not self._stop_event.is_set():
+            try:
+                self.alerts.cycle()  # heartbeat + notification pass (never raises by design)
+            except Exception as error:  # noqa: BLE001 - J7 must never break the loop
+                self._logger.error("worker_j7 code=J7_FAILED worker_id=%s error=%s", self.worker_id,
+                                   type(error).__name__)
 
         duration_ms = int((self._now() - started) * 1000)
         j3_suspended = "j3_fifo" in self.config.worker_jobs and self._now() < self._j3_suspended_until
@@ -349,10 +366,20 @@ class WorkerLoop:
             try:
                 job(tenant_id)
             except Exception as error:  # noqa: BLE001 - reported below, other jobs still run
+                if name == "j7_diagnostics":
+                    # S6-11 (srg W-1): J7 must never block or delay dispatch. Its failure is logged
+                    # and retried on a later scan; it is not a tenant failure, so it neither fails the
+                    # cycle nor counts towards the tenant's circuit breaker.
+                    self._logger.error("worker_j7 code=J7_FAILED tenant_id=%s worker_id=%s error=%s",
+                                       tenant_id, self.worker_id, type(error).__name__)
+                    continue
                 if isinstance(error, self._dispatch.AdapterFault):
                     self._j3_suspended_until = self._now() + _ADAPTER_FAULT_COOL_DOWN_S
                 elif isinstance(error, ProviderConfigurationError):
                     self._j3_suspended_until = float("inf")
+                if self.alerts is not None and name == "j3_fifo" and isinstance(
+                        error, (self._dispatch.AdapterFault, ProviderConfigurationError)):
+                    self.alerts.raise_platform("dispatch_suspended", f"j3.{type(error).__name__}")
                 self._logger.error(
                     "worker_tenant code=JOB_FAILED job=%s tenant_id=%s error=%s",
                     name, tenant_id, type(error).__name__,

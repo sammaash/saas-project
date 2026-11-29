@@ -52,6 +52,36 @@ def verify_worker_schema(config: WorkerConfig) -> None:
         )
 
 
+#: Migration 0052 functions J7 calls (S6-11).
+ALERT_FUNCTIONS = (
+    "app.raise_operational_alert(text,text,text,boolean)",
+    "app.clear_operational_alert(text,text,boolean)",
+    "app.operational_alerts_due(integer)",
+    "app.mark_operational_alert_notified(uuid,smallint)",
+    "app.record_worker_heartbeat(text)",
+)
+
+
+def verify_alert_schema(config: WorkerConfig) -> None:
+    """J7 needs migration 0052: every alert function must exist and be executable by app_backend."""
+    conn = connect(config.database_url)
+    try:
+        with conn.cursor() as cursor:
+            missing = []
+            for signature in ALERT_FUNCTIONS:
+                cursor.execute(
+                    "select to_regprocedure(%s) is not null "
+                    "and has_function_privilege(to_regprocedure(%s), 'EXECUTE')",
+                    (signature, signature),
+                )
+                if not cursor.fetchone()[0]:
+                    missing.append(signature)
+    finally:
+        conn.close()
+    if missing:
+        raise ConfigError("j7_diagnostics needs migration 0052; missing or not executable: " + ", ".join(missing))
+
+
 def build_provider(config: WorkerConfig):
     """The outbound provider for this build. No Meta adapter is authorised yet: ``None``."""
     del config
@@ -100,8 +130,30 @@ def main(argv: list[str] | None = None) -> int:
         logger.error("worker_startup code=DB_ERROR worker_id=%s %s", worker_id, error)
         return 3
 
+    alerts = None
+    if "j7_diagnostics" in config.worker_jobs:
+        from .alerts import AlertChannelConfig, Alerts, build_channels  # noqa: PLC0415
+
+        try:
+            channels = build_channels(AlertChannelConfig.from_env())
+        except ConfigError as error:  # environment / channel configuration
+            logger.error("worker_startup code=CONFIG_ERROR worker_id=%s %s", worker_id, error)
+            return 2
+        try:
+            verify_alert_schema(config)
+        except ConfigError as error:  # migration 0052 missing: schema, as verify_worker_schema (srg W-3)
+            logger.error("worker_startup code=SCHEMA_ERROR worker_id=%s %s", worker_id, error)
+            return 3
+        except Exception as error:  # noqa: BLE001
+            logger.error("worker_startup code=DB_ERROR worker_id=%s %s", worker_id, type(error).__name__)
+            return 3
+        logger.info("worker_startup code=J7 worker_id=%s channels=%s", worker_id,
+                    ",".join(c.name for c in channels) or "none")
+        alerts = Alerts(config.database_url, worker_id=worker_id, channels=channels,
+                        heartbeat_s=config.heartbeat_s)
+
     try:
-        loop = WorkerLoop(config, worker_id=worker_id, provider=provider)
+        loop = WorkerLoop(config, worker_id=worker_id, provider=provider, alerts=alerts)
     except ConfigError as error:
         logger.error("worker_startup code=CONFIG_ERROR worker_id=%s %s", worker_id, error)
         return 2

@@ -426,7 +426,9 @@ class TenantIsolationStaticTests(unittest.TestCase):
         # TI-5 (S6-1, restored unchanged in S6-2.1): the worker package's only read is
         # app.active_dispatch_tenants(); it issues no direct "from public.*" table read. Tenant data
         # is read only by the dispatch services, on cursors from tenant_transaction (see
-        # S621TenantIsolationStaticTests below for the additional S6-2.1 checks).
+        # S621TenantIsolationStaticTests below for the additional S6-2.1 checks). S6-11 (J7) adds the
+        # 0052 alert functions; their exact list is pinned in test_s6_11_alerts.py
+        # (WorkerDatabaseSurfaceTests), and they read no tenant business data.
         sources = "\n".join(p.read_text(encoding="utf-8") for p in _WORKER_DIR.glob("*.py"))
         self.assertIn("app.active_dispatch_tenants()", sources)
         self.assertNotRegex(sources.lower(), r"\bfrom\s+public\.")
