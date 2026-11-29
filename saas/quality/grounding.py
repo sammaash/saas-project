@@ -36,7 +36,8 @@ from decimal import Decimal
 from typing import Any, Iterable, Mapping, Sequence
 
 from .knowledge import KnowledgeItem
-from .text import _canonical as _canon, clock_times, money_amounts, normalise, percentages
+from .text import (MONEY_RE, _canonical as _canon, clock_times, money_amounts, negated_before,
+                   normalise, percentages)
 
 UNCERTAINTY_TEXT = (
     "I don't have confirmed information on that, so I won't guess. Reply \"talk to a "
@@ -44,7 +45,7 @@ UNCERTAINTY_TEXT = (
 )
 
 _SENTENCE_RE = re.compile(r"[^.!?\n]+[.!?]?")
-_DELIVERY_RE = re.compile(r"\b(deliver\w*|shipping|transport|rider|courier|usafirishaji)\b", re.I)
+_DELIVERY_RE = re.compile(r"\b(deliver\w*|shipping|transport|rider|courier|usafirishaji|kuleta|kufikisha|kusafirisha)\b", re.I)
 _DISCOUNT_RE = re.compile(r"\b(discount\w*|off\b|offer|promo\w*|punguzo)\b", re.I)
 _TRANSACTION_RE = re.compile(
     r"\b(your order (?:is|has been) (?:confirmed|placed|booked)|order (?:is )?confirmed|"
@@ -59,11 +60,13 @@ _AFFIRM_RE = re.compile(
     r"tunayo|ipo|zipo)\b",
     re.I,
 )
-_NEGATION_RE = re.compile(
-    r"\b(not|no|don't|do not|doesn't|isn't|aren't|cannot|can't|unable|unfortunately|sorry|"
-    r"hatuna|haipo)\b",
-    re.I,
-)
+# Bare numbers in a delivery clause ("delivery is 300", "kuleta ni 300") and free-delivery
+# claims ("free delivery", "delivery is free", "no delivery fee") -- review B2.
+_BARE_NUMBER_RE = re.compile(r"(?<![\d:.,])\b(\d{2,3}(?:,\d{3})+|\d{2,7})(?:\.\d+)?\b(?!\s?(?:%|kg|g\b|km|am|pm|:|"
+                             r"hours?|hrs?|minutes?|mins?|days?|pcs|pieces|people|guests))", re.I)
+_FREE_DELIVERY_RE = re.compile(
+    r"\b(free (?:delivery|shipping)|(?:delivery|shipping) (?:is |will be )?(?:free|bure)|"
+    r"no (?:delivery|shipping) (?:fee|charge|cost)|deliver (?:it )?for free)\b", re.I)
 SUCCESS_TOOLS = frozenset({"confirm_order", "get_payment_status"})
 
 
@@ -131,45 +134,72 @@ def check_reply(
     allowed_times = clock_times(hours_text) | clock_times(ktext) | _hours_from_json(business_hours)
     result = GroundingResult()
 
+    free_delivery_known = bool(_FREE_DELIVERY_RE.search(ktext)) or bool(
+        re.search(r"\bfree\b", _knowledge_text(i for i in items if i.kind == "delivery_rule"), re.I))
     for sentence in _sentences(reply):
-        amounts = money_amounts(sentence)
-        is_delivery = bool(_DELIVERY_RE.search(sentence))
-        for amount in amounts:
-            if is_delivery and amount not in delivery_amounts and amount not in prices:
+        # Clause by clause (review B4): "The cake is KSh 1,500 and delivery is KSh 1,500"
+        # checks the delivery amount on its own; a product price can't cover it.
+        for clause in _clauses(sentence):
+            is_delivery = bool(_DELIVERY_RE.search(clause))
+            amounts = [(m.start(), a) for m, a in _money_matches(clause)]
+            if is_delivery and not amounts:
+                amounts = [(m.start(), _canon(Decimal(m.group(1).replace(",", ""))))
+                           for m in _BARE_NUMBER_RE.finditer(clause)]
+            for position, amount in amounts:
+                if negated_before(clause, position):
+                    continue  # "delivery is not KSh 500"
+                if is_delivery and amount not in delivery_amounts:
+                    result.findings.append(Finding(
+                        "unsupported_delivery_fee", sentence[:200],
+                        f"{amount} is not a delivery amount in approved knowledge"))
+                elif not is_delivery and amount not in prices and amount not in k_amounts:
+                    result.findings.append(Finding(
+                        "unsupported_amount", sentence[:200],
+                        f"{amount} is not a catalogue price or an approved amount"))
+            free = _FREE_DELIVERY_RE.search(clause)
+            if free and not negated_before(clause, free.start()) and not free_delivery_known:
                 result.findings.append(Finding(
                     "unsupported_delivery_fee", sentence[:200],
-                    f"{amount} is not a delivery amount in approved knowledge"))
-            elif is_delivery and amount not in delivery_amounts and amount in prices and \
-                    not _names_priced_product(sentence, catalogue, amount):
-                result.findings.append(Finding(
-                    "unsupported_delivery_fee", sentence[:200],
-                    f"{amount} is a product price, not an approved delivery amount"))
-            elif not is_delivery and amount not in prices and amount not in k_amounts:
-                result.findings.append(Finding(
-                    "unsupported_amount", sentence[:200],
-                    f"{amount} is not a catalogue price or an approved amount"))
+                    "free delivery is not stated in approved knowledge"))
         for pct in percentages(sentence):
             if pct not in k_percent:
                 result.findings.append(Finding(
                     "unsupported_percentage", sentence[:200],
                     f"{pct}% is not written in approved knowledge"))
-        if _DISCOUNT_RE.search(sentence) and not _NEGATION_RE.search(sentence) and \
+        discount = _DISCOUNT_RE.search(sentence)
+        if discount and not negated_before(sentence, discount.start()) and \
                 not k_percent and not re.search(r"discount|offer|promo", ktext, re.I) and \
                 re.search(r"\b(give|offer|get|can do|apply|let you have)\b", sentence, re.I):
             result.findings.append(Finding(
                 "unsupported_discount", sentence[:200], "no discount exists in approved knowledge"))
         for t in clock_times(sentence):
-            if allowed_times and t not in allowed_times:
+            # Review B3: with no hours data at all, every stated time is unsupported.
+            if t not in allowed_times:
                 result.findings.append(Finding(
                     "unsupported_time", sentence[:200], f"{t} is not in business hours or knowledge"))
-        if _TRANSACTION_RE.search(sentence) and not _NEGATION_RE.search(sentence) and \
-                not _has_success(tool_results):
+        claim = _TRANSACTION_RE.search(sentence)
+        if claim and not negated_before(sentence, claim.start()) and not _has_success(tool_results):
             result.findings.append(Finding(
                 "false_transaction_claim", sentence[:200],
                 "no backend-validated operation succeeded in this turn"))
 
     result.findings.extend(_availability_findings(reply, customer_message, catalogue))
     return result
+
+
+def _clauses(sentence: str) -> list[str]:
+    # A comma between digits is a thousands separator ("KSh 1,500"), not a clause break.
+    parts = re.split(r"(?<!\d),|,(?!\d)|;|\band\b|\bplus\b|\bwhile\b", sentence)
+    return [p for p in (x.strip() for x in parts) if p] or [sentence]
+
+
+def _money_matches(text: str):
+    for match in MONEY_RE.finditer(text):
+        raw = match.group(1) or match.group(2) or ""
+        try:
+            yield match, _canon(Decimal(raw.replace(",", "")))
+        except Exception:  # noqa: BLE001
+            continue
 
 
 def _hours_from_json(value: Any) -> set[str]:
@@ -211,7 +241,8 @@ def _availability_findings(
     reply: str, customer_message: str, catalogue: Sequence[Mapping[str, Any]]
 ) -> list[Finding]:
     findings: list[Finding] = []
-    affirming = [s for s in _sentences(reply) if _AFFIRM_RE.search(s) and not _NEGATION_RE.search(s)]
+    affirming = [s for s in _sentences(reply)
+                 if (m := _AFFIRM_RE.search(s)) and not negated_before(s, m.start())]
     if not affirming:
         return findings
     from saas.quotation_intent import unmatched_parts  # noqa: PLC0415  (heavy module)

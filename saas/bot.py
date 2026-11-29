@@ -600,7 +600,11 @@ class BotResponseEngine:
                 "business_rules": context.settings["business_rules"],
                 "bot_persona": context.settings["bot_persona"],
                 "business_hours": context.settings["business_hours"],
-                "configuration": _prompt_configuration(context.settings["configuration"]),
+                "configuration": (
+                    _prompt_configuration(context.settings["configuration"])
+                    if _quality_settings(context)["retrieval"]
+                    else context.settings["configuration"]
+                ),
                 "timezone": context.settings["timezone"],
                 "currency": context.settings["currency"],
                 "active_catalogue": BotResponseEngine._prompt_catalogue(context.catalogue),
@@ -931,8 +935,9 @@ def _quality_settings(context: TenantBotContext) -> dict[str, Any]:
 
 
 def _prompt_configuration(configuration: Any) -> Any:
-    """Configuration for the TENANT DATA dump, without approved knowledge items: those reach
-    the model only through retrieval (relevant items with source ids)."""
+    """Configuration for the TENANT DATA dump of a tenant WITH retrieval enabled, without
+    approved knowledge items: those reach the model only through retrieval (relevant items
+    with source ids). Tenants without retrieval keep the unchanged dump (review B1)."""
     if not isinstance(configuration, dict):
         return configuration
     kb = configuration.get("knowledge_base")

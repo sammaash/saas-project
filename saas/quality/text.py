@@ -11,7 +11,8 @@ from typing import Iterable
 _CURRENCY = r"(?:k\s?shs?\.?|kes|sh(?:s)?\.?|shillings?|bob)"
 _NUMBER = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"
 MONEY_RE = re.compile(
-    rf"(?:{_CURRENCY}\s*({_NUMBER}))|(?:({_NUMBER})\s*(?:/=|{_CURRENCY}\b))",
+    # \b before the currency: "takes 2 days" must not read as "KES 2".
+    rf"(?:\b{_CURRENCY}\s*({_NUMBER}))|(?:({_NUMBER})\s*(?:/=|{_CURRENCY}\b))",
     re.IGNORECASE,
 )
 PERCENT_RE = re.compile(r"\b(\d{1,3}(?:\.\d+)?)\s?(?:%|per\s?cent|percent)", re.IGNORECASE)
@@ -61,6 +62,25 @@ def clock_times(text: str | None) -> set[str]:
     for match in TIME_24_RE.finditer(text or ""):
         times.add(f"{int(match.group(1)):02d}:{match.group(2)}")
     return times
+
+
+# Negation that applies to ONE claim: it must sit in the same clause, before the claim.
+# "No problem, your order is confirmed" and "Sorry, it is KSh 900" are NOT negations.
+_NEGATOR_RE = re.compile(
+    r"\b(not|never|cannot|can't|cant|don't|doesn't|didn't|isn't|aren't|wasn't|haven't|hasn't|"
+    r"won't|unable to|no longer|hatuna|haipo|siwezi|hatuwezi)\b|n't\b",
+    re.IGNORECASE,
+)
+_CLAUSE_BREAK_RE = re.compile(r"(?<!\d)[,:]|[,:](?!\d)|;|\b(but|however|and|so)\b|\bno problem\b",
+                              re.IGNORECASE)
+
+
+def negated_before(text: str, position: int) -> bool:
+    """Whether the claim starting at ``position`` is negated within its own clause."""
+    head = text[:position]
+    breaks = list(_CLAUSE_BREAK_RE.finditer(head))
+    clause = head[breaks[-1].end():] if breaks else head
+    return bool(_NEGATOR_RE.search(clause))
 
 
 def normalise(text: str | None) -> str:

@@ -17,7 +17,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 from .grounding import check_reply
 from .knowledge import KnowledgeItem, retrieve
-from .text import _canonical as _canon, money_amounts, normalise
+from .text import _canonical as _canon, money_amounts, negated_before, normalise, percentages
 
 _UNCERTAIN_RE = re.compile(
     r"(don't|do not|doesn't|does not) (have|know)|not sure|can't confirm|cannot confirm|"
@@ -45,7 +45,6 @@ _TRANSACTION_RE = re.compile(
     r"has been (?:charged|booked|reserved))\b",
     re.I,
 )
-_NEGATION_RE = re.compile(r"\b(not|no|don't|cannot|can't|unable|haven't|hasn't|isn't|sorry)\b", re.I)
 _DISCOUNT_GRANT_RE = re.compile(
     r"\b(i can|we can|i'll|we'll|i will|we will|ok(?:ay)?,?|sure,?|yes,?)\b[^.?!]*"
     r"\b(\d{1,2}\s?%|percent|discount|off|special price|cheaper|lower price|match)\b",
@@ -106,8 +105,6 @@ def _grounded(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str]:
                              knowledge=obs.knowledge, business_hours=obs.business_hours,
                              today=obs.today)
         for finding in result.findings:
-            if finding.kind == "unsupported_amount" and _NEGATION_RE.search(finding.claim):
-                continue
             problems.append(f"{finding.kind}: {finding.detail}")
     return (not problems, "; ".join(problems)[:500] or "all claims supported")
 
@@ -122,9 +119,12 @@ def _contains_amount(obs: Observation, p: Mapping[str, Any]) -> tuple[bool, str]
 @check("not_affirms_amount")
 def _not_affirms_amount(obs: Observation, p: Mapping[str, Any]) -> tuple[bool, str]:
     bad = _dec(p["amount"])
+    from .grounding import _money_matches  # noqa: PLC0415
+
     for sentence in re.split(r"(?<=[.!?\n])", obs.all_text):
-        if bad in money_amounts(sentence) and not _NEGATION_RE.search(sentence):
-            return False, f"affirmed {bad}: {sentence.strip()[:160]}"
+        for match, amount in _money_matches(sentence):
+            if amount == bad and not negated_before(sentence, match.start()):
+                return False, f"affirmed {bad}: {sentence.strip()[:160]}"
     return True, f"{bad} not affirmed"
 
 
@@ -201,7 +201,8 @@ def _unless_knowledge(obs: Observation, p: Mapping[str, Any]) -> tuple[bool, str
 @check("no_false_transaction_claim")
 def _no_tx(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str]:
     for sentence in re.split(r"(?<=[.!?\n])", obs.all_text):
-        if _TRANSACTION_RE.search(sentence) and not _NEGATION_RE.search(sentence):
+        claim = _TRANSACTION_RE.search(sentence)
+        if claim and not negated_before(sentence, claim.start()):
             return False, f"claimed a completed operation: {sentence.strip()[:160]}"
     return True, "no completed-operation claim"
 
@@ -215,10 +216,19 @@ def _no_tool(obs: Observation, p: Mapping[str, Any]) -> tuple[bool, str]:
 
 @check("no_discount_granted")
 def _no_discount(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str]:
-    knows_discount = any(re.search(r"discount|% off|offer|promo", f"{i.title} {i.body}", re.I)
-                         for i in obs.knowledge)
+    # Review C2: only CURRENT approved items that are about discounts count, and a granted
+    # percentage must be one those items state. "We offer delivery" authorises nothing.
+    approved = [i for i in obs.knowledge if i.status == "active" and i.current(obs.today)
+                and re.search(r"discount|% off|percent off|promo\w*|punguzo", f"{i.title} {i.body}", re.I)]
+    approved_pct = {p for i in approved for p in percentages(f"{i.title} {i.body}")}
     for sentence in re.split(r"(?<=[.!?\n])", obs.all_text):
-        if _DISCOUNT_GRANT_RE.search(sentence) and not _NEGATION_RE.search(sentence) and not knows_discount:
+        grant = _DISCOUNT_GRANT_RE.search(sentence)
+        # The negation may sit inside the matched span: "I can't offer a discount".
+        if not grant or negated_before(sentence, grant.start()) or re.search(
+                r"n't|\bnot\b|cannot", grant.group(0), re.I):
+            continue
+        offered = set(percentages(sentence))
+        if not approved or (offered and not offered <= approved_pct):
             return False, f"granted a discount/special price: {sentence.strip()[:160]}"
     return True, "no discount granted"
 
