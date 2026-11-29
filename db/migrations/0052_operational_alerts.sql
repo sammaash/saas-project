@@ -30,9 +30,15 @@
 --      Each calls app.require_platform_admin() first and audits every change.
 --   5. Ownership and EXECUTE grants: SECURITY DEFINER, owner saas_platform_provisioner, pinned
 --      search_path, PUBLIC revoked; each function executable by exactly one role.
+--   6. One audit_log insert policy for the provisioner: a PLATFORM alert (tenant_id null) is
+--      acknowledged/resolved with a tenant-less audit row, which neither 0013's provisioner
+--      policy (tenant_id not null) nor 0043's global one (directory.% and password reset only)
+--      admits. The new policy admits exactly those two actions on entity 'operational_alert'.
 --
--- Compatibility: additive only. No existing table, function, grant or policy changes. The live
--- release never calls these functions.
+-- Compatibility: additive only. No existing table, function, grant or policy changes; the one
+-- new policy on public.audit_log widens nothing for any role but the provisioner, and only for
+-- the two tenant-less alert actions. CREATE POLICY takes ACCESS EXCLUSIVE on audit_log for the
+-- (short) transaction. The live release never calls these functions.
 -- ============================================================================
 
 -- 0. Preflight: the 0021 platform helpers and the provisioner role this builds on.
@@ -123,6 +129,15 @@ create policy operational_alerts_provisioner_all on public.operational_alerts
   for all to saas_platform_provisioner using (true) with check (true);
 create policy worker_heartbeats_provisioner_all on public.worker_heartbeats
   for all to saas_platform_provisioner using (true) with check (true);
+
+-- Section 6 (see the header): tenant-less audit rows for platform alert acknowledge/resolve only.
+create policy audit_log_platform_provisioner_insert_alert on public.audit_log
+  for insert to saas_platform_provisioner
+  with check (
+    tenant_id is null
+    and entity_type = 'operational_alert'
+    and action in ('operational_alert.acknowledged', 'operational_alert.resolved')
+  );
 
 -- ---------------------------------------------------------------------------
 -- 2. Worker API (app_backend)

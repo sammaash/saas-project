@@ -297,6 +297,34 @@ class PlatformTests(_A):
         self.db.run("select app.platform_resolve_operational_alert(%s)", (alert,))
         self.assertFails(self.db.fails("select app.platform_resolve_operational_alert(%s)", (alert,)), "P0002")
 
+    def test_admin_acknowledges_and_resolves_a_platform_alert_with_audit(self):
+        # A platform alert has no tenant: its audit rows are tenant-less (0052 section 6 policy).
+        self.backend()
+        alert = self.raise_(code="worker_heartbeat_missing", severity="critical", key="worker", platform=True)
+        self.assertIsNone(self.row(alert)[2])
+        self.platform_admin()
+        self.db.run("select app.platform_acknowledge_operational_alert(%s)", (alert,))
+        self.assertEqual(self.row(alert)[4], "acknowledged")
+        self.platform_admin()
+        self.db.run("select app.platform_resolve_operational_alert(%s)", (alert,))
+        self.assertEqual(self.row(alert)[4], "resolved")
+        self.db.run("reset role")
+        audit = self._all(
+            "select action, tenant_id from public.audit_log where entity_type = 'operational_alert' and entity_id = %s "
+            "order by id", (str(alert),))
+        self.assertEqual(audit, [("operational_alert.acknowledged", None), ("operational_alert.resolved", None)])
+
+    def test_tenantless_audit_policy_admits_only_the_two_alert_actions(self):
+        insert = ("insert into public.audit_log (tenant_id, actor_type, action, entity_type, entity_id) "
+                  "values (null, 'platform', %s, %s, 'x')")
+        for action, entity in (("operational_alert.deleted", "operational_alert"),
+                               ("operational_alert.acknowledged", "tenant"),
+                               ("tenant.created", "operational_alert")):
+            with self.subTest(action=action, entity=entity):
+                self.db.reset()
+                self.db.run("set local role saas_platform_provisioner")
+                self.assertFails(self.db.fails(insert, (action, entity)), "42501", "row-level security")
+
     def test_non_admin_is_refused(self):
         self.backend()
         alert = self.raise_()
