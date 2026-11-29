@@ -1,7 +1,8 @@
 """Bot Studio: the admin-facing service over the bot quality platform (saas.quality).
 
 Every call runs in the selected tenant's own transaction (RLS) and records an audit event
-in the same transaction. Nothing here makes a configuration live except ``activate``,
+(through the platform function) before that transaction commits; a failed audit write rolls
+the change back. Nothing here makes a configuration live except ``activate``,
 which is a separate action with a typed confirmation (D-05, review A finding 2).
 """
 
@@ -118,8 +119,9 @@ def run_evaluation(settings: Settings, provider: Any, actor: str, tenant_id: str
         raise ServiceError("No AI provider is configured, so evaluations cannot run.", 503)
     model = getattr(provider, "model", None) or getattr(provider, "_model", None)
     def _audit(cur: Any, evaluation_id: str) -> None:
-        # Review E2: written while the result transaction is open, before it commits; if the
-        # audit write fails the result is rolled back and the evaluation is marked failed.
+        # Review E2: called while the result transaction is open, before it commits. ``cur`` is
+        # unused on purpose: audits go through the platform function on its own connection
+        # (as for every admin action). If the audit fails, the result is rolled back.
         audit.record(settings, actor, tenant_id, "bot.evaluation_run", "bot_evaluation", evaluation_id,
                      {"version_id": version_id, "partial": bool(only)})
 

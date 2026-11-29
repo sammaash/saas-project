@@ -219,9 +219,11 @@ def evaluate(
         "missing facts to Knowledge."] if share >= GUARD_WARNING_SHARE else [])
     scored["summary"]["model"] = model
     scored["summary"]["rerun_of"] = sorted(only) if only else None
-    # Review E2: the results, the completion and the caller's audit event commit together.
-    # If ``on_complete`` (the audit write) raises, nothing of the result is committed and the
-    # evaluation is marked failed: no completed, unaudited evaluation can exist.
+    # Review E2: ``on_complete`` (the caller's audit write) runs while the result transaction
+    # is open, BEFORE it commits. The audit itself is written through the platform function
+    # on its own connection, so this is "audited before commit", not one shared transaction:
+    # if the audit raises, nothing of the result is committed and the evaluation is marked
+    # failed, so no completed, unaudited evaluation can exist.
     try:
         with tenant_transaction(tenant_id, database_url) as cur:
             for result in results:

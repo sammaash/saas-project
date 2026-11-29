@@ -65,3 +65,20 @@ The reviewer is an external GPT model reached through `srg-review`. It is sent b
 - **Round 1 bundle:** `356dc8de40ef051d`, status **HELD**. The personal-data scanner flagged two "email-like" strings at `tests/test_bq_studio_routes.py:72-73`. They're fake test database connection strings: a role name, then the reserved non-resolving host `db.invalid`. No real address or person is involved.
 - **Not submitted.** The owner must approve it first: `cd C:\Users\USER\Desktop\srg-lite; .\.venv\Scripts\python.exe -m srg.cli approve 356dc8de40ef051d`. Then Claude calls `submit_review`.
 - **No review D findings exist yet**, and no security review by the reviewer has happened.
+
+## Review E: integrated platform, owner UX and documentation honesty
+- **Task:** `bq-review-e-final-platform`
+- **Reviewer model:** gpt-5.5-2026-04-23
+- Round 3 was not used.
+
+| Round | Bundle | Verdict |
+|---|---|---|
+| 1 | `019e1d40dbbb7d98` | request_changes |
+| 2 | `259a64e42fe7364b` (delta only) | comment (non-blocking) |
+
+| # | Severity | Finding | Verified | Decision | Resolution |
+|---|---|---|---|---|---|
+| E1-1 | major | The architecture doc said the overnight demo used the real OpenAI API, which contradicts D-09 | True: an outdated line from the first draft | Accepted | The Model bullet now states that only scripted providers were used, with no network, LLM or key; the real-model run is pending. |
+| E1-2 | major | The evaluation audit was written after the result, in a separate transaction | True | Accepted | `evaluate(on_complete=...)` writes the audit while the result transaction is open, before commit. If the audit fails, the result is rolled back and the evaluation is marked failed. Test: `test_failed_completion_hook_leaves_no_completed_evaluation`. |
+| E1-3 | minor | Guidelines can't be cleared, because the merge kept old values | True | Accepted | A `None` in a patch removes the key, and a submitted empty field is sent as `None`. Tests: `ReviewEFixTests`. |
+| E2-1 | minor | The comments claimed "commit together", but the audit uses its own connection | True | **Accepted, wording fixed** (not re-reviewed) | The comments and module docstring now say "audited before commit, not one shared transaction". This is the same guarantee as every existing admin action. |
