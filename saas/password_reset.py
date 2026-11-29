@@ -11,6 +11,7 @@ answer the user identically either way.
 
 from __future__ import annotations
 
+from . import db_errors
 from .db import connect
 
 
@@ -26,6 +27,7 @@ def claim(
         return False
     with connect(url) as connection:
         with connection.cursor() as cursor:
+            db_errors.apply_session_limits(cursor)
             cursor.execute(
                 "select app.request_password_reset(%s, %s, %s)",
                 (email, global_per_hour, per_email_per_hour),

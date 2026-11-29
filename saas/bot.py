@@ -587,6 +587,16 @@ class BotResponseEngine:
                 "active_catalogue": BotResponseEngine._prompt_catalogue(context.catalogue),
             }
         )
+        # The saved open request, labelled so the model can tell it apart from the
+        # natural-language history (S5, defect D6). Structured state is authoritative;
+        # the transcript is not.
+        request_context = ""
+        if brief is not None:
+            from .conversation_context import prompt_context  # noqa: PLC0415  (S5)
+
+            summary = prompt_context(brief)
+            if summary:
+                request_context = "\n\n" + summary
         return (
             "You are the customer assistant for the selected tenant. Ground answers only in the "
             "tenant data below. Never use another tenant's data. If the answer is unavailable, say "
@@ -594,7 +604,7 @@ class BotResponseEngine:
             "available; describe MADE_TO_ORDER items clearly and do not invent a lead time. "
             "Follow the saved persona and business rules where they "
             "do not conflict with safety. "
-            f"{safety}{handover}{pricing}"
+            f"{safety}{handover}{pricing}{request_context}"
             "\n\nTENANT DATA (JSON):\n"
             f"{json.dumps(tenant_data, ensure_ascii=True, sort_keys=True, default=str, separators=(',', ':'))}"
         )

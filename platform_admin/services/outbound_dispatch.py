@@ -33,6 +33,7 @@ from typing import Any, Callable
 
 from psycopg.types.json import Jsonb
 
+from saas import db_errors
 from saas.tenant_context import tenant_transaction
 
 from ..config import Settings
@@ -41,7 +42,8 @@ from .validation import ServiceError
 logger = logging.getLogger("platform_admin")
 
 #: Production lock timeout for the dispatch and control critical sections.
-LOCK_TIMEOUT_SQL = "5s"
+# Conversation-lock wait (S1, DP-5): SAAS_STATE_LOCK_TIMEOUT seconds, default 5.
+LOCK_TIMEOUT_SQL = f"{db_errors.lock_timeout_ms()}ms"
 
 #: Unified disposition token (message error_code + system audit event type).
 SUPPRESSED_CODE = "ai_reply_suppressed"

@@ -28,11 +28,13 @@ from .. import csrf
 from ..auth import AuthError
 from ..authz import admin_required, context
 from ..services import catalogue as catalogue_service
+from ..services import operational_alerts as operational_alerts_service
 from ..services import catalogue_import as catalogue_import_service
 from ..services import bot_config as bot_config_service
 from ..services import channels as channel_service
 from ..services import customers as customer_service
 from ..services import conversation_control
+from ..services import degraded as degraded_service
 from ..services import handover as handover_service
 from ..services import human_request as human_request_service
 from ..services import members as members_service
@@ -46,6 +48,7 @@ from ..services import tenant_config
 from ..services import tenants as tenant_service
 from ..services import whatsapp as whatsapp_service
 from ..services.validation import ServiceError
+from saas import db_errors
 from saas import quotation_intent
 from saas.bot import BotResponseEngine, ConversationTurn, TenantBotContextLoader
 from saas import quotations as saas_quotations
@@ -655,6 +658,7 @@ def _touch_conversation(settings, tenant_id: str, conversation: dict | None) -> 
             settings, tenant_id, str(conversation["id"])
         )
     except Exception as error:  # noqa: BLE001 - non-fatal
+        db_errors.note(error, "touch")
         logger.error(
             "Conversation activity refresh failed tenant=%s error=%s",
             tenant_id,
@@ -673,6 +677,7 @@ def _automation_state(settings, tenant_id: str, conversation: dict | None):
     try:
         state = conversation_control.get_state(settings, tenant_id, str(conversation["id"]))
     except Exception as error:  # noqa: BLE001 - fail closed below
+        db_errors.note(error, "mode_read")
         logger.error(
             "Conversation state read failed tenant=%s error=%s",
             tenant_id,
@@ -1288,8 +1293,177 @@ def _quotation_or_delivery_turn(
     return jsonify(ok=True, delivery_step=kind, reply=sent.get("state"))
 
 
+class _DbUnavailable(Exception):
+    """Raised inside the webhook turn to hand over to the fail-closed path (S1)."""
+
+    def __init__(self, stage: str):
+        super().__init__(stage)
+        self.stage = stage
+
+
+def _db_gate(stage: str) -> None:
+    """Stop the automated turn if any database access in this request was unavailable.
+
+    Failures that callers deliberately swallow (persistence, brief load, tools) still
+    set the request flag, so this check is what keeps a degraded turn from reaching
+    the model, tools, menu, quotation or handover logic.
+    """
+    if db_errors.unavailable_stage():
+        raise _DbUnavailable(stage)
+
+
+def _mark_db_unavailable(settings, tenant_id: str, message_id: str, wamid=None) -> None:
+    """Best-effort: the database may still be down, so this must never raise."""
+    try:
+        whatsapp_service.update_event(
+            settings,
+            tenant_id,
+            message_id,
+            "failed",
+            degraded_service.ERROR_CODE,
+            response_message_id=wamid,
+        )
+    except Exception as error:  # noqa: BLE001
+        logger.error(
+            "Webhook event not marked db_unavailable tenant=%s inbound=%s error=%s",
+            tenant_id,
+            message_id,
+            type(error).__name__,
+        )
+
+
+def _db_unavailable_turn(settings, accepted: dict, *, stage: str, mode_verified: bool):
+    """Finish an ACCEPTED message while the database is unavailable (S1, DB-5/DB-6).
+
+    No model, tools, menu, quotation or handover. The one possible customer message is
+    the fixed approved notice, and only through
+    :func:`degraded.send_locked_notice`, which locks the conversation row, re-reads
+    ``ai_mode`` and checks the database ledger in the same transaction as the send.
+    Silence whenever that cannot be done: no conversation row, mode unverified earlier
+    in this request, a lock timeout, any database error, a reply already sent, or a
+    notice already sent in the last 10 minutes. Always HTTP 200: the message is
+    claimed, so a redelivery would only be dropped as a duplicate.
+    Logs carry the tenant, the inbound wamid, a hashed conversation reference, the
+    stage and the reason, never the customer's text or phone number.
+    """
+    tenant_id = accepted["tenant_id"]
+    message_id = accepted["message_id"]
+    channel_id = accepted["channel_id"]
+    customer_key = accepted["customer_key"]
+    conversation = accepted.get("conversation")
+    scope = f"{channel_id}:{customer_key}"
+    conversation_ref = degraded_service.short_hash(scope)
+
+    def _silent(reason: str):
+        logger.error(
+            "DB UNAVAILABLE: automated turn stopped, no customer message "
+            "tenant=%s inbound=%s conversation_ref=%s stage=%s reason=db_unavailable "
+            "detail=%s",
+            tenant_id,
+            message_id,
+            conversation_ref,
+            stage,
+            reason,
+        )
+        _mark_db_unavailable(settings, tenant_id, message_id)
+        return jsonify(ok=True, degraded=True, replied=False, detail=reason)
+
+    if conversation is None or not mode_verified:
+        # Without a conversation row there is nothing to lock and no mode to re-read.
+        return _silent("mode_unverified")
+    if whatsapp_service.sent_in_request():
+        return _silent("reply_already_sent")
+
+    channel = accepted["channel"]
+    try:
+        outcome = degraded_service.send_locked_notice(
+            settings,
+            tenant_id=tenant_id,
+            channel_id=channel_id,
+            conversation_id=str(conversation["id"]),
+            inbound_message_id=message_id,
+            scope=scope,
+            send=lambda: whatsapp_service.send_text(
+                settings,
+                phone_number_id=accepted["phone_number_id"],
+                tenant_id=tenant_id,
+                credentials_ref=channel.get("credentials_ref"),
+                recipient=customer_key,
+                text=degraded_service.FALLBACK_TEXT,
+                verified_channel={**channel, "phone_number_id": accepted["phone_number_id"]},
+            ),
+        )
+    except Exception as error:  # noqa: BLE001 - mode/ledger unverifiable: silence
+        db_errors.note(error, "notice")
+        return _silent(
+            "lock_timeout" if db_errors.is_lock_timeout(error) else "notice_unverifiable"
+        )
+
+    if outcome.kind not in ("sent", "sent_unrecorded"):
+        detail = {"no_conversation": "mode_unverified"}.get(outcome.kind, outcome.kind)
+        return _silent(detail)
+
+    logger.error(
+        "DB UNAVAILABLE: fallback notice sent tenant=%s inbound=%s conversation_ref=%s "
+        "stage=%s reason=db_unavailable recorded=%s",
+        tenant_id,
+        message_id,
+        conversation_ref,
+        stage,
+        outcome.kind == "sent",
+    )
+    _mark_db_unavailable(settings, tenant_id, message_id, outcome.wamid)
+    return jsonify(ok=True, degraded=True, replied=True, message_id=outcome.wamid)
+
+
 @whatsapp_bp.post("/webhooks/whatsapp")
 def whatsapp_webhook():
+    """Database-resilience wrapper around the webhook turn (S1).
+
+    * Unavailable BEFORE the message is accepted (claimed): HTTP 503, nothing sent,
+      nothing claimed, so Meta redelivers it and the redelivery is processed normally.
+    * Unavailable AFTER acceptance: :func:`_db_unavailable_turn` (fail closed).
+    """
+    db_errors.reset()
+    whatsapp_service.reset_request_sends()
+    state: dict = {}
+    try:
+        return _whatsapp_webhook_turn(state)
+    except _DbUnavailable as gate:
+        return _db_unavailable_turn(
+            context().settings,
+            state["accepted"],
+            stage=gate.stage,
+            # A row-lock timeout means someone else is changing this conversation
+            # (possibly its mode), so automation is not verifiably allowed.
+            mode_verified=bool(state.get("mode_verified"))
+            and not db_errors.lock_timeout_seen(),
+        )
+    except Exception as error:
+        unavailable = db_errors.is_db_unavailable(error)
+        if state.get("accepted") and (unavailable or db_errors.unavailable_stage()):
+            return _db_unavailable_turn(
+                context().settings,
+                state["accepted"],
+                stage=db_errors.unavailable_stage() or "turn",
+                # A conversation-lock timeout means the mode could not be re-checked
+                # under the lock, so automation is not verifiably allowed.
+                mode_verified=bool(state.get("mode_verified"))
+                and not db_errors.lock_timeout_seen()
+                and not db_errors.is_lock_timeout(error),
+            )
+        if not state.get("accepted") and unavailable:
+            logger.error(
+                "DB UNAVAILABLE before acceptance: returning 503 for redelivery "
+                "stage=%s reason=db_unavailable error=%s",
+                db_errors.unavailable_stage() or "pre_accept",
+                type(error).__name__,
+            )
+            return jsonify(ok=False, error="Temporarily unavailable."), 503
+        raise
+
+
+def _whatsapp_webhook_turn(state: dict):
     settings = context().settings
     raw_body = request.get_data(cache=True)
     if not whatsapp_service.verify_signature(
@@ -1340,6 +1514,17 @@ def whatsapp_webhook():
             settings, tenant_id, channel_id, event["message_id"], event["customer_key"]
         ):
             return jsonify(ok=True, duplicate=True)
+        # S1: the message is now accepted. From here a database failure must fail
+        # closed (see whatsapp_webhook), never fall through to an AI reply.
+        state["accepted"] = {
+            "tenant_id": str(channel["tenant_id"]),
+            "channel": channel,
+            "channel_id": str(channel["channel_id"]),
+            "phone_number_id": event["phone_number_id"],
+            "customer_key": event["customer_key"],
+            "message_id": event["message_id"],
+            "conversation": None,
+        }
 
         customer = None
         conversation = None
@@ -1363,6 +1548,7 @@ def whatsapp_webhook():
                 payload=event,
             )
         except Exception as error:  # noqa: BLE001 - never block the acknowledgement
+            db_errors.note(error, "persistence")
             logger.error(
                 "Interactive persistence failed tenant=%s error=%s",
                 tenant_id,
@@ -1370,7 +1556,12 @@ def whatsapp_webhook():
             )
 
         _touch_conversation(settings, tenant_id, conversation)
+        state["accepted"]["conversation"] = conversation
+        if conversation is None:
+            _db_gate("persistence")  # mode never read: fail closed if DB is down
         mode, _attention = _automation_state(settings, tenant_id, conversation)
+        if mode == "unavailable" and db_errors.unavailable_stage():
+            raise _DbUnavailable("mode_read")  # human-mode unknown: no reply at all
         if mode != "ai_active":
             return _skip_automation(
                 settings,
@@ -1382,6 +1573,8 @@ def whatsapp_webhook():
                     parsed.selection is not None and parsed.selection.step == "staff"
                 ),
             )
+        state["mode_verified"] = True
+        _db_gate("persistence")
         ctx = menu_service.MenuContext(
             settings=settings,
             tenant_id=tenant_id,
@@ -1444,6 +1637,17 @@ def whatsapp_webhook():
         event["customer_key"],
     ):
         return jsonify(ok=True, duplicate=True)
+    # S1: the message is now accepted. From here a database failure must fail
+    # closed (see whatsapp_webhook), never fall through to an AI reply.
+    state["accepted"] = {
+        "tenant_id": str(channel["tenant_id"]),
+        "channel": channel,
+        "channel_id": str(channel["channel_id"]),
+        "phone_number_id": event["phone_number_id"],
+        "customer_key": event["customer_key"],
+        "message_id": event["message_id"],
+        "conversation": None,
+    }
 
     tenant_id = str(channel["tenant_id"])
     channel_id = str(channel["channel_id"])
@@ -1476,6 +1680,7 @@ def whatsapp_webhook():
             payload=event,
         )
     except Exception as error:  # noqa: BLE001 - never block webhook ack on persistence
+        db_errors.note(error, "persistence")
         logger.error(
             "Customer/conversation/inbound persistence failed tenant=%s error=%s",
             tenant_id,
@@ -1488,7 +1693,12 @@ def whatsapp_webhook():
     # no automated reply. The dispatch boundary rechecks the mode under the row lock
     # immediately before any send, which covers turns already in flight.
     human_asked = human_request_service.is_human_request(event["text"])
+    state["accepted"]["conversation"] = conversation
+    if conversation is None:
+        _db_gate("persistence")  # mode never read: fail closed if DB is down
     mode, _attention = _automation_state(settings, tenant_id, conversation)
+    if mode == "unavailable" and db_errors.unavailable_stage():
+        raise _DbUnavailable("mode_read")  # human-mode unknown: no reply at all
     if mode != "ai_active":
         return _skip_automation(
             settings,
@@ -1498,6 +1708,8 @@ def whatsapp_webhook():
             mode=mode,
             human_asked=human_asked,
         )
+    state["mode_verified"] = True
+    _db_gate("persistence")
     if human_asked and conversation:
         return _handle_human_request(
             settings,
@@ -1604,6 +1816,7 @@ def whatsapp_webhook():
                 (document or {}).get("configuration")
             )
         except Exception as error:  # noqa: BLE001 - fall through to the AI path
+            db_errors.note(error, "settings_read")
             logger.error(
                 "Quotation settings read failed tenant=%s error=%s",
                 tenant_id,
@@ -1676,6 +1889,7 @@ def whatsapp_webhook():
         )
         if handled is not None:
             return handled
+    _db_gate("pre_model")
 
     try:
         history = whatsapp_service.conversation_history(
@@ -1696,12 +1910,14 @@ def whatsapp_webhook():
                     settings, tenant_id, str(conversation["id"])
                 )
             except Exception as error:  # noqa: BLE001 - quotations may be unbuilt here
+                db_errors.note(error, "brief_read")
                 logger.info(
                     "Quotation brief unavailable tenant=%s error=%s",
                     tenant_id,
                     type(error).__name__,
                 )
                 brief = None
+        _db_gate("pre_model")
         response = BotResponseEngine(
             TenantBotContextLoader(settings.app_database_url), provider
         ).respond(
@@ -1717,6 +1933,9 @@ def whatsapp_webhook():
             send_enabled=settings.whatsapp_send_enabled,
             brief=brief,
         )
+        # A tool or context read that hit an unavailable database must not let the
+        # model's text out: its answer was produced without the state it needed.
+        _db_gate("model_turn")
         handover_outcome: dict = {}
         # A turn that needs a human handover is answered with wording the platform owns,
         # chosen from whether the staff notification actually succeeded. Handover trouble
@@ -1964,12 +2183,18 @@ def whatsapp_webhook():
             response_message_id=outbound_id,
         )
         return jsonify(ok=True, message_id=outbound_id)
+    except _DbUnavailable:
+        raise
     except ServiceError as error:
+        if db_errors.is_db_unavailable(error) or db_errors.unavailable_stage():
+            raise
         whatsapp_service.update_event(
             settings, str(channel["tenant_id"]), event["message_id"], "failed", type(error).__name__
         )
         return jsonify(ok=False, error=error.message), error.status
     except Exception as error:
+        if db_errors.is_db_unavailable(error) or db_errors.unavailable_stage():
+            raise
         whatsapp_service.update_event(
             settings, str(channel["tenant_id"]), event["message_id"], "failed", "processing_error"
         )
@@ -2431,6 +2656,41 @@ def _playground_json_payload(context_data: dict, tenant_id: str, outcome: dict) 
 def overview():
     data = tenant_service.overview(context().settings, g.admin_id)
     return render_template("overview.html", data=data)
+
+
+# ------------------------------------------------------------------ operational alerts (S6-11)
+@admin_bp.get("/alerts")
+@admin_required
+def operational_alerts():
+    state = request.args.get("state") or "unresolved"
+    if state not in operational_alerts_service.STATES:
+        abort(400)
+    rows = operational_alerts_service.list_alerts(context().settings, g.admin_id, state)
+    return render_template("operational_alerts.html", alerts=rows, state=state,
+                           states=operational_alerts_service.STATES)
+
+
+def _alert_action(action, success: str):
+    try:
+        action()
+        flash(success, "ok")
+    except ServiceError as error:
+        flash(error.message, "error")
+    return redirect(url_for("admin.operational_alerts"))
+
+
+@admin_bp.post("/alerts/<alert_id>/acknowledge")
+@admin_required
+def operational_alert_acknowledge(alert_id):
+    return _alert_action(lambda: operational_alerts_service.acknowledge(context().settings, g.admin_id, alert_id),
+                         "Alert acknowledged.")
+
+
+@admin_bp.post("/alerts/<alert_id>/resolve")
+@admin_required
+def operational_alert_resolve(alert_id):
+    return _alert_action(lambda: operational_alerts_service.resolve(context().settings, g.admin_id, alert_id),
+                         "Alert resolved.")
 
 
 # ------------------------------------------------------------------ tenants
@@ -3398,3 +3658,6 @@ def register_routes(app: Flask) -> None:
     app.register_blueprint(auth_bp)
     app.register_blueprint(admin_bp)
     app.register_blueprint(whatsapp_bp)
+    from .health import health_bp  # noqa: PLC0415  (S6-11 worker heartbeat endpoint)
+
+    app.register_blueprint(health_bp)

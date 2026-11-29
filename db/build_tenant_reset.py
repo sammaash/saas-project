@@ -17,6 +17,9 @@ Recoverability
     Before deleting, the script copies every affected row (each public table that has a
     ``tenant_id`` column, ``tenants`` itself, and the audit-row -> tenant links) into a new
     schema that no application role can reach. Restoring is ``insert ... select`` from it.
+    A table whose ``tenant_id`` is nullable (``operational_alerts``, S6-11 0052) may also hold
+    platform-level rows (``tenant_id is null``): only the tenant rows are copied and removed,
+    and the platform rows stay where they are.
 
 Guards
     * the caller must be able to bypass RLS (superuser or BYPASSRLS), otherwise RLS could make
@@ -103,7 +106,12 @@ begin
               where a.attrelid = c.oid and a.attname = 'tenant_id' and not a.attisdropped))
      order by c.relname
   loop
-    execute format('create table {backup_schema}.%I as table public.%I', t, t);
+    if t = 'tenants' then
+      execute format('create table {backup_schema}.%I as table public.%I', t, t);
+    else  -- S6-11: platform-level rows (tenant_id is null) are not tenant data and stay
+      execute format('create table {backup_schema}.%I as select * from public.%I where tenant_id is not null',
+                     t, t);
+    end if;
     execute format('select count(*) from {backup_schema}.%I', t) into n;
     insert into {backup_schema}._removed_counts values (t, n);
   end loop;
@@ -127,9 +135,13 @@ declare
   n bigint;
 begin
   for r in select table_name from {backup_schema}._removed_counts loop
-    execute format('select count(*) from public.%I', r.table_name) into n;
+    if r.table_name = 'tenants' then
+      execute format('select count(*) from public.%I', r.table_name) into n;
+    else
+      execute format('select count(*) from public.%I where tenant_id is not null', r.table_name) into n;
+    end if;
     if n <> 0 then
-      raise exception 'public.% still holds % row(s) after the reset', r.table_name, n;
+      raise exception 'public.% still holds % tenant row(s) after the reset', r.table_name, n;
     end if;
   end loop;
   for r in select table_name, row_count from {backup_schema}._platform_counts_before loop

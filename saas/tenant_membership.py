@@ -18,6 +18,7 @@ import json
 import uuid
 from typing import Any, Iterator
 
+from . import db_errors
 from .db import connect
 
 
@@ -33,9 +34,13 @@ def member_transaction(user_id: str, url: str | None = None) -> Iterator[Any]:
     conn = connect(url)
     try:
         with conn.cursor() as cursor:
+            # S1: the statement and lock limits ride on the same transaction-local
+            # set_config statement as the verified identity (one round trip).
             cursor.execute(
-                "select set_config('request.jwt.claims', %s, true)",
-                (json.dumps({"sub": user_id}),),
+                "select set_config('request.jwt.claims', %s, true), "
+                "set_config('statement_timeout', %s, true), "
+                "set_config('lock_timeout', %s, true)",
+                (json.dumps({"sub": user_id}), *db_errors.session_limits_params()),
             )
             yield cursor
         conn.commit()

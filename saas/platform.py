@@ -320,3 +320,24 @@ def list_unattached_accounts(
     with platform_transaction(admin_user_id, url) as cursor:
         cursor.execute("select * from app.platform_list_unattached_accounts(%s)", (search,))
         return _rows(cursor)
+
+
+# ---------------------------------------------------------------------------
+# Operational alerts (migration 0052, S6-11)
+# ---------------------------------------------------------------------------
+def list_operational_alerts(
+    admin_user_id: str, state: str | None = None, limit: int = 200, url: str | None = None
+) -> list[dict[str, Any]]:
+    with platform_transaction(admin_user_id, url) as cursor:
+        cursor.execute("select * from app.platform_list_operational_alerts(%s, %s)", (state, limit))
+        return _rows(cursor)
+
+
+def acknowledge_operational_alert(admin_user_id: str, alert_id: str, url: str | None = None) -> None:
+    with platform_transaction(admin_user_id, url) as cursor:
+        cursor.execute("select app.platform_acknowledge_operational_alert(%s)", (alert_id,))
+
+
+def resolve_operational_alert(admin_user_id: str, alert_id: str, url: str | None = None) -> None:
+    with platform_transaction(admin_user_id, url) as cursor:
+        cursor.execute("select app.platform_resolve_operational_alert(%s)", (alert_id,))

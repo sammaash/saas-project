@@ -234,32 +234,67 @@ MIGRATION_0037 = "0037_quotation_briefs_and_deliveries.sql"
 SENTINEL_TABLE = "public.pending_sentinel_should_not_run"
 
 
+_PRIVATE_CLUSTER = None
+
+
+def _private_cluster():
+    """OD-S2-H1: a throwaway cluster of the shared server's major version, superuser semantics.
+
+    0048 (Design E v4, AO-5) allows one application database per cluster, and the shared test
+    server's own database already holds the census writer, so whole-chain ledgers are exercised
+    on a private cluster instead. Started once per module; stopped at interpreter exit.
+    """
+    global _PRIVATE_CLUSTER
+    if _PRIVATE_CLUSTER is None:
+        import atexit
+
+        import psycopg
+
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from pg_role_emulation import SupabaseRoleCluster  # noqa: PLC0415
+
+        with psycopg.connect(require_test_database_url()) as conn:
+            major = int(conn.execute("show server_version_num").fetchone()[0]) // 10000
+        cluster = SupabaseRoleCluster(major, "saas-runner-variants")
+        atexit.register(cluster.stop)
+        cluster.start()
+        _PRIVATE_CLUSTER = cluster
+    return _PRIVATE_CLUSTER
+
+
 @contextlib.contextmanager
 def _disposable_database(suffix: str):
-    """Create and drop a database on the same server as the test database.
+    """Create and drop a database whose ledger the test controls, on a private cluster.
 
     The checksum guard can only be exercised against a database whose ledger the test
     controls, and the ledger of the shared test database must stay untouched. The name
-    always contains 'test', and the server is the one the already-validated
-    SAAS_TEST_DATABASE_URL points at.
+    always contains 'test'; the server is a private loopback cluster (OD-S2-H1), connected
+    to as its bootstrap superuser, as the shared server's superuser was used before.
     """
     import psycopg
 
-    parts = urlsplit(require_test_database_url())
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from pg_role_emulation import BOOTSTRAP, HOST, drop_census_writer  # noqa: PLC0415
+
+    cluster = _private_cluster()
     name = f"saas_migration_runner_{suffix}_test"
-    maintenance = urlunsplit((parts.scheme, parts.netloc, "/postgres", "", ""))
-    target = urlunsplit((parts.scheme, parts.netloc, f"/{name}", "", ""))
+    maintenance = f"postgresql://{BOOTSTRAP}@{HOST}:{cluster.port}/postgres"
+    target = f"postgresql://{BOOTSTRAP}@{HOST}:{cluster.port}/{name}"
 
     def administer(statement: str) -> None:
         with psycopg.connect(maintenance, autocommit=True) as conn:
             conn.execute(statement)
 
     administer(f'drop database if exists "{name}" with (force)')
+    with psycopg.connect(maintenance, autocommit=True) as conn:
+        drop_census_writer(conn)
     administer(f'create database "{name}"')
     try:
         yield target
     finally:
         administer(f'drop database if exists "{name}" with (force)')
+        with psycopg.connect(maintenance, autocommit=True) as conn:
+            drop_census_writer(conn)
 
 
 def _repository_migrations_with_sentinel(directory: Path) -> Path:

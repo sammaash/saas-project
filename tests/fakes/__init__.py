@@ -1,0 +1,1 @@
+"""Test fakes for the S6 dispatcher. Never contact Meta or WhatsApp."""
