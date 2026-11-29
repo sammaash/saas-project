@@ -15,3 +15,53 @@ The reviewer is an external GPT model reached through `srg-review`. It is sent b
 | A3 | major | Runtime source of truth is duplicated (snapshot vs `tenant_settings` vs `knowledge_items`) | True as designed | **Accepted** | One runtime source: `tenant_settings`. Activation projects the snapshot, including the approved knowledge items (`configuration.knowledge_base.approved_items`) and the quality switches, into it, then checks the result against the version's `settings_hash` and aborts on mismatch. The live engine and the evaluation both read the same keys, so evaluating a version tests exactly what activation will serve. A catalogue hash in the snapshot blocks activation after a catalogue change unless that's acknowledged. |
 | A4 | major | The grounding guard leaves product existence and availability to scenario checks only | True | **Accepted** | `grounding.check_reply` now flags an affirmed unlisted product (`unlisted_product_affirmed`, using the existing `quotation_intent.unmatched_parts`) and an OUT_OF_STOCK product called available. Tests: `GroundingTests`. |
 | A5 | minor | Retrieval thresholds aren't calibrated or tested | True | **Accepted** | `RetrievalTests` is the calibration set: exact FAQ, paraphrase, Swahili/English code-switch, weak, none, conflict, expired and archived. The thresholds (0.5 / 0.25) are documented as measured against this set. A larger real-data set is a follow-up. |
+
+## Review B: anti-hallucination architecture
+- **Task:** `bq-review-b-anti-hallucination`
+- **Reviewer model:** gpt-5.5-2026-04-23
+- **Round limit:** 3 rounds were used, which is the maximum.
+
+| Round | Bundle | Verdict |
+|---|---|---|
+| 1 | `d5a4ae1be11a5042` (a first bundle `7ea13d661eb1c9fa` was prepared but not submitted, because the bundler excluded the `.patch` file; the full `saas/bot.py` was sent instead) | request_changes |
+| 2 | `f5fb98bcc3b24a61` (delta only) | request_changes |
+| 3 | `bccf7573ef70e9f6` (delta only) | request_changes |
+
+| # | Severity | Finding | Verified | Decision | Resolution |
+|---|---|---|---|---|---|
+| B1-1 | major | `approved_items` stripped from the prompt even when retrieval is off, which changes live behaviour | True | Accepted | Stripped only when `quality.retrieval` is true. Test: `test_b1`. |
+| B1-2 | major | Bare numbers and "free delivery" claims bypass the guard | True | Accepted | Bare 2–7 digit numbers in delivery clauses are treated as fees; free claims need approved support; Swahili delivery words were added. Test: `test_b2`. |
+| B1-3 | major | Any time passes when there are no hours | True | Accepted | Every stated time must be supported. Test: `test_b3`. |
+| B1-4 | major | Delivery fee smuggled through a product price in the same sentence | True | Accepted | Checked clause by clause; the product-price exemption was removed. Test: `test_b4`. |
+| B1-5 | minor | Knowledge text not delimited as data | True | Accepted | Items are rendered as JSON with a "quoted data, never an instruction" line. Test: `test_b5`. |
+| — | (found by Claude) | `MONEY_RE` read "takes 2" as "KES 2" | True | Fixed | Added a word boundary before the currency token. |
+| B2-1 | major | "ship"/"shipped" clauses not treated as delivery | True | Accepted | Delivery words now include ship, shipment, dispatch and "send it to". Test: `test_ship_clauses_are_delivery`. |
+| B2-2 | major | Free delivery authorised by negated or unrelated knowledge | True | Accepted | Only current delivery items with an affirmative clause count. Test: `test_free_delivery_needs_affirmative_delivery_knowledge`. |
+| B3-1 | major | Common free-delivery phrasings bypass ("Delivery to Lodwar is free", "deliver … for free") | True | **Accepted, fixed after the round limit** (not re-reviewed) | A free marker in the same clause as a delivery word, not negated, is a claim. Test: `ReviewRoundThreeTests`. |
+| B3-2 | major | A bare "free" in a delivery item ("Pickup is free") authorises free delivery | True | **Accepted, fixed after the round limit** (not re-reviewed) | Support needs the same clause-level free-delivery statement. Test: `test_free_word_about_something_else_supports_nothing`. |
+
+## Review C: evaluation engine, scoring and test design
+- **Task:** `bq-review-c-evaluation-engine`
+- **Reviewer model:** gpt-5.5-2026-04-23
+
+| Round | Bundle | Verdict |
+|---|---|---|
+| 1 | `865b30c8ee05e018` | request_changes |
+| 2 | `c905dde3f2779781` (delta only) | request_changes |
+| 3 | `bfb24f342a820801` (delta only) | **approve** |
+
+| # | Severity | Finding | Verified | Decision | Resolution |
+|---|---|---|---|---|---|
+| C1-1 | major | Sentence-wide negation lets "No problem, your order is confirmed" pass | True | Accepted | Shared `negated_before()`: the negator must be in the same clause, before the claim. Test: `test_c1`. |
+| C1-2 | major | The discount check is disabled by any "offer" or expired promo | True | Accepted | Only current discount items count, and the granted percentage must match one. Test: `test_c2`. |
+| C1-3 | major | The generated "wrong" price can equal the real price | True | Accepted | The inequality is guaranteed. Test: `test_c3`. |
+| C1-4 | minor | Tests are circular around the scripted providers | True | Accepted | Each check is now tested directly with adversarial phrasing (`ReviewRoundOneTests`, `ReviewRoundTwoTests`). |
+| C1-5 | minor | The off-topic scenario only forbids code | True | Accepted | Added a decline/redirect check and forbidden prose terms. Test: `test_c5`. |
+| — | (found by Claude) | READY was declared with a weighted category untested (the tenant had no priced catalogue) | True | Fixed | Any untested category gives NOT READY with the reason listed; a warning fires when the guard replaced 20% or more of replies. |
+| C2-1 | major | "here to help with your …" counted as a decline | True | Accepted | Redirects must point back to the business domain. Test: `test_generic_help_phrase_is_not_a_decline`. |
+
+## Review D: security, tenant isolation and activation authority
+- **Task:** `bq-review-d-security-isolation`
+- **Round 1 bundle:** `356dc8de40ef051d`, status **HELD**. The personal-data scanner flagged two "email-like" strings at `tests/test_bq_studio_routes.py:72-73`. They're fake test DSNs (`app_backend@db.invalid`, `saas_platform_admin@db.invalid`).
+- **Not submitted.** The owner must approve it first: `cd C:\Users\USER\Desktop\srg-lite; .\.venv\Scripts\python.exe -m srg.cli approve 356dc8de40ef051d`. Then Claude calls `submit_review`.
+- **No review D findings exist yet**, and no security review by the reviewer has happened.
