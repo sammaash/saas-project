@@ -475,3 +475,16 @@ class ReviewRoundThreeTests(unittest.TestCase):
         for knowledge in (pickup, same_sentence):
             self.assertEqual(self.g("Delivery is free!", knowledge=knowledge), ["unsupported_delivery_fee"])
             self.assertEqual(self.g("Delivery costs KSh 300.", knowledge=knowledge), [])
+
+
+class ReviewEFixTests(unittest.TestCase):
+    def test_none_in_patch_removes_key(self):
+        from saas.quality.store import deep_merge
+        merged = deep_merge({"tone": "warm", "greeting": "Hi", "x": {"a": 1}}, {"greeting": None, "x": {"a": None}})
+        self.assertEqual(merged, {"tone": "warm", "x": {}})
+
+    def test_cleared_guideline_form_field_is_sent_as_removal(self):
+        from platform_admin.services.bot_studio import _guideline_changes
+        changes = _guideline_changes({"tone": "warm", "greeting": "  ", "grounding_guard": "on"})
+        self.assertEqual(changes["bot_persona"], {"tone": "warm", "greeting": None})
+        self.assertNotIn("never_promise", changes["bot_persona"])  # not submitted: kept as is

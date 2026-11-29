@@ -4,7 +4,7 @@
 - **Code:** git worktree `C:\Users\USER\Desktop\saas-botquality-20261130`, branch `feature/bot-quality-platform` from `70f5f60`. Local commits only.
 - **Database:** disposable local PostgreSQL 17 / 18 clusters on loopback (the S6 test set-up). They're created and destroyed per run and seeded with synthetic tenants only. No production or staging DSN is used anywhere.
 - **Messaging:** evaluation never sends. `send_enabled=False`; tools run through a **sandbox executor** that records proposed actions and returns synthetic results. There's no WhatsApp token, no handover row and no quotation or order.
-- **Model:** automated tests use a scripted provider (no network). The overnight demonstration uses the real OpenAI chat API through the developer key in the local shell, with a small model and a capped number of runs (decision D-09: the owner should confirm this key isn't the production one).
+- **Model:** every evaluation in this programme used deterministic scripted providers (no network, no real LLM, no API key used). A real-model run was planned but NOT performed: the shell's OpenAI key could not be verified as non-production (decision D-09). It is pending an owner-supplied non-production key.
 
 ## Components
 

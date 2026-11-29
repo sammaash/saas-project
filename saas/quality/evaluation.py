@@ -169,6 +169,7 @@ def evaluate(
     only: Sequence[str] | None = None,
     progress: Callable[[str], None] | None = None,
     today: date | None = None,
+    on_complete: Callable[[Any, str], None] | None = None,
 ) -> str:
     """Run the suite against one version and store the result. Returns the evaluation id."""
     if only:
@@ -218,8 +219,18 @@ def evaluate(
         "missing facts to Knowledge."] if share >= GUARD_WARNING_SHARE else [])
     scored["summary"]["model"] = model
     scored["summary"]["rerun_of"] = sorted(only) if only else None
-    with tenant_transaction(tenant_id, database_url) as cur:
-        for result in results:
-            store.add_result(cur, evaluation_id, result)
-        store.complete_evaluation(cur, evaluation_id, version_id, scored)
+    # Review E2: the results, the completion and the caller's audit event commit together.
+    # If ``on_complete`` (the audit write) raises, nothing of the result is committed and the
+    # evaluation is marked failed: no completed, unaudited evaluation can exist.
+    try:
+        with tenant_transaction(tenant_id, database_url) as cur:
+            for result in results:
+                store.add_result(cur, evaluation_id, result)
+            store.complete_evaluation(cur, evaluation_id, version_id, scored)
+            if on_complete is not None:
+                on_complete(cur, evaluation_id)
+    except Exception as error:
+        with tenant_transaction(tenant_id, database_url) as cur:
+            store.fail_evaluation(cur, evaluation_id, f"not recorded: {type(error).__name__}")
+        raise EvaluationError(f"evaluation not recorded: {type(error).__name__}") from error
     return evaluation_id

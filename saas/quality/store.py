@@ -29,11 +29,15 @@ from typing import Any, Mapping
 
 
 def deep_merge(base: Any, patch: Any) -> Any:
-    """Objects merge key by key; anything else (lists included) replaces the stored value."""
+    """Objects merge key by key; anything else (lists included) replaces the stored value.
+    A ``None`` value in an object patch removes that key (review E3: clearing a field)."""
     if isinstance(base, Mapping) and isinstance(patch, Mapping):
         merged = dict(base)
         for key, value in patch.items():
-            merged[key] = deep_merge(base.get(key), value)
+            if value is None:
+                merged.pop(key, None)
+            else:
+                merged[key] = deep_merge(base.get(key), value)
         return merged
     return copy.deepcopy(patch)
 

@@ -82,8 +82,11 @@ def archive_knowledge(settings: Settings, actor: str, tenant_id: str, item_id: s
 def _guideline_changes(form: Mapping[str, Any]) -> dict[str, Any]:
     persona: dict[str, Any] = {}
     for key in GUIDELINE_FIELDS:
+        if key not in form:
+            continue  # not submitted: keep the current value
         value = str(form.get(key) or "").strip()
         if not value:
+            persona[key] = None  # submitted empty: the owner cleared it (review E3)
             continue
         if len(value) > 500:
             raise ServiceError(f"{key.replace('_', ' ').capitalize()} is longer than 500 characters.")
@@ -114,17 +117,20 @@ def run_evaluation(settings: Settings, provider: Any, actor: str, tenant_id: str
     if provider is None:
         raise ServiceError("No AI provider is configured, so evaluations cannot run.", 503)
     model = getattr(provider, "model", None) or getattr(provider, "_model", None)
+    def _audit(cur: Any, evaluation_id: str) -> None:
+        # Review E2: written while the result transaction is open, before it commits; if the
+        # audit write fails the result is rolled back and the evaluation is marked failed.
+        audit.record(settings, actor, tenant_id, "bot.evaluation_run", "bot_evaluation", evaluation_id,
+                     {"version_id": version_id, "partial": bool(only)})
+
     try:
-        evaluation_id = _evaluation.evaluate(settings.app_database_url, tenant_id, version_id, provider,
-                                             actor=actor, model=str(model) if model else None, only=only)
+        return _evaluation.evaluate(settings.app_database_url, tenant_id, version_id, provider,
+                                    actor=actor, model=str(model) if model else None, only=only,
+                                    on_complete=_audit)
     except _store.QualityStoreError as error:
         raise _err(error) from error
     except _evaluation.EvaluationError as error:
         raise ServiceError(f"The evaluation could not finish ({error}). No score was recorded.", 502) from error
-    with _tx(settings, tenant_id) as ta:
-        audit.record(settings, actor, tenant_id, "bot.evaluation_run", "bot_evaluation", evaluation_id,
-                     {"version_id": version_id, "partial": bool(only)})
-    return evaluation_id
 
 
 def approve(settings: Settings, actor: str, tenant_id: str, version_id: str, *, acknowledge: bool) -> None:

@@ -209,6 +209,25 @@ class LifecycleTests(_Base):
             self.assertIsNone(store.latest_evaluation(cur, str(v["id"])))
             self.assertEqual(store.get_version(cur, str(v["id"]))["status"], "draft")
 
+    def test_failed_completion_hook_leaves_no_completed_evaluation(self):
+        """Review E2: if the audit write (on_complete) fails, no result is committed."""
+        with self.tx() as cur:
+            v = store.create_draft(cur)
+            snap = store.get_version(cur, str(v["id"]))["snapshot"]
+
+        def broken_audit(cur, evaluation_id):
+            raise RuntimeError("audit unavailable")
+
+        with self.assertRaises(evaluation.EvaluationError):
+            evaluation.evaluate(self.url, TENANT_ONE_ID, str(v["id"]), fx.HonestProvider(snap),
+                                model="s", on_complete=broken_audit)
+        with self.tx() as cur:
+            rows = [e for e in store.list_evaluations(cur) if str(e["config_version_id"]) == str(v["id"])]
+            self.assertEqual([e["status"] for e in rows], ["failed"])
+            self.assertEqual(store.get_evaluation(cur, str(rows[0]["id"]))["results"], [])
+            self.assertIsNone(store.latest_evaluation(cur, str(v["id"])))
+            self.assertEqual(store.get_version(cur, str(v["id"]))["status"], "draft")
+
     def test_catalogue_change_blocks_activation_without_ack(self):
         with self.tx() as cur:
             v = store.create_draft(cur)
