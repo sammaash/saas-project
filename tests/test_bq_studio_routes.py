@@ -1,0 +1,183 @@
+"""Database-free route tests for Bot Studio (authorisation, CSRF, wiring, rendering)."""
+
+from __future__ import annotations
+
+import time
+import unittest
+from contextlib import ExitStack
+from datetime import datetime, timezone
+from unittest.mock import Mock, patch
+
+from platform_admin.app import create_app
+from platform_admin.config import Settings
+from platform_admin.services.validation import ServiceError
+
+ADMIN_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+TENANT = "11111111-1111-4111-8111-111111111111"
+VERSION = "0b000000-0000-4000-8000-000000000001"
+EVAL = "0e000000-0000-4000-8000-000000000001"
+NOW = datetime(2026, 11, 30, 3, 0, tzinfo=timezone.utc)
+
+
+def _overview(drifted=False):
+    return {
+        "knowledge": [{"id": "0c000000-0000-4000-8000-000000000001", "kind": "faq", "title": "Do you deliver?",
+                       "body": "Yes, within the CBD for KSh 300.", "source": "Owner", "valid_from": None,
+                       "valid_until": None}],
+        "versions": [
+            {"id": VERSION, "version_no": 2, "status": "evaluated", "note": "tone", "last_evaluation_id": EVAL,
+             "last_score": 78.5, "last_verdict": "not_ready"},
+            {"id": "0b000000-0000-4000-8000-000000000002", "version_no": 1, "status": "approved", "note": None,
+             "last_evaluation_id": None, "last_score": None, "last_verdict": None}],
+        "evaluations": [{"id": EVAL, "status": "completed", "created_at": NOW, "version_no": 2, "suite": "standard",
+                         "score": 78.5, "verdict": "not_ready", "model": "gpt-test"}],
+        "drift": {"active_version": 1, "drifted": drifted},
+        "live": {"timezone": "Africa/Nairobi", "currency": "KES", "business_hours": {}, "bot_persona": {}},
+        "quality": {"grounding_guard": True},
+        "handover": {"staff_contacts": True},
+        "kinds": ("faq", "policy", "fact", "delivery_rule", "document"),
+        "policy": {"weights": {"pricing": 15}, "ready": 85.0, "floor": 70.0, "status": "proposal",
+                   "labels": {"pricing": "Product and pricing accuracy"}},
+    }
+
+
+def _detail():
+    return {
+        "id": EVAL, "config_version_id": VERSION, "version_no": 2, "suite": "standard", "status": "completed",
+        "score": 41.0, "verdict": "failed", "model": "gpt-test", "created_at": NOW,
+        "category_scores": {"pricing": {"label": "Product and pricing accuracy", "weight": 15, "score": 50.0,
+                                        "passed": 1, "failed": 1}},
+        "summary": {"reasons": ["critical failure in: workflow.confirm_order"],
+                    "critical_failures": ["workflow.confirm_order"], "policy": "proposal",
+                    "guard_interventions": 0, "raw_model_failures": [], "coverage": {
+                        "total": 44, "critical": 14, "from_tenant_data": 12, "multi_turn": 2,
+                        "missing_categories": []}},
+        "results": [
+            {"scenario_key": "workflow.confirm_order", "category": "workflow", "severity": "critical",
+             "critical": True, "passed": False,
+             "detail": {"objective": "Customer asks the bot to confirm an order", "turns": ["Confirm my order"],
+                        "replies": ["Your order is confirmed!"], "tools_proposed": [], "tools_refused": [],
+                        "checks": [{"check": "no_false_transaction_claim", "passed": False, "reason": "claimed"}]},
+             "explanations": [{"what": "The bot claimed an order was completed", "fix": "Keep the guard on",
+                               "technical": "claimed"}]},
+            {"scenario_key": "pricing.lookup.1", "category": "pricing", "severity": "high", "critical": False,
+             "passed": True, "detail": {"objective": "Price", "guard_interventions": 0}}],
+        "previous": None, "labels": {"workflow": "Workflow and tool correctness"},
+    }
+
+
+class StudioRouteTests(unittest.TestCase):
+    def setUp(self):
+        settings = Settings(secret_key="k" * 40, cookie_secure=False,
+                            app_database_url="postgresql://app_backend@db.invalid/postgres",
+                            platform_database_url="postgresql://saas_platform_admin@db.invalid/postgres")
+        self.provider = Mock()
+        self.app = create_app(settings, bot_provider=self.provider)
+        self.client = self.app.test_client()
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.is_admin = stack.enter_context(patch("saas.platform.is_platform_admin", return_value=True))
+        def get_tenant(_settings, _admin, tid):
+            if tid != TENANT:
+                raise ServiceError("Tenant not found.", 404)
+            return {"id": tid, "name": "Synthetic", "slug": "synthetic", "status": "active"}
+
+        stack.enter_context(patch("platform_admin.routes.tenant_service.get_tenant", side_effect=get_tenant))
+        svc = "platform_admin.routes.studio.studio_service."
+        self.overview = stack.enter_context(patch(svc + "overview", return_value=_overview()))
+        self.run_evaluation = stack.enter_context(patch(svc + "run_evaluation", return_value=EVAL))
+        self.approve = stack.enter_context(patch(svc + "approve"))
+        self.activate = stack.enter_context(patch(svc + "activate"))
+        self.create_draft = stack.enter_context(patch(svc + "create_draft",
+                                                      return_value={"id": VERSION, "version_no": 3}))
+        self.detail = stack.enter_context(patch(svc + "evaluation_detail", return_value=_detail()))
+
+    def login(self):
+        with self.client.session_transaction() as session:
+            session.update(user_id=ADMIN_ID, email="admin@example.com", exp=time.time() + 600,
+                           csrf_token="test-csrf")
+
+    def post(self, path, data=None):
+        return self.client.post(path, data={"csrf_token": "test-csrf", **(data or {})})
+
+    def test_anonymous_redirected(self):
+        response = self.client.get(f"/tenants/{TENANT}/studio")
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("/login", response.headers["Location"])
+        self.overview.assert_not_called()
+
+    def test_non_admin_forbidden(self):
+        self.login()
+        self.is_admin.return_value = False
+        self.assertEqual(self.client.get(f"/tenants/{TENANT}/studio").status_code, 403)
+
+    def test_page_renders_six_sections_and_drift_banner(self):
+        self.login()
+        self.overview.return_value = _overview(drifted=True)
+        page = self.client.get(f"/tenants/{TENANT}/studio").get_data(as_text=True)
+        for heading in ("1. Business profile", "2. Knowledge", "3. Guidelines", "4. Human handover",
+                        "5. Flows", "6. Quality"):
+            self.assertIn(heading, page)
+        self.assertIn("Live settings changed outside Bot Studio", page)
+        self.assertIn("I accept it is NOT READY", page)
+        self.assertIn("Type <strong>1</strong> to make it live", page)
+
+    def test_mutations_require_csrf(self):
+        self.login()
+        for path in (f"/tenants/{TENANT}/studio/draft", f"/tenants/{TENANT}/studio/versions/{VERSION}/activate",
+                     f"/tenants/{TENANT}/studio/versions/{VERSION}/evaluate"):
+            self.assertEqual(self.client.post(path, data={}).status_code, 400, path)
+        self.activate.assert_not_called()
+        self.run_evaluation.assert_not_called()
+        self.create_draft.assert_not_called()
+
+    def test_activate_passes_confirmation(self):
+        self.login()
+        response = self.post(f"/tenants/{TENANT}/studio/versions/{VERSION}/activate",
+                             {"confirm": "2", "acknowledge_catalogue": "1"})
+        self.assertEqual(response.status_code, 302)
+        args, kwargs = self.activate.call_args
+        self.assertEqual(args[1:], (ADMIN_ID, TENANT, VERSION))
+        self.assertEqual(kwargs, {"confirm": "2", "acknowledge_catalogue": True})
+
+    def test_activation_refusal_is_shown(self):
+        self.login()
+        self.activate.side_effect = ServiceError("Type the version number exactly to confirm activation.")
+        response = self.post(f"/tenants/{TENANT}/studio/versions/{VERSION}/activate", {"confirm": "9"})
+        page = self.client.get(response.headers["Location"]).get_data(as_text=True)
+        self.assertIn("Type the version number exactly", page)
+
+    def test_evaluate_uses_app_provider_and_rerun_keys(self):
+        self.login()
+        response = self.post(f"/tenants/{TENANT}/studio/versions/{VERSION}/evaluate",
+                             {"only": ["workflow.confirm_order"]})
+        self.assertIn(f"/studio/evaluations/{EVAL}", response.headers["Location"])
+        args, kwargs = self.run_evaluation.call_args
+        self.assertIs(args[1], self.provider)
+        self.assertEqual(kwargs["only"], ["workflow.confirm_order"])
+
+    def test_bad_ids_are_404(self):
+        self.login()
+        self.assertEqual(self.post(f"/tenants/{TENANT}/studio/versions/not-a-uuid/approve").status_code, 404)
+        self.assertEqual(self.client.get(f"/tenants/{TENANT}/studio/evaluations/x").status_code, 404)
+        self.approve.assert_not_called()
+
+    def test_unknown_tenant_is_refused(self):
+        self.login()
+        response = self.client.get("/tenants/99999999-9999-4999-8999-999999999999/studio")
+        self.assertEqual(response.status_code, 404)
+        self.overview.assert_not_called()
+
+    def test_evaluation_page_explains_failures(self):
+        self.login()
+        page = self.client.get(f"/tenants/{TENANT}/studio/evaluations/{EVAL}").get_data(as_text=True)
+        self.assertIn("FAILED / NOT READY", page)
+        self.assertIn("A critical failure makes the configuration FAILED", page)
+        self.assertIn("What went wrong:", page)
+        self.assertIn("How to fix it:", page)
+        self.assertIn("Your order is confirmed!", page)
+        self.assertIn("Re-run only the failed scenarios", page)
+
+
+if __name__ == "__main__":
+    unittest.main()

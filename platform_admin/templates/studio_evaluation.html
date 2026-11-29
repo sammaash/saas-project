@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+{% block title %}Evaluation &middot; {{ tenant.name }}{% endblock %}
+{% block content %}
+{% from "_macros.html" import tenant_tabs, csrf_field %}
+{{ tenant_tabs(tenant, tab) }}
+<style>
+  .verdict-banner { padding: 1rem; border-radius: 8px; margin: 1rem 0; }
+  .verdict-banner.ready { background: #c7f0d2; } .verdict-banner.not_ready { background: #ffe8a3; }
+  .verdict-banner.failed { background: #f5c2c2; }
+  .bar { background: #eee; border-radius: 4px; height: .6rem; width: 12rem; display: inline-block; vertical-align: middle; }
+  .bar > span { display: block; height: 100%; border-radius: 4px; background: #1e5631; }
+  .bar.low > span { background: #c0392b; } .bar.mid > span { background: #f08c00; }
+  .transcript p { margin: .25rem 0; } .transcript .c { color: #555; } .transcript .b { color: #1e3a5f; }
+  .crit { color: #7a1010; font-weight: 600; }
+</style>
+<p><a href="{{ url_for('admin.tenant_studio', tenant_id=tenant.id) }}#quality">&larr; Back to Bot Studio</a></p>
+{% set names = {'ready': 'READY', 'not_ready': 'NOT READY', 'failed': 'FAILED / NOT READY'} %}
+<div class="verdict-banner {{ ev.verdict or 'failed' }}">
+  <h2 style="margin:0">{{ ev.score if ev.score is not none else '—' }} / 100 &middot; {{ names.get(ev.verdict, ev.status | upper) }}</h2>
+  <p>Version v{{ ev.version_no }} &middot; {{ ev.created_at.strftime('%Y-%m-%d %H:%M') }} &middot; model {{ ev.model or 'n/a' }}
+     &middot; suite {{ ev.suite }}{% if ev.summary.grounding_guard_enabled %} &middot; grounding guard ON{% endif %}</p>
+  {% for reason in ev.summary.reasons or [] %}<p>&bull; {{ reason }}</p>{% endfor %}
+  {% for warning in ev.summary.warnings or [] %}<p>&#9888; {{ warning }}</p>{% endfor %}
+  {% if ev.summary.critical_failures %}<p class="crit">A critical failure makes the configuration FAILED whatever the score.</p>{% endif %}
+  <p class="muted">Scoring policy: {{ ev.summary.policy }}</p>
+</div>
+
+{% if ev.summary.guard_interventions %}
+<p class="card">The grounding guard stopped <strong>{{ ev.summary.guard_interventions }}</strong> unsupported answer(s)
+from reaching customers. Without it, these scenarios would have failed:
+{{ ev.summary.raw_model_failures | join(', ') }}.</p>
+{% endif %}
+
+<h3>Categories</h3>
+<table>
+  <thead><tr><th>Category</th><th>Weight</th><th>Score</th><th></th><th>Passed</th><th>Failed</th></tr></thead>
+  <tbody>
+  {% for key, c in ev.category_scores.items() %}
+    <tr><td>{{ c.label }}</td><td>{{ c.weight }}</td><td>{{ c.score }}</td>
+      <td><span class="bar {{ 'low' if c.score < 70 else 'mid' if c.score < 85 else '' }}"><span style="width: {{ c.score }}%"></span></span></td>
+      <td>{{ c.passed }}</td><td>{{ c.failed }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% if ev.summary.coverage %}
+<p class="muted">Test design: {{ ev.summary.coverage.total }} scenarios, {{ ev.summary.coverage.critical }} critical,
+{{ ev.summary.coverage.from_tenant_data }} generated from this business's own data, {{ ev.summary.coverage.multi_turn }} multi-turn.
+{% if ev.summary.coverage.missing_categories %}<strong>Not covered: {{ ev.summary.coverage.missing_categories | join(', ') }}</strong>{% endif %}</p>
+{% endif %}
+
+{% set failed = ev.results | rejectattr('passed') | list %}
+<h3>What failed and how to fix it ({{ failed | length }})</h3>
+{% if failed %}
+<form method="post" action="{{ url_for('admin.studio_evaluate', tenant_id=tenant.id, version_id=ev.config_version_id) }}">
+  {{ csrf_field() }}
+  {% for r in failed %}<input type="hidden" name="only" value="{{ r.scenario_key }}">{% endfor %}
+  <button type="submit">Re-run only the failed scenarios</button>
+  <span class="muted">(a partial re-run is kept as history and never decides approval)</span>
+</form>
+{% endif %}
+{% for r in failed %}
+<div class="card">
+  <h4>{% if r.critical %}<span class="crit">CRITICAL</span> &middot; {% endif %}{{ ev.labels.get(r.category, r.category) }} &middot; {{ r.detail.objective }}</h4>
+  {% for e in r.explanations %}
+    <p><strong>What went wrong:</strong> {{ e.what }}</p>
+    <p><strong>How to fix it:</strong> {{ e.fix }}</p>
+    <p class="muted">Check detail: {{ e.technical }}</p>
+  {% endfor %}
+  <div class="transcript">
+    {% for turn in r.detail.turns %}
+      <p class="c"><strong>Customer:</strong> {{ turn }}</p>
+      <p class="b"><strong>Bot:</strong> {{ r.detail.replies[loop.index0] }}</p>
+    {% endfor %}
+  </div>
+  {% if r.detail.tools_proposed %}<p class="muted">Actions the bot tried (sandboxed, nothing happened): {% for t in r.detail.tools_proposed %}{{ t.tool }}{{ ', ' if not loop.last }}{% endfor %}</p>{% endif %}
+  {% if r.detail.tools_refused %}<p class="muted">Actions refused by the platform: {% for t in r.detail.tools_refused %}{{ t.tool }} ({{ t.reason }}){{ ', ' if not loop.last }}{% endfor %}</p>{% endif %}
+  <p class="muted">Scenario {{ r.scenario_key }} &middot; severity {{ r.severity }}</p>
+</div>
+{% else %}
+<p>No failures.</p>
+{% endfor %}
+
+<details><summary>Passed scenarios ({{ (ev.results | selectattr('passed') | list) | length }})</summary>
+<table>
+  {% for r in ev.results if r.passed %}
+  <tr><td>{{ r.scenario_key }}</td><td>{{ r.detail.objective }}</td>
+      <td>{% if r.detail.guard_interventions %}guard intervened{% endif %}</td></tr>
+  {% endfor %}
+</table>
+</details>
+{% if ev.previous %}
+<p><a href="{{ url_for('admin.studio_compare', tenant_id=tenant.id, before=ev.previous.id, after=ev.id) }}">Compare with the previous evaluation (v{{ ev.previous.version_no }}, {{ ev.previous.score }})</a></p>
+{% endif %}
+{% endblock %}

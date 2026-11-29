@@ -1,0 +1,139 @@
+"""Bot Studio routes (platform administrators only).
+
+Registered on ``admin_bp`` by ``platform_admin.routes`` (imported at the end of that
+module). Every mutating route is a CSRF-protected POST behind ``admin_required``; the
+service layer runs in the tenant's RLS transaction and audits every action.
+"""
+
+from __future__ import annotations
+
+from flask import abort, flash, redirect, render_template, request, url_for
+
+from ..authz import admin_required, context
+from ..services import bot_studio as studio_service
+from ..services.validation import ServiceError
+from . import _tenant, admin_bp
+from flask import g
+
+UUID_CHARS = set("0123456789abcdef-")
+
+
+def _uuid(value: str) -> str:
+    value = str(value or "").lower()
+    if len(value) != 36 or not set(value) <= UUID_CHARS:
+        abort(404)
+    return value
+
+
+def _back(tenant_id: str, anchor: str = "quality"):
+    return redirect(url_for("admin.tenant_studio", tenant_id=tenant_id) + f"#{anchor}")
+
+
+def _run(tenant_id: str, success: str, action, anchor: str = "quality"):
+    try:
+        action()
+        flash(success, "ok")
+    except ServiceError as error:
+        flash(error.message, "error")
+    return _back(tenant_id, anchor)
+
+
+@admin_bp.get("/tenants/<tenant_id>/studio")
+@admin_required
+def tenant_studio(tenant_id):
+    tenant = _tenant(tenant_id)
+    data = studio_service.overview(context().settings, tenant["id"])
+    return render_template("tenant_studio.html", tenant=tenant, tab="studio", data=data)
+
+
+@admin_bp.post("/tenants/<tenant_id>/studio/knowledge")
+@admin_required
+def studio_knowledge_add(tenant_id):
+    tenant = _tenant(tenant_id)
+    return _run(tenant["id"], "Knowledge added. It reaches customers only after a new version is activated.",
+                lambda: studio_service.add_knowledge(context().settings, g.admin_id, tenant["id"], request.form),
+                "knowledge")
+
+
+@admin_bp.post("/tenants/<tenant_id>/studio/knowledge/<item_id>/archive")
+@admin_required
+def studio_knowledge_archive(tenant_id, item_id):
+    tenant = _tenant(tenant_id)
+    return _run(tenant["id"], "Knowledge item archived.",
+                lambda: studio_service.archive_knowledge(context().settings, g.admin_id, tenant["id"], _uuid(item_id)),
+                "knowledge")
+
+
+@admin_bp.post("/tenants/<tenant_id>/studio/draft")
+@admin_required
+def studio_draft(tenant_id):
+    tenant = _tenant(tenant_id)
+    holder = {}
+
+    def act():
+        holder["row"] = studio_service.create_draft(context().settings, g.admin_id, tenant["id"], request.form)
+
+    response = _run(tenant["id"], "Draft saved. Nothing is live yet: evaluate it next.", act)
+    if "row" in holder:
+        flash(f"Draft v{holder['row']['version_no']} created.", "ok")
+    return response
+
+
+@admin_bp.post("/tenants/<tenant_id>/studio/versions/<version_id>/evaluate")
+@admin_required
+def studio_evaluate(tenant_id, version_id):
+    tenant = _tenant(tenant_id)
+    only = [k[:120] for k in request.form.getlist("only") if k][:100] or None
+    try:
+        evaluation_id = studio_service.run_evaluation(
+            context().settings, context().bot_provider, g.admin_id, tenant["id"], _uuid(version_id), only=only)
+    except ServiceError as error:
+        flash(error.message, "error")
+        return _back(tenant["id"])
+    return redirect(url_for("admin.studio_evaluation", tenant_id=tenant["id"], evaluation_id=evaluation_id))
+
+
+@admin_bp.post("/tenants/<tenant_id>/studio/versions/<version_id>/approve")
+@admin_required
+def studio_approve(tenant_id, version_id):
+    tenant = _tenant(tenant_id)
+    return _run(tenant["id"], "Version approved. It is not live until you activate it.",
+                lambda: studio_service.approve(context().settings, g.admin_id, tenant["id"], _uuid(version_id),
+                                               acknowledge=request.form.get("acknowledge") == "1"))
+
+
+@admin_bp.post("/tenants/<tenant_id>/studio/versions/<version_id>/activate")
+@admin_required
+def studio_activate(tenant_id, version_id):
+    tenant = _tenant(tenant_id)
+    return _run(tenant["id"], "Version activated: customers now get this configuration.",
+                lambda: studio_service.activate(
+                    context().settings, g.admin_id, tenant["id"], _uuid(version_id),
+                    confirm=request.form.get("confirm", ""),
+                    acknowledge_catalogue=request.form.get("acknowledge_catalogue") == "1"))
+
+
+@admin_bp.get("/tenants/<tenant_id>/studio/evaluations/<evaluation_id>")
+@admin_required
+def studio_evaluation(tenant_id, evaluation_id):
+    tenant = _tenant(tenant_id)
+    try:
+        ev = studio_service.evaluation_detail(context().settings, tenant["id"], _uuid(evaluation_id))
+    except ServiceError:
+        abort(404)
+    return render_template("studio_evaluation.html", tenant=tenant, tab="studio", ev=ev)
+
+
+@admin_bp.get("/tenants/<tenant_id>/studio/compare")
+@admin_required
+def studio_compare(tenant_id):
+    tenant = _tenant(tenant_id)
+    before, after = request.args.get("before"), request.args.get("after")
+    if not before or not after:
+        flash("Choose a 'before' and an 'after' evaluation to compare.", "error")
+        return _back(tenant["id"])
+    try:
+        diff = studio_service.compare(context().settings, tenant["id"], _uuid(before), _uuid(after))
+    except ServiceError:
+        abort(404)
+    return render_template("studio_compare.html", tenant=tenant, tab="studio", diff=diff)

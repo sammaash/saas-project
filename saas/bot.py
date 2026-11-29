@@ -19,6 +19,8 @@ from typing import Any, NoReturn, Protocol, Sequence
 
 from .catalogue import CatalogueService
 from . import output_safety
+from .quality import grounding as _grounding
+from .quality import knowledge as _knowledge
 from .tenant_admin import tenant_admin
 from . import tool_policy
 from . import tools as _tools
@@ -116,6 +118,13 @@ class BotResponse:
     #: Why the model's own text was withheld (``saas.output_safety``); ``text`` then holds
     #: the platform fallback. None when the model's text passed the customer-output gate.
     output_blocked: str | None = None
+    #: Bot quality platform (0053). The model's final text before any gate, the knowledge
+    #: retrieval used for the prompt, the grounding-guard result and every tool result of
+    #: the turn. Hosts ignore them; the evaluation runner records them.
+    raw_text: str | None = None
+    retrieval: dict[str, Any] | None = None
+    grounding: dict[str, Any] | None = None
+    tool_results: tuple[dict[str, Any], ...] = ()
 
 
 class BotResponseProvider(Protocol):
@@ -437,8 +446,13 @@ class BotResponseEngine:
         *,
         mode: str,
         identity: str | None,
+        executor: Any = None,
     ) -> list[dict[str, Any]]:
         """Run only the calls ``tool_policy`` allows, in order (S2, D12).
+
+        ``executor`` (evaluation only) replaces real tool execution: it receives the tool
+        context and the permitted ``(name, arguments)`` pairs and returns result entries,
+        so a sandbox can record proposed actions without touching any table.
 
         A refused call is never executed: it is logged (tool name and reason only,
         never arguments or customer text) and the model receives a refusal result.
@@ -460,7 +474,12 @@ class BotResponseEngine:
                      "refused": decision.reason}
                 )
                 continue
-            results.extend(_tools.execute_tool_calls(registry, tool_context, [(name, arguments)]))
+            if executor is not None:
+                results.extend(executor(tool_context, [(name, arguments)]))
+            else:
+                results.extend(
+                    _tools.execute_tool_calls(registry, tool_context, [(name, arguments)])
+                )
         return results
 
     @staticmethod
@@ -581,7 +600,7 @@ class BotResponseEngine:
                 "business_rules": context.settings["business_rules"],
                 "bot_persona": context.settings["bot_persona"],
                 "business_hours": context.settings["business_hours"],
-                "configuration": context.settings["configuration"],
+                "configuration": _prompt_configuration(context.settings["configuration"]),
                 "timezone": context.settings["timezone"],
                 "currency": context.settings["currency"],
                 "active_catalogue": BotResponseEngine._prompt_catalogue(context.catalogue),
@@ -624,7 +643,23 @@ class BotResponseEngine:
         customer_name: str | None = None,
         send_enabled: bool = False,
         brief: dict[str, Any] | None = None,
+        mode: str | None = None,
+        tool_executor: Any = None,
     ) -> BotResponse:
+        """One customer turn.
+
+        ``mode`` defaults to ``playground`` in safe test mode and ``live`` otherwise.
+        ``mode="evaluation"`` (bot quality platform) REQUIRES ``tool_executor``: every
+        permitted tool call goes to that sandbox and no real tool runs, so an evaluation
+        cannot create a handover, quotation, order, payment or message.
+        """
+        effective_mode = mode or ("playground" if safe_test_mode else "live")
+        if effective_mode not in tool_policy.MODES:
+            raise BotContextError(f"Unknown bot mode: {effective_mode!r}.")
+        if effective_mode == "evaluation" and tool_executor is None:
+            raise BotContextError("Evaluation mode requires a sandbox tool executor.")
+        if effective_mode == "live" and tool_executor is not None:
+            raise BotContextError("A tool executor may only be used outside live mode.")
         started = time.perf_counter()
         context_started = time.perf_counter()
         if context is None:
@@ -633,13 +668,20 @@ class BotResponseEngine:
             raise BotContextError("The supplied bot context does not match the selected tenant.")
         context_ms = (time.perf_counter() - context_started) * 1_000
         processing_started = time.perf_counter()
+        quality = _quality_settings(context)
+        retrieval = None
+        if quality["retrieval"]:
+            retrieval = _knowledge.retrieve(quality["items"], customer_message)
+        system_prompt = self._system_prompt(
+            context,
+            safe_test_mode=safe_test_mode,
+            send_enabled=send_enabled,
+            brief=brief,
+        )
+        if retrieval is not None:
+            system_prompt += "\n\n" + _knowledge.prompt_block(retrieval)
         request = BotResponseRequest(
-            system_prompt=self._system_prompt(
-                context,
-                safe_test_mode=safe_test_mode,
-                send_enabled=send_enabled,
-                brief=brief,
-            ),
+            system_prompt=system_prompt,
             history=self._history(history),
             customer_message=customer_message,
             channel=channel,
@@ -693,6 +735,8 @@ class BotResponseEngine:
         quotation: dict[str, Any] | None = None
         quotation_failed = False
         quotation_pdf: dict[str, Any] | None = None
+        turn_results: list[dict[str, Any]] = []
+        raw_text = ""
 
         provider_started = time.perf_counter()
         while tool_call_rounds <= _tools.MAX_TOOL_CALLS:
@@ -709,6 +753,7 @@ class BotResponseEngine:
             provider_ms = (time.perf_counter() - provider_started) * 1_000
             calls = _tools.parse_tool_calls(text)
 
+            raw_text = text
             if not calls:
                 final_text = text.strip()[:MAX_RESPONSE_LENGTH]
                 break
@@ -718,8 +763,9 @@ class BotResponseEngine:
                 registry,
                 tool_context,
                 calls,
-                mode="playground" if safe_test_mode else "live",
+                mode=effective_mode,
                 identity=verified_customer_wa_id or None,
+                executor=tool_executor,
             )
             for entry in results:
                 if entry.get("tool") == "request_staff_handover":
@@ -739,8 +785,9 @@ class BotResponseEngine:
                         # Deterministic staff review: the customer must never be told a
                         # price the catalogue cannot support. Record the handover here
                         # rather than relying on the model to call the tool.
-                        staff_results = _tools.execute_tool_calls(
-                            registry,
+                        staff_results = (tool_executor or (
+                            lambda ctx, pending: _tools.execute_tool_calls(registry, ctx, pending)
+                        ))(
                             tool_context,
                             [
                                 (
@@ -778,6 +825,7 @@ class BotResponseEngine:
                     if isinstance(payload.get("quotation"), dict):
                         quotation_pdf = payload["quotation"]
 
+            turn_results.extend(results)
             # Feed tool results back as structured assistant-visible context so the
             # model can compose a final answer from real data.
             result_lines = []
@@ -810,6 +858,20 @@ class BotResponseEngine:
             final_text, output_blocked = output_safety.safe_customer_text(
                 final_text, allow_promises=bool(handover)
             )
+        # Grounding guard (bot quality platform, D-07): computed whenever the tenant
+        # enables it or the turn is an evaluation; it replaces the reply only when enabled.
+        grounding_result = None
+        if not output_blocked and (quality["grounding_guard"] or effective_mode == "evaluation"):
+            grounding_result = _grounding.check_reply(
+                final_text,
+                customer_message=customer_message,
+                catalogue=context.catalogue,
+                knowledge=quality["items"],
+                business_hours=context.settings.get("business_hours"),
+                tool_results=turn_results,
+            )
+            if quality["grounding_guard"] and not grounding_result.passed:
+                final_text, output_blocked = _grounding.UNCERTAINTY_TEXT, "ungrounded_claim"
         if output_blocked:
             logger.warning(
                 "Customer output blocked tenant=%s channel=%s reason=%s tool_call_rounds=%d",
@@ -829,6 +891,10 @@ class BotResponseEngine:
             quotation_failed=quotation_failed,
             quotation_pdf=quotation_pdf,
             output_blocked=output_blocked,
+            raw_text=raw_text,
+            retrieval=retrieval.as_dict() if retrieval is not None else None,
+            grounding=grounding_result.as_dict() if grounding_result is not None else None,
+            tool_results=tuple(turn_results),
         )
         response_processing_ms = (time.perf_counter() - response_started) * 1_000
         logger.info(
@@ -847,3 +913,31 @@ class BotResponseEngine:
             tool_call_rounds,
         )
         return response
+
+
+def _quality_settings(context: TenantBotContext) -> dict[str, Any]:
+    """The tenant's bot-quality switches and approved knowledge (``configuration.quality``,
+    ``configuration.knowledge_base.approved_items``). Absent = today's behaviour."""
+    configuration = context.settings.get("configuration") or {}
+    quality = configuration.get("quality") if isinstance(configuration, dict) else None
+    quality = quality if isinstance(quality, dict) else {}
+    kb = configuration.get("knowledge_base") if isinstance(configuration, dict) else None
+    items = kb.get("approved_items") if isinstance(kb, dict) else None
+    return {
+        "retrieval": quality.get("retrieval") is True,
+        "grounding_guard": quality.get("grounding_guard") is True,
+        "items": [i for i in (items or []) if isinstance(i, dict)],
+    }
+
+
+def _prompt_configuration(configuration: Any) -> Any:
+    """Configuration for the TENANT DATA dump, without approved knowledge items: those reach
+    the model only through retrieval (relevant items with source ids)."""
+    if not isinstance(configuration, dict):
+        return configuration
+    kb = configuration.get("knowledge_base")
+    if not isinstance(kb, dict) or "approved_items" not in kb:
+        return configuration
+    trimmed = dict(configuration)
+    trimmed["knowledge_base"] = {k: v for k, v in kb.items() if k != "approved_items"}
+    return trimmed

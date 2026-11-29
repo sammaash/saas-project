@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Compare evaluations &middot; {{ tenant.name }}{% endblock %}
+{% block content %}
+{% from "_macros.html" import tenant_tabs %}
+{{ tenant_tabs(tenant, tab) }}
+<p><a href="{{ url_for('admin.tenant_studio', tenant_id=tenant.id) }}#quality">&larr; Back to Bot Studio</a></p>
+<h2>Before v{{ diff.before.version_no }} &rarr; after v{{ diff.after.version_no }}</h2>
+<p>Score {{ diff.score_before }} &rarr; <strong>{{ diff.score_after }}</strong>
+  ({{ '+' if (diff.score_delta or 0) > 0 }}{{ diff.score_delta }}) &middot;
+  verdict {{ diff.verdict_before }} &rarr; <strong>{{ diff.verdict_after }}</strong></p>
+<table>
+  <thead><tr><th>Category</th><th>Before</th><th>After</th><th>Change</th></tr></thead>
+  {% for key, c in diff.categories.items() %}
+  <tr><td>{{ diff.labels.get(key, key) }}</td><td>{{ c.before }}</td><td>{{ c.after }}</td>
+      <td>{% if c.delta is not none %}{{ '+' if c.delta > 0 }}{{ c.delta }}{% endif %}</td></tr>
+  {% endfor %}
+</table>
+{% for title, keys, note in [
+  ('Regressions (passed before, failing now)', diff.newly_failing, 'Fix these before activating.'),
+  ('Returned failures (passed at some point, failing again)', diff.returned, 'A fix was undone.'),
+  ('Resolved', diff.resolved, ''),
+  ('Still failing', diff.still_failing, ''),
+  ('New scenarios', diff.new_scenarios, 'Generated from new data; no earlier result.')] %}
+<div class="card"><h3>{{ title }} ({{ keys | length }})</h3>{% if note %}<p class="muted">{{ note }}</p>{% endif %}
+  {% if keys %}<ul>{% for k in keys %}<li>{{ k }}</li>{% endfor %}</ul>{% else %}<p class="muted">None.</p>{% endif %}</div>
+{% endfor %}
+{% endblock %}

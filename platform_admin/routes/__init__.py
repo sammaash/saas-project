@@ -3661,3 +3661,7 @@ def register_routes(app: Flask) -> None:
     from .health import health_bp  # noqa: PLC0415  (S6-11 worker heartbeat endpoint)
 
     app.register_blueprint(health_bp)
+
+
+# Bot Studio (bot quality platform): routes live in their own module on admin_bp.
+from . import studio  # noqa: E402,F401
