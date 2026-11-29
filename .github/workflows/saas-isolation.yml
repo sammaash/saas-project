@@ -55,8 +55,12 @@ jobs:
       SAAS_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/saas_platform
       SAAS_TEST_DATABASE_CONFIRM: saas_platform
       SAAS_REQUIRE_TEST_DATABASE: "1"
-      # The production permission-model tests start their own PostgreSQL 17 cluster.
+      # The permission-model tests start their own throwaway clusters: PostgreSQL 16 (the major of
+      # the service container above, for the migration-runner variant tests), 17 and 18. A missing
+      # server binary fails the run instead of skipping the tests.
+      SAAS_REQUIRE_PG16_REGRESSION: "1"
       SAAS_REQUIRE_PG17_REGRESSION: "1"
+      SAAS_REQUIRE_PG18_REGRESSION: "1"
 
     steps:
       - uses: actions/checkout@v4
@@ -70,13 +74,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Install PostgreSQL 17 server binaries (production permission-model tests)
+      - name: Install PostgreSQL 16, 17 and 18 server binaries (permission-model tests)
         run: |
           sudo apt-get update
           sudo apt-get install -y postgresql-common
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y postgresql-17
-          /usr/lib/postgresql/17/bin/postgres --version
+          sudo apt-get install -y postgresql-16 postgresql-17 postgresql-18
+          for major in 16 17 18; do /usr/lib/postgresql/$major/bin/postgres --version; done
 
       - name: Require SaaS test database
         run: test -n "$SAAS_TEST_DATABASE_URL"
