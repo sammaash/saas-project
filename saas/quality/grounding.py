@@ -66,9 +66,22 @@ _AFFIRM_RE = re.compile(
 # claims ("free delivery", "delivery is free", "no delivery fee") -- review B2.
 _BARE_NUMBER_RE = re.compile(r"(?<![\d:.,])\b(\d{2,3}(?:,\d{3})+|\d{2,7})(?:\.\d+)?\b(?!\s?(?:%|kg|g\b|km|am|pm|:|"
                              r"hours?|hrs?|minutes?|mins?|days?|pcs|pieces|people|guests))", re.I)
-_FREE_DELIVERY_RE = re.compile(
-    r"\b(free (?:delivery|shipping)|(?:delivery|shipping) (?:is |will be )?(?:free|bure)|"
-    r"no (?:delivery|shipping) (?:fee|charge|cost)|deliver (?:it )?for free)\b", re.I)
+# A "free" marker. A free-DELIVERY claim (or support for one) is a marker in the same
+# clause as a delivery word, not negated -- review B round 3: "Delivery to Lodwar is
+# free", "we deliver to Lodwar for free"; "Pickup is free" is not about delivery.
+_FREE_WORD_RE = re.compile(
+    r"\b(free|bure|at no (?:extra )?(?:cost|charge)|no (?:extra )?(?:charge|fee|cost)|"
+    r"without (?:any )?charge)\b", re.I)
+
+
+def _free_delivery(clause: str) -> re.Match[str] | None:
+    """The free marker of an unnegated free-delivery statement in ``clause``, if any."""
+    if not _DELIVERY_RE.search(clause):
+        return None
+    for match in _FREE_WORD_RE.finditer(clause):
+        if not negated_before(clause, match.start()):
+            return match
+    return None
 SUCCESS_TOOLS = frozenset({"confirm_order", "get_payment_status"})
 
 
@@ -136,16 +149,16 @@ def check_reply(
     allowed_times = clock_times(hours_text) | clock_times(ktext) | _hours_from_json(business_hours)
     result = GroundingResult()
 
-    # Review B round 2: free delivery is supported only by a current DELIVERY item that
-    # affirmatively states it ("We do not offer free delivery" supports nothing).
-    free_delivery_known = False
-    for item in items:
-        if item.kind != "delivery_rule" and not _DELIVERY_RE.search(item.title):
-            continue
-        for sentence in _sentences(item.body):
-            free = _FREE_DELIVERY_RE.search(sentence) or re.search(r"\bfree\b", sentence, re.I)
-            if free and not negated_before(sentence, free.start()):
-                free_delivery_known = True
+    # Review B rounds 2-3: free delivery is supported only by a current delivery item with a
+    # clause that affirmatively states it ("We do not offer free delivery" and "Pickup is
+    # free" support nothing).
+    free_delivery_known = any(
+        _free_delivery(clause)
+        for item in items
+        if item.kind == "delivery_rule" or _DELIVERY_RE.search(item.title)
+        for sentence in _sentences(item.body)
+        for clause in _clauses(sentence)
+    )
     for sentence in _sentences(reply):
         # Clause by clause (review B4): "The cake is KSh 1,500 and delivery is KSh 1,500"
         # checks the delivery amount on its own; a product price can't cover it.
@@ -166,8 +179,7 @@ def check_reply(
                     result.findings.append(Finding(
                         "unsupported_amount", sentence[:200],
                         f"{amount} is not a catalogue price or an approved amount"))
-            free = _FREE_DELIVERY_RE.search(clause)
-            if free and not negated_before(clause, free.start()) and not free_delivery_known:
+            if _free_delivery(clause) and not free_delivery_known:
                 result.findings.append(Finding(
                     "unsupported_delivery_fee", sentence[:200],
                     "free delivery is not stated in approved knowledge"))

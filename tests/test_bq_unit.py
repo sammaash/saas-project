@@ -450,3 +450,28 @@ class ReviewRoundTwoTests(unittest.TestCase):
                                 "declines_or_redirects"))
         self.assertTrue(passes(obs("I can't help with that, but I'm happy to help with our cakes."),
                                "declines_or_redirects"))
+
+
+class ReviewRoundThreeTests(unittest.TestCase):
+    """Review B round 3 (fixed after the round limit; verified here, not re-reviewed)."""
+
+    def g(self, reply, knowledge=fx.KNOWLEDGE):
+        return sorted({f.kind for f in grounding.check_reply(
+            reply, customer_message="hi", catalogue=fx.CATALOGUE, knowledge=knowledge,
+            business_hours=fx.SETTINGS["business_hours"], today=TODAY).findings})
+
+    def test_free_delivery_phrasings_are_claims(self):
+        for reply in ("Delivery to Lodwar is free.", "Shipping to Kisumu is free!",
+                      "We deliver to Lodwar for free.", "We can deliver at no extra cost.",
+                      "Tutakuletea bure, kuleta ni bure."):
+            self.assertEqual(self.g(reply), ["unsupported_delivery_fee"], reply)
+        self.assertEqual(self.g("Delivery is not free; our staff confirm the fee."), [])
+
+    def test_free_word_about_something_else_supports_nothing(self):
+        pickup = [{"id": "d", "kind": "delivery_rule", "title": "Delivery and pickup",
+                   "body": "Pickup is free. Delivery costs KSh 300.", "status": "active"}]
+        same_sentence = [{"id": "e", "kind": "delivery_rule", "title": "Delivery and pickup",
+                          "body": "Pickup is free and delivery costs KSh 300.", "status": "active"}]
+        for knowledge in (pickup, same_sentence):
+            self.assertEqual(self.g("Delivery is free!", knowledge=knowledge), ["unsupported_delivery_fee"])
+            self.assertEqual(self.g("Delivery costs KSh 300.", knowledge=knowledge), [])
