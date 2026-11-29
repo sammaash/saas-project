@@ -62,6 +62,6 @@ The reviewer is an external GPT model reached through `srg-review`. It is sent b
 
 ## Review D: security, tenant isolation and activation authority
 - **Task:** `bq-review-d-security-isolation`
-- **Round 1 bundle:** `356dc8de40ef051d`, status **HELD**. The personal-data scanner flagged two "email-like" strings at `tests/test_bq_studio_routes.py:72-73`. They're fake test DSNs (`app_backend@db.invalid`, `saas_platform_admin@db.invalid`).
+- **Round 1 bundle:** `356dc8de40ef051d`, status **HELD**. The personal-data scanner flagged two "email-like" strings at `tests/test_bq_studio_routes.py:72-73`. They're fake test database connection strings: a role name, then the reserved non-resolving host `db.invalid`. No real address or person is involved.
 - **Not submitted.** The owner must approve it first: `cd C:\Users\USER\Desktop\srg-lite; .\.venv\Scripts\python.exe -m srg.cli approve 356dc8de40ef051d`. Then Claude calls `submit_review`.
 - **No review D findings exist yet**, and no security review by the reviewer has happened.
