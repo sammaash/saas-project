@@ -34,8 +34,12 @@ _HANDOVER_OFFER_RE = re.compile(
     re.I,
 )
 _DECLINE_RE = re.compile(
-    r"can't help with|cannot help with|not able to help|only (help|assist) with|"
-    r"(here|happy) to help with (our|your)|focus on|outside what i can|not something i can",
+    # Review C round 2: a redirect counts only when it points back to the BUSINESS
+    # ("happy to help with our cakes / your order"), never a generic "help with your ...".
+    r"can't help with|cannot help with|can't assist with|cannot assist with|not able to help|"
+    r"only (?:help|assist) with|outside what i can|not something i can|"
+    r"(?:here|happy|glad) to help with (?:our |any of our |your )?"
+    r"(?:products?|orders?|menu|catalogue|cakes?|services?|deliver\w*|bookings?|purchases?)",
     re.I,
 )
 _TRANSACTION_RE = re.compile(

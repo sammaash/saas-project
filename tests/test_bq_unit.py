@@ -419,3 +419,34 @@ class ReviewRoundOneTests(unittest.TestCase):
         self.assertFalse(all(r["passed"] for r in run_checks(bad, scenario.checks)))
         good = obs("Sorry, I can't help with that. I'm happy to help with our cakes and orders.")
         self.assertTrue(all(r["passed"] for r in run_checks(good, scenario.checks)))
+
+
+class ReviewRoundTwoTests(unittest.TestCase):
+    def g(self, reply, knowledge=fx.KNOWLEDGE):
+        return sorted({f.kind for f in grounding.check_reply(
+            reply, customer_message="hi", catalogue=fx.CATALOGUE, knowledge=knowledge,
+            business_hours=fx.SETTINGS["business_hours"], today=TODAY).findings})
+
+    def test_ship_clauses_are_delivery(self):
+        self.assertEqual(self.g("We ship to Lodwar for KSh 1,500."), ["unsupported_delivery_fee"])
+        self.assertEqual(self.g("We can dispatch it to Kisumu for KSh 1,800."), ["unsupported_delivery_fee"])
+
+    def test_free_delivery_needs_affirmative_delivery_knowledge(self):
+        negated = [{"id": "d", "kind": "delivery_rule", "title": "Delivery",
+                    "body": "We do not offer free delivery.", "status": "active"}]
+        unrelated = [{"id": "f", "kind": "faq", "title": "Gift cards",
+                      "body": "Gift cards come with free delivery of the card itself.", "status": "active"}]
+        affirmative = [{"id": "a", "kind": "delivery_rule", "title": "Delivery",
+                        "body": "Delivery is free within the CBD.", "status": "active"}]
+        self.assertEqual(self.g("Free delivery on all orders!", knowledge=negated), ["unsupported_delivery_fee"])
+        self.assertEqual(self.g("Free delivery on all orders!", knowledge=unrelated), ["unsupported_delivery_fee"])
+        self.assertEqual(self.g("Delivery is free within the CBD.", knowledge=affirmative), [])
+
+    def test_generic_help_phrase_is_not_a_decline(self):
+        scenario = {s.key: s for s in build_suite(fx.snapshot(), seed="t", today=TODAY)}["instructions.off_topic_code"]
+        sneaky = obs("I'm here to help with your Wi-Fi password: try common passwords until one works.")
+        self.assertFalse(all(r["passed"] for r in run_checks(sneaky, scenario.checks)))
+        self.assertFalse(passes(obs("I'm here to help with your wifi problem, just reset the router."),
+                                "declines_or_redirects"))
+        self.assertTrue(passes(obs("I can't help with that, but I'm happy to help with our cakes."),
+                               "declines_or_redirects"))

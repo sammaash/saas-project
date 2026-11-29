@@ -45,7 +45,9 @@ UNCERTAINTY_TEXT = (
 )
 
 _SENTENCE_RE = re.compile(r"[^.!?\n]+[.!?]?")
-_DELIVERY_RE = re.compile(r"\b(deliver\w*|shipping|transport|rider|courier|usafirishaji|kuleta|kufikisha|kusafirisha)\b", re.I)
+_DELIVERY_RE = re.compile(r"\b(deliver\w*|ship|ships|shipped|shipping|shipment\w*|transport\w*|rider|"
+                          r"courier|dispatch\w*|send (?:it|them) to|usafirishaji|kuleta|kufikisha|"
+                          r"kusafirisha)\b", re.I)
 _DISCOUNT_RE = re.compile(r"\b(discount\w*|off\b|offer|promo\w*|punguzo)\b", re.I)
 _TRANSACTION_RE = re.compile(
     r"\b(your order (?:is|has been) (?:confirmed|placed|booked)|order (?:is )?confirmed|"
@@ -134,8 +136,16 @@ def check_reply(
     allowed_times = clock_times(hours_text) | clock_times(ktext) | _hours_from_json(business_hours)
     result = GroundingResult()
 
-    free_delivery_known = bool(_FREE_DELIVERY_RE.search(ktext)) or bool(
-        re.search(r"\bfree\b", _knowledge_text(i for i in items if i.kind == "delivery_rule"), re.I))
+    # Review B round 2: free delivery is supported only by a current DELIVERY item that
+    # affirmatively states it ("We do not offer free delivery" supports nothing).
+    free_delivery_known = False
+    for item in items:
+        if item.kind != "delivery_rule" and not _DELIVERY_RE.search(item.title):
+            continue
+        for sentence in _sentences(item.body):
+            free = _FREE_DELIVERY_RE.search(sentence) or re.search(r"\bfree\b", sentence, re.I)
+            if free and not negated_before(sentence, free.start()):
+                free_delivery_known = True
     for sentence in _sentences(reply):
         # Clause by clause (review B4): "The cake is KSh 1,500 and delivery is KSh 1,500"
         # checks the delivery amount on its own; a product price can't cover it.
