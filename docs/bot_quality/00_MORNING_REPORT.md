@@ -65,8 +65,8 @@ The work is on branch `feature/bot-quality-platform` in the worktree `C:\Users\U
 
 | Run | Result |
 |---|---|
-| New suites on PG17 (`test_bq_db`, `test_bq_unit`, `test_bq_vertical_slice`, `test_bq_studio_routes`): final run `bq7` | **74 passed** |
-| Unit, engine and route tests without a database (`test_bq_unit`, `test_saas_bot`, `test_bq_studio_routes`) | **74 passed** |
+| New suites on PG17 (`test_bq_db`, `test_bq_unit`, `test_bq_vertical_slice`, `test_bq_studio_routes`): final run `bq9` | **76 passed** |
+| Unit, engine and route tests without a database (`test_bq_unit`, `test_saas_bot`, `test_bq_studio_routes`) | **76 passed** |
 | Full regression on PG17 at the first commit `a483a46` | **2247 passed** |
 | Full regression on **PG18** | **Not verified.** The run was stopped because the host ran low on memory, and I didn't restart it, as instructed. The failures seen before the stop were in two groups. One was the then-unregistered Studio route tests, which pass now. The other was around `test_migration_0049_path` (the million-message test), probably memory pressure, but unverified. |
 | Full regression on PG17 after the review fixes | **Not re-run.** The fixes touch only the new `saas/quality` package, the Studio service and the `bot.py` prompt path, and `test_saas_bot` passes. A full re-run is still recommended. |
@@ -94,12 +94,12 @@ The 3 remaining failures are genuine defects in the simulated model. It always q
 | A: architecture | 1 | request_changes. 5 findings, all accepted and fixed. |
 | B: anti-hallucination | 3 (the maximum) | request_changes. Round 3 had 2 findings, accepted and **fixed after the round limit; those fixes weren't re-reviewed**. |
 | C: evaluation engine | 3 | **approve** |
-| D: security and isolation | 0 | **HELD, not submitted.** See section J. |
+| D: security and isolation | 3 (submitted after owner approval, 2026-11-30) | **approve**. 6 findings: 5 fixed; synchronous evaluation left as a known limit (D-11). |
 | E: integrated platform and UX | 2 | comment (non-blocking). The remaining wording issue is fixed but wasn't re-reviewed. |
 
 ## E. Findings
 - Every finding is in `03_REVIEW_FINDINGS_REGISTER.md`.
-- **24 reviewer findings:** 24 accepted, 0 rejected. Each was checked against the code first, and each fix has a regression test.
+- **30 reviewer findings:** 30 accepted, 0 rejected. Each was checked against the code first. 29 are fixed, each with a regression test; the other (synchronous evaluation) is deferred to owner decision D-11.
 - I also found and fixed 2 problems myself:
   - the money regex read "takes 2" as "KES 2";
   - READY could be given when a category had no test data.
@@ -122,25 +122,23 @@ The 3 remaining failures are genuine defects in the simulated model. It always q
 - The audit is written before the result commits, but on a separate connection (the existing platform pattern). It isn't one shared transaction.
 
 ## H. Not done / incomplete
-1. Review D (security): held, not reviewed.
-2. A real-model evaluation.
-3. Full regression on PG18. Also a full PG17 re-run after the review fixes.
-4. A re-review of the round-3 fixes for review B.
-5. A model judge (by design, v1).
+1. A real-model evaluation.
+2. Full regression on PG18. Also a full PG17 re-run after the review fixes.
+3. A re-review of the round-3 fixes for review B.
+4. A model judge (by design, v1).
+5. Moving evaluation to a background worker (review D1-2, D-11).
 
 ## I. Recommended next steps (in order)
-1. Approve the held bundle for review D (section J), then let me submit it and fix any findings.
-2. Supply a **non-production** OpenAI key, and approve a capped real-model run on the synthetic tenant.
-3. When memory allows, run `test_migration_0049_path` on its own, then the full PG18 and PG17 suites.
-4. Make decisions D-05, D-08 and D-11 below.
-5. Only then: open a pull request, and plan the production migration under a separate written authorisation.
+1. Supply a **non-production** OpenAI key, and approve a capped real-model run on the synthetic tenant.
+2. When memory allows, run `test_migration_0049_path` on its own, then the full PG18 and PG17 suites.
+3. Make decisions D-05, D-08 and D-11 below.
+4. Only then: open a pull request, and plan the production migration under a separate written authorisation.
 
 ## J. Decision register: owner decisions needed
 
 | ID | Decision | My recommendation |
 |---|---|---|
-| **srg** | Review D bundle `356dc8de40ef051d` was HELD. The scanner matched two fake test database strings that use the reserved host `db.invalid`; no real person or address is involved. To approve, run `cd C:\Users\USER\Desktop\srg-lite; .\.venv\Scripts\python.exe -m srg.cli approve 356dc8de40ef051d` yourself. | Approve, then I submit it. |
-| D-03 | Applying migration 0053 to production | Not yet: wait for review D and PG18. |
+| D-03 | Applying migration 0053 to production | Not yet: wait for PG18 and D-11. |
 | D-05 | The legacy `/rules` editor: keep it with a drift warning, or route its saves into drafts | Route it into drafts. |
 | D-07 | Who may activate (platform admin only today) | Keep it platform-admin only for v1. |
 | D-08 | **Proposed** scoring policy: hallucination 20, pricing 15, knowledge 15, security 10, handover 10, instructions 10, workflow 10, uncertainty 5, consistency 5. READY needs a score of 85 or more, every category at 70 or more, no critical failure and every category tested. A warning appears when the guard replaced 20% or more of replies. | Approve or adjust. **It isn't in effect as policy until you approve it.** |

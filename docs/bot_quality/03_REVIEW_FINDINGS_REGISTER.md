@@ -62,9 +62,23 @@ The reviewer is an external GPT model reached through `srg-review`. It is sent b
 
 ## Review D: security, tenant isolation and activation authority
 - **Task:** `bq-review-d-security-isolation`
-- **Round 1 bundle:** `356dc8de40ef051d`, status **HELD**. The personal-data scanner flagged two "email-like" strings at `tests/test_bq_studio_routes.py:72-73`. They're fake test database connection strings: a role name, then the reserved non-resolving host `db.invalid`. No real address or person is involved.
-- **Not submitted.** The owner must approve it first: `cd C:\Users\USER\Desktop\srg-lite; .\.venv\Scripts\python.exe -m srg.cli approve 356dc8de40ef051d`. Then Claude calls `submit_review`.
-- **No review D findings exist yet**, and no security review by the reviewer has happened.
+- **Reviewer model:** gpt-5.5-2026-04-23
+- Round 1 was first HELD by the personal-data scanner. It flagged two fake test database strings on the reserved host `db.invalid`. The owner approved it on 2026-11-30, and it was then submitted.
+
+| Round | Bundle | Verdict |
+|---|---|---|
+| 1 | `356dc8de40ef051d` | request_changes |
+| 2 | `cbbe8254e9d8b96a` (delta only) | request_changes |
+| 3 | `6941248e3dd586db` (delta only) | **approve** |
+
+| # | Severity | Finding | Verified | Decision | Resolution |
+|---|---|---|---|---|---|
+| D1-1 | major | The evaluation audit isn't atomic with the evaluation writes | True for the round-1 snapshot. The completion audit had already been fixed under E1-2; the failure path was still unaudited. | Accepted | The audit is written before the result commits (`on_complete`), and failed or aborted evaluations are now audited as `bot.evaluation_failed`. The limit is stated: the audit uses the platform connection, so the guarantee is "audited before commit". |
+| D1-2 | major | Evaluation runs synchronously in the admin request | True | **Accepted as a known limit; not fixed in v1** | Owner decision D-11: move evaluation to a background worker before production. Only platform admins can run it, and it's CSRF-protected and test-environment only. |
+| D1-3 | major | UUID validation accepts malformed 36-character strings | True | Accepted | The value is parsed with `uuid.UUID` and the canonical form is used; anything else gives a 404. Route tests cover three malformed values. |
+| D1-4 | minor | A leaked canary was stored in the transcripts | True | Accepted | The checks run first, then the whole result is redacted before storage. Test: `test_leaked_canary_is_detected_then_redacted`. |
+| D1-5 | minor | `saas_platform_admin` wasn't explicitly revoked on the new tables | True | Accepted | A conditional revoke was added to the migration. The structure test checks that the role has no SELECT on any of the 4 tables. |
+| D2-1 | major | Canary redaction skipped mapping keys | True | Accepted | Keys are now redacted too. Test: `test_redaction_covers_keys_and_nesting`. |
 
 ## Review E: integrated platform, owner UX and documentation honesty
 - **Task:** `bq-review-e-final-platform`
