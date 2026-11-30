@@ -293,8 +293,9 @@ def list_versions(cur: Any) -> list[dict[str, Any]]:
     return _all(
         cur,
         "select v.id, v.version_no, v.status, v.note, v.content_hash, v.created_at, v.approved_at, "
-        "v.activated_at, e.id as last_evaluation_id, e.score as last_score, e.verdict as last_verdict "
-        "from public.bot_config_versions v left join lateral (select id, score, verdict from "
+        "v.activated_at, e.id as last_evaluation_id, e.score as last_score, e.verdict as last_verdict, "
+        "e.outcome as last_outcome "
+        "from public.bot_config_versions v left join lateral (select id, score, verdict, outcome from "
         "public.bot_evaluations where config_version_id = v.id and tenant_id = v.tenant_id and "
         "status = 'completed' and suite <> 'rerun' order by created_at desc, id desc limit 1) e on true "
         "where v.tenant_id = app.current_tenant_id() order by v.version_no desc",
@@ -325,7 +326,7 @@ def active_version(cur: Any) -> dict[str, Any] | None:
 def latest_evaluation(cur: Any, version_id: str) -> dict[str, Any] | None:
     return _one(
         cur,
-        "select id, score, verdict, summary, created_at from public.bot_evaluations "
+        "select id, score, verdict, outcome, summary, created_at from public.bot_evaluations "
         "where config_version_id = %s and tenant_id = app.current_tenant_id() "
         "and status = 'completed' and suite <> 'rerun' order by created_at desc, id desc limit 1",
         (version_id,),
@@ -343,6 +344,12 @@ def approve(cur: Any, version_id: str, *, actor: str, acknowledge_not_ready: boo
         raise QualityStoreError(
             "evaluation_failed",
             "The latest evaluation FAILED on a critical check. Fix the configuration and evaluate again.")
+    if evaluation.get("outcome") == "incomplete":
+        # Policy v1: an incomplete run has no official score, so it cannot support an approval
+        # (production check 2026-11-30: Approve was offered after an INCOMPLETE evaluation).
+        raise QualityStoreError(
+            "evaluation_incomplete",
+            "The latest evaluation is INCOMPLETE and has no official score. Evaluate again.")
     if evaluation["verdict"] != "ready" and not acknowledge_not_ready:
         raise QualityStoreError(
             "not_ready_unacknowledged",
@@ -567,11 +574,15 @@ def complete_evaluation(cur: Any, evaluation_id: str, version_id: str, score: Ma
     cur.execute(
         "update public.bot_evaluations set status = 'completed', score = %s, verdict = %s, "
         "category_scores = %s, summary = %s, completed_at = now(), policy_version = %s, outcome = %s, "
-        "band = %s, provisional_score = %s, reliability = %s, failure_kind = %s "
+        "band = %s, provisional_score = %s, reliability = %s, failure_kind = %s, "
+        # A queued (D-11) evaluation has no model until the worker runs it; record the one used, as the
+        # report header shows "model n/a" otherwise (production evaluation 2026-11-30).
+        "model = coalesce(model, %s) "
         "where id = %s and tenant_id = app.current_tenant_id() and status = 'running'",
         (score["score"], score["verdict"], _jsonb(score["categories"]), _jsonb(score["summary"]),
          score.get("policy_version"), score.get("outcome"), score.get("band"), score.get("provisional_score"),
-         _jsonb(score.get("reliability") or {}), score.get("failure_kind"), evaluation_id),
+         _jsonb(score.get("reliability") or {}), score.get("failure_kind"),
+         (score.get("summary") or {}).get("model"), evaluation_id),
     )
     if cur.rowcount != 1:
         # D-11: the evaluation is no longer running (e.g. failed as abandoned while a slow

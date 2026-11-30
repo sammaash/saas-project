@@ -78,12 +78,16 @@ class QueueTests(_Base):
         with self.tx() as cur:
             eid = store.enqueue_evaluation(cur, str(version["id"]), actor=None, only=ONLY)
         config = WorkerConfig(database_url=self.url, environment="development", worker_jobs=("j8_evaluations",))
-        loop = WorkerLoop(config, bot_provider=fx.HonestProvider(snap), worker_id="test-worker")
+        provider = fx.HonestProvider(snap)
+        provider._model = "gpt-test-model"  # as OpenAIChatProvider exposes it
+        loop = WorkerLoop(config, bot_provider=provider, worker_id="test-worker")
         result = loop.run_once()
         self.assertTrue(result.ok, result.code)
         with self.tx() as cur:
             ev = store.get_evaluation(cur, eid)
         self.assertEqual(ev["status"], "completed")
+        # production evaluation 2026-11-30: a queued evaluation showed "model n/a"; the worker's model is recorded
+        self.assertEqual(ev["model"], "gpt-test-model")
         self.assertEqual(ev["suite"], store.RERUN_SUITE)
         self.assertEqual(ev["summary"]["repeats"], 3)
         self.assertEqual(sorted(r["scenario_key"] for r in ev["results"]), sorted(ONLY))
