@@ -176,6 +176,16 @@ def set_bot_quality_rule(admin_user_id: str, tenant_id: str, rule_key: str, enab
         return cursor.fetchone()[0]
 
 
+def bot_quality_leaderboard(admin_user_id: str, date_from: Any = None, date_to: Any = None,
+                            tenant_id: str | None = None, url: str | None = None) -> list[dict[str, Any]]:
+    """Leaderboard rows (policy v1, decision E): one summary row per tenant, unordered.
+    The database checks the administrator and returns no transcripts or evidence."""
+    with platform_transaction(admin_user_id, url) as cursor:
+        cursor.execute("select * from app.platform_bot_quality_leaderboard(%s, %s, %s)",
+                       (date_from, date_to, tenant_id))
+        return _rows(cursor)
+
+
 def overview(admin_user_id: str, url: str | None = None) -> dict[str, Any]:
     with platform_transaction(admin_user_id, url) as cursor:
         cursor.execute("select app.platform_overview()")

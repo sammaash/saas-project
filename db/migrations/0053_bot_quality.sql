@@ -394,3 +394,75 @@ revoke all on function app.platform_set_bot_quality_rule(uuid, text, boolean) fr
 revoke execute on function app.platform_set_bot_quality_rule(uuid, text, boolean)
   from app_backend, authenticated, anon;
 grant execute on function app.platform_set_bot_quality_rule(uuid, text, boolean) to saas_platform_admin;
+
+-- ---------------------------------------------------------------------------
+-- AI Quality policy v1, decision E: cross-tenant leaderboard data (platform admins only).
+-- ---------------------------------------------------------------------------
+-- One row per tenant: its latest completed, full-suite, policy-v1 evaluation of its ACTIVE
+-- version (what customers get now), optionally within [p_from, p_to) by completion time and
+-- for one tenant. Summary columns only: no transcripts, replies, checks or evidence. Ordering
+-- and grouping are done by the application (saas/quality/policy.rank), never by score alone.
+-- The function owner (saas_platform_provisioner) reads the two tables through SELECT-only
+-- policies; no other role gains access.
+create policy bot_config_versions_provisioner_select on public.bot_config_versions
+  for select to saas_platform_provisioner using (true);
+create policy bot_evaluations_provisioner_select on public.bot_evaluations
+  for select to saas_platform_provisioner using (true);
+grant select on public.bot_config_versions, public.bot_evaluations to saas_platform_provisioner;
+
+create index bot_evaluations_completed_idx
+  on public.bot_evaluations (tenant_id, completed_at desc) where status = 'completed';
+
+create or replace function app.platform_bot_quality_leaderboard(
+  p_from timestamptz default null,
+  p_to timestamptz default null,
+  p_tenant_id uuid default null
+)
+returns table (
+  tenant_id uuid, tenant_name text, version_no integer, evaluation_id uuid, completed_at timestamptz,
+  outcome text, score numeric, band text, provisional_score numeric, categories jsonb,
+  critical_failures jsonb, weakest text, strongest text, reliability jsonb
+)
+language plpgsql
+stable
+security definer
+set search_path = pg_catalog, public, app, pg_temp
+as $$
+begin
+  perform app.require_platform_admin();
+  if p_from is not null and p_to is not null and p_from >= p_to then
+    raise exception using errcode = '22023', message = 'bot_quality_leaderboard: from must be before to';
+  end if;
+  return query
+    select distinct on (e.tenant_id)
+           e.tenant_id, t.name, v.version_no, e.id, e.completed_at,
+           e.outcome, e.score, e.band, e.provisional_score,
+           coalesce((select jsonb_object_agg(c.key, jsonb_build_object(
+                              'score', c.value -> 'score', 'status', c.value ->> 'status'))
+                       from jsonb_each(e.category_scores) c), '{}'::jsonb),
+           coalesce(e.summary -> 'critical_failure_rules', '[]'::jsonb),
+           e.summary ->> 'weakest', e.summary ->> 'strongest',
+           jsonb_build_object('calls', e.reliability -> 'calls',
+                              'completion_rate', e.reliability -> 'completion_rate',
+                              'timeouts', e.reliability -> 'timeouts',
+                              'p95_ms', e.reliability -> 'latency_ms' -> 'p95')
+      from public.bot_evaluations e
+      join public.bot_config_versions v on v.id = e.config_version_id and v.tenant_id = e.tenant_id
+      join public.tenants t on t.id = e.tenant_id
+     where v.status = 'active'
+       and e.status = 'completed'
+       and e.policy_version is not null
+       and e.outcome is not null
+       and e.suite <> 'rerun'
+       and (p_tenant_id is null or e.tenant_id = p_tenant_id)
+       and (p_from is null or e.completed_at >= p_from)
+       and (p_to is null or e.completed_at < p_to)
+     order by e.tenant_id, e.completed_at desc, e.id desc;
+end;
+$$;
+
+alter function app.platform_bot_quality_leaderboard(timestamptz, timestamptz, uuid) owner to saas_platform_provisioner;
+revoke all on function app.platform_bot_quality_leaderboard(timestamptz, timestamptz, uuid) from public;
+revoke execute on function app.platform_bot_quality_leaderboard(timestamptz, timestamptz, uuid)
+  from app_backend, authenticated, anon;
+grant execute on function app.platform_bot_quality_leaderboard(timestamptz, timestamptz, uuid) to saas_platform_admin;

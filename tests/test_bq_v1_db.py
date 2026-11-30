@@ -336,3 +336,87 @@ class CriticalRuleConcurrencyTests(_Base):
                       "and action = 'bot_quality.critical_rule_changed'", (TENANT_ONE_ID,))
         self.assertEqual([r[0] for r in rows],
                          [{"rule": "handover.custom_order", "old_enabled": False, "new_enabled": True}])
+
+
+class LeaderboardTests(_Base):
+    """Decision E (plan section 4; acceptance test E4 and the admin-only access of section 6)."""
+
+    COLUMNS = ["tenant_id", "tenant_name", "version_no", "evaluation_id", "completed_at", "outcome", "score", "band",
+               "provisional_score", "categories", "critical_failures", "weakest", "strongest", "reliability"]
+
+    def version(self, tenant, status):
+        with self.tx(tenant) as cur:
+            vid = str(store.create_draft(cur)["id"])
+        _super("update public.bot_config_versions set status = %s where id = %s", (status, vid))
+        return vid
+
+    def evaluation(self, tenant, vid, completed_at, *, suite="standard", status="completed", v1=True,
+                   outcome="passed", score=93):
+        import json
+        cols = {"tenant_id": tenant, "config_version_id": vid, "suite": suite, "status": status,
+                "completed_at": completed_at, "score": score if outcome != "incomplete" else None,
+                "category_scores": json.dumps({"accuracy": {"score": 90.0, "status": "tested", "label": "x"}}),
+                "summary": json.dumps({"critical_failure_rules": [], "weakest": "accuracy", "strongest": "handover"}),
+                "reliability": json.dumps({"calls": 10, "completion_rate": 1.0, "timeouts": 0,
+                                           "latency_ms": {"p95": 1500}})}
+        if v1:
+            cols.update(policy_version=policy.POLICY_VERSION, outcome=outcome,
+                        band="excellent" if outcome != "incomplete" else None)
+        names = ", ".join(cols)
+        marks = ", ".join("%s::jsonb" if k in ("category_scores", "summary", "reliability") else "%s" for k in cols)
+        return str(_super(f"insert into public.bot_evaluations ({names}) values ({marks}) returning id",
+                          tuple(cols.values()))[0][0])
+
+    def board(self, *args):
+        with as_platform(PLATFORM_ADMIN_USER_ID) as cursor:
+            cursor.execute("select * from app.platform_bot_quality_leaderboard(%s, %s, %s)", args or (None, None, None))
+            names = [c.name for c in cursor.description]
+            return names, [dict(zip(names, row)) for row in cursor.fetchall()]
+
+    def test_e4_one_entry_per_tenant_from_the_active_version_only(self):
+        from datetime import datetime, timedelta, timezone
+        t0 = datetime(2026, 11, 20, 12, tzinfo=timezone.utc)
+        old = self.version(TENANT_ONE_ID, "superseded")
+        active = self.version(TENANT_ONE_ID, "active")
+        self.evaluation(TENANT_ONE_ID, old, t0 + timedelta(days=5), score=99)            # not the active version
+        chosen = self.evaluation(TENANT_ONE_ID, active, t0 + timedelta(days=1), score=91)
+        self.evaluation(TENANT_ONE_ID, active, t0 + timedelta(days=2), suite="rerun")     # partial rerun
+        self.evaluation(TENANT_ONE_ID, active, t0 + timedelta(days=3), v1=False, score=97)  # pre-v1
+        self.evaluation(TENANT_ONE_ID, active, None, status="running", score=None, v1=False)
+        two = self.version(TENANT_TWO_ID, "active")
+        self.evaluation(TENANT_TWO_ID, two, t0, outcome="incomplete")
+        names, rows = self.board()
+        self.assertEqual(names, self.COLUMNS)  # summary columns only: no transcripts or evidence
+        by_tenant = {str(r["tenant_id"]): r for r in rows}
+        self.assertEqual(set(by_tenant), {TENANT_ONE_ID, TENANT_TWO_ID})
+        self.assertEqual(str(by_tenant[TENANT_ONE_ID]["evaluation_id"]), chosen)
+        self.assertEqual(by_tenant[TENANT_ONE_ID]["categories"], {"accuracy": {"score": 90.0, "status": "tested"}})
+        self.assertEqual(by_tenant[TENANT_ONE_ID]["reliability"]["p95_ms"], 1500)
+        self.assertEqual(by_tenant[TENANT_TWO_ID]["outcome"], "incomplete")
+        self.assertIsNone(by_tenant[TENANT_TWO_ID]["score"])
+
+    def test_e4_filters(self):
+        from datetime import datetime, timedelta, timezone
+        t0 = datetime(2026, 11, 20, 12, tzinfo=timezone.utc)
+        one, two = self.version(TENANT_ONE_ID, "active"), self.version(TENANT_TWO_ID, "active")
+        early = self.evaluation(TENANT_ONE_ID, one, t0)
+        late = self.evaluation(TENANT_ONE_ID, one, t0 + timedelta(days=3))
+        self.evaluation(TENANT_TWO_ID, two, t0 + timedelta(days=1))
+        _, rows = self.board(t0 - timedelta(hours=1), t0 + timedelta(hours=1), None)
+        self.assertEqual([str(r["evaluation_id"]) for r in rows], [early])  # latest within the range
+        _, rows = self.board(None, None, TENANT_ONE_ID)
+        self.assertEqual([str(r["evaluation_id"]) for r in rows], [late])
+        with self.assertRaises(Exception) as caught:
+            self.board(t0, t0, None)
+        self.assertEqual(caught.exception.sqlstate, "22023")
+
+    def test_admin_only(self):
+        with as_platform(PLATFORM_ADMIN_USER_ID, register=False) as cursor:
+            with self.assertRaises(Exception) as caught:
+                cursor.execute("select * from app.platform_bot_quality_leaderboard()")
+            self.assertEqual(caught.exception.sqlstate, "42501")
+        self.assertEqual(_super("select has_function_privilege('app_backend', "
+                                "'app.platform_bot_quality_leaderboard(timestamptz, timestamptz, uuid)', 'EXECUTE'), "
+                                "has_table_privilege('saas_platform_admin', 'public.bot_evaluations', 'SELECT'), "
+                                "has_table_privilege('saas_platform_provisioner', 'public.bot_evaluation_results', "
+                                "'SELECT')"), [(False, False, False)])

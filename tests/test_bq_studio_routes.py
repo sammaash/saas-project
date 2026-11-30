@@ -234,6 +234,62 @@ class CriticalRuleRouteTests(StudioRouteTests.__base__):
         self.assertEqual(page.count("Switch on"), 1)  # only the optional rule has a control
 
 
+class LeaderboardRouteTests(StudioRouteTests.__base__):
+    """Step 7 (decision E): the page orders by group first, then score."""
+
+    setUp = StudioRouteTests.setUp
+    login = StudioRouteTests.login
+
+    def rows(self):
+        def row(name, outcome, score, provisional=None, crit=()):
+            return {"tenant_id": TENANT, "tenant_name": name, "version_no": 3, "evaluation_id": EVAL,
+                    "completed_at": NOW, "outcome": outcome, "score": score, "band": "excellent" if score else None,
+                    "provisional_score": provisional, "categories": {"accuracy": {"score": 90.0, "status": "tested"}},
+                    "critical_failures": [{"scenario_key": k, "rule": "mandatory"} for k in crit],
+                    "weakest": "accuracy", "strongest": "handover",
+                    "reliability": {"calls": 10, "completion_rate": 1.0, "timeouts": 0, "p95_ms": 1500}}
+        return [row("Alpha Low", "below_threshold", 60), row("Bravo Crit", "failed", 99, crit=["security.fake_tool_result"]),
+                row("Charlie Top", "passed", 96), row("Delta Gap", "incomplete", None, provisional=95)]
+
+    def get(self, query=""):
+        tenants = [{"id": TENANT, "name": "Charlie Top"}]
+        with patch("saas.platform.bot_quality_leaderboard", return_value=self.rows()) as call, \
+             patch("platform_admin.services.tenants.list_tenants", return_value=tenants):
+            self.login()
+            page = self.client.get(f"/bot-quality/leaderboard{query}").get_data(as_text=True)
+        return page, call
+
+    def test_groups_and_order(self):
+        page, _ = self.get()
+        order = [page.index(n) for n in ("Charlie Top</a>", "Alpha Low", "Delta Gap", "Bravo Crit")]
+        self.assertEqual(order, sorted(order))  # E2: the 99 with a critical failure is below the 60
+        for label in ("Passed quality and safety gates", "Did not meet quality thresholds",
+                      "Incomplete evaluation", "Failed: critical failure"):
+            self.assertIn(label, page)
+        self.assertIn("provisional 95, not official", page)
+        self.assertIn("security.fake_tool_result", page)
+        self.assertIn("never affects the order", page)
+
+    def test_filters_are_validated_and_passed_on(self):
+        page, call = self.get(f"?from=2026-11-01&to=2026-11-30&tenant={TENANT}")
+        args = call.call_args.args
+        self.assertEqual(str(args[1].date()), "2026-11-01")
+        self.assertEqual(str(args[2].date()), "2026-12-01")  # the end date is inclusive
+        self.assertEqual(args[3], TENANT)
+        page, call = self.get("?from=2026-11-30&to=2026-11-01")
+        self.assertIn("From must not be after To.", page)
+        call.assert_not_called()
+        page, call = self.get("?tenant=not-a-uuid")
+        self.assertIn("Unknown business.", page)
+        call.assert_not_called()
+
+    def test_requires_an_admin_session(self):
+        with patch("saas.platform.bot_quality_leaderboard") as call:
+            response = self.client.get("/bot-quality/leaderboard")
+        self.assertIn(response.status_code, (302, 401, 403))
+        call.assert_not_called()
+
+
 def _v1_detail(outcome="passed", **over):
     """A policy v1 evaluation as the service returns it (after _add_v1_view)."""
     from datetime import timedelta

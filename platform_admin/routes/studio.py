@@ -12,7 +12,9 @@ import uuid
 from flask import abort, flash, redirect, render_template, request, url_for
 
 from ..authz import admin_required, context
+from ..services import bot_quality_leaderboard as leaderboard_service
 from ..services import bot_studio as studio_service
+from ..services import tenants as tenant_service
 from ..services.validation import ServiceError
 from . import _tenant, admin_bp
 from flask import g
@@ -153,3 +155,18 @@ def studio_compare(tenant_id):
     except ServiceError:
         abort(404)
     return render_template("studio_compare.html", tenant=tenant, tab="studio", diff=diff)
+
+
+@admin_bp.get("/bot-quality/leaderboard")
+@admin_required
+def bot_quality_leaderboard():
+    """Decision E: cross-business ranking for platform administrators (summary data only)."""
+    settings = context().settings
+    try:
+        filters = leaderboard_service.filters_from(request.args)
+        data = leaderboard_service.leaderboard(settings, g.admin_id, filters)
+    except ServiceError as error:
+        flash(error.message, "error")
+        filters, data = {"from": None, "to": None, "tenant": None}, None
+    tenants = tenant_service.list_tenants(settings, g.admin_id)
+    return render_template("bot_quality_leaderboard.html", data=data, filters=filters, tenants=tenants)

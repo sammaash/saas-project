@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block title %}Bot quality leaderboard{% endblock %}
+{% block content %}
+<style>
+  .lb td, .lb th { white-space: nowrap; }
+  .group-passed h3 { color: #1e5631; } .group-failed h3 { color: #7a1010; }
+  .group-incomplete h3, .group-below_threshold h3 { color: #6b4e00; }
+  .crit { color: #7a1010; font-weight: 600; }
+  .nt { color: #666; font-style: italic; }
+</style>
+<h2>Bot quality leaderboard</h2>
+<p class="muted">One entry per business: the latest complete evaluation of the bot version customers currently get
+  (AI Quality policy {{ data.policy_version if data else '' }}). Partial re-runs and evaluations from before this
+  policy are not included. A bot with a critical failure is always listed below every bot without one, whatever its
+  score. Incomplete evaluations have no official score and are not ranked. Technical reliability is shown for
+  information only and never affects the order.</p>
+
+<form method="get" action="{{ url_for('admin.bot_quality_leaderboard') }}" class="card">
+  <label>Business
+    <select name="tenant">
+      <option value="">All businesses</option>
+      {% for t in tenants %}<option value="{{ t.id }}" {{ 'selected' if filters.tenant and filters.tenant == t.id | string }}>{{ t.name }}</option>{% endfor %}
+    </select></label>
+  <label>Evaluated from <input type="date" name="from" value="{{ filters['from'] or '' }}"></label>
+  <label>to <input type="date" name="to" value="{{ filters['to'] or '' }}"></label>
+  <button type="submit">Filter</button>
+  <span class="muted">(dates in UTC; the end date is included)</span>
+</form>
+
+{% if data is not none %}
+{% if not data.groups %}
+<p>No business has a complete evaluation of its active version under this policy{% if filters['from'] or filters['to'] or filters.tenant %} for these filters{% endif %}.</p>
+{% endif %}
+{% for group in data.groups %}
+<section class="group-{{ group.outcome }}">
+  <h3>{{ group.label }} ({{ group.entries | length }})</h3>
+  <table class="lb">
+    <thead><tr>
+      <th>Rank</th><th>Business</th><th>Version</th><th>Score</th><th>Band</th>
+      {% for key, label in data.categories.items() %}<th title="{{ label }}">{{ label.split(' ')[0] }}</th>{% endfor %}
+      <th>Strongest</th><th>Weakest</th><th>Critical failure</th><th>Reliability</th><th>Evaluated</th><th></th>
+    </tr></thead>
+    <tbody>
+    {% for e in group.entries %}
+      <tr>
+        <td>{{ e.rank if e.rank else '—' }}</td>
+        <td><a href="{{ url_for('admin.tenant_studio', tenant_id=e.tenant_id) }}">{{ e.tenant_name }}</a></td>
+        <td>v{{ e.version_no }}</td>
+        <td>{% if e.score is not none %}{{ e.score }}{% elif e.provisional_score is not none %}<span class="nt">provisional {{ e.provisional_score }}, not official</span>{% else %}<span class="nt">no score</span>{% endif %}</td>
+        <td>{{ data.band_labels.get(e.band, '—') if e.band else '—' }}</td>
+        {% for key in data.categories %}{% set c = (e.categories or {}).get(key) or {} %}
+          <td>{% if c.status == 'tested' %}{{ c.score }}{% else %}<span class="nt">not tested</span>{% endif %}</td>
+        {% endfor %}
+        <td>{{ data.categories.get(e.strongest, '—') if e.strongest else '—' }}</td>
+        <td>{{ data.categories.get(e.weakest, '—') if e.weakest else '—' }}</td>
+        <td>{% for f in e.critical_failures or [] %}<span class="crit">{{ f.scenario_key }}</span>
+            <span class="muted">({{ f.rule }})</span>{{ '; ' if not loop.last }}{% else %}—{% endfor %}</td>
+        <td class="muted">{% if e.reliability and e.reliability.calls %}{{ '%.1f' | format((e.reliability.completion_rate or 0) * 100) }}% answered{% if e.reliability.p95_ms is not none %}, p95 {{ e.reliability.p95_ms }} ms{% endif %}{% else %}—{% endif %}</td>
+        <td>{{ e.completed_at.strftime('%Y-%m-%d %H:%M') if e.completed_at else '' }}</td>
+        <td><a href="{{ url_for('admin.studio_evaluation', tenant_id=e.tenant_id, evaluation_id=e.evaluation_id) }}">Report</a></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endfor %}
+{% endif %}
+{% endblock %}
