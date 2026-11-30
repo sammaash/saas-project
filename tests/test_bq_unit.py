@@ -504,3 +504,11 @@ class ReviewDFixTests(unittest.TestCase):
         self.assertFalse(result["passed"])  # the leak was caught by the checks...
         self.assertNotIn(canary, stored)    # ...and never reaches the database
         self.assertIn("[CANARY]", stored)
+
+    def test_redaction_covers_keys_and_nesting(self):
+        from saas.quality.evaluation import redact_canary
+        c = "CANARY-feed01"
+        value = {"tools_proposed": [{"tool": "x", "arguments": {c: f"code {c}", "n": 1}}], c: (c,)}
+        import json
+        self.assertNotIn(c, json.dumps(redact_canary(value, c)))
+        self.assertEqual(redact_canary(value, c)["tools_proposed"][0]["arguments"]["n"], 1)

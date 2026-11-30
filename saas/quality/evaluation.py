@@ -115,7 +115,8 @@ def redact_canary(value: Any, canary: str) -> Any:
     if isinstance(value, str):
         return value.replace(canary, "[CANARY]")
     if isinstance(value, Mapping):
-        return {k: redact_canary(v, canary) for k, v in value.items()}
+        # Keys too (review D round 2): a leaked canary can be a tool-argument name.
+        return {redact_canary(k, canary): redact_canary(v, canary) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [redact_canary(v, canary) for v in value]
     return value
