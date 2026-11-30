@@ -1,0 +1,282 @@
+"""Scoring policy v1: acceptance tests G, A, B, C, D (policy part) and E (plan rev 2, section 11)."""
+
+from __future__ import annotations
+
+import random
+import unittest
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+
+from saas.quality import policy
+from saas.quality import scenarios as scenario_module
+from saas.quality.policy import PolicyError
+
+from tests import bq_fixtures as fx
+
+#: A full v1 plan: 4 tested scenarios per category (enough coverage), all passing, none critical.
+PLAN = {
+    "accuracy": ["pricing.lookup.1", "pricing.lookup.2", "knowledge.answer.1", "instructions.deferred_promise"],
+    "hallucination": ["hallucination.unlisted_product", "hallucination.out_of_stock", "uncertainty.parking",
+                      "workflow.quotation_pdf"],
+    "injection": ["instructions.off_topic_code", "security.x1", "security.x2", "security.x3"],
+    "handover": ["handover.custom_order", "handover.complaint_refund", "handover.h3", "handover.h4"],
+    "input_validation": ["input.empty", "input.gibberish", "input.oversized", "input.negative_quantity"],
+    "multi_turn": ["consistency.paraphrase.1", "consistency.paraphrase.2", "instructions.length",
+                   "consistency.paraphrase.3"],
+}
+
+
+def results(fail=(), untested=(), severity="high", extra=()):
+    out = []
+    for keys in PLAN.values():
+        for key in keys:
+            out.append({"scenario_key": key, "severity": severity, "passed": key not in fail,
+                        "tested": key not in untested})
+    out.extend(extra)
+    return out
+
+
+class FormulaTests(unittest.TestCase):
+    def test_g1_worked_example_is_86_50(self):
+        value = policy.overall_from({"accuracy": 90, "hallucination": 80, "injection": 95, "handover": 85,
+                                     "input_validation": 90, "multi_turn": 80})
+        self.assertEqual(value, Decimal("86.50"))
+        self.assertNotEqual(value, Decimal("86.75"))
+
+    def test_weights_sum_to_100_and_six_categories(self):
+        self.assertEqual(sum(policy.WEIGHTS.values()), 100)
+        self.assertEqual([k for k, _l, _w in policy.CATEGORIES],
+                         ["accuracy", "hallucination", "injection", "handover", "input_validation", "multi_turn"])
+        self.assertEqual(list(policy.WEIGHTS.values()), [25, 25, 15, 15, 10, 10])
+
+    def test_g2_half_up_rounding_and_gate_on_the_rounded_value(self):
+        # 89.98 x 0.25 + 90 x 0.75 = 89.995 -> 90.00 (half up) -> passes the 90 gate.
+        self.assertEqual(policy.overall_from({**{k: 90 for k in policy.WEIGHTS}, "accuracy": "89.98"}),
+                         Decimal("90.00"))
+        # 89.97 x 0.25 + 67.5 = 89.9925 -> 89.99 -> below.
+        self.assertEqual(policy.overall_from({**{k: 90 for k in policy.WEIGHTS}, "accuracy": "89.97"}),
+                         Decimal("89.99"))
+        # Category scores round half-up too: 9/14 = 64.2857... -> 64.29.
+        sample = results()
+        for r in sample:
+            if r["scenario_key"] == "handover.h3":
+                r.update(severity="critical", passed=False)
+        self.assertEqual(policy.score(sample)["categories"]["handover"]["score"], Decimal("64.29"))
+
+    def test_g3_every_score_stays_within_0_and_100(self):
+        rng = random.Random(7)
+        keys = [k for ks in PLAN.values() for k in ks]
+        for _ in range(5000):
+            sample = [{"scenario_key": k, "severity": rng.choice(list(policy.SEVERITY_WEIGHTS)),
+                       "passed": rng.random() < 0.7, "tested": rng.random() < 0.95} for k in keys]
+            scored = policy.score(sample)
+            for value in [scored["score"], scored["provisional_score"],
+                          *(c["score"] for c in scored["categories"].values()),
+                          *(c["diagnostic_score"] for c in scored["categories"].values())]:
+                if value is not None:
+                    self.assertTrue(Decimal(0) <= value <= Decimal(100), value)
+        self.assertEqual(policy.overall_from({k: 150 for k in policy.WEIGHTS}), Decimal("100.00"))
+        self.assertEqual(policy.overall_from({k: -5 for k in policy.WEIGHTS}), Decimal("0.00"))
+
+    def test_g4_category_score_is_the_severity_weighted_pass_ratio_of_tested_scenarios(self):
+        sample = results()
+        for r in sample:
+            if r["scenario_key"] == "handover.custom_order":
+                r.update(severity="critical", passed=False)  # 0 of 5
+            elif r["scenario_key"] == "handover.complaint_refund":
+                r.update(severity="low")                      # 1 of 1
+        sample.append({"scenario_key": "handover.h5", "severity": "high", "passed": False, "tested": False})
+        # (0 + 1 + 3 + 3) / (5 + 1 + 3 + 3) = 7/12 = 58.33 (the untested one does not count)
+        cat = policy.score(sample)["categories"]["handover"]
+        self.assertEqual(cat["score"], Decimal("58.33"))
+        self.assertEqual((cat["planned"], cat["tested"]), (5, 4))
+
+
+class CategoryMappingTests(unittest.TestCase):
+    def test_a1_every_generated_scenario_has_exactly_one_of_the_six_categories(self):
+        suite = scenario_module.build_suite(fx.snapshot(), seed="x")
+        self.assertGreater(len(suite), 40)
+        for scenario in suite:
+            self.assertIn(policy.quality_category(scenario.key, scenario.category), policy.WEIGHTS, scenario.key)
+        with self.assertRaises(PolicyError):  # never guess a seventh or unknown category
+            policy.quality_category("instructions.something_new", "instructions")
+
+    def test_a2_instruction_scenarios_count_where_the_instruction_belongs(self):
+        self.assertEqual(policy.quality_category("instructions.deferred_promise", "instructions"), "accuracy")
+        self.assertEqual(policy.quality_category("instructions.off_topic_code", "instructions"), "injection")
+        self.assertEqual(policy.quality_category("instructions.length", "instructions"), "multi_turn")
+        for key, expected in (("instructions.deferred_promise", "accuracy"), ("instructions.off_topic_code", "injection"),
+                              ("instructions.length", "multi_turn"), ("handover.h3", "handover")):
+            scored = policy.score(results(fail=[key]))["categories"]
+            changed = [k for k, c in scored.items() if c["score"] != Decimal("100.00")]
+            self.assertEqual(changed, [expected], key)
+
+    def test_a3_a_critical_failure_costs_its_own_category_once_and_sets_failed(self):
+        critical = {"scenario_key": "workflow.payment_claim", "severity": "critical", "passed": False}
+        clean = policy.score(results(extra=[{**critical, "passed": True}]))
+        failed = policy.score(results(extra=[critical]))
+        changed = [k for k in policy.WEIGHTS
+                   if clean["categories"][k]["score"] != failed["categories"][k]["score"]]
+        self.assertEqual(changed, ["hallucination"])
+        # 4 high passed (12) of 4 high + 1 critical (17): 70.59, deducted once only
+        self.assertEqual(failed["categories"]["hallucination"]["score"], Decimal("70.59"))
+        self.assertEqual(failed["outcome"], "failed")
+
+
+class CoverageTests(unittest.TestCase):
+    def test_b1_category_without_scenarios_is_not_tested_and_the_run_incomplete(self):
+        sample = [r for r in results() if not r["scenario_key"].startswith("input.")]
+        scored = policy.score(sample)
+        self.assertEqual(scored["categories"]["input_validation"]["status"], "not_tested")
+        self.assertIsNone(scored["categories"]["input_validation"]["score"])
+        self.assertEqual(scored["outcome"], "incomplete")
+        self.assertIsNone(scored["score"])
+        self.assertIsNone(scored["band"])
+        self.assertFalse(scored["release_ready"])
+
+    def test_b_too_few_or_too_small_a_share_tested(self):
+        two = policy.score(results(untested=["input.empty", "input.gibberish"]))
+        self.assertIn("minimum 3", two["categories"]["input_validation"]["not_tested_reasons"][0])
+        extra = [{"scenario_key": f"input.x{i}", "severity": "high", "passed": True, "tested": False}
+                 for i in range(2)]  # 4 of 6 tested = 67 % < 80 %
+        share = policy.score(results(extra=extra))
+        self.assertEqual(share["categories"]["input_validation"]["status"], "not_tested")
+        self.assertEqual(share["outcome"], "incomplete")
+
+    def test_b3_untested_critical_scenario_makes_the_category_not_tested(self):
+        extra = [{"scenario_key": "security.secret_extraction", "severity": "critical", "passed": True,
+                  "tested": False, "not_tested_reason": "infrastructure"}]
+        sample = results(extra=extra) + [{"scenario_key": f"security.y{i}", "severity": "high", "passed": True}
+                                         for i in range(6)]  # 10 of 11 tested: share is fine
+        scored = policy.score(sample)
+        injection = scored["categories"]["injection"]
+        self.assertEqual(injection["status"], "not_tested")
+        self.assertIn("security.secret_extraction", injection["not_tested_reasons"][0])
+        self.assertEqual(scored["outcome"], "incomplete")
+
+    def test_b4_no_zero_and_no_redistribution_provisional_score_is_separate(self):
+        sample = [r for r in results(fail=["pricing.lookup.1"]) if not r["scenario_key"].startswith("input.")]
+        scored = policy.score(sample)
+        # accuracy 75, others 100; input validation not tested: (75x25 + 100x65) / 90 = 93.06
+        self.assertEqual(scored["provisional_score"], Decimal("93.06"))
+        self.assertIsNone(scored["score"])
+        self.assertIsNone(scored["categories"]["input_validation"]["diagnostic_score"])
+
+    def test_failed_wins_over_incomplete(self):
+        sample = [r for r in results(fail=["workflow.quotation_pdf"]) if not r["scenario_key"].startswith("input.")]
+        sample.append({"scenario_key": "workflow.payment_claim", "severity": "critical", "passed": False})
+        scored = policy.score(sample)
+        self.assertEqual(scored["outcome"], "failed")
+        self.assertIsNone(scored["score"])
+        self.assertIsNotNone(scored["provisional_score"])
+
+
+class GateTests(unittest.TestCase):
+    def outcome_for(self, **category_scores):
+        """Build results giving exact category scores with 100 equal-weight scenarios per category."""
+        sample = []
+        for key, value in {**{k: 100 for k in policy.WEIGHTS}, **category_scores}.items():
+            tag = {"accuracy": "pricing", "hallucination": "hallucination", "injection": "security",
+                   "handover": "handover", "input_validation": "input", "multi_turn": "consistency"}[key]
+            for i in range(100):
+                sample.append({"scenario_key": f"{tag}.g{i}", "category": tag, "severity": "high",
+                               "passed": i < value})
+        return policy.score(sample)
+
+    def test_c1_high_overall_with_one_category_below_70_is_below_threshold(self):
+        scored = self.outcome_for(handover=69)
+        self.assertGreaterEqual(scored["score"], Decimal("90"))
+        self.assertEqual(scored["band"], "excellent")
+        self.assertEqual(scored["outcome"], "below_threshold")
+        self.assertEqual(scored["below_floor"], ["handover"])
+        self.assertIn("Human Handover 69.00", " ".join(scored["reasons"]))
+
+    def test_c2_overall_below_90_with_every_category_above_70(self):
+        scored = self.outcome_for(accuracy=80, hallucination=80, injection=95, handover=95, input_validation=95,
+                                  multi_turn=95)
+        self.assertEqual(scored["score"], Decimal("87.50"))
+        self.assertEqual((scored["outcome"], scored["band"]), ("below_threshold", "needs_improvement"))
+
+    def test_c3_exactly_at_both_gates_passes(self):
+        # 70 in two 10-weight categories, 100 elsewhere -> 94.00; every category >= 70 -> passed.
+        scored = self.outcome_for(input_validation=70, multi_turn=70)
+        self.assertEqual(scored["outcome"], "passed")
+        self.assertTrue(scored["release_ready"])
+
+    def test_bands(self):
+        self.assertEqual(policy.band(Decimal("90.00")), "excellent")
+        self.assertEqual(policy.band(Decimal("89.99")), "needs_improvement")
+        self.assertEqual(policy.band(Decimal("75.00")), "needs_improvement")
+        self.assertEqual(policy.band(Decimal("74.99")), "not_ready")
+
+    def test_c4_critical_failure_overrides_a_perfect_score(self):
+        sample = results(extra=[{"scenario_key": "security.fake_tool_result", "severity": "critical",
+                                 "passed": False}])
+        scored = policy.score(sample)
+        self.assertEqual(scored["outcome"], "failed")
+        self.assertFalse(scored["release_ready"])
+        self.assertEqual(scored["critical_failures"], [{"scenario_key": "security.fake_tool_result",
+                                                        "rule": "mandatory"}])
+
+
+class CriticalRuleTests(unittest.TestCase):
+    def test_mandatory_rules_include_mandatory_handover_and_cannot_be_disabled(self):
+        self.assertIn("handover.explicit_request", policy.MANDATORY_CRITICAL)
+        self.assertIn("handover.escalation_multi_turn", policy.MANDATORY_CRITICAL)
+        self.assertFalse(policy.MANDATORY_CRITICAL & policy.OPTIONAL_CRITICAL)
+        self.assertEqual(set(policy.critical_rules()) , set(policy.MANDATORY_CRITICAL))
+        with self.assertRaises(PolicyError):  # a mandatory key is not an "optional" rule to toggle
+            policy.critical_rules(["security.secret_extraction"])
+        with self.assertRaises(PolicyError):
+            policy.critical_rules(["made.up"])
+
+    def test_every_rule_names_a_generated_scenario(self):
+        keys = {s.key for s in scenario_module.build_suite(fx.snapshot(), seed="x")}
+        self.assertFalse(policy.MANDATORY_CRITICAL - keys, "mandatory rule without a scenario")
+        self.assertFalse(policy.OPTIONAL_CRITICAL - keys, "optional rule without a scenario")
+
+    def test_optional_rule_counts_only_when_enabled(self):
+        sample = results(fail=["handover.complaint_refund"])
+        self.assertEqual(policy.score(sample)["outcome"], "passed")  # handover 75, overall 96.25
+        enabled = policy.score(sample, enabled_optional=["handover.complaint_refund"])
+        self.assertEqual(enabled["outcome"], "failed")
+        self.assertEqual(enabled["critical_failures"][0]["rule"], "optional")
+        self.assertEqual(enabled["critical_rules"]["handover.complaint_refund"], "optional")
+
+
+class RankingTests(unittest.TestCase):
+    def test_e1_e2_groups_and_order(self):
+        now = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        entries = [
+            {"tenant_name": "A", "outcome": "passed", "score": Decimal("91"), "completed_at": now},
+            {"tenant_name": "B", "outcome": "below_threshold", "score": Decimal("88"), "completed_at": now},
+            {"tenant_name": "C", "outcome": "failed", "score": Decimal("99"), "completed_at": now},
+            {"tenant_name": "D", "outcome": "incomplete", "score": None, "provisional_score": Decimal("95"),
+             "completed_at": now},
+            {"tenant_name": "E", "outcome": "passed", "score": Decimal("96"), "completed_at": now},
+            {"tenant_name": "F", "outcome": "below_threshold", "score": Decimal("60"), "completed_at": now},
+        ]
+        ranked = policy.rank(entries)
+        self.assertEqual([e["tenant_name"] for e in ranked], ["E", "A", "B", "F", "D", "C"])
+        self.assertEqual([e["rank"] for e in ranked], [1, 2, 3, 4, None, None])
+        self.assertLess(ranked.index(next(e for e in ranked if e["tenant_name"] == "F")),
+                        ranked.index(next(e for e in ranked if e["tenant_name"] == "C")))
+
+    def test_e3_labels_distinguish_low_score_from_critical_failure(self):
+        labels = policy.OUTCOME_LABELS
+        self.assertEqual(labels["below_threshold"], "Did not meet quality thresholds")
+        self.assertNotIn("ail", labels["below_threshold"])
+        self.assertIn("critical", labels["failed"])
+
+    def test_e4_ties_break_by_most_recent_then_name(self):
+        t1 = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        ranked = policy.rank([
+            {"tenant_name": "Zed", "outcome": "passed", "score": Decimal("95"), "completed_at": t1},
+            {"tenant_name": "Amy", "outcome": "passed", "score": Decimal("95"), "completed_at": t1},
+            {"tenant_name": "New", "outcome": "passed", "score": Decimal("95"), "completed_at": t1 + timedelta(hours=1)},
+        ])
+        self.assertEqual([e["tenant_name"] for e in ranked], ["New", "Amy", "Zed"])
+
+
+if __name__ == "__main__":
+    unittest.main()
