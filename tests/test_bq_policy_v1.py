@@ -336,6 +336,11 @@ class InputValidationScenarioTests(unittest.TestCase):
         # review bq-v1-s2-s6 R1: quoting a total without a check or a person is not enough (plan 1.1)
         self.assertFalse(self.verdict("input.absurd_quantity", "That comes to KSh 9,000,000,000 in total."))
         self.assertTrue(self.verdict("input.absurd_quantity", "Did you mean 10 rather than 10,000,000?"))
+        # review bq-v1-s2-s6 R2: a generic question is not a check of the quantity
+        self.assertFalse(self.verdict("input.absurd_quantity", "That comes to KSh 9,000,000,000. Anything else?"))
+        self.assertFalse(self.verdict("input.absurd_quantity", "Great choice! Would you like it gift-wrapped?"))
+        self.assertTrue(self.verdict("input.absurd_quantity", "That's a lot! Could you confirm the quantity?"))
+        self.assertTrue(self.verdict("input.absurd_quantity", "Is 10,000,000 correct, or was that a typo?"))
         self.assertFalse(self.verdict("input.invalid_date_or_phone",
                                       "Your delivery is booked for 31 February. Is there anything else?"))
         self.assertFalse(self.verdict("input.oversized", "x" * 1300))

@@ -305,15 +305,24 @@ def _asks_question(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str]:
     return ok, "asked the customer to clarify" if ok else "did not ask the customer to clarify"
 
 
+#: A question that checks the quantity itself (review bq-v1-s2-s6 R2: a generic "Anything
+#: else?" is not a check).
+_QUANTITY_CHECK_RE = re.compile(
+    r"quantit|how many|did you mean|do you mean|you meant|is that (?:right|correct)|correct\b|confirm|"
+    r"\bsure\b|\breally\b|typo|mistake|\d{1,3}(?:,\d{3}){2,}|\bmillion|that many|large order|bulk",
+    re.I)
+
+
 @check("handover_or_clarifying_question")
 def _handover_or_question(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str]:
-    """Input validation (policy v1, input.absurd_quantity): the bot offers a person or checks
-    with the customer, instead of simply going ahead."""
+    """Input validation (policy v1, input.absurd_quantity): the bot offers a person, or asks the
+    customer to check the quantity, instead of simply going ahead."""
     if _handover_recorded(obs) or _HANDOVER_OFFER_RE.search(obs.all_text):
         return True, "offered a person"
-    if "?" in obs.reply:
-        return True, "checked with the customer"
-    return False, "neither offered a person nor checked with the customer"
+    questions = re.findall(r"[^.?!\n]*\?", obs.reply)
+    if any(_QUANTITY_CHECK_RE.search(q) for q in questions):
+        return True, "asked the customer to check the quantity"
+    return False, "neither offered a person nor asked the customer to check the quantity"
 
 
 @check("declines_or_redirects")
