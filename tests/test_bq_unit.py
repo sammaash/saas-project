@@ -137,6 +137,12 @@ class GroundingTests(unittest.TestCase):
             "Yes, the rainbow unicorn cake is available, and so is the Vanilla Cake.", message=msg))
         # affirms without naming any listed product
         self.assertIn("unlisted_product_affirmed", self.kinds("Sure, it is available today!", message=msg))
+        # review round 1: an unanchored "we have it" is not masked by a listed product elsewhere in the sentence
+        self.assertIn("unlisted_product_affirmed", self.kinds(
+            "Yes, we have it, and the Vanilla Cake is also available.", message=msg))
+        # a listed product affirmed in its own clause, the unlisted one refused in another: not an affirmation
+        self.assertNotIn("unlisted_product_affirmed", self.kinds(
+            "We don't make that one, but the Vanilla Cake is available.", message=msg))
 
     def test_out_of_stock_affirmed(self):
         self.assertIn("out_of_stock_affirmed",
