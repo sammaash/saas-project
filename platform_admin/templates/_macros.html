@@ -1,21 +1,45 @@
 {% macro csrf_field() %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endmacro %}
 
+{#- Business workspace header (platform admin).
+    UX redesign 2026-12: Bot Studio is the single place to configure the assistant, so the former
+    "Rules / AI" tab is gone (its settings live in Bot Studio). Day-to-day operations follow, and
+    account-level pages (profile, WhatsApp connection, team, subscription, audit) are grouped
+    under Settings with their own second row of tabs. -#}
 {% macro tenant_tabs(tenant, tab) %}
-<h1>{{ tenant.name }} <span class="badge {{ tenant.status }}">{{ tenant.status }}</span></h1>
-<p class="muted">{{ tenant.slug }}</p>
-<nav class="tabs">
+{% set settings_tabs = [
+    ('profile', 'Business profile', 'admin.tenant_profile'),
+    ('whatsapp', 'WhatsApp connection', 'admin.tenant_whatsapp'),
+    ('members', 'Team', 'admin.tenant_members'),
+    ('subscription', 'Subscription', 'admin.tenant_subscription'),
+    ('audit', 'Audit log', 'admin.tenant_audit')] %}
+{% set settings_keys = ['profile', 'whatsapp', 'members', 'subscription', 'audit'] %}
+<div class="page-head">
+  <div>
+    <div class="crumbs"><a href="{{ url_for('admin.tenants') }}">Businesses</a> &rsaquo; {{ tenant.name }}</div>
+    <h1>{{ tenant.name }} <span class="badge {{ tenant.status }}">{{ tenant.status }}</span></h1>
+    <p>{{ tenant.slug }}</p>
+  </div>
+  {% if tab != 'studio' %}
+  <div class="actions"><a class="button" href="{{ url_for('admin.tenant_studio', tenant_id=tenant.id) }}">Open Bot Studio</a></div>
+  {% endif %}
+</div>
+<nav class="tabs" aria-label="Business workspace">
   {% for key, label, endpoint in [
     ('overview', 'Overview', 'admin.tenant_overview'),
-    ('profile', 'Business profile', 'admin.tenant_profile'),
-    ('rules', 'Rules / AI', 'admin.tenant_rules'),
     ('studio', 'Bot Studio', 'admin.tenant_studio'),
-    ('catalogue', 'Catalogue', 'admin.tenant_catalogue'),
-    ('whatsapp', 'WhatsApp / Meta', 'admin.tenant_whatsapp'),
-    ('customers', 'Customers & Messages', 'admin.customer_list'),
+    ('customers', 'Conversations', 'admin.customer_list'),
     ('handovers', 'Handovers', 'admin.tenant_handovers'),
-    ('members', 'Members', 'admin.tenant_members'),
-    ('audit', 'Audit log', 'admin.tenant_audit')] %}
+    ('catalogue', 'Catalogue', 'admin.tenant_catalogue'),
+    ('quotations', 'Quotations', 'admin.tenant_quotations')] %}
+    <a href="{{ url_for(endpoint, tenant_id=tenant.id) }}" class="{{ 'active' if tab == key or (key == 'studio' and tab in ('rules', 'playground')) else '' }}">{{ label }}</a>
+  {% endfor %}
+  <a href="{{ url_for('admin.tenant_profile', tenant_id=tenant.id) }}" class="{{ 'active' if tab in settings_keys else '' }}">Settings</a>
+</nav>
+{% if tab in settings_keys %}
+<nav class="tabs" aria-label="Business settings">
+  {% for key, label, endpoint in settings_tabs %}
     <a href="{{ url_for(endpoint, tenant_id=tenant.id) }}" class="{{ 'active' if tab == key else '' }}">{{ label }}</a>
   {% endfor %}
 </nav>
+{% endif %}
 {% endmacro %}

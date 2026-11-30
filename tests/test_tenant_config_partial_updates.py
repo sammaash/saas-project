@@ -202,7 +202,7 @@ class ConfigurationManagerTestCase(SaasDatabaseTestCase):
     @staticmethod
     def rendered_text(html: str, name: str) -> str | None:
         """The body of a textarea, for the fields that carry their value that way."""
-        match = re.search(rf'name="{name}"[^>]*>(.*?)</textarea>', html, re.S)
+        match = re.search(rf'<textarea name="{name}"[^>]*>(.*?)</textarea>', html, re.S)
         return match.group(1) if match else None
 
     def create_client(self, name: str, documents: dict | None = None) -> str:
@@ -280,7 +280,7 @@ class LoadSavedConfigurationTests(ConfigurationManagerTestCase):
     """Requirement 1: an existing client's configuration is loaded, not re-asked for."""
 
     def test_the_form_shows_the_saved_configuration(self):
-        html = self.page(f"/tenants/{self.tenant_id}/rules")
+        html = self.page(f"/tenants/{self.tenant_id}/studio")
         for expected in (
             "Autolamps Kenya", "Auto Parts", "Karibu Autolamps!", "Lamps Assistant",
             "Countrywide", "Return within 3 days if damaged", "https://autolamps.co.ke",
@@ -316,7 +316,7 @@ class LoadSavedConfigurationTests(ConfigurationManagerTestCase):
         self.assertEqual(payload["fields"]["payment_methods"], [])
         self.assertEqual(payload["stored"]["business_rules"], {})
 
-        html = self.page(f"/tenants/{tenant_id}/rules")
+        html = self.page(f"/tenants/{tenant_id}/studio")
         self.assertIn("Not set", html)
         # A fabricated default would appear as a *value*; a real one only ever appears as a
         # placeholder, so an untouched field can never look saved.
@@ -329,7 +329,7 @@ class LoadSavedConfigurationTests(ConfigurationManagerTestCase):
         self.assertEqual(self.rendered_text(html, "extra_info").strip(), "")
 
     def test_the_form_renders_the_saved_value_of_a_configured_field(self):
-        html = self.page(f"/tenants/{self.tenant_id}/rules")
+        html = self.page(f"/tenants/{self.tenant_id}/studio")
         self.assertEqual(self.rendered_value(html, "max_pages"), "20")
         self.assertEqual(self.rendered_value(html, "escalation_tries"), "2")
         self.assertEqual(self.rendered_value(html, "website_link"), "https://autolamps.co.ke")
@@ -346,7 +346,7 @@ class LoadSavedConfigurationTests(ConfigurationManagerTestCase):
         self.assertEqual(knowledge, {"extra_info": "Warranty 6 months."})
 
     def test_the_stored_documents_are_shown_in_the_raw_editors(self):
-        html = self.page(f"/tenants/{self.tenant_id}/rules")
+        html = self.page(f"/tenants/{self.tenant_id}/studio")
         self.assertIn("ask_car_model", html)
         self.assertIn("sellable_products", html)
 
@@ -431,7 +431,7 @@ class PartialUpdateTests(ConfigurationManagerTestCase):
         )
 
     def test_the_order_flow_is_never_asked_for(self):
-        html = self.page(f"/tenants/{self.tenant_id}/rules")
+        html = self.page(f"/tenants/{self.tenant_id}/studio")
         self.assertIn("Derived:", html)
         self.assertNotIn('name="order_flow', html)
 
@@ -639,7 +639,7 @@ class KnowledgeBaseTests(ConfigurationManagerTestCase):
             self.assertEqual(cursor.fetchall(), [("Headlight", "Headlights")])
 
     def test_saved_sellable_categories_survive_a_catalogue_that_no_longer_lists_them(self):
-        html = self.page(f"/tenants/{self.tenant_id}/rules")
+        html = self.page(f"/tenants/{self.tenant_id}/studio")
         self.assertIn("Headlights", html)
         self.assertIn("saved, not in the current catalogue", html)
 
@@ -677,16 +677,15 @@ class QuotationOptInTests(ConfigurationManagerTestCase):
         self.assertIsNone(self.quotations())
         payload = self.client.get(f"/tenants/{self.tenant_id}/rules/config").get_json()
         self.assertFalse(payload["fields"]["quotations_enabled"])
-        html = self.page(f"/tenants/{self.tenant_id}/rules")
+        html = self.page(f"/tenants/{self.tenant_id}/studio")
         self.assertIn('name="present_quotations_enabled"', html)
         self.assertFalse(self.checkbox_is_checked(html, "quotations_enabled"))
 
-    def test_each_section_has_its_own_letter(self):
-        """The quotations section is I: the menu builder already owns H."""
-        html = self.page(f"/tenants/{self.tenant_id}/rules")
-        self.assertIn("H. WhatsApp customer menu", html)
-        self.assertIn("I. WhatsApp quotations", html)
-        self.assertNotIn("H. WhatsApp quotations", html)
+    def test_menu_and_quotations_are_separate_sections(self):
+        """UX redesign: sections are named, not lettered; each appears exactly once."""
+        html = self.page(f"/tenants/{self.tenant_id}/studio")
+        self.assertEqual(html.count("<h3>WhatsApp customer menu"), 1)
+        self.assertEqual(html.count("<h3>WhatsApp quotations</h3>"), 1)
 
     def test_the_form_and_the_read_api_agree_with_the_saved_value(self):
         self.assertEqual(self.enable().status_code, 302)
@@ -696,7 +695,7 @@ class QuotationOptInTests(ConfigurationManagerTestCase):
         )
         self.assertTrue(
             self.checkbox_is_checked(
-                self.page(f"/tenants/{self.tenant_id}/rules"), "quotations_enabled"
+                self.page(f"/tenants/{self.tenant_id}/studio"), "quotations_enabled"
             )
         )
 
@@ -834,7 +833,7 @@ class SecretHandlingTests(ConfigurationManagerTestCase):
 
     def test_a_stored_credential_is_never_rendered_on_the_page(self):
         tenant_id = self._client_with_a_stored_credential()
-        html = self.page(f"/tenants/{tenant_id}/rules")
+        html = self.page(f"/tenants/{tenant_id}/studio")
         self.assertNotIn(self.TOKEN, html)
         self.assertIn("[redacted]", html)
 
@@ -900,6 +899,26 @@ class MultiTenantSecurityTests(ConfigurationManagerTestCase):
         self.assertEqual(self.stored(other), before_other)
         self.assertEqual(self.stored(self.tenant_id)["bot_persona"]["tone"], "Formal")
 
+    def test_the_rules_page_now_opens_bot_studio(self):
+        """UX redesign 2026-12: the configuration sections live in Bot Studio."""
+        response = self.client.get(f"/tenants/{self.tenant_id}/rules")
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response.headers["Location"].endswith(f"/tenants/{self.tenant_id}/studio?s=instructions"))
+
+    def test_a_section_save_returns_to_the_bot_studio_area_that_shows_it(self):
+        for section, data, area in (("persona", {"bot_name": "Mzalendo"}, "instructions"),
+                                    ("logic", {"spam_repeat": "3"}, "behaviour"),
+                                    ("quotations", {"present_quotations_enabled": "1"}, "channel")):
+            response = self.section(section, **data)
+            self.assertEqual(response.status_code, 302, section)
+            self.assertTrue(response.headers["Location"].endswith(
+                f"/tenants/{self.tenant_id}/studio?s={area}#config-{section}"), response.headers["Location"])
+        response = self.post(f"/tenants/{self.tenant_id}/rules/hours?area=advanced",
+                             {"greeting": "Karibu", "focus": "greeting",
+                              "config_version": self.client.get(f"/tenants/{self.tenant_id}/rules/config").get_json()["version"]})
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("/studio?s=advanced#config-hours", response.headers["Location"])
+
     def test_an_unknown_tenant_is_not_found(self):
         unknown = uuid.uuid4()
         self.assertEqual(self.client.get(f"/tenants/{unknown}/rules").status_code, 404)
@@ -940,7 +959,7 @@ class ConcurrencyTests(ConfigurationManagerTestCase):
         self.assertEqual(self.stored(self.tenant_id)["bot_persona"]["tone"], "Formal")
 
     def test_the_page_renders_the_version_of_the_stored_configuration(self):
-        html = self.page(f"/tenants/{self.tenant_id}/rules")
+        html = self.page(f"/tenants/{self.tenant_id}/studio")
         self.assertIn(f'name="config_version" value="{bot_config.version_of(self.stored(self.tenant_id))}"', html)
 
 
@@ -1128,13 +1147,13 @@ class AcceptanceCriterionTests(ConfigurationManagerTestCase):
     def test_change_only_the_greeting_then_reopen_and_verify_everything_else_is_intact(self):
         before = self.stored(self.tenant_id)
 
-        html = self.page(f"/tenants/{self.tenant_id}/rules")
+        html = self.page(f"/tenants/{self.tenant_id}/studio")
         self.assertIn("Karibu Autolamps!", html)
 
         response = self.section("hours", greeting="Karibu Autolamps! Tuma picha.")
         self.assertEqual(response.status_code, 302)
 
-        reopened = self.page(f"/tenants/{self.tenant_id}/rules")
+        reopened = self.page(f"/tenants/{self.tenant_id}/studio")
         self.assertIn("Karibu Autolamps! Tuma picha.", reopened)
 
         after = self.stored(self.tenant_id)
@@ -1159,8 +1178,8 @@ class MenuControlTests(ConfigurationManagerTestCase):
         return match.group(0)
 
     def test_menu_is_disabled_by_default_and_control_is_visible(self):
-        html = self.page(f"/tenants/{self.tenant_id}/rules")
-        self.assertIn("H. WhatsApp customer menu", html)
+        html = self.page(f"/tenants/{self.tenant_id}/studio")
+        self.assertIn("<h3>WhatsApp customer menu", html)
         self.assertIn("Enable WhatsApp Menu", html)
         self.assertNotIn("checked", self._menu_control(html))
         payload = self.client.get(f"/tenants/{self.tenant_id}/rules/config").get_json()
@@ -1192,7 +1211,7 @@ class MenuControlTests(ConfigurationManagerTestCase):
             ],
             True,
         )
-        self.assertIn("checked", self._menu_control(self.page(f"/tenants/{tenant_id}/rules")))
+        self.assertIn("checked", self._menu_control(self.page(f"/tenants/{tenant_id}/studio")))
 
         before_config = copy.deepcopy(before["configuration"])
         after_config = copy.deepcopy(after["configuration"])
@@ -1209,7 +1228,7 @@ class MenuControlTests(ConfigurationManagerTestCase):
         self.assertFalse(disabled["configuration"]["menu"]["enabled"])
         self.assertEqual(disabled["configuration"]["menu"]["custom"], "keep-me")
         self.assertFalse(menu_service.is_enabled(disabled))
-        self.assertNotIn("checked", self._menu_control(self.page(f"/tenants/{tenant_id}/rules")))
+        self.assertNotIn("checked", self._menu_control(self.page(f"/tenants/{tenant_id}/studio")))
 
     def test_invalid_boolean_is_rejected_without_writing(self):
         before = self.stored(self.tenant_id)
@@ -1280,7 +1299,7 @@ class MenuBuilderTests(ConfigurationManagerTestCase):
         ]
 
     def test_builder_renders_default_options_and_preview(self):
-        html = self.page(f"/tenants/{self.tenant_id}/rules")
+        html = self.page(f"/tenants/{self.tenant_id}/studio")
         self.assertIn("Menu Builder", html)
         self.assertIn("Preview before saving", html)
         self.assertIn("Browse Products", html)

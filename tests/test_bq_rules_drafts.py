@@ -64,15 +64,16 @@ class RulesEditorDraftTests(ConfigurationManagerTestCase):
         self.assertEqual(response.status_code, 302)
         self.assertEqual(self.stored(self.tenant_id)["configuration"]["knowledge_base"]["extra_info"], "Direct save.")
         self.assertEqual(self.versions(), [])
-        html = self.page(f"/tenants/{self.tenant_id}/rules")
-        self.assertNotIn("This tenant uses Bot Studio", html)
+        html = self.page(f"/tenants/{self.tenant_id}/studio")  # UX redesign: the sections live in Bot Studio
+        self.assertIn("apply immediately", html)
+        self.assertNotIn("create a new draft", html)
 
     def test_studio_tenant_section_saves_become_accumulating_drafts(self):
         self.make_studio_tenant()
         live_before = self.stored(self.tenant_id)
-        html = self.page(f"/tenants/{self.tenant_id}/rules")
-        self.assertIn("This tenant uses Bot Studio", html)
-        self.assertIn("You are editing the live configuration", html)
+        html = self.page(f"/tenants/{self.tenant_id}/studio")
+        self.assertIn("create a new draft", html)
+        self.assertIn("editing the live configuration", html)
 
         unversioned = self.post(f"/tenants/{self.tenant_id}/rules/knowledge", {"extra_info": "No version."})
         self.assertEqual(unversioned.status_code, 409)  # D-05 round 3: a Studio save must carry its version

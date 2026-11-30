@@ -10,8 +10,8 @@
   .transcript p { margin: .25rem 0; } .transcript .c { color: #555; } .transcript .b { color: #1e3a5f; }
   .crit { color: #7a1010; font-weight: 600; }
 </style>
-{% if portal == 'owner' %}<p><a href="{{ url_for('tenant_dashboard.bot_quality', tenant_id=g.tenant_id) }}">&larr; Back to Bot quality</a></p>
-{% else %}<p><a href="{{ url_for('admin.tenant_studio', tenant_id=tenant.id) }}#quality">&larr; Back to Bot Studio</a></p>
+{% if portal == 'owner' %}<p><a href="{{ url_for('tenant_dashboard.bot_quality', tenant_id=g.tenant_id) }}">&larr; Back to Bot Studio</a></p>
+{% else %}<p><a href="{{ url_for('admin.tenant_studio', tenant_id=tenant.id, s='quality') }}#quality">&larr; Back to Bot Studio</a></p>
 {% endif %}
 {% set names = {'ready': 'READY', 'not_ready': 'NOT READY', 'failed': 'FAILED / NOT READY'} %}
 {% if ev.status in ('queued', 'running') %}

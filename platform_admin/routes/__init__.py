@@ -2753,9 +2753,33 @@ def tenant_profile(tenant_id):
     return render_template("tenant_profile.html", tenant=tenant, profile=profile, tab="profile")
 
 
+#: UX redesign 2026-12: the former "Rules / AI" page is part of Bot Studio. Each configuration
+#: section keeps its own save endpoint (below); after a save the admin returns to the Bot Studio
+#: area that shows that section.
+RULES_SECTION_AREA = {
+    "identity": "instructions", "persona": "instructions",
+    "rules": "behaviour", "hours": "behaviour", "logic": "behaviour",
+    "knowledge": "knowledge", "faq": "knowledge", "document": "knowledge",
+    "menu": "channel", "api": "channel", "quotations": "channel",
+}
+
+
+def _studio_area_url(tenant_id: str, area: str, anchor: str = "") -> str:
+    return url_for("admin.tenant_studio", tenant_id=tenant_id, s=area) + (f"#{anchor}" if anchor else "")
+
+
 def _render_rules(
-    tenant: dict, *, errors: dict | None = None, submitted: dict | None = None
+    tenant: dict, *, errors: dict | None = None, submitted: dict | None = None, area: str | None = None
 ) -> str:
+    """Render Bot Studio with the configuration sections (formerly the "Rules / AI" tab)."""
+    from .studio import render_studio  # noqa: PLC0415  (studio imports this module)
+
+    return render_studio(tenant, area=area, rules=rules_context(tenant, errors=errors, submitted=submitted))
+
+
+def rules_context(
+    tenant: dict, *, errors: dict | None = None, submitted: dict | None = None
+) -> dict:
     """Render the rules tab from the tenant's *stored* configuration.
 
     ``submitted`` overlays what a rejected save posted, so a failed change keeps the
@@ -2781,12 +2805,9 @@ def _render_rules(
             fields["menu_options"] = submitted_options
     products = catalogue_service.list_catalogue(settings, tenant["id"])
     categories = sorted({p["category"] for p in products if p.get("category")})
-    return render_template(
-        "tenant_rules.html",
-        tenant=tenant,
+    return dict(
         documents=tenant_service.mask_documents(stored),
         labels=tenant_service.RULE_DOCUMENTS,
-        tab="rules",
         fields=fields,
         categories=categories,
         constants=tenant_service,
@@ -2826,12 +2847,13 @@ def tenant_rules(tenant_id):
             flash(error.message, "error")
         else:
             if draft_no is None:
-                flash("Rules and AI configuration saved.", "ok")
+                flash("Bot configuration saved.", "ok")
             else:  # D-05: a Bot Studio tenant
                 flash(f"Saved as draft v{draft_no}. It is not live: evaluate, approve and activate it "
-                      "in Bot Studio.", "ok")
-        return redirect(url_for("admin.tenant_rules", tenant_id=tenant["id"]))
-    return _render_rules(tenant)
+                      "under Quality & go-live.", "ok")
+        return redirect(_studio_area_url(tenant["id"], "advanced"))
+    # UX redesign 2026-12: the configuration lives in Bot Studio; this URL stays as a redirect.
+    return redirect(_studio_area_url(tenant["id"], "instructions"))
 
 
 @admin_bp.get("/tenants/<tenant_id>/rules/config")
@@ -2867,7 +2889,8 @@ def tenant_rules_section(tenant_id, section):
             return jsonify(ok=False, error=error.message), error.status
         if error.status == 404:
             abort(404)
-        return _render_rules(tenant, errors={section: error.message}, submitted=payload), error.status
+        return _render_rules(tenant, errors={section: error.message}, submitted=payload,
+                             area=_rules_area(section)), error.status
     studio = stored.get("studio")
     if request.is_json:
         return jsonify(
@@ -2879,10 +2902,19 @@ def tenant_rules_section(tenant_id, section):
     label = bot_config_service.SECTION_LABELS.get(section, "Configuration")
     if studio:
         flash(f"{label} saved as draft v{studio['draft_version']}. It is not live: evaluate, approve "
-              "and activate it in Bot Studio.", "ok")
+              "and activate it under Quality & go-live.", "ok")
     else:
         flash(f"{label} saved.", "ok")
-    return redirect(url_for("admin.tenant_rules", tenant_id=tenant["id"]))
+    return redirect(_studio_area_url(tenant["id"], _rules_area(section), f"config-{section}"))
+
+
+def _rules_area(section: str) -> str:
+    """The Bot Studio area a configuration section is shown in; ``?area=`` (set by the form's
+    action URL when a section's fields are split across areas) takes precedence."""
+    wanted = request.args.get("area")
+    if wanted in set(RULES_SECTION_AREA.values()) | {"advanced"}:
+        return wanted
+    return RULES_SECTION_AREA.get(section, "instructions")
 
 
 # ---------------------------------------------------------------- handovers
