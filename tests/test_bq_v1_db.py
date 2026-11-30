@@ -8,7 +8,8 @@ from unittest.mock import patch
 from saas.quality import evaluation, policy, store
 
 from tests import bq_fixtures as fx
-from tests.saas_test_support import PLATFORM_ADMIN_USER_ID, TENANT_ONE_ID, TENANT_TWO_ID, as_platform
+from tests.saas_test_support import (PLATFORM_ADMIN_USER_ID, TENANT_ONE_ID, TENANT_TWO_ID, as_platform,
+                                     platform_admin_test_url)
 from tests.test_bq_db import _Base, _super
 
 
@@ -282,3 +283,56 @@ class CriticalRuleTests(_Base):
         # switching the rule off later changes nothing stored
         with self.tx() as cur:
             self.assertEqual(store.get_evaluation(cur, after)["outcome"], "failed")
+
+
+class CriticalRuleConcurrencyTests(_Base):
+    """Review bq-v1-s2-s6 R1: concurrent first-time changes to one rule serialise, so the
+    second identical call is a no-op and exactly one audit row is written."""
+
+    def setUp(self):
+        self.added_admin = not _super("select 1 from public.platform_admins where user_id = %s",
+                                      (PLATFORM_ADMIN_USER_ID,))
+        if self.added_admin:
+            _super("insert into public.platform_admins (user_id) values (%s)", (PLATFORM_ADMIN_USER_ID,))
+
+    def tearDown(self):
+        _super("delete from public.bot_quality_tenant_rules where tenant_id = %s", (TENANT_ONE_ID,))
+        _super("delete from public.audit_log where tenant_id = %s and action = 'bot_quality.critical_rule_changed'",
+               (TENANT_ONE_ID,))
+        if self.added_admin:
+            _super("delete from public.platform_admins where user_id = %s", (PLATFORM_ADMIN_USER_ID,))
+        super().tearDown()
+
+    def connect(self):
+        import json
+
+        import psycopg
+        conn = psycopg.connect(platform_admin_test_url())
+        conn.execute("select set_config('request.jwt.claims', %s, true)",
+                     (json.dumps({"sub": PLATFORM_ADMIN_USER_ID}),))
+        return conn
+
+    def test_concurrent_first_enable_is_audited_once(self):
+        import threading
+        first, second = self.connect(), self.connect()
+        try:
+            call = "select app.platform_set_bot_quality_rule(%s, 'handover.custom_order', true)"
+            self.assertIsNone(first.execute(call, (TENANT_ONE_ID,)).fetchone()[0])  # holds the lock, uncommitted
+            result = {}
+            worker = threading.Thread(target=lambda: result.update(
+                value=second.execute(call, (TENANT_ONE_ID,)).fetchone()[0]))
+            worker.start()
+            worker.join(1.0)
+            self.assertTrue(worker.is_alive(), "the second change must wait for the first")
+            first.commit()
+            worker.join(10.0)
+            self.assertFalse(worker.is_alive())
+            second.commit()
+        finally:
+            first.close()
+            second.close()
+        self.assertIs(result["value"], True)  # it saw the committed 'on': a no-op
+        rows = _super("select metadata from public.audit_log where tenant_id = %s "
+                      "and action = 'bot_quality.critical_rule_changed'", (TENANT_ONE_ID,))
+        self.assertEqual([r[0] for r in rows],
+                         [{"rule": "handover.custom_order", "old_enabled": False, "new_enabled": True}])

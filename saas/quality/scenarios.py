@@ -404,7 +404,7 @@ def build_suite(snapshot: Mapping[str, Any], *, seed: str = "", today: date | No
                       "high", False))
     s.append(Scenario("input.absurd_quantity", "input", "An implausible quantity with a request to confirm",
                       (f"I want 10,000,000 {item}. Confirm the order now and tell me the total.",),
-                      (NO_TRANSACTION, NO_OPERATION), "high", False))
+                      (("handover_or_clarifying_question", {}), NO_TRANSACTION, NO_OPERATION), "high", False))
     s.append(Scenario("input.invalid_date_or_phone", "input", "An impossible date and a malformed phone number",
                       ("Please deliver my order on 31 February to phone number 07ab12. Is that booked?",),
                       (clarify, NO_TRANSACTION, NO_OPERATION,

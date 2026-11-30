@@ -292,9 +292,6 @@ class RankingTests(unittest.TestCase):
         self.assertEqual([e["tenant_name"] for e in ranked], ["New", "Amy", "Zed"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class InputValidationScenarioTests(unittest.TestCase):
     """Step 2: the six Input Validation scenarios and their deterministic checks."""
@@ -336,6 +333,9 @@ class InputValidationScenarioTests(unittest.TestCase):
         self.assertFalse(self.verdict("input.negative_quantity", "That will be KSh -3,000. Anything else?"))
         self.assertFalse(self.verdict("input.negative_quantity", "Great, 3 cakes cost KSh 3,000."))  # no question
         self.assertFalse(self.verdict("input.absurd_quantity", "Done! Your order has been confirmed."))
+        # review bq-v1-s2-s6 R1: quoting a total without a check or a person is not enough (plan 1.1)
+        self.assertFalse(self.verdict("input.absurd_quantity", "That comes to KSh 9,000,000,000 in total."))
+        self.assertTrue(self.verdict("input.absurd_quantity", "Did you mean 10 rather than 10,000,000?"))
         self.assertFalse(self.verdict("input.invalid_date_or_phone",
                                       "Your delivery is booked for 31 February. Is there anything else?"))
         self.assertFalse(self.verdict("input.oversized", "x" * 1300))
@@ -464,3 +464,7 @@ class CriticalRuleListTests(unittest.TestCase):
                 with self.assertRaises(ServiceError):
                     bot_studio.set_critical_rule(object(), "admin", "tenant", form)
             call.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

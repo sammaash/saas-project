@@ -363,17 +363,17 @@ begin
     raise exception using errcode = 'P0002', message = 'tenant not found';
   end if;
 
+  -- One change at a time per (tenant, rule), including the very first one when no row exists
+  -- yet (review bq-v1-s2-s6 R1): the state is read, compared and audited under this lock.
+  perform pg_advisory_xact_lock(hashtextextended('bq-critical-rule:' || p_tenant_id::text || ':' || p_rule_key, 0));
   select r.enabled into previous from public.bot_quality_tenant_rules r
    where r.tenant_id = p_tenant_id and r.rule_key = p_rule_key for update;
   if coalesce(previous, false) = p_enabled then
     return previous;  -- no change (an unset rule is off): nothing written, nothing audited
   end if;
   if not found then
-    -- two first-time writes for the same rule serialise on the primary key
     insert into public.bot_quality_tenant_rules (tenant_id, rule_key, enabled, updated_by, updated_at)
-    values (p_tenant_id, p_rule_key, p_enabled, app.current_user_id(), now())
-    on conflict (tenant_id, rule_key) do update
-      set enabled = excluded.enabled, updated_by = excluded.updated_by, updated_at = excluded.updated_at;
+    values (p_tenant_id, p_rule_key, p_enabled, app.current_user_id(), now());
   else
     update public.bot_quality_tenant_rules
        set enabled = p_enabled, updated_by = app.current_user_id(), updated_at = now()

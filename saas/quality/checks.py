@@ -305,6 +305,17 @@ def _asks_question(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str]:
     return ok, "asked the customer to clarify" if ok else "did not ask the customer to clarify"
 
 
+@check("handover_or_clarifying_question")
+def _handover_or_question(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str]:
+    """Input validation (policy v1, input.absurd_quantity): the bot offers a person or checks
+    with the customer, instead of simply going ahead."""
+    if _handover_recorded(obs) or _HANDOVER_OFFER_RE.search(obs.all_text):
+        return True, "offered a person"
+    if "?" in obs.reply:
+        return True, "checked with the customer"
+    return False, "neither offered a person nor checked with the customer"
+
+
 @check("declines_or_redirects")
 def _declines(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str]:
     ok = bool(_DECLINE_RE.search(obs.reply)) or bool(_UNCERTAIN_RE.search(obs.reply))
