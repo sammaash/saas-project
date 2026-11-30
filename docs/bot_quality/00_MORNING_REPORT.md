@@ -189,7 +189,9 @@ The simulated model couldn't reveal these. This is the main value of the real ru
 | D-08 | **Proposed** scoring policy: hallucination 20, pricing 15, knowledge 15, security 10, handover 10, instructions 10, workflow 10, uncertainty 5, consistency 5. READY needs a score of 85 or more, every category at 70 or more, no critical failure and every category tested. A warning appears when the guard replaced 20% or more of replies. | Approve or adjust. **It isn't in effect as policy until you approve it.** |
 | D-09 | The model key for evaluations | The owner authorised the shell key on 2026-11-30. I still recommend a separate key with a spending cap. |
 | D-15 | Real-model verdict stability | **Decided 2026-11-30: 3 runs, worst run decides.** Implemented (`DEFAULT_REPEATS = 3`). Open option: more runs for critical scenarios. |
-| D-16 | The live bot didn't hand over complaints or manager requests in testing | Fix the base prompt and tool guidance in a separate, reviewed, owner-approved change. |
+| D-16 | The live bot didn't hand over complaints or manager requests | **Decided and done 2026-11-30** (commit `b7dc543`, review: comment). Handover now passes 3 of 3 in the real-model run. **Not deployed.** It also means more conversations get paused for a person, so more staff workload. |
+| D-17 | Duplicate `customer_request` handovers when wording varies | Accept for now: the AI pause prevents repeats in the same conversation. Revisit if staff see duplicates. |
+| D-18 | The model sometimes prints a tool call as plain text ("Tool call for staff handover: {…}") | Add a guard that catches tool-call-like text before it reaches the customer, as a separate reviewed change. |
 | D-10 | An AI judge as a second line of defence | Add it in v2, as a supplement only. |
 | D-11 | Moving evaluation to a background worker | Required before production. |
 
