@@ -495,7 +495,19 @@ create table public.bot_quality_settings (
   constraint bot_quality_settings_single_row check (id),
   constraint bot_quality_settings_cap_range check (owner_daily_cap between 0 and 50)
 );
-insert into public.bot_quality_settings (id) values (true);
+-- R31: the seed states and asserts its row count (as 0048's inbound_worker_gate seed). It runs before RLS is
+-- enabled on the new table.
+do $rows$
+declare
+  v_rows bigint;
+begin
+  insert into public.bot_quality_settings (id) values (true);
+  get diagnostics v_rows = row_count;
+  if v_rows <> 1 then
+    raise exception 'bot_quality_settings seed: expected rows: 1, got %', v_rows;
+  end if;
+end
+$rows$;
 
 alter table public.bot_quality_settings enable row level security;
 alter table public.bot_quality_settings force row level security;
