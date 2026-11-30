@@ -319,6 +319,29 @@ class PolicyV1ReportTests(StudioRouteTests.__base__):
         self.assertIn("Regression since v1", page)
         self.assertIn("dropped 6.00 points", page)
 
+    def test_incomplete_history_is_a_gap_and_never_compared(self):
+        """Review bq-v1-s5-report-ui R1."""
+        older = {**_v1_detail(), "id": "e0", "version_no": 1, "score": 96.0, "created_at": NOW.replace(hour=0)}
+        gap = {**_v1_detail("incomplete"), "id": "e1", "version_no": 2, "score": None, "band": None,
+               "created_at": NOW.replace(hour=1)}
+        ev = _v1_detail(score=95.0, _history=[older, gap])
+        self.assertEqual([p["score"] for p in ev["trend"]["points"]][1], None)
+        self.assertEqual(ev["trend"]["regression"]["compared_with"], 1)  # skips the incomplete run
+        page = self.page(ev)
+        self.assertIn("Score history", page)
+        self.assertIn("<td>incomplete</td>", page)
+        self.assertNotIn("Regression since", page)  # 96 -> 95 is not a regression
+
+    def test_incomplete_report_shows_no_regression_flag(self):
+        """Review bq-v1-s5-report-ui R1: the flag would compare two older runs."""
+        a = {**_v1_detail(), "id": "e0", "version_no": 1, "score": 98.0, "created_at": NOW.replace(hour=0)}
+        b = {**_v1_detail(), "id": "e1", "version_no": 2, "score": 90.0, "created_at": NOW.replace(hour=1)}
+        ev = _v1_detail("incomplete", score=None, band=None, verdict="not_ready", _history=[a, b])
+        self.assertFalse(ev["trend"]["regression"]["flag"])
+        page = self.page(ev)
+        self.assertIn("INCOMPLETE", page)
+        self.assertNotIn("Regression since", page)
+
     def test_pre_v1_report_is_unchanged_and_shows_a_labelled_rescore(self):
         from platform_admin.services import bot_studio
         ev = _detail()

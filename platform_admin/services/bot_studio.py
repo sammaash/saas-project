@@ -208,11 +208,16 @@ def _add_v1_view(detail: dict[str, Any], history: list[dict[str, Any]]) -> None:
     if detail["status"] != "completed":
         return
     if detail["v1"] and detail.get("suite") != "rerun":
-        # official full-suite v1 runs up to and including this one, oldest first
+        # completed full-suite v1 runs up to and including this one, oldest first; an incomplete
+        # run appears as a gap and never takes part in the regression comparison (policy.trend)
         runs = [e for e in history if e.get("policy_version") and e.get("suite") != "rerun"
                 and e["created_at"] < detail["created_at"]]
         runs = sorted(runs, key=lambda e: e["created_at"])[-9:] + [detail]
         detail["trend"] = _policy.trend(runs)
+        if detail.get("score") is None:
+            # review bq-v1-s5-report-ui R1: the flag would compare two OLDER runs, which is
+            # misleading on the report of an incomplete evaluation
+            detail["trend"]["regression"]["flag"] = False
     elif not detail["v1"] and detail["results"]:
         try:
             detail["rescored"] = _policy.rescore(detail["results"])
