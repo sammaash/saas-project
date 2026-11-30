@@ -24,7 +24,7 @@ from tests import bq_fixtures as fx
 from tests.saas_test_support import TENANT_ONE_ID, SaasDatabaseTestCase, _connect, app_backend_test_url
 
 TABLES = ("bot_evaluation_results", "bot_evaluations", "bot_config_versions", "knowledge_items")
-MAX_CALLS = int(os.getenv("BQ_MAX_CALLS", "260"))
+MAX_CALLS = int(os.getenv("BQ_MAX_CALLS", "700"))  # D-15: 3 runs x ~50 scenarios x 2 evaluations
 
 
 class CallCap(Exception):

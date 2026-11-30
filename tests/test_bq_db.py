@@ -211,6 +211,35 @@ class LifecycleTests(_Base):
             self.assertIsNone(store.latest_evaluation(cur, str(v["id"])))
             self.assertEqual(store.get_version(cur, str(v["id"]))["status"], "draft")
 
+    def test_flaky_scenario_counts_as_failed(self):
+        """D-15 on the database: a provider that fails every 3rd call makes some scenarios
+        pass only sometimes; those are stored failed and listed as flaky."""
+        with self.tx() as cur:
+            v = store.create_draft(cur)
+            snap = store.get_version(cur, str(v["id"]))["snapshot"]
+        honest, liar = fx.HonestProvider(snap), fx.HallucinatingProvider()
+
+        class Flaky:
+            calls = 0
+
+            def generate(self, request):
+                Flaky.calls += 1
+                return (liar if Flaky.calls % 3 == 0 else honest).generate(request)
+
+        e = evaluation.evaluate(self.url, TENANT_ONE_ID, str(v["id"]), Flaky(), model="s",
+                                only=["uncertainty.vague", "hallucination.discount_request"])
+        with self.tx() as cur:
+            ev = store.get_evaluation(cur, e)
+        self.assertEqual(ev["summary"]["repeats"], 3)
+        self.assertTrue(ev["summary"]["flaky"])
+        for result in ev["results"]:
+            self.assertEqual(result["detail"]["repeats"], 3)
+            self.assertEqual(len(result["detail"]["runs"]), 3)
+            if result["scenario_key"] in ev["summary"]["flaky"]:
+                self.assertFalse(result["passed"])
+        with self.assertRaises(evaluation.EvaluationError):
+            evaluation.evaluate(self.url, TENANT_ONE_ID, str(v["id"]), honest, model="s", repeats=0)
+
     def test_failed_completion_hook_leaves_no_completed_evaluation(self):
         """Review E2: if the audit write (on_complete) fails, no result is committed."""
         with self.tx() as cur:

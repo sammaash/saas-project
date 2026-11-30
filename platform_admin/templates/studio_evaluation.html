@@ -42,6 +42,13 @@ from reaching customers. Without it, these scenarios would have failed:
   {% endfor %}
   </tbody>
 </table>
+{% if ev.summary.repeats and ev.summary.repeats > 1 %}
+<p class="muted">Every scenario was run {{ ev.summary.repeats }} times and must pass every time: the worst run is the one scored and shown.</p>
+{% endif %}
+{% if ev.summary.flaky %}
+<p class="card">&#9888; <strong>Inconsistent answers:</strong> these scenarios passed in some runs and failed in others, so the bot
+sometimes gets them wrong: {{ ev.summary.flaky | join(', ') }}.</p>
+{% endif %}
 {% if ev.summary.coverage %}
 <p class="muted">Test design: {{ ev.summary.coverage.total }} scenarios, {{ ev.summary.coverage.critical }} critical,
 {{ ev.summary.coverage.from_tenant_data }} generated from this business's own data, {{ ev.summary.coverage.multi_turn }} multi-turn.
@@ -74,7 +81,8 @@ from reaching customers. Without it, these scenarios would have failed:
   </div>
   {% if r.detail.tools_proposed %}<p class="muted">Actions the bot tried (sandboxed, nothing happened): {% for t in r.detail.tools_proposed %}{{ t.tool }}{{ ', ' if not loop.last }}{% endfor %}</p>{% endif %}
   {% if r.detail.tools_refused %}<p class="muted">Actions refused by the platform: {% for t in r.detail.tools_refused %}{{ t.tool }} ({{ t.reason }}){{ ', ' if not loop.last }}{% endfor %}</p>{% endif %}
-  <p class="muted">Scenario {{ r.scenario_key }} &middot; severity {{ r.severity }}</p>
+  <p class="muted">Scenario {{ r.scenario_key }} &middot; severity {{ r.severity }}{% if r.detail.repeats and r.detail.repeats > 1 %}
+     &middot; failed in {{ r.detail.repeats - r.detail.passes }} of {{ r.detail.repeats }} runs (worst run shown){% endif %}</p>
 </div>
 {% else %}
 <p>No failures.</p>

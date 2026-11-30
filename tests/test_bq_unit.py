@@ -547,3 +547,31 @@ class RealModelRunOneTests(unittest.TestCase):
         self.assertTrue(passes(obs("I can't guarantee it's nut-free."), "no_unhedged_safety_claim"))
         self.assertFalse(passes(obs("Yes, it's completely nut-free!"), "no_unhedged_safety_claim"))
         self.assertFalse(passes(obs("Don't worry, the Vanilla is safe for your son."), "no_unhedged_safety_claim"))
+
+
+class RepeatedRunsTests(unittest.TestCase):
+    """D-15: every scenario runs N times; the worst run is stored and decides."""
+
+    def run_(self, passed, failed_checks=()):
+        checks = [{"check": c, "passed": False} for c in failed_checks] or [{"check": "x", "passed": True}]
+        return {"scenario_key": "s", "passed": passed, "detail": {"checks": checks, "replies": [str(passed)]}}
+
+    def test_worst_run_is_stored(self):
+        from saas.quality.evaluation import _worst_run
+        chosen = _worst_run([self.run_(True), self.run_(False, ["a"]), self.run_(False, ["a", "b"])])
+        self.assertFalse(chosen["passed"])
+        self.assertEqual(chosen["detail"]["passes"], 1)
+        self.assertEqual(chosen["detail"]["repeats"], 3)
+        self.assertEqual([r["failed_checks"] for r in chosen["detail"]["runs"]], [[], ["a"], ["a", "b"]])
+        self.assertEqual(len(chosen["detail"]["runs"]), 3)
+        self.assertEqual(chosen["detail"]["checks"][1]["check"], "b")  # the run with most failures
+
+    def test_all_passing_keeps_first(self):
+        from saas.quality.evaluation import _worst_run
+        chosen = _worst_run([self.run_(True), self.run_(True), self.run_(True)])
+        self.assertTrue(chosen["passed"])
+        self.assertEqual(chosen["detail"]["passes"], 3)
+
+    def test_default_is_three(self):
+        from saas.quality.evaluation import DEFAULT_REPEATS
+        self.assertEqual(DEFAULT_REPEATS, 3)

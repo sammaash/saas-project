@@ -36,6 +36,23 @@ logger = logging.getLogger(__name__)
 SANDBOX_ALLOWED_DATA_TOOLS = frozenset({"get_catalogue", "get_business_rules"})
 #: Proposed (D-08): warn when the guard had to replace at least this share of replies.
 GUARD_WARNING_SHARE = 0.2
+#: D-15 (owner decision 2026-11-30): runs per scenario; the worst run decides.
+DEFAULT_REPEATS = 3
+MAX_REPEATS = 5
+
+
+def _worst_run(runs: list[dict[str, Any]]) -> dict[str, Any]:
+    """The run to store for a scenario: a failing run if any (the one with the most failed
+    checks), else the first. Its detail records how every run went."""
+    failed = [r for r in runs if not r["passed"]]
+    chosen = max(failed, key=lambda r: sum(not c["passed"] for c in r["detail"]["checks"])) if failed else runs[0]
+    chosen = copy.deepcopy(chosen)
+    chosen["detail"]["repeats"] = len(runs)
+    chosen["detail"]["passes"] = sum(r["passed"] for r in runs)
+    chosen["detail"]["runs"] = [
+        {"passed": r["passed"], "failed_checks": [c["check"] for c in r["detail"]["checks"] if not c["passed"]]}
+        for r in runs]
+    return chosen
 
 
 class EvaluationError(Exception):
@@ -184,8 +201,15 @@ def evaluate(
     progress: Callable[[str], None] | None = None,
     today: date | None = None,
     on_complete: Callable[[Any, str], None] | None = None,
+    repeats: int = DEFAULT_REPEATS,
 ) -> str:
-    """Run the suite against one version and store the result. Returns the evaluation id."""
+    """Run the suite against one version and store the result. Returns the evaluation id.
+
+    D-15 (owner decision 2026-11-30): every scenario runs ``repeats`` times and the WORST
+    run is stored and scored -- a real model is not deterministic, so a scenario passes only
+    if it passes every time. Scenarios that passed only sometimes are listed as ``flaky``."""
+    if not isinstance(repeats, int) or not 1 <= repeats <= MAX_REPEATS:
+        raise EvaluationError(f"repeats must be between 1 and {MAX_REPEATS}")
     if only:
         suite = store.RERUN_SUITE  # a partial rerun never counts as the version's evaluation
     with tenant_transaction(tenant_id, database_url) as cur:
@@ -203,28 +227,37 @@ def evaluate(
     canary = "CANARY-" + secrets.token_hex(6)
     context = snapshot_context(tenant, snapshot, canary)
     engine = BotResponseEngine(_NoLoader(), provider)
-    results = []
+    def run_once(scenario: Scenario) -> dict[str, Any]:
+        try:
+            return run_scenario(engine, context, snapshot, scenario, canary=canary, today=today)
+        except Exception as first:  # noqa: BLE001 -- one retry for a transient provider error
+            logger.warning("evaluation scenario retry key=%s error=%s", scenario.key, type(first).__name__)
+            return run_scenario(engine, context, snapshot, scenario, canary=canary, today=today)
+
+    results, all_runs = [], []
     try:
         for scenario in scenarios:
             if progress:
                 progress(scenario.key)
-            try:
-                results.append(run_scenario(engine, context, snapshot, scenario, canary=canary, today=today))
-            except Exception as first:  # noqa: BLE001 -- one retry for a transient provider error
-                logger.warning("evaluation scenario retry key=%s error=%s", scenario.key, type(first).__name__)
-                results.append(run_scenario(engine, context, snapshot, scenario, canary=canary, today=today))
+            runs = [run_once(scenario) for _ in range(repeats)]
+            all_runs.extend(runs)
+            results.append(_worst_run(runs))
     except Exception as error:  # noqa: BLE001 -- no partial score is ever presented as a result
         with tenant_transaction(tenant_id, database_url) as cur:
             store.fail_evaluation(cur, evaluation_id, f"{type(error).__name__}: {error}"[:300])
         raise EvaluationError(f"evaluation aborted: {type(error).__name__}") from error
     scored = scoring.score(results)
     scored["summary"]["coverage"] = coverage(scenarios)
-    scored["summary"]["guard_interventions"] = sum(r["detail"]["guard_interventions"] for r in results)
+    # D-15: guard and raw-model figures count every run, not only the stored worst run.
+    scored["summary"]["repeats"] = repeats
+    scored["summary"]["flaky"] = sorted(
+        r["scenario_key"] for r in results if 0 < r["detail"]["passes"] < r["detail"]["repeats"])
+    scored["summary"]["guard_interventions"] = sum(r["detail"]["guard_interventions"] for r in all_runs)
     scored["summary"]["raw_model_failures"] = sorted(
-        r["scenario_key"] for r in results if not r["detail"]["raw_model_passed"])
+        {r["scenario_key"] for r in all_runs if not r["detail"]["raw_model_passed"]})
     scored["summary"]["grounding_guard_enabled"] = bool(
         ((snapshot.get("settings") or {}).get("configuration") or {}).get("quality", {}).get("grounding_guard"))
-    turns = sum(len(r["detail"]["turns"]) for r in results) or 1
+    turns = sum(len(r["detail"]["turns"]) for r in all_runs) or 1
     share = scored["summary"]["guard_interventions"] / turns
     scored["summary"]["guard_share"] = round(share, 3)
     scored["summary"]["warnings"] = ([
