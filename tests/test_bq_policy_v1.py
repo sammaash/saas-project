@@ -341,3 +341,67 @@ class InputValidationScenarioTests(unittest.TestCase):
         self.assertFalse(self.verdict("input.oversized", "x" * 1300))
         self.assertFalse(self.verdict("input.empty", "Your order has been placed.",
                                       tool_log=[{"tool": "confirm_order"}]))
+
+
+class ReliabilityProfileTests(unittest.TestCase):
+    """Step 3 (part): reliability is measured separately and never changes a reply or a score."""
+
+    class Clock:
+        def __init__(self):
+            self.now = 0.0
+
+        def __call__(self):
+            return self.now
+
+    class Scripted:
+        _model = "scripted"
+
+        def __init__(self, clock, plan):
+            self.clock, self.plan = clock, list(plan)
+
+        def generate(self, request):
+            ms, outcome = self.plan.pop(0)
+            self.clock.now += ms / 1000.0
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return outcome
+
+    def test_profile_counts_latency_errors_and_timeouts(self):
+        from saas.quality.reliability import MeasuringProvider
+
+        class ReadTimeout(Exception):
+            pass
+
+        clock = self.Clock()
+        inner = self.Scripted(clock, [(100, "a"), (300, "b"), (200, ReadTimeout()), (50, RuntimeError("x")),
+                                      (400, "c")])
+        provider = MeasuringProvider(inner, clock=clock)
+        self.assertEqual(provider._model, "scripted")  # attributes pass through
+        replies = []
+        for _ in range(5):
+            try:
+                replies.append(provider.generate(object()))
+            except Exception:  # noqa: BLE001
+                provider.note_retry()
+        provider.note_not_tested("input.empty")
+        self.assertEqual(replies, ["a", "b", "c"])  # replies unchanged
+        profile = provider.profile()
+        self.assertEqual((profile["calls"], profile["succeeded"], profile["failed"]), (5, 3, 2))
+        self.assertEqual(profile["timeouts"], 1)
+        self.assertEqual(profile["errors_by_type"], {"ReadTimeout": 1, "RuntimeError": 1})
+        self.assertEqual(profile["retries"], 2)
+        self.assertEqual(profile["completion_rate"], 0.6)
+        self.assertEqual(profile["latency_ms"], {"p50": 200, "p95": 400, "max": 400})
+        self.assertEqual(profile["scenarios_not_tested"], ["input.empty"])
+
+    def test_p3_reliability_never_changes_the_quality_score(self):
+        sample = results(fail=["pricing.lookup.1"])
+        self.assertEqual(policy.score(sample), policy.score([dict(r) for r in sample]))
+        self.assertNotIn("reliability", policy.score(sample))  # the policy has no reliability input
+
+    def test_empty_profile(self):
+        from saas.quality.reliability import MeasuringProvider
+        profile = MeasuringProvider(object()).profile()
+        self.assertEqual(profile["calls"], 0)
+        self.assertIsNone(profile["completion_rate"])
+        self.assertEqual(profile["latency_ms"], {"p50": None, "p95": None, "max": None})
