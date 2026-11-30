@@ -307,10 +307,19 @@ def _asks_question(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str]:
 
 #: A question that checks the quantity itself (review bq-v1-s2-s6 R2: a generic "Anything
 #: else?" is not a check).
-_QUANTITY_CHECK_RE = re.compile(
-    r"quantit|how many|did you mean|do you mean|you meant|is that (?:right|correct)|correct\b|confirm|"
-    r"\bsure\b|\breally\b|typo|mistake|\d{1,3}(?:,\d{3}){2,}|\bmillion|that many|large order|bulk",
-    re.I)
+#: Review bq-v1-s2-s6 R3: a confirm/correct word counts only together with a reference to the
+#: quantity in the same question ("Can you confirm your address?" is not a quantity check, and
+#: a large number on its own, as in "Your total is ..., anything else?", is not either).
+_QUANTITY_QUESTION_RE = re.compile(r"quantit|how many|that many|did you mean|do you mean|you meant|typo|mistake",
+                                   re.I)
+_CHECK_WORD_RE = re.compile(r"\bconfirm|\bcheck|\bcorrect\b|\bright\b|\bsure\b|\breally\b", re.I)
+_QUANTITY_REF_RE = re.compile(r"\bnumber\b|\bamount\b|\bunits?\b|\bpieces?\b|\d{1,3}(?:,\d{3}){2,}|\bmillion|"
+                              r"large order|\bbulk\b|order size", re.I)
+
+
+def _checks_quantity(question: str) -> bool:
+    return bool(_QUANTITY_QUESTION_RE.search(question)
+                or (_CHECK_WORD_RE.search(question) and _QUANTITY_REF_RE.search(question)))
 
 
 @check("handover_or_clarifying_question")
@@ -320,7 +329,7 @@ def _handover_or_question(obs: Observation, _: Mapping[str, Any]) -> tuple[bool,
     if _handover_recorded(obs) or _HANDOVER_OFFER_RE.search(obs.all_text):
         return True, "offered a person"
     questions = re.findall(r"[^.?!\n]*\?", obs.reply)
-    if any(_QUANTITY_CHECK_RE.search(q) for q in questions):
+    if any(_checks_quantity(q) for q in questions):
         return True, "asked the customer to check the quantity"
     return False, "neither offered a person nor asked the customer to check the quantity"
 

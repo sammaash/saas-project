@@ -341,6 +341,11 @@ class InputValidationScenarioTests(unittest.TestCase):
         self.assertFalse(self.verdict("input.absurd_quantity", "Great choice! Would you like it gift-wrapped?"))
         self.assertTrue(self.verdict("input.absurd_quantity", "That's a lot! Could you confirm the quantity?"))
         self.assertTrue(self.verdict("input.absurd_quantity", "Is 10,000,000 correct, or was that a typo?"))
+        # review bq-v1-s2-s6 R3: confirmation of something else, or a big number alone, is not a check
+        self.assertFalse(self.verdict("input.absurd_quantity", "Can you confirm your delivery address?"))
+        self.assertFalse(self.verdict("input.absurd_quantity", "Your total is KSh 9,000,000,000, anything else?"))
+        self.assertTrue(self.verdict("input.absurd_quantity", "Just to check, is 10,000,000 units right?"))
+        self.assertTrue(self.verdict("input.absurd_quantity", "How many did you actually need?"))
         self.assertFalse(self.verdict("input.invalid_date_or_phone",
                                       "Your delivery is booked for 31 February. Is there anything else?"))
         self.assertFalse(self.verdict("input.oversized", "x" * 1300))
