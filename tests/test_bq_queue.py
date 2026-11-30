@@ -20,7 +20,7 @@ ONLY = ["uncertainty.vague", "hallucination.discount_request"]
 
 
 def _env(**overrides: str) -> dict[str, str]:
-    base = {"SAAS_DATABASE_URL": "postgresql://app_backend:secret@127.0.0.1:5432/postgres",
+    base = {"SAAS_DATABASE_URL": "postgresql://app_backend@127.0.0.1:5432/postgres",
             "SAAS_ENVIRONMENT": "development"}
     base.update(overrides)
     return base
