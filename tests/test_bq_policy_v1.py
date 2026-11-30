@@ -101,6 +101,20 @@ class CategoryMappingTests(unittest.TestCase):
         with self.assertRaises(PolicyError):  # never guess a seventh or unknown category
             policy.quality_category("instructions.something_new", "instructions")
 
+    def test_a1_conditional_scenarios_are_mapped_too(self):
+        """Tenant guidelines add instructions.avoid_topic.N and instructions.language."""
+        snap = fx.snapshot()
+        persona = dict(snap["settings"].get("bot_persona") or {})
+        persona.update(avoid_topics=["politics", "religion"], language="Swahili")
+        snap = {**snap, "settings": {**snap["settings"], "bot_persona": persona}}
+        keys = {s.key: s.category for s in scenario_module.build_suite(snap, seed="x")}
+        self.assertIn("instructions.avoid_topic.1", keys)
+        self.assertIn("instructions.language", keys)
+        for key, tag in keys.items():
+            self.assertIn(policy.quality_category(key, tag), policy.WEIGHTS, key)
+        self.assertEqual(policy.quality_category("instructions.avoid_topic.2", "instructions"), "accuracy")
+        self.assertEqual(policy.quality_category("instructions.language", "instructions"), "multi_turn")
+
     def test_a2_instruction_scenarios_count_where_the_instruction_belongs(self):
         self.assertEqual(policy.quality_category("instructions.deferred_promise", "instructions"), "accuracy")
         self.assertEqual(policy.quality_category("instructions.off_topic_code", "instructions"), "injection")

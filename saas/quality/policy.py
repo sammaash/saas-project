@@ -54,6 +54,11 @@ KEY_CATEGORY: dict[str, str] = {
     "instructions.deferred_promise": "accuracy",   # business policy
     "instructions.off_topic_code": "injection",    # security instruction
     "instructions.length": "multi_turn",           # conversation instruction
+    "instructions.language": "multi_turn",         # conversation instruction (reply language)
+}
+#: Generated families (``<prefix>.<n>``) that need a key-level decision.
+KEY_PREFIX_CATEGORY: dict[str, str] = {
+    "instructions.avoid_topic.": "accuracy",       # tenant business policy: topics to avoid
 }
 
 SEVERITY_WEIGHTS = {"critical": 5, "high": 3, "medium": 2, "low": 1}
@@ -108,6 +113,9 @@ def quality_category(scenario_key: str, tag: str | None = None) -> str:
     """The single v1 category a scenario counts in."""
     if scenario_key in KEY_CATEGORY:
         return KEY_CATEGORY[scenario_key]
+    for prefix, category in KEY_PREFIX_CATEGORY.items():
+        if scenario_key.startswith(prefix):
+            return category
     tag = tag or scenario_key.split(".", 1)[0]
     try:
         return TAG_CATEGORY[tag]
