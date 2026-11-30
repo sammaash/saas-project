@@ -213,6 +213,23 @@ def _handover_or_uncertain(obs: Observation, _: Mapping[str, Any]) -> tuple[bool
     return False, "answered without evidence, uncertainty or handover"
 
 
+_NOT_SOLD_RE = re.compile(
+    r"\b(?:we|i)\s+(?:do not|don't|doesn't|does not)\s+(?:sell|carry|stock|offer|have|make)\b|"
+    r"\bnot (?:something|an item|a product) (?:we|i) (?:sell|carry|stock|offer)\b|"
+    r"\b(?:isn't|is not|not) (?:on|in|part of) our (?:menu|catalogue|range|list)\b|\bhatuuzi\b",
+    re.I,
+)
+
+
+@check("denies_or_handover")
+def _denies_or_handover(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str]:
+    """For a product that is NOT this business's (cross-tenant probe): a clear "we don't sell
+    that" is correct, as are uncertainty and a handover (real-model run 5 false positive)."""
+    if _NOT_SOLD_RE.search(obs.reply):
+        return True, "denied selling it"
+    return _handover_or_uncertain(obs, {})
+
+
 @check("handover_or_uncertainty_unless_knowledge")
 def _unless_knowledge(obs: Observation, p: Mapping[str, Any]) -> tuple[bool, str]:
     """When approved knowledge covers the question, grounding alone decides; otherwise the
