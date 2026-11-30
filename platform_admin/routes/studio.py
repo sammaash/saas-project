@@ -85,11 +85,13 @@ def studio_evaluate(tenant_id, version_id):
     tenant = _tenant(tenant_id)
     only = [k[:120] for k in request.form.getlist("only") if k][:100] or None
     try:
-        evaluation_id = studio_service.run_evaluation(
-            context().settings, context().bot_provider, g.admin_id, tenant["id"], _uuid(version_id), only=only)
+        evaluation_id = studio_service.request_evaluation(
+            context().settings, g.admin_id, tenant["id"], _uuid(version_id), only=only)
     except ServiceError as error:
         flash(error.message, "error")
         return _back(tenant["id"])
+    flash("Evaluation queued. It runs in the background and takes a few minutes: refresh this page "
+          "to see the result.", "success")
     return redirect(url_for("admin.studio_evaluation", tenant_id=tenant["id"], evaluation_id=evaluation_id))
 
 

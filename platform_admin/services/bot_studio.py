@@ -27,7 +27,7 @@ REPLY_LENGTHS = ("short", "medium")
 
 
 def _err(error: _store.QualityStoreError) -> ServiceError:
-    return ServiceError(error.message, 409 if error.code in {"bad_status", "not_approved"} else 400)
+    return ServiceError(error.message, 409 if error.code in {"bad_status", "not_approved", "evaluation_open"} else 400)
 
 
 def _tx(settings: Settings, tenant_id: str):
@@ -113,30 +113,21 @@ def create_draft(settings: Settings, actor: str, tenant_id: str, form: Mapping[s
         raise _err(error) from error
 
 
-def run_evaluation(settings: Settings, provider: Any, actor: str, tenant_id: str, version_id: str,
-                   *, only: list[str] | None = None) -> str:
-    if provider is None:
-        raise ServiceError("No AI provider is configured, so evaluations cannot run.", 503)
-    model = getattr(provider, "model", None) or getattr(provider, "_model", None)
-    def _audit(cur: Any, evaluation_id: str) -> None:
-        # Review E2: called while the result transaction is open, before it commits. ``cur`` is
-        # unused on purpose: audits go through the platform function on its own connection
-        # (as for every admin action). If the audit fails, the result is rolled back.
-        audit.record(settings, actor, tenant_id, "bot.evaluation_run", "bot_evaluation", evaluation_id,
-                     {"version_id": version_id, "partial": bool(only)})
-
+def request_evaluation(settings: Settings, actor: str, tenant_id: str, version_id: str,
+                       *, only: list[str] | None = None) -> str:
+    """D-11: queue the evaluation for the background worker (job ``j8_evaluations``); the web
+    request returns at once. The request is audited before its transaction commits; the run
+    itself, its completion or failure, are recorded on the evaluation row by the worker."""
     try:
-        return _evaluation.evaluate(settings.app_database_url, tenant_id, version_id, provider,
-                                    actor=actor, model=str(model) if model else None, only=only,
-                                    on_complete=_audit)
+        with _tx(settings, tenant_id) as ta:
+            evaluation_id = _store.enqueue_evaluation(ta._cursor, version_id, actor=actor, only=only,
+                                                      repeats=_evaluation.DEFAULT_REPEATS)
+            audit.record(settings, actor, tenant_id, "bot.evaluation_requested", "bot_evaluation",
+                         evaluation_id, {"version_id": version_id, "partial": bool(only),
+                                         "repeats": _evaluation.DEFAULT_REPEATS})
     except _store.QualityStoreError as error:
         raise _err(error) from error
-    except _evaluation.EvaluationError as error:
-        # Review D1: a failed or aborted evaluation is audited too.
-        with _tx(settings, tenant_id):
-            audit.record(settings, actor, tenant_id, "bot.evaluation_failed", "bot_config_version", version_id,
-                         {"partial": bool(only), "error": str(error)[:200]})
-        raise ServiceError(f"The evaluation could not finish ({error}). No score was recorded.", 502) from error
+    return evaluation_id
 
 
 def approve(settings: Settings, actor: str, tenant_id: str, version_id: str, *, acknowledge: bool) -> None:

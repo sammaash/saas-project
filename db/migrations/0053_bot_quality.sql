@@ -111,11 +111,21 @@ create table public.bot_evaluations (
   created_at        timestamptz  not null default now(),
   updated_at        timestamptz  not null default now(),
   completed_at      timestamptz,
+  -- D-11: evaluations are queued by the admin and run by the worker job j8_evaluations.
+  repeats           smallint     not null default 3,
+  rerun_keys        text[],
+  started_at        timestamptz,
+  worker_id         text,
   primary key (id),
   constraint bot_evaluations_id_tenant_key unique (id, tenant_id),
   constraint bot_evaluations_version_fk foreign key (config_version_id, tenant_id)
     references public.bot_config_versions (id, tenant_id) on delete cascade,
-  constraint bot_evaluations_status_check check (status in ('running', 'completed', 'failed')),
+  constraint bot_evaluations_status_check
+    check (status in ('queued', 'running', 'completed', 'failed')),
+  constraint bot_evaluations_repeats_check check (repeats between 1 and 5),
+  constraint bot_evaluations_rerun_keys_check
+    check (rerun_keys is null or cardinality(rerun_keys) between 1 and 100),
+  constraint bot_evaluations_worker_id_length check (worker_id is null or char_length(worker_id) <= 200),
   constraint bot_evaluations_verdict_check
     check (verdict is null or verdict in ('ready', 'not_ready', 'failed')),
   constraint bot_evaluations_score_check check (score is null or (score >= 0 and score <= 100)),
@@ -127,6 +137,13 @@ create table public.bot_evaluations (
 
 create index bot_evaluations_tenant_created_idx
   on public.bot_evaluations (tenant_id, created_at desc);
+
+-- D-11: at most one queued or running evaluation per version (no request flooding), and
+-- the worker's claim reads the queue in order.
+create unique index bot_evaluations_one_open_per_version
+  on public.bot_evaluations (tenant_id, config_version_id) where status in ('queued', 'running');
+create index bot_evaluations_queue_idx
+  on public.bot_evaluations (tenant_id, created_at, id) where status = 'queued';
 
 create table public.bot_evaluation_results (
   id            uuid        not null default gen_random_uuid(),

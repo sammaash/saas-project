@@ -160,8 +160,13 @@ class WorkerLoop:
         provider=None,
         jobs: dict[str, Callable[[str], None]] | None = None,
         alerts=None,
+        bot_provider=None,
     ):
         self.config = config
+        # D-11: the AI provider J8 evaluates with (not the outbound WhatsApp provider).
+        self._bot_provider = bot_provider
+        if jobs is None and "j8_evaluations" in config.worker_jobs and bot_provider is None:
+            raise ConfigError("j8_evaluations cannot run: no AI provider is configured (OPENAI_API_KEY).")
         self._stop_event = stop_event or threading.Event()
         self._connect = connect or _app_connect
         # Interruptible sleep (S6-2 M-1): SIGTERM wakes the loop even mid-back-off.
@@ -210,7 +215,15 @@ class WorkerLoop:
                 tenant_id, self.config, self._logger, should_stop=self._stop_event.is_set
             ),
             "j7_diagnostics": lambda tenant_id: self.alerts.tenant_scan(tenant_id),
+            "j8_evaluations": self._run_evaluations,
         }
+
+    def _run_evaluations(self, tenant_id: str) -> None:
+        """J8 (D-11): run at most one queued bot evaluation for this tenant."""
+        from saas.quality import evaluation as _evaluation  # noqa: PLC0415 - defer import
+
+        _evaluation.run_queued(self.config.database_url, tenant_id, self._bot_provider,
+                               worker_id=self.worker_id, should_stop=self._stop_event.is_set)
 
     def request_shutdown(self) -> None:
         """Stop claiming and exit the loop at the next cycle boundary."""

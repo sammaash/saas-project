@@ -24,7 +24,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 
 
@@ -381,17 +381,72 @@ def drift(cur: Any) -> dict[str, Any]:
 
 
 # ----------------------------------------------------------------------------- evaluations
+#: D-11: a running evaluation older than this is treated as abandoned by a stopped worker.
+STALE_RUNNING_MINUTES = 60
+
+
+def _refuse_if_open(cur: Any, version_id: str) -> None:
+    if _one(cur, "select 1 as open from public.bot_evaluations where tenant_id = app.current_tenant_id() "
+                 "and config_version_id = %s and status in ('queued', 'running')", (version_id,)):
+        raise QualityStoreError("evaluation_open",
+                                "This version already has an evaluation waiting or running.")
+
+
 def start_evaluation(cur: Any, version_id: str, *, suite: str, model: str | None,
-                     actor: str | None) -> str:
+                     actor: str | None, repeats: int = 3) -> str:
+    """A synchronous evaluation (tests and tools): created directly as running."""
     get_version(cur, version_id)
+    _refuse_if_open(cur, version_id)
     row = _one(
         cur,
-        "insert into public.bot_evaluations (tenant_id, config_version_id, suite, model, created_by) "
-        "values (app.current_tenant_id(), %s, %s, %s, %s) returning id",
-        (version_id, suite[:100], model, actor),
+        "insert into public.bot_evaluations (tenant_id, config_version_id, suite, model, created_by, "
+        "repeats, started_at) values (app.current_tenant_id(), %s, %s, %s, %s, %s, now()) returning id",
+        (version_id, suite[:100], model, actor, repeats),
     )
     assert row is not None
     return str(row["id"])
+
+
+def enqueue_evaluation(cur: Any, version_id: str, *, actor: str | None, repeats: int = 3,
+                       only: Sequence[str] | None = None, model: str | None = None) -> str:
+    """D-11: queue an evaluation for the worker (j8_evaluations). One open per version."""
+    get_version(cur, version_id)
+    _refuse_if_open(cur, version_id)
+    keys = [str(k)[:200] for k in (only or [])][:100] or None
+    row = _one(
+        cur,
+        "insert into public.bot_evaluations (tenant_id, config_version_id, suite, model, created_by, "
+        "status, repeats, rerun_keys) values (app.current_tenant_id(), %s, %s, %s, %s, 'queued', %s, %s) "
+        "returning id",
+        (version_id, RERUN_SUITE if keys else "standard", model, actor, repeats, keys),
+    )
+    assert row is not None
+    return str(row["id"])
+
+
+def fail_stale_evaluations(cur: Any, minutes: int = STALE_RUNNING_MINUTES) -> int:
+    """Running evaluations a stopped worker abandoned become failed (never scored)."""
+    cur.execute(
+        "update public.bot_evaluations set status = 'failed', completed_at = now(), "
+        "summary = jsonb_build_object('error', 'The evaluation worker stopped before it finished.') "
+        "where tenant_id = app.current_tenant_id() and status = 'running' "
+        "and coalesce(started_at, created_at) < now() - make_interval(mins => %s)",
+        (int(minutes),),
+    )
+    return cur.rowcount or 0
+
+
+def claim_next_evaluation(cur: Any, worker_id: str) -> dict[str, Any] | None:
+    """Claim this tenant's oldest queued evaluation (skip rows another worker holds)."""
+    return _one(
+        cur,
+        "update public.bot_evaluations set status = 'running', started_at = now(), worker_id = %s "
+        "where id = (select id from public.bot_evaluations where tenant_id = app.current_tenant_id() "
+        "and status = 'queued' order by created_at, id for update skip locked limit 1) "
+        "and tenant_id = app.current_tenant_id() "
+        "returning id, config_version_id, suite, model, created_by, repeats, rerun_keys",
+        (str(worker_id)[:200],),
+    )
 
 
 def add_result(cur: Any, evaluation_id: str, result: Mapping[str, Any]) -> None:
@@ -436,7 +491,8 @@ def list_evaluations(cur: Any, limit: int = 50) -> list[dict[str, Any]]:
     return _all(
         cur,
         "select e.id, e.config_version_id, v.version_no, e.suite, e.status, e.score, e.verdict, "
-        "e.category_scores, e.model, e.created_at, e.completed_at from public.bot_evaluations e "
+        "e.category_scores, e.model, e.created_at, e.completed_at, e.repeats, e.started_at "
+        "from public.bot_evaluations e "
         "join public.bot_config_versions v on v.id = e.config_version_id and v.tenant_id = e.tenant_id "
         "where e.tenant_id = app.current_tenant_id() order by e.created_at desc, e.id desc limit %s",
         (int(limit),),
@@ -447,7 +503,7 @@ def get_evaluation(cur: Any, evaluation_id: str) -> dict[str, Any]:
     row = _one(
         cur,
         "select e.id, e.config_version_id, v.version_no, e.suite, e.status, e.score, e.verdict, "
-        "e.category_scores, e.summary, e.model, e.created_at, e.completed_at "
+        "e.category_scores, e.summary, e.model, e.created_at, e.completed_at, e.repeats, e.rerun_keys, e.started_at "
         "from public.bot_evaluations e join public.bot_config_versions v on v.id = e.config_version_id "
         "and v.tenant_id = e.tenant_id where e.id = %s and e.tenant_id = app.current_tenant_id()",
         (evaluation_id,),

@@ -88,6 +88,44 @@ def build_provider(config: WorkerConfig):
     return None
 
 
+def build_bot_provider(environ=None):
+    """J8 (D-11): the AI provider evaluations run with, from OPENAI_API_KEY / OPENAI_MODEL
+    (the same variables the web app reads). Missing key: ConfigError, never a silent skip."""
+    import os  # noqa: PLC0415
+
+    from saas.bot import OpenAIChatProvider  # noqa: PLC0415
+
+    env = os.environ if environ is None else environ
+    key = (env.get("OPENAI_API_KEY") or "").strip()
+    if not key:
+        raise ConfigError("j8_evaluations needs OPENAI_API_KEY (the AI key evaluations run with).")
+    model = (env.get("OPENAI_MODEL") or "gpt-4o-mini").strip() or "gpt-4o-mini"
+    return OpenAIChatProvider(key, model)
+
+
+#: Migration 0053 columns J8 needs (D-11 queue).
+EVALUATION_COLUMNS = ("status", "repeats", "rerun_keys", "started_at", "worker_id")
+
+
+def verify_evaluation_schema(config: WorkerConfig) -> None:
+    """J8 needs migration 0053 with the evaluation queue columns."""
+    conn = connect(config.database_url)
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "select column_name from information_schema.columns where table_schema = 'public' "
+                "and table_name = 'bot_evaluations' and column_name = any(%s)",
+                (list(EVALUATION_COLUMNS),),
+            )
+            present = {row[0] for row in cursor.fetchall()}
+    finally:
+        conn.close()
+    missing = [c for c in EVALUATION_COLUMNS if c not in present]
+    if missing:
+        raise ConfigError("j8_evaluations needs migration 0053; missing bot_evaluations columns: "
+                          + ", ".join(missing))
+
+
 def _install_signal_handlers(loop: WorkerLoop) -> None:
     for signum in (signal.SIGTERM, signal.SIGINT):
         try:
@@ -121,8 +159,18 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
+    bot_provider = None
+    if "j8_evaluations" in config.worker_jobs:
+        try:
+            bot_provider = build_bot_provider()
+        except ConfigError as error:
+            logger.error("worker_startup code=CONFIG_ERROR worker_id=%s %s", worker_id, error)
+            return 2
+
     try:
         verify_worker_schema(config)
+        if "j8_evaluations" in config.worker_jobs:
+            verify_evaluation_schema(config)
     except ConfigError as error:
         logger.error("worker_startup code=SCHEMA_ERROR worker_id=%s %s", worker_id, error)
         return 3
@@ -153,7 +201,8 @@ def main(argv: list[str] | None = None) -> int:
                         heartbeat_s=config.heartbeat_s)
 
     try:
-        loop = WorkerLoop(config, worker_id=worker_id, provider=provider, alerts=alerts)
+        loop = WorkerLoop(config, worker_id=worker_id, provider=provider, alerts=alerts,
+                          bot_provider=bot_provider)
     except ConfigError as error:
         logger.error("worker_startup code=CONFIG_ERROR worker_id=%s %s", worker_id, error)
         return 2

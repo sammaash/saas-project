@@ -85,7 +85,7 @@ class StudioRouteTests(unittest.TestCase):
         stack.enter_context(patch("platform_admin.routes.tenant_service.get_tenant", side_effect=get_tenant))
         svc = "platform_admin.routes.studio.studio_service."
         self.overview = stack.enter_context(patch(svc + "overview", return_value=_overview()))
-        self.run_evaluation = stack.enter_context(patch(svc + "run_evaluation", return_value=EVAL))
+        self.request_evaluation = stack.enter_context(patch(svc + "request_evaluation", return_value=EVAL))
         self.approve = stack.enter_context(patch(svc + "approve"))
         self.activate = stack.enter_context(patch(svc + "activate"))
         self.create_draft = stack.enter_context(patch(svc + "create_draft",
@@ -128,7 +128,7 @@ class StudioRouteTests(unittest.TestCase):
                      f"/tenants/{TENANT}/studio/versions/{VERSION}/evaluate"):
             self.assertEqual(self.client.post(path, data={}).status_code, 400, path)
         self.activate.assert_not_called()
-        self.run_evaluation.assert_not_called()
+        self.request_evaluation.assert_not_called()
         self.create_draft.assert_not_called()
 
     def test_activate_passes_confirmation(self):
@@ -147,14 +147,32 @@ class StudioRouteTests(unittest.TestCase):
         page = self.client.get(response.headers["Location"]).get_data(as_text=True)
         self.assertIn("Type the version number exactly", page)
 
-    def test_evaluate_uses_app_provider_and_rerun_keys(self):
+    def test_evaluate_queues_with_rerun_keys(self):
+        """D-11: the request only queues the evaluation; no model call in the web request."""
         self.login()
         response = self.post(f"/tenants/{TENANT}/studio/versions/{VERSION}/evaluate",
                              {"only": ["workflow.confirm_order"]})
         self.assertIn(f"/studio/evaluations/{EVAL}", response.headers["Location"])
-        args, kwargs = self.run_evaluation.call_args
-        self.assertIs(args[1], self.provider)
+        args, kwargs = self.request_evaluation.call_args
+        self.assertEqual(args[1:], (ADMIN_ID, TENANT, VERSION))
         self.assertEqual(kwargs["only"], ["workflow.confirm_order"])
+        self.provider.generate.assert_not_called()
+
+    def test_queued_and_failed_evaluations_show_no_score(self):
+        self.login()
+        for status, text in (("queued", "Waiting to start"), ("running", "Running")):
+            self.detail.return_value = {**_detail(), "status": status, "score": None, "verdict": None,
+                                        "summary": {}, "results": [], "repeats": 3, "started_at": None}
+            page = self.client.get(f"/tenants/{TENANT}/studio/evaluations/{EVAL}").get_data(as_text=True)
+            self.assertIn(text, page)
+            self.assertIn("There is no score yet", page)
+            self.assertNotIn("No failures.", page)
+        self.detail.return_value = {**_detail(), "status": "failed", "score": None, "verdict": None,
+                                    "summary": {"error": "The evaluation worker stopped before it finished."},
+                                    "results": []}
+        page = self.client.get(f"/tenants/{TENANT}/studio/evaluations/{EVAL}").get_data(as_text=True)
+        self.assertIn("did not finish", page)
+        self.assertIn("worker stopped", page)
 
     def test_bad_ids_are_404(self):
         self.login()

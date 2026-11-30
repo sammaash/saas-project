@@ -59,6 +59,10 @@ class EvaluationError(Exception):
     pass
 
 
+class WorkerStopping(Exception):
+    """Raised between scenarios when the worker is shutting down (the evaluation fails)."""
+
+
 @dataclass
 class SandboxExecutor:
     """Records permitted tool calls and answers them from the snapshot. Never writes."""
@@ -202,6 +206,8 @@ def evaluate(
     today: date | None = None,
     on_complete: Callable[[Any, str], None] | None = None,
     repeats: int = DEFAULT_REPEATS,
+    evaluation_id: str | None = None,
+    should_stop: Callable[[], bool] | None = None,
 ) -> str:
     """Run the suite against one version and store the result. Returns the evaluation id.
 
@@ -216,7 +222,10 @@ def evaluate(
         version = store.get_version(cur, version_id)
         tenant = store._one(cur, "select id, name, slug, status from public.tenants "
                                  "where id = app.current_tenant_id()")
-        evaluation_id = store.start_evaluation(cur, version_id, suite=suite, model=model, actor=actor)
+        if evaluation_id is None:
+            evaluation_id = store.start_evaluation(cur, version_id, suite=suite, model=model, actor=actor,
+                                                   repeats=repeats)
+        # else: D-11, the worker already claimed this queued evaluation (status running).
     if tenant is None:
         raise EvaluationError("tenant not visible")
     snapshot = version["snapshot"]
@@ -237,6 +246,8 @@ def evaluate(
     results, all_runs = [], []
     try:
         for scenario in scenarios:
+            if should_stop is not None and should_stop():
+                raise WorkerStopping("the worker is shutting down")
             if progress:
                 progress(scenario.key)
             runs = [run_once(scenario) for _ in range(repeats)]
@@ -282,4 +293,46 @@ def evaluate(
         with tenant_transaction(tenant_id, database_url) as cur:
             store.fail_evaluation(cur, evaluation_id, f"not recorded: {type(error).__name__}")
         raise EvaluationError(f"evaluation not recorded: {type(error).__name__}") from error
+    return evaluation_id
+
+
+def run_queued(
+    database_url: str | None,
+    tenant_id: str,
+    provider: Any,
+    *,
+    worker_id: str,
+    should_stop: Callable[[], bool] | None = None,
+    today: date | None = None,
+) -> str | None:
+    """D-11, worker job j8_evaluations: run this tenant's oldest queued evaluation.
+
+    Marks abandoned running evaluations failed first, then claims one queued evaluation
+    (``FOR UPDATE SKIP LOCKED``) and runs it outside any transaction. An evaluation that
+    cannot finish is recorded as failed on its own row and is NOT a tenant failure: only a
+    database error propagates (so the worker's circuit breaker still sees outages).
+    Returns the evaluation id run, or ``None`` when nothing was queued.
+    """
+    with tenant_transaction(tenant_id, database_url) as cur:
+        store.fail_stale_evaluations(cur)
+        job = store.claim_next_evaluation(cur, worker_id)
+    if job is None:
+        return None
+    evaluation_id = str(job["id"])
+    logger.info("evaluation_job code=STARTED tenant_id=%s evaluation_id=%s repeats=%s",
+                tenant_id, evaluation_id, job["repeats"])
+    try:
+        evaluate(
+            database_url, tenant_id, str(job["config_version_id"]), provider,
+            actor=str(job["created_by"]) if job["created_by"] else None,
+            model=job["model"] or getattr(provider, "_model", None),
+            only=list(job["rerun_keys"]) if job["rerun_keys"] else None,
+            repeats=int(job["repeats"]), evaluation_id=evaluation_id,
+            should_stop=should_stop, today=today,
+        )
+    except EvaluationError as error:
+        logger.warning("evaluation_job code=FAILED tenant_id=%s evaluation_id=%s error=%s",
+                       tenant_id, evaluation_id, type(error.__cause__ or error).__name__)
+        return evaluation_id
+    logger.info("evaluation_job code=COMPLETED tenant_id=%s evaluation_id=%s", tenant_id, evaluation_id)
     return evaluation_id

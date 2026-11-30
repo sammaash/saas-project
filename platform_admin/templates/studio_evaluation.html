@@ -15,6 +15,24 @@
 </style>
 <p><a href="{{ url_for('admin.tenant_studio', tenant_id=tenant.id) }}#quality">&larr; Back to Bot Studio</a></p>
 {% set names = {'ready': 'READY', 'not_ready': 'NOT READY', 'failed': 'FAILED / NOT READY'} %}
+{% if ev.status in ('queued', 'running') %}
+<div class="verdict-banner not_ready">
+  <h2 style="margin:0">{{ 'Waiting to start' if ev.status == 'queued' else 'Running' }}</h2>
+  <p>Version v{{ ev.version_no }} &middot; requested {{ ev.created_at.strftime('%Y-%m-%d %H:%M') }}
+     {% if ev.started_at %}&middot; started {{ ev.started_at.strftime('%H:%M') }}{% endif %}
+     &middot; each scenario runs {{ ev.repeats }} times</p>
+  <p>The evaluation runs in the background (it takes a few minutes). Refresh this page to see the result.
+     There is no score yet: nothing about this version has been measured.</p>
+  {% if ev.status == 'queued' %}<p class="muted">If it stays waiting, the background evaluation worker is
+     not running: ask the platform team to start a worker with the j8_evaluations job.</p>{% endif %}
+</div>
+{% elif ev.status == 'failed' and ev.score is none %}
+<div class="verdict-banner failed">
+  <h2 style="margin:0">The evaluation did not finish</h2>
+  <p>{{ ev.summary.error or 'No reason was recorded.' }}</p>
+  <p>No score was recorded. You can run the evaluation again from Bot Studio.</p>
+</div>
+{% else %}
 <div class="verdict-banner {{ ev.verdict or 'failed' }}">
   <h2 style="margin:0">{{ ev.score if ev.score is not none else '—' }} / 100 &middot; {{ names.get(ev.verdict, ev.status | upper) }}</h2>
   <p>Version v{{ ev.version_no }} &middot; {{ ev.created_at.strftime('%Y-%m-%d %H:%M') }} &middot; model {{ ev.model or 'n/a' }}
@@ -98,5 +116,6 @@ sometimes gets them wrong: {{ ev.summary.flaky | join(', ') }}.</p>
 </details>
 {% if ev.previous %}
 <p><a href="{{ url_for('admin.studio_compare', tenant_id=tenant.id, before=ev.previous.id, after=ev.id) }}">Compare with the previous evaluation (v{{ ev.previous.version_no }}, {{ ev.previous.score }})</a></p>
+{% endif %}
 {% endif %}
 {% endblock %}

@@ -60,12 +60,17 @@ JOB_KEYS = (
     "j5_pdf",
     "j6_notify",
     "j7_diagnostics",
+    "j8_evaluations",
 )
 
 #: Jobs this build can run. S6-2 enables the FIFO dispatcher (J3) and the claim-expiry sweeper (J4);
-#: S6-11 enables J7 (operational alerts, heartbeat; needs migration 0052). Configuring an unknown
-#: job still fails closed.
-KNOWN_JOBS: frozenset[str] = frozenset({"j3_fifo", "j4_expiry", "j7_diagnostics"})
+#: S6-11 enables J7 (operational alerts, heartbeat; needs migration 0052); D-11 adds J8 (queued bot
+#: evaluations; needs migration 0053 and an AI key). Configuring an unknown job still fails closed.
+KNOWN_JOBS: frozenset[str] = frozenset({"j3_fifo", "j4_expiry", "j7_diagnostics", "j8_evaluations"})
+
+#: J8 runs one evaluation for minutes at a time; sharing a process would delay customer
+#: dispatch (J3/J4) behind it, so J8 must run in a worker of its own (D-11).
+EXCLUSIVE_JOBS: frozenset[str] = frozenset({"j8_evaluations"})
 
 _DEFAULT_POLL_INTERVAL_S = 2
 
@@ -126,6 +131,12 @@ def _job_selection(environ: dict[str, str]) -> tuple[str, ...]:
             "S6_WORKER_JOBS names jobs this build cannot run: "
             + ", ".join(sorted(set(unknown)))
             + ". Available jobs: " + ", ".join(sorted(KNOWN_JOBS)) + "."
+        )
+    exclusive = sorted(set(jobs) & EXCLUSIVE_JOBS)
+    if exclusive and len(set(jobs)) > 1:
+        raise ConfigError(
+            f"{exclusive[0]} must run in its own worker process (S6_WORKER_JOBS={exclusive[0]}): "
+            "it runs for minutes at a time and would delay the other jobs."
         )
     return jobs
 
