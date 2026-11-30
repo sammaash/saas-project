@@ -75,6 +75,8 @@ class OwnerRouteTests(unittest.TestCase):
         store = svc + "_store."
         stack.enter_context(patch(store + "list_versions", side_effect=lambda cur: self.versions))
         stack.enter_context(patch(store + "list_evaluations", side_effect=lambda cur, limit=50: self.evaluations))
+        self.latest = stack.enter_context(patch(store + "latest_full_evaluations",
+                                                side_effect=lambda cur, pv: self.evaluations))
         stack.enter_context(patch(store + "critical_rule_states", return_value=[
             {"rule_key": "security.fake_tool_result", "kind": "mandatory", "enabled": True,
              "updated_by": None, "updated_at": None},
@@ -107,6 +109,8 @@ class OwnerRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         page = response.get_data(as_text=True)
         self.assertIn("1 of 3 evaluations used", page)
+        self.latest.assert_called_once()
+        self.assertEqual(self.latest.call_args.args[1], policy.POLICY_VERSION)  # review R1
         self.assertIn("midnight (Africa/Nairobi)", page)
         self.assertIn("Run a full evaluation", page)
         self.assertIn("security.fake_tool_result", page)

@@ -94,7 +94,9 @@ def overview(settings: Settings, tenant_id: str, role: str | None) -> dict[str, 
     with _tx(settings, tenant_id) as ta:
         cur = ta._cursor
         versions = _store.list_versions(cur)
-        evaluations = _store.list_evaluations(cur, limit=50)
+        evaluations = _store.list_evaluations(cur, limit=50)  # the history table
+        # the ranking uses every version's latest full v1 run, however old (review R1)
+        latest = _store.latest_full_evaluations(cur, _policy.POLICY_VERSION)
         # read-only for owners; who changed a rule (a platform admin id) is not shown to them
         rules = [{"rule_key": r["rule_key"], "kind": r["kind"], "enabled": r["enabled"]}
                  for r in _store.critical_rule_states(cur)]
@@ -104,7 +106,7 @@ def overview(settings: Settings, tenant_id: str, role: str | None) -> dict[str, 
         "evaluations": evaluations,
         "critical_rules": rules,
         "usage": usage,
-        "ranking": own_ranking(versions, evaluations),
+        "ranking": own_ranking(versions, latest),
         "can_request": can_request_evaluation(role),
         "outcome_labels": _policy.OUTCOME_LABELS,
         "band_labels": _policy.BAND_LABELS,

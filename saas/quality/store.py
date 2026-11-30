@@ -484,6 +484,23 @@ def enqueue_evaluation(cur: Any, version_id: str, *, actor: str | None, repeats:
     return str(row["id"])
 
 
+def latest_full_evaluations(cur: Any, policy_version: str) -> list[dict[str, Any]]:
+    """For each version of the current tenant, its latest completed full-suite evaluation scored
+    under exactly ``policy_version`` (the owner's own-version ranking; not limited to recent runs,
+    review bq-v1-s8-owner-portal R1)."""
+    return _all(
+        cur,
+        "select distinct on (e.config_version_id) e.id, e.config_version_id, v.version_no, v.status as version_status, "
+        "e.status, e.suite, e.policy_version, e.outcome, e.score, e.band, e.provisional_score, e.created_at, "
+        "e.completed_at from public.bot_evaluations e "
+        "join public.bot_config_versions v on v.id = e.config_version_id and v.tenant_id = e.tenant_id "
+        "where e.tenant_id = app.current_tenant_id() and e.status = 'completed' and e.suite = 'standard' "
+        "and e.policy_version = %s and e.outcome is not null "
+        "order by e.config_version_id, e.completed_at desc, e.id desc",
+        (str(policy_version),),
+    )
+
+
 def owner_cap_status(cur: Any) -> dict[str, Any]:
     """Today's owner usage for the current tenant (display only; the trigger is authoritative)."""
     row = _one(
@@ -493,7 +510,7 @@ def owner_cap_status(cur: Any) -> dict[str, Any]:
         "select (select owner_daily_cap from public.bot_quality_settings where id) as cap, z.zone as timezone, "
         "(select count(*) from public.bot_evaluations e where e.tenant_id = app.current_tenant_id() "
         " and e.requested_by_role = 'tenant_owner' and e.suite = 'standard' "
-        " and e.created_at >= date_trunc('day', now() at time zone z.zone) at time zone z.zone "
+        " and e.created_at >= date_trunc('day', clock_timestamp() at time zone z.zone) at time zone z.zone "
         " and (e.failure_kind is null or e.failure_kind not in ('infrastructure', 'shutdown'))) as used "
         "from z",
     )

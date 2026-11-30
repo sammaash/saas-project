@@ -528,7 +528,8 @@ create index bot_evaluations_owner_requests_idx
 -- Before insert of an owner-requested evaluation (plan section 7). In one transaction:
 --   * owners request full evaluations only (no partial reruns in v1);
 --   * created_by must be an ACTIVE OWNER of this tenant (re-checked here, not only in the route);
---   * created_at is the database time, so a request cannot be back-dated out of today's count;
+--   * created_at is the database wall-clock time (clock_timestamp, taken after the lock), so a
+--     request cannot be back-dated out of today's count, even by a long-open transaction;
 --   * one advisory lock per tenant serialises concurrent requests for that tenant only; the
 --     count then runs after the previous holder committed (READ COMMITTED, fresh snapshot);
 --   * the count is per tenant (all owners share it) since 00:00 in the tenant's timezone, and
@@ -542,11 +543,12 @@ security definer
 set search_path = pg_catalog, public, app, pg_temp
 as $$
 declare
-  owner_id  uuid;
-  cap       integer;
-  zone      text;
-  day_start timestamptz;
-  used      integer;
+  owner_id   uuid;
+  cap        integer;
+  zone       text;
+  request_ts timestamptz;
+  day_start  timestamptz;
+  used       integer;
 begin
   if new.requested_by_role is distinct from 'tenant_owner' then
     return new;
@@ -561,16 +563,20 @@ begin
          and tu.role = 'owner' and tu.status = 'active' and t.status in ('draft', 'active')) then
     raise exception using errcode = '42501', message = 'bot_quality: requester is not an active owner of this business';
   end if;
-  new.created_at := now();
 
   perform pg_advisory_xact_lock(hashtextextended('bq-owner-cap:' || new.tenant_id::text, 0));
+  -- Wall-clock time, read once after the lock (review bq-v1-s8-owner-portal R1): now() is fixed
+  -- at transaction start, so a transaction begun before local midnight would be stamped and
+  -- counted against the previous day. The same instant stamps the row and sets the day boundary.
+  request_ts := clock_timestamp();
+  new.created_at := request_ts;
   select s.owner_daily_cap into cap from public.bot_quality_settings s where s.id;
   if cap is null then
     raise exception using errcode = '55000', message = 'bot_quality: settings row missing';
   end if;
   select ts.timezone into zone from public.tenant_settings ts where ts.tenant_id = new.tenant_id;
   zone := coalesce(zone, 'UTC');
-  day_start := date_trunc('day', now() at time zone zone) at time zone zone;
+  day_start := date_trunc('day', request_ts at time zone zone) at time zone zone;
   select count(*) into used from public.bot_evaluations e
    where e.tenant_id = new.tenant_id
      and e.requested_by_role = 'tenant_owner'

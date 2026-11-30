@@ -694,3 +694,55 @@ class OwnerCapTests(_Base):
         with self.tx() as cur:  # the worker's own updates are unaffected
             cur.execute("update public.bot_evaluations set status = 'running', started_at = now() where id = %s", (eid,))
             self.assertEqual(cur.rowcount, 1)
+
+    # -- review bq-v1-s8-owner-portal R1 -----------------------------------------------------------
+    def test_request_time_is_the_wall_clock_not_the_transaction_start(self):
+        """A transaction opened before local midnight must not stamp (or count) its request in the
+        previous day: the trigger uses clock_timestamp() taken after the lock, not now()."""
+        vid = self.new_version()
+        with self.tx() as cur:
+            cur.execute("select pg_sleep(1.2)")
+            cur.execute("insert into public.bot_evaluations (tenant_id, config_version_id, suite, status, created_by, "
+                        "requested_by_role) values (app.current_tenant_id(), %s, 'standard', 'queued', %s, "
+                        "'tenant_owner') returning created_at - transaction_timestamp()",
+                        (vid, TENANT_ONE_OWNER_USER_ID))
+            lag = cur.fetchone()[0]
+        self.assertGreaterEqual(lag.total_seconds(), 1.0)
+
+
+class OwnerRankingQueryTests(_Base):
+    """Review bq-v1-s8-owner-portal R1: the owner ranking is not limited to recent evaluations."""
+
+    def test_an_old_versions_latest_run_still_ranks_after_many_newer_runs(self):
+        import json
+        from datetime import datetime, timedelta, timezone
+        t0 = datetime(2026, 11, 1, tzinfo=timezone.utc)
+        with self.tx() as cur:
+            old = str(store.create_draft(cur)["id"])
+            new = str(store.create_draft(cur)["id"])
+
+        def add(vid, when, outcome="passed", score=90, **over):
+            cols = {"tenant_id": TENANT_ONE_ID, "config_version_id": vid, "suite": "standard", "status": "completed",
+                    "created_at": when, "completed_at": when, "policy_version": policy.POLICY_VERSION,
+                    "outcome": outcome, "score": score, "band": "excellent",
+                    "category_scores": json.dumps({}), "summary": json.dumps({})}
+            cols.update(over)
+            names = ", ".join(cols)
+            marks = ", ".join("%s::jsonb" if k in ("category_scores", "summary") else "%s" for k in cols)
+            return str(_super(f"insert into public.bot_evaluations ({names}) values ({marks}) returning id",
+                              tuple(cols.values()))[0][0])
+
+        add(old, t0, score=80)
+        kept = add(old, t0 + timedelta(hours=1), score=91)
+        for i in range(60):  # far more than the 50-row history
+            add(new, t0 + timedelta(days=1, minutes=i), score=95)
+        latest_new = add(new, t0 + timedelta(days=2), score=96)
+        add(new, t0 + timedelta(days=3), suite="rerun", score=99)                       # never ranks
+        add(new, t0 + timedelta(days=4), policy_version="v2-2027-01", score=99)        # never ranks
+        with self.tx() as cur:
+            rows = store.latest_full_evaluations(cur, policy.POLICY_VERSION)
+            history = store.list_evaluations(cur, limit=50)
+        self.assertNotIn(kept, [str(e["id"]) for e in history])  # outside the history table
+        self.assertEqual({str(r["config_version_id"]): str(r["id"]) for r in rows}, {old: kept, new: latest_new})
+        with self.tx(TENANT_TWO_ID) as cur:
+            self.assertEqual(store.latest_full_evaluations(cur, policy.POLICY_VERSION), [])
