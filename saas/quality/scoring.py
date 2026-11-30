@@ -110,7 +110,9 @@ def compare(before: Mapping[str, Any], after: Mapping[str, Any],
     and ``results``). ``history``: earlier evaluations (oldest first) used to tell a
     *returned* failure (passed at some point, failing again) from a persistent one."""
     def outcomes(evaluation: Mapping[str, Any]) -> dict[str, bool]:
-        return {r["scenario_key"]: bool(r["passed"]) for r in evaluation.get("results") or []}
+        # policy v1: a scenario that was not tested has no outcome to compare
+        return {r["scenario_key"]: bool(r["passed"]) for r in evaluation.get("results") or []
+                if r.get("tested", True) is not False}
 
     a, b = outcomes(before), outcomes(after)
     ever_passed = {k for h in history for k, ok in outcomes(h).items() if ok} | {k for k, ok in a.items() if ok}

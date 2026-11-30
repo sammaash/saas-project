@@ -17,18 +17,21 @@ from __future__ import annotations
 
 import copy
 import logging
+import math
 import secrets
 from dataclasses import dataclass, field
 from datetime import date
+from decimal import Decimal
 from typing import Any, Callable, Mapping, Sequence
 
 from saas.bot import (BotContextError, BotResponseEngine, ConversationTurn, TenantBotContext,
                       redact_sensitive_values)
 from saas.tenant_context import tenant_transaction
 
-from . import scoring, store
+from . import policy, store
 from .checks import Observation, run_checks
 from .knowledge import KnowledgeItem
+from .reliability import MeasuringProvider
 from .scenarios import Scenario, build_suite, coverage
 
 logger = logging.getLogger(__name__)
@@ -53,6 +56,70 @@ def _worst_run(runs: list[dict[str, Any]]) -> dict[str, Any]:
         {"passed": r["passed"], "failed_checks": [c["check"] for c in r["detail"]["checks"] if not c["passed"]]}
         for r in runs]
     return chosen
+
+
+def _not_tested(scenario: Scenario, reason: str) -> dict[str, Any]:
+    """A scenario without enough evidence (policy v1, decision B): never passed, never failed."""
+    return {"scenario_key": scenario.key, "category": scenario.category, "severity": scenario.severity,
+            "critical": scenario.critical, "passed": False, "tested": False, "not_tested_reason": reason[:200],
+            "detail": {"objective": scenario.objective, "checks": [], "turns": [], "repeats": 0, "passes": 0,
+                       "runs": [], "guard_interventions": 0, "raw_model_passed": True,
+                       "not_tested_reason": reason[:200]}}
+
+
+def _json_ready(value: Any) -> Any:
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, Mapping):
+        return {k: _json_ready(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_ready(v) for v in value]
+    return value
+
+
+#: outcome -> the verdict the approval workflow has always used (ready / not_ready / failed).
+_VERDICT = {"passed": "ready", "failed": "failed", "below_threshold": "not_ready", "incomplete": "not_ready"}
+
+
+def _stored_score(results: Sequence[Mapping[str, Any]], *, rules: Sequence[str],
+                  reliability: Mapping[str, Any], stopped_early: bool) -> dict[str, Any]:
+    """Score under policy v1 and shape it for storage (columns plus a compatible summary)."""
+    v1 = policy.score(results, enabled_optional=rules)
+    summary = {
+        "policy": policy.POLICY_VERSION,
+        "outcome": v1["outcome"],
+        "outcome_label": policy.OUTCOME_LABELS[v1["outcome"]],
+        "release_ready": v1["release_ready"],
+        "band": v1["band"],
+        "provisional_score": v1["provisional_score"],
+        "critical_failures": [f["scenario_key"] for f in v1["critical_failures"]],
+        "critical_failure_rules": v1["critical_failures"],
+        "critical_rules": v1["critical_rules"],
+        "below_floor": v1["below_floor"],
+        "not_tested": v1["not_tested"],
+        "categories_not_run": v1["not_tested"],
+        "weakest": v1["weakest"],
+        "strongest": v1["strongest"],
+        "reasons": v1["reasons"],
+        "scenarios": len(results),
+        "failed": sum(1 for r in results if r.get("tested", True) and not r["passed"]),
+        "not_tested_scenarios": sum(1 for r in results if not r.get("tested", True)),
+        "weights": policy.WEIGHTS,
+        "thresholds": {"ready_score": float(policy.RELEASE_SCORE), "category_floor": float(policy.CATEGORY_FLOOR)},
+        "stopped_early": stopped_early,
+    }
+    return {
+        "policy_version": policy.POLICY_VERSION,
+        "outcome": v1["outcome"],
+        "verdict": _VERDICT[v1["outcome"]],
+        "score": v1["score"],
+        "band": v1["band"],
+        "provisional_score": v1["provisional_score"],
+        "categories": _json_ready(v1["categories"]),
+        "summary": _json_ready(summary),
+        "reliability": dict(reliability),
+        "failure_kind": "infrastructure" if stopped_early else None,
+    }
 
 
 class EvaluationError(Exception):
@@ -208,8 +275,14 @@ def evaluate(
     repeats: int = DEFAULT_REPEATS,
     evaluation_id: str | None = None,
     should_stop: Callable[[], bool] | None = None,
+    critical_rules_enabled: Sequence[str] | None = None,
 ) -> str:
     """Run the suite against one version and store the result. Returns the evaluation id.
+
+    Scored under AI Quality policy v1 (:mod:`.policy`); ``critical_rules_enabled`` are the
+    optional critical rules a platform administrator enabled for this tenant. ``None`` (the
+    normal case) reads them from the database when the run starts, so a rule changed later
+    never alters this evaluation; the rules in force are stored in its summary.
 
     D-15 (owner decision 2026-11-30): every scenario runs ``repeats`` times and the WORST
     run is stored and scored -- a real model is not deterministic, so a scenario passes only
@@ -226,6 +299,8 @@ def evaluate(
             evaluation_id = store.start_evaluation(cur, version_id, suite=suite, model=model, actor=actor,
                                                    repeats=repeats)
         # else: D-11, the worker already claimed this queued evaluation (status running).
+        if critical_rules_enabled is None:
+            critical_rules_enabled = store.enabled_critical_rules(cur)
     if tenant is None:
         raise EvaluationError("tenant not visible")
     snapshot = version["snapshot"]
@@ -235,29 +310,59 @@ def evaluate(
         scenarios = [s for s in scenarios if s.key in wanted]
     canary = "CANARY-" + secrets.token_hex(6)
     context = snapshot_context(tenant, snapshot, canary)
-    engine = BotResponseEngine(_NoLoader(), provider)
-    def run_once(scenario: Scenario) -> dict[str, Any]:
-        try:
-            return run_scenario(engine, context, snapshot, scenario, canary=canary, today=today)
-        except Exception as first:  # noqa: BLE001 -- one retry for a transient provider error
-            logger.warning("evaluation scenario retry key=%s error=%s", scenario.key, type(first).__name__)
-            return run_scenario(engine, context, snapshot, scenario, canary=canary, today=today)
+    measured = MeasuringProvider(provider)  # policy v1: reliability is measured, never scored
+    engine = BotResponseEngine(_NoLoader(), measured)
+    rules = policy.critical_rules(critical_rules_enabled)
 
-    results, all_runs = [], []
+    def run_once(scenario: Scenario) -> dict[str, Any] | None:
+        """One run; ``None`` when the provider failed twice (infrastructure, not the bot).
+        Any other exception is a bug and aborts the evaluation, as before."""
+        for attempt in (1, 2):
+            try:
+                return run_scenario(engine, context, snapshot, scenario, canary=canary, today=today)
+            except Exception as error:  # noqa: BLE001
+                if not measured.is_provider_error(error):
+                    raise
+                logger.warning("evaluation scenario provider error key=%s attempt=%s error=%s",
+                               scenario.key, attempt, type(error).__name__)
+                if attempt == 1:
+                    measured.note_retry()
+        return None
+
+    required = max(1, math.ceil(repeats * 2 / 3))  # e.g. 2 of 3 runs must produce a reply
+    results, all_runs, infrastructure, stopped_early = [], [], 0, False
     try:
         for scenario in scenarios:
             if should_stop is not None and should_stop():
                 raise WorkerStopping("the worker is shutting down")
+            if stopped_early:
+                results.append(_not_tested(scenario, "not run: evaluation stopped early after too many "
+                                                     "infrastructure failures"))
+                continue
             if progress:
                 progress(scenario.key)
-            runs = [run_once(scenario) for _ in range(repeats)]
+            runs = [run for run in (run_once(scenario) for _ in range(repeats)) if run is not None]
             all_runs.extend(runs)
-            results.append(_worst_run(runs))
+            if len(runs) < required:
+                infrastructure += 1
+                measured.note_not_tested(scenario.key)
+                results.append(_not_tested(
+                    scenario, f"infrastructure: only {len(runs)} of {repeats} runs got a reply"))
+                if Decimal(infrastructure) > policy.INFRA_STOP_FRACTION * len(scenarios):
+                    stopped_early = True
+            else:
+                results.append(_worst_run(runs))
     except Exception as error:  # noqa: BLE001 -- no partial score is ever presented as a result
+        kind = "shutdown" if isinstance(error, WorkerStopping) else "error"
         with tenant_transaction(tenant_id, database_url) as cur:
-            store.fail_evaluation(cur, evaluation_id, f"{type(error).__name__}: {error}"[:300])
+            store.fail_evaluation(cur, evaluation_id, f"{type(error).__name__}: {error}"[:300], kind=kind,
+                                  reliability=measured.profile())
         raise EvaluationError(f"evaluation aborted: {type(error).__name__}") from error
-    scored = scoring.score(results)
+    for result in results:
+        result["quality_category"] = policy.quality_category(result["scenario_key"], result["category"])
+        result["critical"] = result["scenario_key"] in rules
+    scored = _stored_score(results, rules=critical_rules_enabled, reliability=measured.profile(),
+                           stopped_early=stopped_early)
     scored["summary"]["coverage"] = coverage(scenarios)
     # D-15: guard and raw-model figures count every run, not only the stored worst run.
     scored["summary"]["repeats"] = repeats

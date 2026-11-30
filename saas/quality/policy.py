@@ -247,6 +247,47 @@ def score(results: Sequence[Mapping[str, Any]], *, enabled_optional: Iterable[st
     }
 
 
+def rescore(stored_results: Sequence[Mapping[str, Any]], *, enabled_optional: Iterable[str] = ()) -> dict[str, Any]:
+    """Display-only re-score of a stored evaluation (e.g. a pre-v1 run) under this policy.
+    Nothing is written back: the stored score and verdict of a past evaluation never change."""
+    rows = [{"scenario_key": r["scenario_key"], "category": r.get("category"), "severity": r["severity"],
+             "passed": bool(r["passed"]), "tested": r.get("tested", True) is not False,
+             "not_tested_reason": r.get("not_tested_reason")} for r in stored_results]
+    rescored = score(rows, enabled_optional=enabled_optional)
+    rescored["rescored_view"] = True
+    return rescored
+
+
+#: Regression flag (plan section 9): a drop of at least this many points, or any category that
+#: was at or above the floor falling below it, compared with the previous official v1 run.
+REGRESSION_DROP = Decimal("5")
+
+
+def trend(history: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Score history and regression indicators for one tenant.
+
+    ``history``: full-suite v1 evaluations, oldest first, each with ``score`` (None when
+    incomplete), ``category_scores``, ``version_no``, ``created_at`` and ``outcome``. Only
+    official scores take part in the regression check; incomplete runs appear as gaps."""
+    points = [{"version_no": e.get("version_no"), "created_at": e.get("created_at"),
+               "score": None if e.get("score") is None else Decimal(str(e["score"])),
+               "outcome": e.get("outcome")} for e in history]
+    official = [e for e in history if e.get("score") is not None]
+    regression = {"flag": False, "score_drop": None, "fell_below_floor": [], "compared_with": None}
+    if len(official) >= 2:
+        before, after = official[-2], official[-1]
+        drop = Decimal(str(before["score"])) - Decimal(str(after["score"]))
+        fell = []
+        for key in WEIGHTS:
+            b = ((before.get("category_scores") or {}).get(key) or {}).get("score")
+            a = ((after.get("category_scores") or {}).get(key) or {}).get("score")
+            if b is not None and a is not None and Decimal(str(b)) >= CATEGORY_FLOOR > Decimal(str(a)):
+                fell.append(key)
+        regression.update(score_drop=_round(drop) if drop > 0 else Decimal("0.00"), fell_below_floor=fell,
+                          flag=drop >= REGRESSION_DROP or bool(fell), compared_with=before.get("version_no"))
+    return {"points": points, "regression": regression}
+
+
 _GROUP_ORDER = {"passed": 0, "below_threshold": 1, "incomplete": 2, "failed": 3}
 
 

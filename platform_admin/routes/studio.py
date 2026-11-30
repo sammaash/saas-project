@@ -46,6 +46,20 @@ def tenant_studio(tenant_id):
     return render_template("tenant_studio.html", tenant=tenant, tab="studio", data=data)
 
 
+@admin_bp.post("/tenants/<tenant_id>/studio/critical-rules")
+@admin_required
+def studio_critical_rule(tenant_id):
+    """Decision D: optional critical rules are changed by platform admins only (audited)."""
+    tenant = _tenant(tenant_id)
+    try:
+        enabled = studio_service.set_critical_rule(context().settings, g.admin_id, tenant["id"], request.form)
+        flash("Rule switched on: from the next evaluation, failing it is a critical failure." if enabled else
+              "Rule switched off. Earlier evaluations keep the rules they were run with.", "ok")
+    except ServiceError as error:
+        flash(error.message, "error")
+    return _back(tenant["id"], "critical-rules")
+
+
 @admin_bp.post("/tenants/<tenant_id>/studio/knowledge")
 @admin_required
 def studio_knowledge_add(tenant_id):

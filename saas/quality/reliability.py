@@ -47,6 +47,19 @@ class MeasuringProvider:
         self.latencies_ms: list[float] = []
         self.retries = 0
         self.not_tested: list[str] = []
+        self.last_error: BaseException | None = None  # the most recent provider error
+
+    def is_provider_error(self, error: BaseException) -> bool:
+        """True when ``error`` (or its cause chain) is an error the provider itself raised --
+        infrastructure, as opposed to a bug in the evaluation code."""
+        seen: set[int] = set()
+        current: BaseException | None = error
+        while current is not None and id(current) not in seen:
+            if current is self.last_error:
+                return True
+            seen.add(id(current))
+            current = current.__cause__ or current.__context__
+        return False
 
     def __getattr__(self, name: str) -> Any:  # model name and other provider attributes
         return getattr(self._provider, name)
@@ -59,6 +72,7 @@ class MeasuringProvider:
             elapsed = (self._clock() - started) * 1000.0
             with self._lock:
                 self.calls += 1
+                self.last_error = error
                 self.latencies_ms.append(elapsed)
                 if _is_timeout(error):
                     self.timeouts += 1

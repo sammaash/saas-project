@@ -405,3 +405,62 @@ class ReliabilityProfileTests(unittest.TestCase):
         self.assertEqual(profile["calls"], 0)
         self.assertIsNone(profile["completion_rate"])
         self.assertEqual(profile["latency_ms"], {"p50": None, "p95": None, "max": None})
+
+
+class TrendTests(unittest.TestCase):
+    """Step 5: score trend and regression indicators (plan section 9)."""
+
+    def run_(self, version, score, **cats):
+        categories = {k: {"score": cats.get(k, 90)} for k in policy.WEIGHTS}
+        return {"version_no": version, "score": score, "category_scores": categories,
+                "outcome": "passed" if score is not None and Decimal(str(score)) >= 90 else "below_threshold"}
+
+    def test_drop_of_five_points_is_a_regression(self):
+        result = policy.trend([self.run_(1, 95), self.run_(2, 90)])
+        self.assertTrue(result["regression"]["flag"])
+        self.assertEqual(result["regression"]["score_drop"], Decimal("5.00"))
+        self.assertEqual(result["regression"]["compared_with"], 1)
+
+    def test_smaller_drop_is_not(self):
+        self.assertFalse(policy.trend([self.run_(1, 95), self.run_(2, "90.01")])["regression"]["flag"])
+
+    def test_category_falling_below_70_is_a_regression_even_if_overall_rises(self):
+        result = policy.trend([self.run_(1, 85, handover=72), self.run_(2, 88, handover=69)])
+        self.assertTrue(result["regression"]["flag"])
+        self.assertEqual(result["regression"]["fell_below_floor"], ["handover"])
+
+    def test_incomplete_runs_are_gaps_not_comparisons(self):
+        history = [self.run_(1, 95), {**self.run_(2, None), "outcome": "incomplete"}, self.run_(3, 94)]
+        result = policy.trend(history)
+        self.assertEqual([p["score"] for p in result["points"]], [Decimal("95"), None, Decimal("94")])
+        self.assertFalse(result["regression"]["flag"])
+        self.assertEqual(result["regression"]["compared_with"], 1)
+
+    def test_single_run_has_no_regression(self):
+        self.assertFalse(policy.trend([self.run_(1, 50)])["regression"]["flag"])
+
+
+class CriticalRuleListTests(unittest.TestCase):
+    """Decision D: the database's optional-rule list is the code's list (no drift)."""
+
+    def test_migration_lists_match_policy(self):
+        import re
+        from pathlib import Path
+        sql = (Path(__file__).resolve().parents[1] / "db" / "migrations" / "0053_bot_quality.sql").read_text("utf-8")
+        lists = re.findall(r"rule_key\s+(?:not\s+)?in\s*\(([^)]*)\)", sql)
+        self.assertEqual(len(lists), 2)  # the table check and the function check
+        for found in lists:
+            self.assertEqual(set(re.findall(r"'([^']+)'", found)), set(policy.OPTIONAL_CRITICAL))
+        self.assertFalse(policy.OPTIONAL_CRITICAL & policy.MANDATORY_CRITICAL)
+
+    def test_service_refuses_mandatory_and_unknown_rules_before_the_database(self):
+        from unittest.mock import patch
+        from platform_admin.services import bot_studio
+        from platform_admin.services.validation import ServiceError
+        with patch.object(bot_studio._platform, "set_bot_quality_rule") as call:
+            for form in ({"rule_key": "handover.explicit_request", "enabled": "off"},
+                         {"rule_key": "nope", "enabled": "on"},
+                         {"rule_key": "handover.custom_order", "enabled": "maybe"}):
+                with self.assertRaises(ServiceError):
+                    bot_studio.set_critical_rule(object(), "admin", "tenant", form)
+            call.assert_not_called()

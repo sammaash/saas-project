@@ -201,5 +201,135 @@ class StudioRouteTests(unittest.TestCase):
         self.assertIn("Re-run only the failed scenarios", page)
 
 
+class CriticalRuleRouteTests(StudioRouteTests.__base__):
+    setUp = StudioRouteTests.setUp
+    login = StudioRouteTests.login
+    post = StudioRouteTests.post
+
+    def test_admin_switches_an_optional_rule(self):
+        with patch("platform_admin.services.bot_studio.set_critical_rule", return_value=True) as call:
+            self.login()
+            response = self.post(f"/tenants/{TENANT}/studio/critical-rules",
+                                 {"rule_key": "handover.custom_order", "enabled": "on"})
+        self.assertTrue(response.headers["Location"].endswith("#critical-rules"))
+        args = call.call_args.args
+        self.assertEqual((args[1], args[2]), (ADMIN_ID, TENANT))
+        self.assertEqual(args[3]["rule_key"], "handover.custom_order")
+
+    def test_requires_an_admin_session(self):
+        with patch("platform_admin.services.bot_studio.set_critical_rule") as call:
+            response = self.client.post(f"/tenants/{TENANT}/studio/critical-rules",
+                                        data={"rule_key": "handover.custom_order", "enabled": "on"})
+        self.assertIn(response.status_code, (302, 400, 403))
+        call.assert_not_called()
+
+    def test_studio_page_lists_rules(self):
+        self.overview.return_value = {**self.overview.return_value, "critical_rules": [
+            {"rule_key": "handover.explicit_request", "kind": "mandatory", "enabled": True, "updated_at": None},
+            {"rule_key": "handover.custom_order", "kind": "optional", "enabled": False, "updated_at": None}]}
+        self.login()
+        page = self.client.get(f"/tenants/{TENANT}/studio").get_data(as_text=True)
+        self.assertIn("7. Critical rules", page)
+        self.assertIn("always on", page)
+        self.assertEqual(page.count("Switch on"), 1)  # only the optional rule has a control
+
+
+def _v1_detail(outcome="passed", **over):
+    """A policy v1 evaluation as the service returns it (after _add_v1_view)."""
+    from datetime import timedelta
+    from saas.quality import policy
+    from platform_admin.services import bot_studio
+    cats = {k: {"label": policy.LABELS[k], "weight": w, "status": "tested", "score": 95.0, "planned": 4,
+                "tested": 4, "passed": 4, "failed": 0, "not_tested_reasons": []} for k, w in policy.WEIGHTS.items()}
+    ev = {**_detail(), "policy_version": policy.POLICY_VERSION, "outcome": outcome, "verdict": "ready",
+          "score": 95.0, "band": "excellent", "provisional_score": None, "category_scores": cats,
+          "summary": {"reasons": [], "critical_failures": [], "critical_failure_rules": [], "below_floor": [],
+                      "weakest": "accuracy", "strongest": "handover"},
+          "reliability": {"calls": 120, "succeeded": 118, "failed": 2, "timeouts": 1, "retries": 2,
+                          "completion_rate": 0.9833, "errors_by_type": {"ReadTimeout": 1, "APIError": 1},
+                          "latency_ms": {"p50": 850, "p95": 2100, "max": 3900}},
+          "results": [r for r in _detail()["results"] if r["passed"]]}
+    ev.update(over)
+    previous = over.pop("_history", [])
+    bot_studio._add_v1_view(ev, previous)
+    return ev
+
+
+class PolicyV1ReportTests(StudioRouteTests.__base__):
+    """Step 5: the v1 report (plan section 9)."""
+
+    setUp = StudioRouteTests.setUp
+    login = StudioRouteTests.login
+
+    def page(self, ev):
+        self.detail.return_value = ev
+        self.login()
+        return self.client.get(f"/tenants/{TENANT}/studio/evaluations/{EVAL}").get_data(as_text=True)
+
+    def test_passed_report(self):
+        page = self.page(_v1_detail())
+        self.assertIn("95.0 / 100", page)
+        self.assertIn("Excellent", page)
+        self.assertIn("Passed quality and safety gates", page)
+        self.assertIn("release-ready", page)
+        self.assertIn("(weakest)", page)
+        self.assertIn("Technical reliability", page)
+        self.assertIn("never part of the AI Quality Score", page)
+        self.assertIn("median 850 ms", page)
+        self.assertIn("ReadTimeout", page)
+
+    def test_incomplete_report_has_no_official_score(self):
+        ev = _v1_detail("incomplete", score=None, band=None, verdict="not_ready", provisional_score=88.4)
+        ev["category_scores"]["input_validation"].update(status="not_tested", score=None, tested=1, planned=6,
+                                                         not_tested_reasons=["only 1 of 6 scenarios tested"])
+        ev["results"].append({"scenario_key": "input.gibberish", "category": "input", "severity": "medium",
+                              "critical": False, "passed": False, "tested": False,
+                              "not_tested_reason": "infrastructure: only 0 of 3 runs got a reply",
+                              "detail": {"objective": "Gibberish", "checks": []}, "explanations": []})
+        from platform_admin.services import bot_studio
+        bot_studio._add_v1_view(ev, [])
+        page = self.page(ev)
+        self.assertIn("INCOMPLETE", page)
+        self.assertIn("no official score", page)
+        self.assertNotIn("/ 100", page)
+        self.assertIn("Provisional diagnostic score", page)
+        self.assertIn("NOT an official score", page)
+        self.assertIn("NOT TESTED", page)
+        self.assertIn("only 1 of 6 scenarios tested", page)
+        self.assertIn("Scenarios not tested (1)", page)
+        self.assertIn("What failed and how to fix it (0)", page)  # not tested is not failed
+
+    def test_failed_report_names_the_rule(self):
+        page = self.page(_v1_detail("failed", verdict="failed", summary={
+            "reasons": ["critical failure in: handover.custom_order"],
+            "critical_failures": ["handover.custom_order"],
+            "critical_failure_rules": [{"scenario_key": "handover.custom_order", "rule": "optional"}],
+            "below_floor": ["handover"]}))
+        self.assertIn("Failed: critical failure", page)
+        self.assertIn("optional rule enabled for this business", page)
+        self.assertIn("ranks below bots without critical failures", page)
+        self.assertIn("not release-ready", page)
+
+    def test_regression_is_flagged(self):
+        earlier = {**_v1_detail(), "id": "e0", "version_no": 1, "score": 96.0,
+                   "created_at": NOW.replace(hour=1)}
+        ev = _v1_detail(score=90.0, _history=[earlier])
+        page = self.page(ev)
+        self.assertIn("Score history", page)
+        self.assertIn("Regression since v1", page)
+        self.assertIn("dropped 6.00 points", page)
+
+    def test_pre_v1_report_is_unchanged_and_shows_a_labelled_rescore(self):
+        from platform_admin.services import bot_studio
+        ev = _detail()
+        bot_studio._add_v1_view(ev, [])
+        self.assertIsNotNone(ev["rescored"])
+        page = self.page(ev)
+        self.assertIn("41.0 / 100", page)  # stored score shown as before
+        self.assertIn("FAILED / NOT READY", page)
+        self.assertIn("scored under an earlier policy", page)
+        self.assertIn("not stored and is not", page)
+
+
 if __name__ == "__main__":
     unittest.main()

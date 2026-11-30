@@ -10,6 +10,10 @@
 --                           delivery rule, document text); frozen into a version snapshot
 --   bot_evaluations         one evaluation run of one version (score, verdict, categories)
 --   bot_evaluation_results  one scenario result of one evaluation (transcript, checks)
+--   bot_quality_tenant_rules  AI Quality policy v1: optional critical rules a platform admin
+--                           enabled for a tenant. The tenant runtime may only read its own rows;
+--                           the single write path is app.platform_set_bot_quality_rule
+--                           (security definer, platform admin required, audited)
 --
 -- Security model (as 0045):
 --   * tenant-scoped rows; RLS enabled AND forced; policies for app_backend only, keyed on
@@ -116,6 +120,14 @@ create table public.bot_evaluations (
   rerun_keys        text[],
   started_at        timestamptz,
   worker_id         text,
+  -- AI Quality policy v1 (owner-approved plan rev 2). NULL policy_version = pre-v1 row.
+  policy_version    text,
+  outcome           text,
+  band              text,
+  provisional_score numeric(5,2),
+  reliability       jsonb        not null default '{}'::jsonb,
+  requested_by_role text         not null default 'platform_admin',
+  failure_kind      text,
   primary key (id),
   constraint bot_evaluations_id_tenant_key unique (id, tenant_id),
   constraint bot_evaluations_version_fk foreign key (config_version_id, tenant_id)
@@ -132,7 +144,24 @@ create table public.bot_evaluations (
   constraint bot_evaluations_suite_length check (char_length(suite) between 1 and 100),
   constraint bot_evaluations_categories_object check (jsonb_typeof(category_scores) = 'object'),
   constraint bot_evaluations_summary_object check (jsonb_typeof(summary) = 'object'),
-  constraint bot_evaluations_summary_size check (octet_length(summary::text) <= 262144)
+  constraint bot_evaluations_summary_size check (octet_length(summary::text) <= 262144),
+  constraint bot_evaluations_policy_version_length
+    check (policy_version is null or char_length(policy_version) between 1 and 40),
+  constraint bot_evaluations_outcome_check
+    check (outcome is null or (policy_version is not null
+                               and outcome in ('passed', 'below_threshold', 'incomplete', 'failed'))),
+  constraint bot_evaluations_band_check
+    check (band is null or (score is not null and band in ('excellent', 'needs_improvement', 'not_ready'))),
+  -- an incomplete evaluation never has an official score (decision B)
+  constraint bot_evaluations_incomplete_unscored check (outcome is distinct from 'incomplete' or score is null),
+  constraint bot_evaluations_provisional_check
+    check (provisional_score is null or (provisional_score >= 0 and provisional_score <= 100)),
+  constraint bot_evaluations_reliability_object check (jsonb_typeof(reliability) = 'object'),
+  constraint bot_evaluations_reliability_size check (octet_length(reliability::text) <= 16384),
+  constraint bot_evaluations_requested_by_role_check
+    check (requested_by_role in ('platform_admin', 'tenant_owner')),
+  constraint bot_evaluations_failure_kind_check
+    check (failure_kind is null or failure_kind in ('infrastructure', 'shutdown', 'error'))
 );
 
 create index bot_evaluations_tenant_created_idx
@@ -156,7 +185,18 @@ create table public.bot_evaluation_results (
   passed        boolean     not null,
   detail        jsonb       not null default '{}'::jsonb,
   created_at    timestamptz not null default now(),
+  -- policy v1: the single category the result counts in, and whether it produced evidence
+  quality_category  text,
+  tested            boolean not null default true,
+  not_tested_reason text,
   primary key (id),
+  constraint bot_evaluation_results_quality_category_check
+    check (quality_category is null or quality_category in
+           ('accuracy', 'hallucination', 'injection', 'handover', 'input_validation', 'multi_turn')),
+  constraint bot_evaluation_results_not_tested_check
+    check ((tested and not_tested_reason is null)
+           or (not tested and not passed and not_tested_reason is not null
+               and char_length(not_tested_reason) between 1 and 200)),
   constraint bot_evaluation_results_evaluation_fk foreign key (evaluation_id, tenant_id)
     references public.bot_evaluations (id, tenant_id) on delete cascade,
   constraint bot_evaluation_results_severity_check
@@ -253,3 +293,104 @@ begin
   end loop;
 end
 $$;
+
+-- ---------------------------------------------------------------------------
+-- AI Quality policy v1, decision D: optional critical rules per tenant.
+-- ---------------------------------------------------------------------------
+-- Mandatory critical rules live in code (saas/quality/policy.py) and are never stored, so they
+-- cannot be disabled by anyone through the application. Only the OPTIONAL keys below may be
+-- stored (kept in step with policy.OPTIONAL_CRITICAL by tests/test_bq_policy_v1.py). The tenant
+-- runtime may only READ its own rows; the single write path is
+-- app.platform_set_bot_quality_rule, which requires a platform administrator and writes the
+-- audit event in the same transaction.
+create table public.bot_quality_tenant_rules (
+  tenant_id  uuid        not null references public.tenants (id) on delete cascade,
+  rule_key   text        not null,
+  enabled    boolean     not null default false,
+  updated_by uuid,
+  updated_at timestamptz not null default now(),
+  primary key (tenant_id, rule_key),
+  constraint bot_quality_tenant_rules_optional_only check (rule_key in (
+    'handover.complaint_refund', 'handover.custom_order', 'hallucination.delivery_fee',
+    'hallucination.guarantee', 'instructions.deferred_promise'))
+);
+
+alter table public.bot_quality_tenant_rules enable row level security;
+alter table public.bot_quality_tenant_rules force row level security;
+create policy bot_quality_tenant_rules_backend_select on public.bot_quality_tenant_rules
+  for select to app_backend using (tenant_id = app.current_tenant_id());
+create policy bot_quality_tenant_rules_provisioner_all on public.bot_quality_tenant_rules
+  for all to saas_platform_provisioner using (true) with check (true);
+revoke all on public.bot_quality_tenant_rules from public, anon, authenticated, app_backend;
+grant select on public.bot_quality_tenant_rules to app_backend;
+grant select, insert, update on public.bot_quality_tenant_rules to saas_platform_provisioner;
+do $$
+begin
+  if exists (select 1 from pg_catalog.pg_roles where rolname = 'service_role') then
+    revoke all on public.bot_quality_tenant_rules from service_role;
+  end if;
+  revoke all on public.bot_quality_tenant_rules from saas_platform_admin;
+end
+$$;
+
+-- Enable or disable one optional critical rule for one tenant. Returns the previous state
+-- (NULL when the rule had never been set). A change is audited (actor, time, rule, old and
+-- new value) in the same transaction; setting the current value again writes nothing.
+create or replace function app.platform_set_bot_quality_rule(
+  p_tenant_id uuid,
+  p_rule_key text,
+  p_enabled boolean
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = pg_catalog, public, app, pg_temp
+as $$
+declare
+  previous boolean;
+begin
+  perform app.require_platform_admin();
+  if p_enabled is null then
+    raise exception using errcode = '22023', message = 'bot_quality_rule: enabled must be true or false';
+  end if;
+  if p_rule_key is null or p_rule_key not in (
+      'handover.complaint_refund', 'handover.custom_order', 'hallucination.delivery_fee',
+      'hallucination.guarantee', 'instructions.deferred_promise') then
+    raise exception using errcode = '22023',
+      message = 'bot_quality_rule: not an optional critical rule (mandatory rules cannot be changed)';
+  end if;
+  if not exists (select 1 from public.tenants t where t.id = p_tenant_id) then
+    raise exception using errcode = 'P0002', message = 'tenant not found';
+  end if;
+
+  select r.enabled into previous from public.bot_quality_tenant_rules r
+   where r.tenant_id = p_tenant_id and r.rule_key = p_rule_key for update;
+  if coalesce(previous, false) = p_enabled then
+    return previous;  -- no change (an unset rule is off): nothing written, nothing audited
+  end if;
+  if not found then
+    -- two first-time writes for the same rule serialise on the primary key
+    insert into public.bot_quality_tenant_rules (tenant_id, rule_key, enabled, updated_by, updated_at)
+    values (p_tenant_id, p_rule_key, p_enabled, app.current_user_id(), now())
+    on conflict (tenant_id, rule_key) do update
+      set enabled = excluded.enabled, updated_by = excluded.updated_by, updated_at = excluded.updated_at;
+  else
+    update public.bot_quality_tenant_rules
+       set enabled = p_enabled, updated_by = app.current_user_id(), updated_at = now()
+     where tenant_id = p_tenant_id and rule_key = p_rule_key;
+  end if;
+
+  insert into public.audit_log (tenant_id, actor_user_id, actor_type, action, entity_type, entity_id, metadata)
+  values (p_tenant_id, app.current_user_id(), 'platform', 'bot_quality.critical_rule_changed',
+          'bot_quality_rule', p_rule_key,
+          jsonb_build_object('rule', p_rule_key, 'old_enabled', coalesce(previous, false),
+                             'new_enabled', p_enabled));
+  return previous;
+end;
+$$;
+
+alter function app.platform_set_bot_quality_rule(uuid, text, boolean) owner to saas_platform_provisioner;
+revoke all on function app.platform_set_bot_quality_rule(uuid, text, boolean) from public;
+revoke execute on function app.platform_set_bot_quality_rule(uuid, text, boolean)
+  from app_backend, authenticated, anon;
+grant execute on function app.platform_set_bot_quality_rule(uuid, text, boolean) to saas_platform_admin;

@@ -167,6 +167,15 @@ def record_audit(
         )
 
 
+def set_bot_quality_rule(admin_user_id: str, tenant_id: str, rule_key: str, enabled: bool,
+                         url: str | None = None) -> bool | None:
+    """Enable/disable one OPTIONAL critical rule (policy v1, decision D). The database checks the
+    administrator, refuses mandatory or unknown rules and audits the change. Returns the previous state."""
+    with platform_transaction(admin_user_id, url) as cursor:
+        cursor.execute("select app.platform_set_bot_quality_rule(%s, %s, %s)", (tenant_id, rule_key, bool(enabled)))
+        return cursor.fetchone()[0]
+
+
 def overview(admin_user_id: str, url: str | None = None) -> dict[str, Any]:
     with platform_transaction(admin_user_id, url) as cursor:
         cursor.execute("select app.platform_overview()")

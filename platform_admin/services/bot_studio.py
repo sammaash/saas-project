@@ -12,14 +12,16 @@ from typing import Any, Mapping
 
 from saas.quality import evaluation as _evaluation
 from saas.quality import explain as _explain
+from saas.quality import policy as _policy
 from saas.quality import scoring as _scoring
 from saas.quality import store as _store
+from saas import platform as _platform
 from saas.quality.knowledge import KINDS
 from saas.tenant_admin import tenant_admin
 
 from ..config import Settings
 from . import audit
-from .validation import ServiceError
+from .validation import ServiceError, translated
 
 GUIDELINE_FIELDS = ("tone", "language", "greeting", "reply_length", "avoid_topics", "escalate_topics",
                     "never_promise")
@@ -43,6 +45,7 @@ def overview(settings: Settings, tenant_id: str) -> dict[str, Any]:
             "knowledge": _store.list_knowledge(cur, include_archived=False),
             "versions": _store.list_versions(cur),
             "evaluations": _store.list_evaluations(cur, limit=20),
+            "critical_rules": _store.critical_rule_states(cur),
             "drift": _store.drift(cur),
             "live": live,
             "quality": (configuration.get("quality") or {}),
@@ -171,8 +174,50 @@ def evaluation_detail(settings: Settings, tenant_id: str, evaluation_id: str) ->
         result["explanations"] = [_explain.explain(c) for c in result["detail"].get("checks") or []
                                   if not c.get("passed")]
     detail["previous"] = next((e for e in history if e["created_at"] < detail["created_at"]), None)
-    detail["labels"] = _scoring.LABELS
+    detail["labels"] = {**_scoring.LABELS, **_policy.LABELS}
+    _add_v1_view(detail, history)
     return detail
+
+
+def set_critical_rule(settings: Settings, admin_id: str, tenant_id: str, form: Mapping[str, Any]) -> bool:
+    """Enable or disable one optional critical rule (decision D: platform admins only, audited
+    by the database function in the same transaction). Returns the new state."""
+    rule = str(form.get("rule_key") or "")
+    if rule in _policy.MANDATORY_CRITICAL:
+        raise ServiceError("That rule is mandatory for every business and cannot be changed.", 400)
+    if rule not in _policy.OPTIONAL_CRITICAL:
+        raise ServiceError("Unknown critical rule.", 400)
+    value = str(form.get("enabled") or "")
+    if value not in ("on", "off"):
+        raise ServiceError("Choose whether the rule is on or off.", 400)
+    enabled = value == "on"
+    with translated():
+        _platform.set_bot_quality_rule(admin_id, tenant_id, rule, enabled, url=settings.platform_database_url)
+    return enabled
+
+
+def _add_v1_view(detail: dict[str, Any], history: list[dict[str, Any]]) -> None:
+    """Policy v1 report data (plan section 9). Display only: nothing is written back."""
+    detail["v1"] = bool(detail.get("policy_version"))
+    detail["outcome_labels"] = _policy.OUTCOME_LABELS
+    detail["band_labels"] = _policy.BAND_LABELS
+    detail["gates"] = {"release_score": _policy.RELEASE_SCORE, "category_floor": _policy.CATEGORY_FLOOR}
+    detail["not_tested_results"] = [r for r in detail["results"] if r.get("tested") is False]
+    detail["rescored"] = None
+    detail["trend"] = None
+    if detail["status"] != "completed":
+        return
+    if detail["v1"] and detail.get("suite") != "rerun":
+        # official full-suite v1 runs up to and including this one, oldest first
+        runs = [e for e in history if e.get("policy_version") and e.get("suite") != "rerun"
+                and e["created_at"] < detail["created_at"]]
+        runs = sorted(runs, key=lambda e: e["created_at"])[-9:] + [detail]
+        detail["trend"] = _policy.trend(runs)
+    elif not detail["v1"] and detail["results"]:
+        try:
+            detail["rescored"] = _policy.rescore(detail["results"])
+        except _policy.PolicyError:  # a retired scenario the v1 mapping does not know
+            detail["rescored"] = None
 
 
 def compare(settings: Settings, tenant_id: str, before_id: str, after_id: str) -> dict[str, Any]:

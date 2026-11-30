@@ -185,7 +185,8 @@ see until you press Activate.</strong></p>
         <td><a href="{{ url_for('admin.studio_evaluation', tenant_id=tenant.id, evaluation_id=e.id) }}">{{ e.created_at.strftime('%Y-%m-%d %H:%M') }}</a></td>
         <td>v{{ e.version_no }}</td><td>{{ e.suite }}</td>
         <td>{{ e.score if e.score is not none else '—' }}</td>
-        <td>{% if e.verdict %}<span class="verdict {{ e.verdict }}">{{ {'ready': 'READY', 'not_ready': 'NOT READY', 'failed': 'FAILED'}[e.verdict] }}</span>{% else %}{{ e.status }}{% endif %}</td>
+        <td>{% if e.outcome %}<span class="verdict {{ {'passed': 'ready', 'below_threshold': 'not_ready', 'incomplete': 'not_ready', 'failed': 'failed'}[e.outcome] }}">{{ {'passed': 'PASSED', 'below_threshold': 'BELOW THRESHOLD', 'incomplete': 'INCOMPLETE', 'failed': 'CRITICAL FAILURE'}[e.outcome] }}</span>
+            {% elif e.verdict %}<span class="verdict {{ e.verdict }}">{{ {'ready': 'READY', 'not_ready': 'NOT READY', 'failed': 'FAILED'}[e.verdict] }}</span>{% else %}{{ e.status }}{% endif %}</td>
         <td>{{ e.model or '' }}</td>
       </tr>
     {% endfor %}
@@ -194,5 +195,30 @@ see until you press Activate.</strong></p>
   <button type="submit">Compare selected</button>
   </form>
   {% endif %}
+</section>
+
+<section class="card" id="critical-rules">
+  <h2>7. Critical rules</h2>
+  <p class="muted">Failing a critical rule makes an evaluation FAILED whatever its score. Mandatory rules apply to every
+    business and cannot be switched off. Optional rules are off unless a platform administrator switches them on
+    for this business; every change is recorded in the audit log. Changes apply from the next evaluation: earlier
+    evaluations keep the rules they were run with.</p>
+  <table>
+    <thead><tr><th>Rule</th><th>Type</th><th>State</th><th></th></tr></thead>
+    <tbody>
+    {% for r in data.critical_rules or [] %}
+      <tr><td>{{ r.rule_key }}</td><td>{{ r.kind }}</td>
+        <td>{% if r.kind == 'mandatory' %}always on{% elif r.enabled %}<strong>on</strong>{% else %}off{% endif %}
+            {% if r.updated_at %}<span class="muted">(changed {{ r.updated_at.strftime('%Y-%m-%d %H:%M') }})</span>{% endif %}</td>
+        <td>{% if r.kind == 'optional' %}
+          <form method="post" action="{{ url_for('admin.studio_critical_rule', tenant_id=tenant.id) }}">
+            {{ csrf_field() }}
+            <input type="hidden" name="rule_key" value="{{ r.rule_key }}">
+            <input type="hidden" name="enabled" value="{{ 'off' if r.enabled else 'on' }}">
+            <button type="submit">{{ 'Switch off' if r.enabled else 'Switch on' }}</button>
+          </form>{% endif %}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
 </section>
 {% endblock %}

@@ -455,7 +455,7 @@ def enqueue_evaluation(cur: Any, version_id: str, *, actor: str | None, repeats:
 def fail_stale_evaluations(cur: Any, minutes: int = STALE_RUNNING_MINUTES) -> int:
     """Running evaluations a stopped worker abandoned become failed (never scored)."""
     cur.execute(
-        "update public.bot_evaluations set status = 'failed', completed_at = now(), "
+        "update public.bot_evaluations set status = 'failed', completed_at = now(), failure_kind = 'shutdown', "
         "summary = jsonb_build_object('error', 'The evaluation worker stopped before it finished.') "
         "where tenant_id = app.current_tenant_id() and status = 'running' "
         "and coalesce(started_at, created_at) < now() - make_interval(mins => %s)",
@@ -482,21 +482,28 @@ def add_result(cur: Any, evaluation_id: str, result: Mapping[str, Any]) -> None:
     blob = json.dumps(detail)
     if len(blob) > 120_000:
         detail = {"truncated": True, "checks": detail.get("checks"), "reply": str(detail.get("reply"))[:2000]}
+    tested = bool(result.get("tested", True))
     cur.execute(
         "insert into public.bot_evaluation_results (tenant_id, evaluation_id, scenario_key, category, "
-        "severity, critical, passed, detail) values (app.current_tenant_id(), %s, %s, %s, %s, %s, %s, %s)",
+        "severity, critical, passed, detail, quality_category, tested, not_tested_reason) "
+        "values (app.current_tenant_id(), %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
         (evaluation_id, result["scenario_key"], result["category"], result["severity"],
-         bool(result.get("critical")), bool(result["passed"]), _jsonb(detail)),
+         bool(result.get("critical")), bool(result["passed"]) and tested, _jsonb(detail),
+         result.get("quality_category"), tested,
+         None if tested else str(result.get("not_tested_reason") or "not tested")[:200]),
     )
 
 
 def complete_evaluation(cur: Any, evaluation_id: str, version_id: str, score: Mapping[str, Any]) -> None:
+    # Policy v1 columns are written when present; a pre-v1 caller leaves them NULL/default.
     cur.execute(
         "update public.bot_evaluations set status = 'completed', score = %s, verdict = %s, "
-        "category_scores = %s, summary = %s, completed_at = now() "
+        "category_scores = %s, summary = %s, completed_at = now(), policy_version = %s, outcome = %s, "
+        "band = %s, provisional_score = %s, reliability = %s, failure_kind = %s "
         "where id = %s and tenant_id = app.current_tenant_id() and status = 'running'",
         (score["score"], score["verdict"], _jsonb(score["categories"]), _jsonb(score["summary"]),
-         evaluation_id),
+         score.get("policy_version"), score.get("outcome"), score.get("band"), score.get("provisional_score"),
+         _jsonb(score.get("reliability") or {}), score.get("failure_kind"), evaluation_id),
     )
     if cur.rowcount != 1:
         # D-11: the evaluation is no longer running (e.g. failed as abandoned while a slow
@@ -512,11 +519,43 @@ def complete_evaluation(cur: Any, evaluation_id: str, version_id: str, score: Ma
     )
 
 
-def fail_evaluation(cur: Any, evaluation_id: str, reason: str) -> None:
+def enabled_critical_rules(cur: Any) -> list[str]:
+    """Optional critical rules a platform administrator enabled for this tenant (policy v1,
+    decision D). Read-only for the tenant runtime: only app.platform_set_bot_quality_rule writes."""
+    return [row["rule_key"] for row in _all(
+        cur, "select rule_key from public.bot_quality_tenant_rules "
+             "where tenant_id = app.current_tenant_id() and enabled order by rule_key")]
+
+
+def critical_rule_states(cur: Any) -> list[dict[str, Any]]:
+    """Every critical rule with its state for this tenant (for display; owners and admins)."""
+    from . import policy  # noqa: PLC0415
+
+    rows = {r["rule_key"]: r for r in _all(
+        cur, "select rule_key, enabled, updated_by, updated_at from public.bot_quality_tenant_rules "
+             "where tenant_id = app.current_tenant_id()")}
+    states = [{"rule_key": key, "kind": "mandatory", "enabled": True, "updated_by": None, "updated_at": None}
+              for key in sorted(policy.MANDATORY_CRITICAL)]
+    for key in sorted(policy.OPTIONAL_CRITICAL):
+        row = rows.get(key) or {}
+        states.append({"rule_key": key, "kind": "optional", "enabled": bool(row.get("enabled")),
+                       "updated_by": row.get("updated_by"), "updated_at": row.get("updated_at")})
+    return states
+
+
+FAILURE_KINDS = ("infrastructure", "shutdown", "error")
+
+
+def fail_evaluation(cur: Any, evaluation_id: str, reason: str, *, kind: str = "error",
+                    reliability: Mapping[str, Any] | None = None) -> None:
+    """``kind``: infrastructure / shutdown (not the tenant's fault: never counts against an
+    owner's daily allowance) or error."""
+    if kind not in FAILURE_KINDS:
+        kind = "error"
     cur.execute(
-        "update public.bot_evaluations set status = 'failed', summary = %s, completed_at = now() "
-        "where id = %s and tenant_id = app.current_tenant_id()",
-        (_jsonb({"error": reason[:500]}), evaluation_id),
+        "update public.bot_evaluations set status = 'failed', summary = %s, completed_at = now(), "
+        "failure_kind = %s, reliability = %s where id = %s and tenant_id = app.current_tenant_id()",
+        (_jsonb({"error": reason[:500]}), kind, _jsonb(dict(reliability or {})), evaluation_id),
     )
 
 
@@ -524,7 +563,8 @@ def list_evaluations(cur: Any, limit: int = 50) -> list[dict[str, Any]]:
     return _all(
         cur,
         "select e.id, e.config_version_id, v.version_no, e.suite, e.status, e.score, e.verdict, "
-        "e.category_scores, e.model, e.created_at, e.completed_at, e.repeats, e.started_at "
+        "e.category_scores, e.model, e.created_at, e.completed_at, e.repeats, e.started_at,"
+        " e.policy_version, e.outcome, e.band, e.provisional_score, e.requested_by_role, e.failure_kind, e.summary->'critical_failures' as critical_failures "
         "from public.bot_evaluations e "
         "join public.bot_config_versions v on v.id = e.config_version_id and v.tenant_id = e.tenant_id "
         "where e.tenant_id = app.current_tenant_id() order by e.created_at desc, e.id desc limit %s",
@@ -536,7 +576,8 @@ def get_evaluation(cur: Any, evaluation_id: str) -> dict[str, Any]:
     row = _one(
         cur,
         "select e.id, e.config_version_id, v.version_no, e.suite, e.status, e.score, e.verdict, "
-        "e.category_scores, e.summary, e.model, e.created_at, e.completed_at, e.repeats, e.rerun_keys, e.started_at "
+        "e.category_scores, e.summary, e.model, e.created_at, e.completed_at, e.repeats, e.rerun_keys, e.started_at,"
+        " e.policy_version, e.outcome, e.band, e.provisional_score, e.requested_by_role, e.failure_kind, e.reliability "
         "from public.bot_evaluations e join public.bot_config_versions v on v.id = e.config_version_id "
         "and v.tenant_id = e.tenant_id where e.id = %s and e.tenant_id = app.current_tenant_id()",
         (evaluation_id,),
@@ -545,9 +586,10 @@ def get_evaluation(cur: Any, evaluation_id: str) -> dict[str, Any]:
         raise QualityStoreError("not_found", "That evaluation does not exist.")
     row["results"] = _all(
         cur,
-        "select scenario_key, category, severity, critical, passed, detail from "
-        "public.bot_evaluation_results where evaluation_id = %s and tenant_id = app.current_tenant_id() "
-        "order by passed, critical desc, category, scenario_key",
+        "select scenario_key, category, severity, critical, passed, detail, quality_category, tested, "
+        "not_tested_reason from public.bot_evaluation_results where evaluation_id = %s "
+        "and tenant_id = app.current_tenant_id() "
+        "order by tested, passed, critical desc, category, scenario_key",
         (evaluation_id,),
     )
     return row

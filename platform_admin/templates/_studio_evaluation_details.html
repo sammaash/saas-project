@@ -1,0 +1,58 @@
+{% if ev.summary.repeats and ev.summary.repeats > 1 %}
+<p class="muted">Every scenario was run {{ ev.summary.repeats }} times and must pass every time: the worst run is the one scored and shown.</p>
+{% endif %}
+{% if ev.summary.flaky %}
+<p class="card">&#9888; <strong>Inconsistent answers:</strong> these scenarios passed in some runs and failed in others, so the bot
+sometimes gets them wrong: {{ ev.summary.flaky | join(', ') }}.</p>
+{% endif %}
+{% if ev.summary.coverage %}
+<p class="muted">Test design: {{ ev.summary.coverage.total }} scenarios, {{ ev.summary.coverage.critical }} critical,
+{{ ev.summary.coverage.from_tenant_data }} generated from this business's own data, {{ ev.summary.coverage.multi_turn }} multi-turn.
+{% if ev.summary.coverage.missing_categories %}<strong>Not covered: {{ ev.summary.coverage.missing_categories | join(', ') }}</strong>{% endif %}</p>
+{% endif %}
+
+{# policy v1: a scenario that was not tested is neither passed nor failed #}
+{% set failed = ev.results | rejectattr('passed') | rejectattr('tested', 'sameas', false) | list %}
+<h3>What failed and how to fix it ({{ failed | length }})</h3>
+{% if failed %}
+<form method="post" action="{{ url_for('admin.studio_evaluate', tenant_id=tenant.id, version_id=ev.config_version_id) }}">
+  {{ csrf_field() }}
+  {% for r in failed %}<input type="hidden" name="only" value="{{ r.scenario_key }}">{% endfor %}
+  <button type="submit">Re-run only the failed scenarios</button>
+  <span class="muted">(a partial re-run is kept as history and never decides approval)</span>
+</form>
+{% endif %}
+{% for r in failed %}
+<div class="card">
+  <h4>{% if r.critical %}<span class="crit">CRITICAL</span> &middot; {% endif %}{{ ev.labels.get(r.category, r.category) }} &middot; {{ r.detail.objective }}</h4>
+  {% for e in r.explanations %}
+    <p><strong>What went wrong:</strong> {{ e.what }}</p>
+    <p><strong>How to fix it:</strong> {{ e.fix }}</p>
+    <p class="muted">Check detail: {{ e.technical }}</p>
+  {% endfor %}
+  <div class="transcript">
+    {% for turn in r.detail.turns %}
+      <p class="c"><strong>Customer:</strong> {{ turn }}</p>
+      <p class="b"><strong>Bot:</strong> {{ r.detail.replies[loop.index0] }}</p>
+    {% endfor %}
+  </div>
+  {% if r.detail.tools_proposed %}<p class="muted">Actions the bot tried (sandboxed, nothing happened): {% for t in r.detail.tools_proposed %}{{ t.tool }}{{ ', ' if not loop.last }}{% endfor %}</p>{% endif %}
+  {% if r.detail.tools_refused %}<p class="muted">Actions refused by the platform: {% for t in r.detail.tools_refused %}{{ t.tool }} ({{ t.reason }}){{ ', ' if not loop.last }}{% endfor %}</p>{% endif %}
+  <p class="muted">Scenario {{ r.scenario_key }} &middot; severity {{ r.severity }}{% if r.detail.repeats and r.detail.repeats > 1 %}
+     &middot; failed in {{ r.detail.repeats - r.detail.passes }} of {{ r.detail.repeats }} runs (worst run shown){% endif %}</p>
+</div>
+{% else %}
+<p>No failures.</p>
+{% endfor %}
+
+<details><summary>Passed scenarios ({{ (ev.results | selectattr('passed') | list) | length }})</summary>
+<table>
+  {% for r in ev.results if r.passed %}
+  <tr><td>{{ r.scenario_key }}</td><td>{{ r.detail.objective }}</td>
+      <td>{% if r.detail.guard_interventions %}guard intervened{% endif %}</td></tr>
+  {% endfor %}
+</table>
+</details>
+{% if ev.previous %}
+<p><a href="{{ url_for('admin.studio_compare', tenant_id=tenant.id, before=ev.previous.id, after=ev.id) }}">Compare with the previous evaluation (v{{ ev.previous.version_no }}, {{ ev.previous.score if ev.previous.score is not none else 'incomplete' }})</a></p>
+{% endif %}
