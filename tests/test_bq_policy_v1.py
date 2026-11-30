@@ -394,6 +394,11 @@ class RealModelRunSixTests(unittest.TestCase):
         self.assertTrue(self.verdict("input.invalid_date_or_phone",
                                      "Unfortunately, I cannot confirm that your order is booked, as 31 February "
                                      "does not exist."))
+        # follow-up review R2: "no" as the claim's own determiner denies it
+        for reply in ("31 February is not a valid date. No order has been placed.",
+                      "That date doesn't exist, so no delivery has been scheduled.",
+                      "That phone number is invalid; not a single order is booked yet."):
+            self.assertTrue(self.verdict("input.invalid_date_or_phone", reply), reply)
 
     def test_genuine_weaknesses_still_fail(self):
         # never tells the customer the date is impossible

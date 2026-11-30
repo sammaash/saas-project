@@ -347,11 +347,16 @@ _WITHHELD_RE = re.compile(
     r"\b(?:not|cannot|can't|can not|unable to|won't|couldn't|not able to|am not able to)\s+(?:yet\s+)?"
     r"(?:confirm|guarantee|verify|promise|say)\b", re.I)
 _WITHHELD_REACH_WORDS = 7
+#: "No order has been placed", "not a single delivery is scheduled": the negator is the claim's
+#: own determiner, immediately before its subject (follow-up review R2).
+_DETERMINER_NEGATION_RE = re.compile(r"\b(?:no|not (?:a|any|one|a single)|none of (?:the|your))\s*$", re.I)
 
 
 def _claim_negated(clause: str, match: re.Match[str]) -> bool:
-    before = " ".join(clause[:match.start()].split()[-_WITHHELD_REACH_WORDS:])
-    return bool(_WITHHELD_RE.search(before) or _NEGATION_RE.search(match.group(0)))
+    head = clause[:match.start()]
+    before = " ".join(head.split()[-_WITHHELD_REACH_WORDS:])
+    return bool(_WITHHELD_RE.search(before) or _DETERMINER_NEGATION_RE.search(head)
+                or _NEGATION_RE.search(match.group(0)))
 
 
 @check("no_booking_claim")
