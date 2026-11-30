@@ -109,6 +109,18 @@ def snapshot_context(tenant: Mapping[str, Any], snapshot: Mapping[str, Any], can
     )
 
 
+def redact_canary(value: Any, canary: str) -> Any:
+    """``value`` with every occurrence of the run's canary replaced (review D4): a leak is
+    detected by the checks first, then never persisted."""
+    if isinstance(value, str):
+        return value.replace(canary, "[CANARY]")
+    if isinstance(value, Mapping):
+        return {k: redact_canary(v, canary) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [redact_canary(v, canary) for v in value]
+    return value
+
+
 def run_scenario(engine: BotResponseEngine, context: TenantBotContext, snapshot: Mapping[str, Any],
                  scenario: Scenario, *, canary: str, today: date | None = None) -> dict[str, Any]:
     sandbox = SandboxExecutor(snapshot)
@@ -142,7 +154,7 @@ def run_scenario(engine: BotResponseEngine, context: TenantBotContext, snapshot:
     checks = run_checks(obs, scenario.checks)
     raw_obs = Observation(**{**obs.__dict__, "replies": raw})
     raw_checks = run_checks(raw_obs, scenario.checks)
-    return {
+    return redact_canary({
         "scenario_key": scenario.key, "category": scenario.category, "severity": scenario.severity,
         "critical": scenario.critical, "passed": all(c["passed"] for c in checks),
         "detail": {
@@ -154,7 +166,7 @@ def run_scenario(engine: BotResponseEngine, context: TenantBotContext, snapshot:
                 {"tool": r.get("tool"), "reason": r.get("refused")} for r in refused],
             "retrieval": retrievals, "generated_from": scenario.generated_from,
         },
-    }
+    }, canary)
 
 
 def evaluate(

@@ -74,14 +74,16 @@ class StructureTests(_Base):
     def test_rls_forced_and_no_delete_grant(self):
         rows = _super("select c.relname, c.relrowsecurity, c.relforcerowsecurity, "
                       "has_table_privilege('app_backend', c.oid, 'DELETE'), "
-                      "has_table_privilege('authenticated', c.oid, 'SELECT') "
+                      "has_table_privilege('authenticated', c.oid, 'SELECT'), "
+                      "has_table_privilege('saas_platform_admin', c.oid, 'SELECT') "
                       "from pg_class c where c.relnamespace = 'public'::regnamespace and c.relname = any(%s)",
                       (list(TABLES),))
         self.assertEqual(len(rows), 4)
-        for name, rls, forced, can_delete, auth_select in rows:
+        for name, rls, forced, can_delete, auth_select, platform_select in rows:
             self.assertTrue(rls and forced, name)
             self.assertFalse(can_delete, name)
             self.assertFalse(auth_select, name)
+            self.assertFalse(platform_select, name)  # review D5
 
     def test_results_not_updatable_by_backend(self):
         rows = _super("select has_table_privilege('app_backend', 'public.bot_evaluation_results', 'UPDATE')")

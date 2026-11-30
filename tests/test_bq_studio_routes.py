@@ -160,6 +160,10 @@ class StudioRouteTests(unittest.TestCase):
         self.login()
         self.assertEqual(self.post(f"/tenants/{TENANT}/studio/versions/not-a-uuid/approve").status_code, 404)
         self.assertEqual(self.client.get(f"/tenants/{TENANT}/studio/evaluations/x").status_code, 404)
+        # Review D3: 36-character strings that are not UUIDs.
+        for bad in ("-" * 36, "0b000000-0000-4000-8000-00000000000g", "not-a-uuid-but-exactly-36-characters"):
+            self.assertEqual(self.post(f"/tenants/{TENANT}/studio/versions/{bad}/approve").status_code, 404, bad)
+            self.assertEqual(self.client.get(f"/tenants/{TENANT}/studio/evaluations/{bad}").status_code, 404, bad)
         self.approve.assert_not_called()
 
     def test_unknown_tenant_is_refused(self):

@@ -229,6 +229,10 @@ begin
     if exists (select 1 from pg_catalog.pg_roles where rolname = 'service_role') then
       execute format('revoke all on public.%I from service_role', t);
     end if;
+    -- Review D5: the platform role never touches these tables directly.
+    if exists (select 1 from pg_catalog.pg_roles where rolname = 'saas_platform_admin') then
+      execute format('revoke all on public.%I from saas_platform_admin', t);
+    end if;
   end loop;
 end
 $$;

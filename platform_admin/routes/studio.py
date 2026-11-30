@@ -7,6 +7,8 @@ service layer runs in the tenant's RLS transaction and audits every action.
 
 from __future__ import annotations
 
+import uuid
+
 from flask import abort, flash, redirect, render_template, request, url_for
 
 from ..authz import admin_required, context
@@ -15,14 +17,12 @@ from ..services.validation import ServiceError
 from . import _tenant, admin_bp
 from flask import g
 
-UUID_CHARS = set("0123456789abcdef-")
-
-
 def _uuid(value: str) -> str:
-    value = str(value or "").lower()
-    if len(value) != 36 or not set(value) <= UUID_CHARS:
+    """The canonical form of a UUID path value; anything else is a 404 (review D3)."""
+    try:
+        return str(uuid.UUID(str(value or "")))
+    except (ValueError, AttributeError):
         abort(404)
-    return value
 
 
 def _back(tenant_id: str, anchor: str = "quality"):

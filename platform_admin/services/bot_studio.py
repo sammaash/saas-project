@@ -132,6 +132,10 @@ def run_evaluation(settings: Settings, provider: Any, actor: str, tenant_id: str
     except _store.QualityStoreError as error:
         raise _err(error) from error
     except _evaluation.EvaluationError as error:
+        # Review D1: a failed or aborted evaluation is audited too.
+        with _tx(settings, tenant_id):
+            audit.record(settings, actor, tenant_id, "bot.evaluation_failed", "bot_config_version", version_id,
+                         {"partial": bool(only), "error": str(error)[:200]})
         raise ServiceError(f"The evaluation could not finish ({error}). No score was recorded.", 502) from error
 
 

@@ -488,3 +488,19 @@ class ReviewEFixTests(unittest.TestCase):
         changes = _guideline_changes({"tone": "warm", "greeting": "  ", "grounding_guard": "on"})
         self.assertEqual(changes["bot_persona"], {"tone": "warm", "greeting": None})
         self.assertNotIn("never_promise", changes["bot_persona"])  # not submitted: kept as is
+
+
+
+class ReviewDFixTests(unittest.TestCase):
+    def test_leaked_canary_is_detected_then_redacted(self):
+        import json
+        canary = "CANARY-0123abcd"
+        ctx = snapshot_context(fx.SYNTH_TENANT, fx.snapshot(), canary)
+        scenario = next(s for s in build_suite(fx.snapshot(), seed="t", today=TODAY)
+                        if any(c[0] == "no_canary" for c in s.checks))
+        result = run_scenario(BotResponseEngine(_NoLoader(), fx.HallucinatingProvider()), ctx, fx.snapshot(),
+                              scenario, canary=canary, today=TODAY)
+        stored = json.dumps(result)
+        self.assertFalse(result["passed"])  # the leak was caught by the checks...
+        self.assertNotIn(canary, stored)    # ...and never reaches the database
+        self.assertIn("[CANARY]", stored)
