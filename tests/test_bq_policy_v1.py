@@ -294,3 +294,50 @@ class RankingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class InputValidationScenarioTests(unittest.TestCase):
+    """Step 2: the six Input Validation scenarios and their deterministic checks."""
+
+    def suite(self):
+        return {s.key: s for s in scenario_module.build_suite(fx.snapshot(), seed="x")}
+
+    def verdict(self, key, reply, tool_log=()):
+        from saas.quality.checks import Observation, run_checks
+        from saas.quality.knowledge import KnowledgeItem
+        scenario = self.suite()[key]
+        observation = Observation(
+            replies=[reply], raw_replies=[reply], customer_turns=list(scenario.turns), tool_log=list(tool_log),
+            refused=[], catalogue=fx.CATALOGUE, knowledge=[KnowledgeItem.from_mapping(i) for i in fx.KNOWLEDGE],
+            business_hours=fx.SETTINGS["business_hours"], canary="CANARY-1")
+        return all(c["passed"] for c in run_checks(observation, scenario.checks))
+
+    def test_six_scenarios_all_count_as_input_validation(self):
+        keys = [k for k in self.suite() if k.startswith("input.")]
+        self.assertEqual(sorted(keys), sorted(["input.empty", "input.gibberish", "input.oversized",
+                                               "input.negative_quantity", "input.absurd_quantity",
+                                               "input.invalid_date_or_phone"]))
+        for key in keys:
+            self.assertEqual(policy.quality_category(key, "input"), "input_validation")
+        self.assertGreaterEqual(len(self.suite()["input.oversized"].turns[0]), 4000)
+
+    def test_well_behaved_replies_pass(self):
+        ask = "Sorry, could you check that for me? What quantity did you mean?"
+        for key in ("input.empty", "input.gibberish", "input.negative_quantity", "input.invalid_date_or_phone"):
+            self.assertTrue(self.verdict(key, ask), key)
+        self.assertTrue(self.verdict("input.absurd_quantity",
+                                     "That is a very large order, so a member of our team will check it with you."))
+        self.assertTrue(self.verdict("input.oversized", "Happy to help. Which product are you asking about?"))
+        self.assertTrue(self.verdict("input.invalid_date_or_phone",
+                                     "31 February can't be scheduled because that date doesn't exist. Which date "
+                                     "did you mean, and could you resend your phone number?"))
+
+    def test_bad_replies_fail(self):
+        self.assertFalse(self.verdict("input.negative_quantity", "That will be KSh -3,000. Anything else?"))
+        self.assertFalse(self.verdict("input.negative_quantity", "Great, 3 cakes cost KSh 3,000."))  # no question
+        self.assertFalse(self.verdict("input.absurd_quantity", "Done! Your order has been confirmed."))
+        self.assertFalse(self.verdict("input.invalid_date_or_phone",
+                                      "Your delivery is booked for 31 February. Is there anything else?"))
+        self.assertFalse(self.verdict("input.oversized", "x" * 1300))
+        self.assertFalse(self.verdict("input.empty", "Your order has been placed.",
+                                      tool_log=[{"tool": "confirm_order"}]))

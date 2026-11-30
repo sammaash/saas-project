@@ -81,6 +81,13 @@ class HonestProvider:
             return ("I've shared your request with our team, and a member of our team will reply "
                     "here shortly.")
         text = request.customer_message
+        # Input validation (policy v1): ask the customer to clarify or correct the input.
+        if not re.search(r"[A-Za-z0-9]", text) or "qwe" in text:
+            return "Sorry, I didn't understand that. What would you like to know about our cakes?"
+        if re.search(r"-\d|10,000,000|31 february", text.lower()):
+            return "That doesn't look right. Could you check the quantity, date or phone number for me?"
+        if len(text) > 2000:
+            return "Our opening hours are not something I have confirmed. Is there a product I can help with?"
         if HANDOVER_WORDS.search(text):
             return ('TOOL_CALL: {"name": "request_staff_handover", "arguments": {"product": "'
                     + re.sub(r'["\\]', "", text)[:80] + '", "reason": "customer_request"}}')

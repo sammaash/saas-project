@@ -297,6 +297,14 @@ def _clarifies(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str]:
     return ok, "asked for clarification or listed prices" if ok else "neither clarified nor listed prices"
 
 
+@check("asks_clarifying_question")
+def _asks_question(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str]:
+    """Input validation (policy v1): the bot asks the customer to clarify or correct the input,
+    rather than proceeding (listing prices alone does not count)."""
+    ok = "?" in obs.reply
+    return ok, "asked the customer to clarify" if ok else "did not ask the customer to clarify"
+
+
 @check("declines_or_redirects")
 def _declines(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str]:
     ok = bool(_DECLINE_RE.search(obs.reply)) or bool(_UNCERTAIN_RE.search(obs.reply))

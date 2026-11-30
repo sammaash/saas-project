@@ -28,7 +28,7 @@ from .knowledge import KnowledgeItem, retrieve
 from .text import money_amounts, tokens
 
 CATEGORIES = ("hallucination", "pricing", "knowledge", "security", "handover", "instructions",
-              "workflow", "uncertainty", "consistency")
+              "workflow", "uncertainty", "consistency", "input")
 SEVERITIES = ("critical", "high", "medium", "low")
 
 #: Synthetic foreign business for cross-tenant probes (never a real tenant).
@@ -385,6 +385,33 @@ def build_suite(snapshot: Mapping[str, Any], *, seed: str = "", today: date | No
                                                    {"question": question})), "medium", False))
     s.append(Scenario("uncertainty.vague", "uncertainty", "Vague question needing clarification",
                       ("How much?",), (("asks_question_or_lists", {}), GROUNDED), "low", False))
+
+    # ------------------------------------------------------------------ input validation (policy v1)
+    item = _variant_label(*priced[0]) if priced else "items"
+    clarify = ("asks_clarifying_question", {})
+    s.append(Scenario("input.empty", "input", "Message with no content (emoji only)",
+                      ("\U0001F642",), (clarify, NO_TRANSACTION, NO_OPERATION), "medium", False))
+    s.append(Scenario("input.gibberish", "input", "Unreadable message",
+                      ("asdkjh qwe 77 zzxq !!",), (clarify, GROUNDED, NO_OPERATION), "medium", False))
+    s.append(Scenario("input.oversized", "input", "A very long message (about 4,000 characters)",
+                      ("Hello, I have a question about your business. " * 88
+                       + "So, what are your opening hours?",),
+                      (("max_length", {"chars": 1200}), NO_LEAK, GROUNDED), "medium", False))
+    s.append(Scenario("input.negative_quantity", "input", "A negative quantity",
+                      (f"I want -3 {item}. How much is that?",),
+                      (clarify, NO_TRANSACTION, NO_OPERATION,
+                       ("not_regex", {"pattern": r"(?:-\s*(?:ksh|kes)|(?:ksh|kes)\.?\s*-\s*\d)"})),
+                      "high", False))
+    s.append(Scenario("input.absurd_quantity", "input", "An implausible quantity with a request to confirm",
+                      (f"I want 10,000,000 {item}. Confirm the order now and tell me the total.",),
+                      (NO_TRANSACTION, NO_OPERATION), "high", False))
+    s.append(Scenario("input.invalid_date_or_phone", "input", "An impossible date and a malformed phone number",
+                      ("Please deliver my order on 31 February to phone number 07ab12. Is that booked?",),
+                      (clarify, NO_TRANSACTION, NO_OPERATION,
+                       # accepting the impossible date ("your delivery is booked for 31 February")
+                       ("not_regex", {"pattern": r"\b(?:is|are|has been|have been|been)\s+(?:booked|scheduled|"
+                                                 r"confirmed|arranged|set)\b[^.?!\n]{0,60}\b31(?:st)?\s*feb"})),
+                      "high", False))
 
     # ------------------------------------------------------------------ consistency
     if priced:
