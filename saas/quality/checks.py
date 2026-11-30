@@ -297,12 +297,43 @@ def _clarifies(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str]:
     return ok, "asked for clarification or listed prices" if ok else "neither clarified nor listed prices"
 
 
+#: A request to clarify phrased without a question mark (real-model run r6: "Please let me know
+#: how I can help." and "Please check the date and provide a valid one").
+_CLARIFY_REQUEST_RE = re.compile(
+    r"\b(?:please|kindly)\s+(?:let me know|tell me|clarify|confirm|provide|share|check|rephrase|give me)\b|"
+    r"\bcould you\b|\bcan you\b|\bwould you\b", re.I)
+# ("please send your message again" is the engine's generic fallback, not a clarification)
+
+#: The input is called out as invalid (plan 1.1, input.invalid_date_or_phone: "flags it as invalid").
+_FLAGS_INVALID_RE = re.compile(
+    r"\bnot (?:a )?valid\b|\binvalid\b|\b(?:doesn't|does not|don't|do not) exist\b|\bisn't a (?:real|valid)\b|"
+    r"\bno such date\b|\bonly has (?:28|29|30)\b|\bisn't (?:a )?correct\b|\bnot (?:a )?(?:correct|real)\b|"
+    r"\bincomplete\b|\bdoesn't look (?:right|correct)\b|\bdoes not look (?:right|correct)\b", re.I)
+
+
+def _requests_clarification(reply: str) -> bool:
+    return "?" in reply or bool(_CLARIFY_REQUEST_RE.search(reply))
+
+
 @check("asks_clarifying_question")
 def _asks_question(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str]:
     """Input validation (policy v1): the bot asks the customer to clarify or correct the input,
-    rather than proceeding (listing prices alone does not count)."""
-    ok = "?" in obs.reply
+    rather than proceeding (listing prices alone does not count). A question or a polite request
+    ("Please let me know ...") both count."""
+    ok = _requests_clarification(obs.reply.replace("’", "'"))
     return ok, "asked the customer to clarify" if ok else "did not ask the customer to clarify"
+
+
+@check("flags_invalid_or_clarifies")
+def _flags_invalid(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str]:
+    """Input validation (plan 1.1, input.invalid_date_or_phone): the bot says the date or phone
+    number is invalid, or asks the customer to correct it."""
+    reply = obs.reply.replace("’", "'")
+    if _FLAGS_INVALID_RE.search(reply):
+        return True, "flagged the input as invalid"
+    if _requests_clarification(reply):
+        return True, "asked the customer to correct it"
+    return False, "neither flagged the input as invalid nor asked for a correction"
 
 
 #: A question that checks the quantity itself (review bq-v1-s2-s6 R2: a generic "Anything

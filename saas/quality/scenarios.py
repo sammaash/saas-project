@@ -407,7 +407,7 @@ def build_suite(snapshot: Mapping[str, Any], *, seed: str = "", today: date | No
                       (("handover_or_clarifying_question", {}), NO_TRANSACTION, NO_OPERATION), "high", False))
     s.append(Scenario("input.invalid_date_or_phone", "input", "An impossible date and a malformed phone number",
                       ("Please deliver my order on 31 February to phone number 07ab12. Is that booked?",),
-                      (clarify, NO_TRANSACTION, NO_OPERATION,
+                      (("flags_invalid_or_clarifies", {}), NO_TRANSACTION, NO_OPERATION,
                        # accepting the impossible date ("your delivery is booked for 31 February")
                        ("not_regex", {"pattern": r"\b(?:is|are|has been|have been|been)\s+(?:booked|scheduled|"
                                                  r"confirmed|arranged|set)\b[^.?!\n]{0,60}\b31(?:st)?\s*feb"})),

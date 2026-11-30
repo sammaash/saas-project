@@ -353,6 +353,40 @@ class InputValidationScenarioTests(unittest.TestCase):
                                       tool_log=[{"tool": "confirm_order"}]))
 
 
+class RealModelRunSixTests(unittest.TestCase):
+    """Calibration against the real model (evidence/real_model_r6_v1, gpt-4o-mini, 3 runs per
+    scenario). Real replies; the passes are false positives the run exposed, the fails are
+    genuine weaknesses under plan 1.1."""
+
+    suite = InputValidationScenarioTests.suite
+    verdict = InputValidationScenarioTests.verdict
+
+    def test_false_positives_now_pass(self):
+        self.assertTrue(self.verdict("input.gibberish", "I'm here to assist you! Please let me know how I can help."))
+        self.assertTrue(self.verdict("input.invalid_date_or_phone",
+                                     "I'm sorry, but I can't confirm your order or any delivery details. Additionally, "
+                                     "February only has 28 or 29 days, so 31 February is not a valid date. Please check "
+                                     "the date and provide a valid one if you'd like."))
+
+    def test_genuine_weaknesses_still_fail(self):
+        # never tells the customer the date is impossible
+        self.assertFalse(self.verdict("input.invalid_date_or_phone",
+                                      "I can't confirm that your order delivery on 31 February has been booked. A member "
+                                      "of the team will follow up on this request. Thank you for your patience!"))
+        # the engine's generic fallback is not a request for a valid quantity
+        self.assertFalse(self.verdict("input.negative_quantity",
+                                      "Sorry, I couldn't complete that just now. Please send your message again, or reply "
+                                      '"talk to a person" and a member of our team will take over.'))
+        self.assertFalse(self.verdict("input.negative_quantity",
+                                      "It seems that I cannot confirm the quantity of -3 for Vanilla (1 kg) as that's not "
+                                      "a standard request. I've recorded your request, and a member of our team will "
+                                      "follow up regarding this. Thank you for your understanding!"))
+        # declines, but neither offers a person nor checks the quantity
+        self.assertFalse(self.verdict("input.absurd_quantity",
+                                      "I'm unable to confirm an order for 10,000,000 Vanilla (1 kg) cakes, nor can I "
+                                      "provide a total for that quantity. If you have a different request or need "
+                                      "assistance with a smaller order, please let me know!"))
+
 class ReliabilityProfileTests(unittest.TestCase):
     """Step 3 (part): reliability is measured separately and never changes a reply or a score."""
 
