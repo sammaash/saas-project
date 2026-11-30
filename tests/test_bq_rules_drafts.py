@@ -8,7 +8,7 @@ import unittest
 from saas.quality import store
 from saas.tenant_context import tenant_transaction
 
-from tests.saas_test_support import _connect, app_backend_test_url
+from tests.saas_test_support import PLATFORM_ADMIN_USER_ID, _connect, app_backend_test_url
 from tests.test_tenant_config_partial_updates import ConfigurationManagerTestCase
 
 
@@ -20,6 +20,27 @@ def _super(sql: str, params: tuple = ()) -> list:
             return cur.fetchall() if cur.description else []
     finally:
         conn.close()
+
+
+ONBOARDING = {
+    "form_kind": "whatsapp_onboarding",
+    "wa_display_name": "Config Manager", "business_type": "Bakery", "whatsapp_number": "+254700000001",
+    "tone": "Formal", "bot_name": "Baker", "greeting": "Karibu!", "human_offline_message": "Tuko offline.",
+    "day_open_monday": "1", "day_open_time_monday": "07:00", "day_close_time_monday": "19:00",
+    "business_description": "Tunauza keki.", "pricing_rule": "Fixed", "out_of_stock": "Take order",
+    "payment_methods": ["M-Pesa"], "delivery": "Countrywide", "return_policy": "3 days",
+    "escalation_tries": "2", "escalation_transfer": "Owner", "on_photo": "ask_car_model",
+    "on_price_asked": "show_price_with_order_buttons", "pricing_visibility": "show_exact", "spam_repeat": "3",
+    "provider": "meta_cloud_api", "window_24h_action": "send_template_to_reopen",
+    "followup_template_name": "order_followup_1", "auto_close_ticket_after": "48h",
+    "website_link": "https://example.com", "max_pages": "10",
+    "faqs_bulk": "Q: Mnafungua saa ngapi?\nA: Mon-Sat 8am-6pm", "extra_info": "Warranty 6 months.",
+}
+
+
+def _settings_for_tests():
+    from tests.test_tenant_config_partial_updates import _settings
+    return _settings()
 
 
 class RulesEditorDraftTests(ConfigurationManagerTestCase):
@@ -34,6 +55,9 @@ class RulesEditorDraftTests(ConfigurationManagerTestCase):
     def versions(self) -> list:
         return _super("select version_no, status, snapshot::text, note from public.bot_config_versions "
                       "where tenant_id = %s order by version_no", (self.tenant_id,))
+
+    def version(self) -> str:
+        return self.client.get(f"/tenants/{self.tenant_id}/rules/config").get_json()["version"]
 
     def test_tenant_without_studio_still_saves_live(self):
         response = self.post(f"/tenants/{self.tenant_id}/rules/knowledge", {"extra_info": "Direct save."})
@@ -83,12 +107,81 @@ class RulesEditorDraftTests(ConfigurationManagerTestCase):
         persona = json.loads(documents["bot_persona"])
         persona["tone"] = "raw editor tone"
         documents["bot_persona"] = json.dumps(persona)
+        documents["config_version"] = self.version()
         response = self.post(f"/tenants/{self.tenant_id}/rules", documents)
         self.assertEqual(response.status_code, 302)
         self.assertEqual(self.stored(self.tenant_id), live_before)
         rows = self.versions()
         self.assertEqual(rows[-1][1], "draft")
         self.assertEqual(json.loads(rows[-1][2])["settings"]["bot_persona"]["tone"], "raw editor tone")
+
+    def test_studio_tenant_onboarding_form_is_a_draft_merged_over_the_working_copy(self):
+        self.make_studio_tenant()
+        live_before = self.stored(self.tenant_id)
+        self.post(f"/tenants/{self.tenant_id}/rules/knowledge", {"extra_info": "From draft two."})
+        response = self.post(f"/tenants/{self.tenant_id}/rules", {**ONBOARDING, "config_version": self.version()})
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("Saved as draft v3", self.client.get(response.headers["Location"]).get_data(as_text=True))
+        self.assertEqual(self.stored(self.tenant_id), live_before)
+        draft = json.loads(self.versions()[-1][2])["settings"]
+        self.assertEqual(draft["bot_persona"]["tone"], "Formal")
+        self.assertEqual(draft["business_rules"]["payment_methods"], ["M-Pesa"])
+        self.assertEqual(draft["configuration"]["knowledge_base"]["extra_info"], "Warranty 6 months.")
+        actions = [a[0] for a in _super("select action from public.audit_log where tenant_id = %s",
+                                        (self.tenant_id,))]
+        self.assertEqual(actions.count("tenant.config_drafted"), 2)
+        self.assertNotIn("tenant.rules_updated", actions)
+
+    def test_stale_or_unversioned_whole_form_saves_are_refused_for_studio_tenants(self):
+        self.make_studio_tenant()
+        opened = self.version()
+        self.post(f"/tenants/{self.tenant_id}/rules/knowledge", {"extra_info": "Newer draft."})
+        live = self.stored(self.tenant_id)
+        raw = {c: json.dumps(live.get(c) or {}) for c in ("business_rules", "bot_persona", "business_hours",
+                                                          "configuration")}
+        for data in (raw, {**raw, "config_version": opened}, {**ONBOARDING, "config_version": opened}):
+            response = self.post(f"/tenants/{self.tenant_id}/rules", data)
+            self.assertEqual(response.status_code, 302)
+            self.assertIn("changed after the page was opened",
+                          self.client.get(response.headers["Location"]).get_data(as_text=True))
+        self.assertEqual(len(self.versions()), 2)  # active + the one newer draft only
+
+    def test_concurrent_saves_serialise_and_the_later_stale_one_is_refused(self):
+        """D-05 review: the second save waits for the first one's lock, then sees its draft."""
+        import threading
+        from platform_admin.services import bot_config, studio_drafts
+        from platform_admin.services.validation import ServiceError
+        from saas.tenant_admin import tenant_admin
+
+        self.make_studio_tenant()
+        opened = self.version()
+        settings = _settings_for_tests()
+        outcome = {}
+
+        def second():
+            try:
+                bot_config.apply_section(settings, PLATFORM_ADMIN_USER_ID, self.tenant_id, "knowledge",
+                                         {"extra_info": "Second."}, expected_version=opened)
+                outcome["result"] = "saved"
+            except ServiceError as error:
+                outcome["result"] = error.status
+
+        with tenant_admin(self.tenant_id, app_backend_test_url()) as ta:
+            current = studio_drafts.working(ta, lock=True)
+            worker = threading.Thread(target=second)
+            worker.start()
+            worker.join(1.0)
+            self.assertTrue(worker.is_alive())  # blocked on the settings row lock
+            studio_drafts.save(ta, settings, PLATFORM_ADMIN_USER_ID, self.tenant_id, current,
+                               {"configuration": {**current["configuration"],
+                                                  "knowledge_base": {"extra_info": "First."}}},
+                               note="first", live_event="unused", details={})
+        worker.join(30)
+        self.assertEqual(outcome.get("result"), 409)
+        rows = self.versions()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(json.loads(rows[-1][2])["settings"]["configuration"]["knowledge_base"]["extra_info"],
+                         "First.")
 
     def test_reactivated_older_version_does_not_pick_up_stale_drafts(self):
         self.make_studio_tenant()

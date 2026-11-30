@@ -238,7 +238,8 @@ def _restore_masked(submitted: Any, stored: Any) -> Any:
 
 def update_rules(settings: Settings, admin_id: str, tenant_id: str, form: dict[str, Any]) -> int | None:
     with v.translated(), tenant_admin(tenant_id, settings.app_database_url) as ta:
-        current = studio_drafts.working(ta._cursor, ta.get_settings() or {})
+        current = studio_drafts.working(ta, lock=True)
+        studio_drafts.check_version(current, form.get("config_version"))
         documents = {
             column: _restore_masked(
                 v.json_object(form.get(column), label), current.get(column) or {}
@@ -428,7 +429,8 @@ def update_rules_from_form(
     """
     documents = _structured_documents(form)
     with v.translated(), tenant_admin(tenant_id, settings.app_database_url) as ta:
-        current = studio_drafts.working(ta._cursor, ta.get_settings() or {})
+        current = studio_drafts.working(ta, lock=True)
+        studio_drafts.check_version(current, form.get("config_version"))
         merged = {
             column: deep_merge(current.get(column) or {}, documents[column])
             for column in documents

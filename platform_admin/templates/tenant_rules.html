@@ -436,6 +436,7 @@ and a failed save leaves the stored configuration exactly as it was.</p>
       id="save-all-sections">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   <input type="hidden" name="form_kind" value="whatsapp_onboarding">
+  <input type="hidden" name="config_version" value="{{ version }}">
   <p class="muted">A brand-new client can still be configured in one action: this submits
   every section above at once and keeps the original onboarding requirements (display name,
   business type, tone, greeting and business description must be filled in).</p>
@@ -455,6 +456,7 @@ from the stored settings on every page load, so it always shows what the bot wou
   server environment variables).</p>
   <form method="post">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="config_version" value="{{ version }}">
     {% for column, label in labels %}
     <label>{{ label }} <textarea name="{{ column }}" rows="8" spellcheck="false">{{ documents[column] }}</textarea></label>
     {% endfor %}

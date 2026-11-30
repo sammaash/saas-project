@@ -620,10 +620,7 @@ def load_configuration(settings: Settings, tenant_id: str) -> dict[str, Any]:
 def editor_configuration(settings: Settings, tenant_id: str) -> dict[str, Any]:
     """What the rules editor shows: live settings, or a Bot Studio tenant's working copy."""
     with tenant_admin(tenant_id, settings.app_database_url) as ta:
-        live = ta.get_settings()
-        if live is None:
-            raise v.ServiceError("Tenant not found.", 404)
-        return studio_drafts.working(ta._cursor, live)
+        return studio_drafts.working(ta)
 
 
 def apply_section(
@@ -651,7 +648,7 @@ def apply_section(
     if not patch:
         raise v.ServiceError("Nothing to save: this section submitted no changes.")
     with v.translated(), tenant_admin(tenant_id, settings.app_database_url) as ta:
-        current = studio_drafts.working(ta._cursor, ta.get_settings() or {})
+        current = studio_drafts.working(ta, lock=True)
         if expected_version and version_of(current) != expected_version:
             raise v.ServiceError(CONFLICT_MESSAGE, 409)
         updates: dict[str, Any] = {}
