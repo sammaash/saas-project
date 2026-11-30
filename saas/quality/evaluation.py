@@ -333,6 +333,27 @@ def run_queued(
     except EvaluationError as error:
         logger.warning("evaluation_job code=FAILED tenant_id=%s evaluation_id=%s error=%s",
                        tenant_id, evaluation_id, type(error.__cause__ or error).__name__)
+        database_error = _database_error(error)
+        if database_error is not None:
+            # D-11 review: the row was marked failed (best effort), but a database error is a
+            # tenant failure the worker's circuit breaker must see, not an evaluation outcome.
+            raise database_error
         return evaluation_id
     logger.info("evaluation_job code=COMPLETED tenant_id=%s evaluation_id=%s", tenant_id, evaluation_id)
     return evaluation_id
+
+
+def _database_error(error: BaseException) -> BaseException | None:
+    """The first database-driver error in ``error``'s cause chain, if any."""
+    try:
+        import psycopg  # noqa: PLC0415
+    except ModuleNotFoundError:  # pragma: no cover
+        return None
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, psycopg.Error):
+            return current
+        current = current.__cause__ or current.__context__
+    return None

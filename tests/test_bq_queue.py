@@ -119,6 +119,27 @@ class QueueTests(_Base):
         self.assertIsNone(ev["score"])
         self.assertEqual(ev["results"], [])
 
+    def test_database_error_while_recording_reaches_the_worker(self):
+        """D-11 review: a DB error writing results is a tenant failure (circuit breaker), not an
+        ordinary evaluation failure; the row is still marked failed where possible."""
+        import psycopg
+        from unittest.mock import patch
+
+        version, snap = self.draft()
+        with self.tx() as cur:
+            eid = store.enqueue_evaluation(cur, str(version["id"]), actor=None, only=ONLY)
+        with patch("saas.quality.store.add_result", side_effect=psycopg.OperationalError("connection lost")):
+            with self.assertRaises(psycopg.OperationalError):
+                evaluation.run_queued(self.url, TENANT_ONE_ID, fx.HonestProvider(snap), worker_id="w")
+            config = WorkerConfig(database_url=self.url, environment="development",
+                                  worker_jobs=("j8_evaluations",))
+            with self.tx() as cur:
+                store.enqueue_evaluation(cur, str(self.draft()[0]["id"]), actor=None, only=ONLY)
+            result = WorkerLoop(config, bot_provider=fx.HonestProvider(snap), worker_id="w").run_once()
+            self.assertEqual(result.code, "JOB_FAILED")
+        with self.tx() as cur:
+            self.assertEqual(store.get_evaluation(cur, eid)["status"], "failed")
+
     def test_abandoned_running_evaluation_is_failed(self):
         version, _ = self.draft()
         with self.tx() as cur:
