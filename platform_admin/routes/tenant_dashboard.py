@@ -38,6 +38,7 @@ from ..authz import (
     tenant_session_required,
 )
 from ..services import (
+    bot_quality_owner as quality_service,
     catalogue as catalogue_service,
     conversation_control,
     customers as customers_service,
@@ -324,6 +325,70 @@ def handovers(tenant_id):
 def settings(tenant_id):
     profile = tenants_service.get_profile(context().settings, g.tenant_id)
     return render_template("tenant/settings.html", profile=profile)
+
+
+# -- Bot quality (AI Quality policy v1, decision F): tenant OWNERS only ------------------------
+# owner_required re-checks active owner membership in the database on every request; the
+# service then checks the separate request/view permissions, and RLS keeps every read inside
+# this tenant (another tenant's evaluation id is simply not found).
+def _quality_overview(status: int = 200):
+    data = quality_service.overview(context().settings, g.tenant_id, g.tenant_role)
+    return render_template("tenant/bot_quality.html", data=data), status
+
+
+@tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bot-quality")
+@owner_required
+def bot_quality(tenant_id):
+    return _quality_overview()
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bot-quality/evaluate")
+@owner_required
+def bot_quality_request(tenant_id):
+    try:
+        version_id = str(uuid.UUID(request.form.get("version_id") or ""))
+    except ValueError:
+        raise ServiceError("Choose a bot version to evaluate.", 400) from None
+    try:
+        evaluation_id = quality_service.request_evaluation(
+            context().settings, g.tenant_user_id, g.tenant_id, version_id, g.tenant_role)
+    except ServiceError as error:
+        if error.status != 429:
+            raise
+        flash(error.message, "error")
+        return _quality_overview(429)
+    flash("Evaluation requested. It runs in the background and takes a few minutes.", "success")
+    return redirect(url_for("tenant_dashboard.bot_quality_report", tenant_id=g.tenant_id,
+                            evaluation_id=evaluation_id))
+
+
+@tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bot-quality/evaluations/<uuid:evaluation_id>")
+@owner_required
+def bot_quality_report(tenant_id, evaluation_id):
+    try:
+        ev = quality_service.report(context().settings, g.tenant_id, str(evaluation_id), g.tenant_role)
+    except ServiceError as error:
+        if error.status == 403:
+            raise
+        abort(404)
+    return render_template("tenant/bot_quality_report.html", ev=ev, portal="owner")
+
+
+@tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bot-quality/compare")
+@owner_required
+def bot_quality_compare(tenant_id):
+    try:
+        before = str(uuid.UUID(request.args.get("before") or ""))
+        after = str(uuid.UUID(request.args.get("after") or ""))
+    except ValueError:
+        abort(404)
+    try:
+        diff = quality_service.compare(context().settings, g.tenant_id, before, after, g.tenant_role)
+    except ServiceError as error:
+        if error.status == 403:
+            raise
+        abort(404)
+    return render_template("tenant/bot_quality_compare.html", diff=diff, portal="owner")
 
 
 def _render_inbox(selected_id: str | None):

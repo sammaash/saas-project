@@ -14,6 +14,9 @@
 --                           enabled for a tenant. The tenant runtime may only read its own rows;
 --                           the single write path is app.platform_set_bot_quality_rule
 --                           (security definer, platform admin required, audited)
+--   bot_quality_settings    AI Quality policy v1: one row, the tenant-owner daily evaluation cap;
+--                           written only by app.platform_set_bot_quality_owner_cap (audited) and
+--                           enforced by the trigger bot_evaluations_owner_cap
 --
 -- Security model (as 0045):
 --   * tenant-scoped rows; RLS enabled AND forced; policies for app_backend only, keyed on
@@ -24,7 +27,9 @@
 --     another tenant's parent row;
 --   * no grant to anon / authenticated / service_role / saas_platform_admin.
 --
--- Additive only: no existing table, column, policy or grant changes.
+-- Additive only: no existing table, column, policy or grant changes. The one addition on an
+-- existing table is a new, narrow audit_log INSERT policy for saas_platform_provisioner that
+-- admits exactly the tenant-less action 'bot_quality.owner_cap_changed'.
 -- ============================================================================
 
 -- ---------------------------------------------------------------------------
@@ -389,7 +394,9 @@ begin
 end;
 $$;
 
+grant create on schema app to saas_platform_provisioner;  -- only while the owner changes (as 0038)
 alter function app.platform_set_bot_quality_rule(uuid, text, boolean) owner to saas_platform_provisioner;
+revoke create on schema app from saas_platform_provisioner;
 revoke all on function app.platform_set_bot_quality_rule(uuid, text, boolean) from public;
 revoke execute on function app.platform_set_bot_quality_rule(uuid, text, boolean)
   from app_backend, authenticated, anon;
@@ -400,7 +407,8 @@ grant execute on function app.platform_set_bot_quality_rule(uuid, text, boolean)
 -- ---------------------------------------------------------------------------
 -- One row per tenant: its latest completed, full-suite ('standard') evaluation of its ACTIVE
 -- version (what customers get now) scored under exactly p_policy_version (the application passes
--- policy.POLICY_VERSION), optionally within [p_from, p_to) by completion time and for one tenant. Summary columns only: no transcripts, replies, checks or evidence. Ordering
+-- policy.POLICY_VERSION), optionally within [p_from, p_to) by completion time and for one tenant.
+-- Summary columns only: no transcripts, replies, checks or evidence. Ordering
 -- and grouping are done by the application (saas/quality/policy.rank), never by score alone.
 -- The function owner (saas_platform_provisioner) reads the two tables through SELECT-only
 -- policies; no other role gains access.
@@ -465,8 +473,231 @@ begin
 end;
 $$;
 
+grant create on schema app to saas_platform_provisioner;  -- only while the owner changes (as 0038)
 alter function app.platform_bot_quality_leaderboard(text, timestamptz, timestamptz, uuid) owner to saas_platform_provisioner;
+revoke create on schema app from saas_platform_provisioner;
 revoke all on function app.platform_bot_quality_leaderboard(text, timestamptz, timestamptz, uuid) from public;
 revoke execute on function app.platform_bot_quality_leaderboard(text, timestamptz, timestamptz, uuid)
   from app_backend, authenticated, anon;
 grant execute on function app.platform_bot_quality_leaderboard(text, timestamptz, timestamptz, uuid) to saas_platform_admin;
+
+-- ---------------------------------------------------------------------------
+-- AI Quality policy v1, decision F and plan section 7: tenant-owner evaluation requests and
+-- the owner daily cap (3 per tenant per local day by default; platform admins are not capped).
+-- ---------------------------------------------------------------------------
+-- One settings row. The tenant runtime may only read it; the single write path is
+-- app.platform_set_bot_quality_owner_cap (platform administrators only, audited).
+create table public.bot_quality_settings (
+  id              boolean     primary key default true,
+  owner_daily_cap smallint    not null default 3,
+  updated_by      uuid,
+  updated_at      timestamptz not null default now(),
+  constraint bot_quality_settings_single_row check (id),
+  constraint bot_quality_settings_cap_range check (owner_daily_cap between 0 and 50)
+);
+insert into public.bot_quality_settings (id) values (true);
+
+alter table public.bot_quality_settings enable row level security;
+alter table public.bot_quality_settings force row level security;
+create policy bot_quality_settings_backend_select on public.bot_quality_settings
+  for select to app_backend using (true);
+create policy bot_quality_settings_provisioner_select on public.bot_quality_settings
+  for select to saas_platform_provisioner using (true);
+create policy bot_quality_settings_provisioner_update on public.bot_quality_settings
+  for update to saas_platform_provisioner using (true) with check (true);
+revoke all on public.bot_quality_settings from public, anon, authenticated, app_backend;
+grant select on public.bot_quality_settings to app_backend;
+grant select, update on public.bot_quality_settings to saas_platform_provisioner;
+do $$
+begin
+  if exists (select 1 from pg_catalog.pg_roles where rolname = 'service_role') then
+    revoke all on public.bot_quality_settings from service_role;
+  end if;
+  revoke all on public.bot_quality_settings from saas_platform_admin;
+end
+$$;
+
+-- The cap is a platform-level setting (no tenant): allow exactly this audit action without one.
+create policy audit_log_bot_quality_global on public.audit_log
+  for insert to saas_platform_provisioner
+  with check (tenant_id is null and actor_type = 'platform' and action = 'bot_quality.owner_cap_changed');
+
+create index bot_evaluations_owner_requests_idx
+  on public.bot_evaluations (tenant_id, created_at) where requested_by_role = 'tenant_owner';
+
+-- Before insert of an owner-requested evaluation (plan section 7). In one transaction:
+--   * owners request full evaluations only (no partial reruns in v1);
+--   * created_by must be an ACTIVE OWNER of this tenant (re-checked here, not only in the route);
+--   * created_at is the database time, so a request cannot be back-dated out of today's count;
+--   * one advisory lock per tenant serialises concurrent requests for that tenant only; the
+--     count then runs after the previous holder committed (READ COMMITTED, fresh snapshot);
+--   * the count is per tenant (all owners share it) since 00:00 in the tenant's timezone, and
+--     runs that failed for infrastructure or shutdown reasons do not use the quota;
+--   * at or above the cap: SQLSTATE BQCAP, nothing is written. HINT carries the cap and
+--     DETAIL the timezone, for the application's message.
+create or replace function app.bot_evaluations_owner_cap()
+returns trigger
+language plpgsql
+security definer
+set search_path = pg_catalog, public, app, pg_temp
+as $$
+declare
+  owner_id  uuid;
+  cap       integer;
+  zone      text;
+  day_start timestamptz;
+  used      integer;
+begin
+  if new.requested_by_role is distinct from 'tenant_owner' then
+    return new;
+  end if;
+  if new.suite is distinct from 'standard' or new.rerun_keys is not null then
+    raise exception using errcode = '42501', message = 'bot_quality: owners may request full evaluations only';
+  end if;
+  owner_id := new.created_by;
+  if owner_id is null or not exists (
+      select 1 from public.tenant_users tu join public.tenants t on t.id = tu.tenant_id
+       where tu.tenant_id = new.tenant_id and tu.user_id = owner_id
+         and tu.role = 'owner' and tu.status = 'active' and t.status in ('draft', 'active')) then
+    raise exception using errcode = '42501', message = 'bot_quality: requester is not an active owner of this business';
+  end if;
+  new.created_at := now();
+
+  perform pg_advisory_xact_lock(hashtextextended('bq-owner-cap:' || new.tenant_id::text, 0));
+  select s.owner_daily_cap into cap from public.bot_quality_settings s where s.id;
+  if cap is null then
+    raise exception using errcode = '55000', message = 'bot_quality: settings row missing';
+  end if;
+  select ts.timezone into zone from public.tenant_settings ts where ts.tenant_id = new.tenant_id;
+  zone := coalesce(zone, 'UTC');
+  day_start := date_trunc('day', now() at time zone zone) at time zone zone;
+  select count(*) into used from public.bot_evaluations e
+   where e.tenant_id = new.tenant_id
+     and e.requested_by_role = 'tenant_owner'
+     and e.suite = 'standard'
+     and e.created_at >= day_start
+     and (e.failure_kind is null or e.failure_kind not in ('infrastructure', 'shutdown'));
+  if used >= cap then
+    raise exception using errcode = 'BQCAP',
+      message = format('bot_quality_daily_cap: %s of %s evaluations used today', used, cap),
+      detail = zone, hint = cap::text;
+  end if;
+  return new;
+end;
+$$;
+
+-- After insert: the owner's request is audited with the owner's user id (plan section 6). The
+-- tenant runtime may only write 'system' audit rows, so this definer trigger writes it.
+create or replace function app.bot_evaluations_owner_audit()
+returns trigger
+language plpgsql
+security definer
+set search_path = pg_catalog, public, app, pg_temp
+as $$
+begin
+  if new.requested_by_role = 'tenant_owner' then
+    insert into public.audit_log (tenant_id, actor_user_id, actor_type, action, entity_type, entity_id, metadata)
+    values (new.tenant_id, new.created_by, 'user', 'bot.evaluation_requested', 'bot_evaluation',
+            new.id::text, jsonb_build_object('version_id', new.config_version_id, 'requested_by_role',
+                                             new.requested_by_role, 'partial', false, 'repeats', new.repeats));
+  end if;
+  return null;
+end;
+$$;
+
+-- Who requested a run, as whom, and when, never changes afterwards (so quota cannot be freed by
+-- relabelling or re-dating a run).
+create or replace function app.bot_evaluations_request_immutable()
+returns trigger
+language plpgsql
+set search_path = pg_catalog, public, app, pg_temp
+as $$
+begin
+  if new.requested_by_role is distinct from old.requested_by_role
+     or new.created_by is distinct from old.created_by
+     or new.created_at is distinct from old.created_at
+     or new.tenant_id is distinct from old.tenant_id
+     or new.suite is distinct from old.suite then
+    raise exception using errcode = '42501', message = 'bot_quality: the request fields of an evaluation are immutable';
+  end if;
+  return new;
+end;
+$$;
+
+grant create on schema app to saas_platform_provisioner;  -- only while the owner changes (as 0038)
+alter function app.bot_evaluations_owner_cap() owner to saas_platform_provisioner;
+revoke create on schema app from saas_platform_provisioner;
+grant create on schema app to saas_platform_provisioner;  -- only while the owner changes (as 0038)
+alter function app.bot_evaluations_owner_audit() owner to saas_platform_provisioner;
+revoke create on schema app from saas_platform_provisioner;
+revoke all on function app.bot_evaluations_owner_cap() from public;
+revoke all on function app.bot_evaluations_owner_audit() from public;
+revoke all on function app.bot_evaluations_request_immutable() from public;
+
+create trigger bot_evaluations_owner_cap before insert on public.bot_evaluations
+  for each row execute function app.bot_evaluations_owner_cap();
+create trigger bot_evaluations_owner_audit after insert on public.bot_evaluations
+  for each row execute function app.bot_evaluations_owner_audit();
+create trigger bot_evaluations_request_immutable before update on public.bot_evaluations
+  for each row execute function app.bot_evaluations_request_immutable();
+
+-- Change the owner daily cap (platform administrators only). Returns the previous value; a
+-- change is audited in the same transaction, setting the current value again writes nothing.
+-- It takes effect on the next request (the trigger reads the row every time).
+create or replace function app.platform_set_bot_quality_owner_cap(p_cap integer)
+returns integer
+language plpgsql
+security definer
+set search_path = pg_catalog, public, app, pg_temp
+as $$
+declare
+  previous integer;
+begin
+  perform app.require_platform_admin();
+  if p_cap is null or p_cap < 0 or p_cap > 50 then
+    raise exception using errcode = '22023', message = 'bot_quality_owner_cap: must be between 0 and 50';
+  end if;
+  select s.owner_daily_cap into previous from public.bot_quality_settings s where s.id for update;
+  if previous is null then
+    raise exception using errcode = '55000', message = 'bot_quality: settings row missing';
+  end if;
+  if previous = p_cap then
+    return previous;
+  end if;
+  update public.bot_quality_settings
+     set owner_daily_cap = p_cap, updated_by = app.current_user_id(), updated_at = now()
+   where id;
+  insert into public.audit_log (tenant_id, actor_user_id, actor_type, action, entity_type, entity_id, metadata)
+  values (null, app.current_user_id(), 'platform', 'bot_quality.owner_cap_changed', 'bot_quality_settings',
+          'owner_daily_cap', jsonb_build_object('old_cap', previous, 'new_cap', p_cap));
+  return previous;
+end;
+$$;
+
+grant create on schema app to saas_platform_provisioner;  -- only while the owner changes (as 0038)
+alter function app.platform_set_bot_quality_owner_cap(integer) owner to saas_platform_provisioner;
+revoke create on schema app from saas_platform_provisioner;
+revoke all on function app.platform_set_bot_quality_owner_cap(integer) from public;
+revoke execute on function app.platform_set_bot_quality_owner_cap(integer) from app_backend, authenticated, anon;
+grant execute on function app.platform_set_bot_quality_owner_cap(integer) to saas_platform_admin;
+
+-- The current owner daily cap, for the admin page (platform administrators only).
+create or replace function app.platform_bot_quality_owner_cap()
+returns integer
+language plpgsql
+stable
+security definer
+set search_path = pg_catalog, public, app, pg_temp
+as $$
+begin
+  perform app.require_platform_admin();
+  return (select s.owner_daily_cap from public.bot_quality_settings s where s.id);
+end;
+$$;
+
+grant create on schema app to saas_platform_provisioner;  -- only while the owner changes (as 0038)
+alter function app.platform_bot_quality_owner_cap() owner to saas_platform_provisioner;
+revoke create on schema app from saas_platform_provisioner;
+revoke all on function app.platform_bot_quality_owner_cap() from public;
+revoke execute on function app.platform_bot_quality_owner_cap() from app_backend, authenticated, anon;
+grant execute on function app.platform_bot_quality_owner_cap() to saas_platform_admin;

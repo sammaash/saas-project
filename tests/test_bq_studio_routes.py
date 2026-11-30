@@ -254,6 +254,7 @@ class LeaderboardRouteTests(StudioRouteTests.__base__):
     def get(self, query=""):
         tenants = [{"id": TENANT, "name": "Charlie Top"}]
         with patch("saas.platform.bot_quality_leaderboard", return_value=self.rows()) as call, \
+             patch("saas.platform.bot_quality_owner_cap", return_value=3), \
              patch("platform_admin.services.tenants.list_tenants", return_value=tenants):
             self.login()
             page = self.client.get(f"/bot-quality/leaderboard{query}").get_data(as_text=True)

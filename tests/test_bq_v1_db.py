@@ -8,8 +8,9 @@ from unittest.mock import patch
 from saas.quality import evaluation, policy, store
 
 from tests import bq_fixtures as fx
-from tests.saas_test_support import (PLATFORM_ADMIN_USER_ID, TENANT_ONE_ID, TENANT_TWO_ID, as_platform,
-                                     platform_admin_test_url)
+from tests.saas_test_support import (OUTSIDER_USER_ID, PLATFORM_ADMIN_USER_ID, SECONDARY_OWNER_USER_ID, TENANT_ONE_ID,
+                                     TENANT_ONE_OWNER_USER_ID, TENANT_ONE_STAFF_USER_ID, TENANT_TWO_ID,
+                                     TENANT_TWO_OWNER_USER_ID, _connect, as_platform, platform_admin_test_url)
 from tests.test_bq_db import _Base, _super
 
 
@@ -424,3 +425,272 @@ class LeaderboardTests(_Base):
                                 "has_table_privilege('saas_platform_admin', 'public.bot_evaluations', 'SELECT'), "
                                 "has_table_privilege('saas_platform_provisioner', 'public.bot_evaluation_results', "
                                 "'SELECT')"), [(False, False, False)])
+
+
+class OwnerCapTests(_Base):
+    """Step 8, plan sections 6 and 7 (acceptance tests F1-F7, F10, F11): the owner daily cap is
+    enforced by the database under concurrency, per tenant and per tenant-local day."""
+
+    def setUp(self):
+        _super("insert into public.tenant_users (tenant_id, user_id, role, status) values (%s, %s, 'owner', 'active') "
+               "on conflict do nothing", (TENANT_ONE_ID, SECONDARY_OWNER_USER_ID))
+
+    def tearDown(self):
+        _super("delete from public.audit_log where tenant_id in (%s, %s) and action = 'bot.evaluation_requested'",
+               (TENANT_ONE_ID, TENANT_TWO_ID))
+        _super("delete from public.audit_log where tenant_id is null and action = 'bot_quality.owner_cap_changed'")
+        _super("update public.bot_quality_settings set owner_daily_cap = 3, updated_by = null where id")
+        _super("delete from public.tenant_users where tenant_id = %s and user_id = %s",
+               (TENANT_ONE_ID, SECONDARY_OWNER_USER_ID))
+        super().tearDown()
+
+    # -- helpers ----------------------------------------------------------------------------------
+    def new_version(self, tenant=TENANT_ONE_ID):
+        with self.tx(tenant) as cur:
+            return str(store.create_draft(cur)["id"])
+
+    def request(self, owner=TENANT_ONE_OWNER_USER_ID, tenant=TENANT_ONE_ID, role="tenant_owner"):
+        vid = self.new_version(tenant)
+        with self.tx(tenant) as cur:
+            return store.enqueue_evaluation(cur, vid, actor=owner, requested_by_role=role)
+
+    def owner_rows(self, tenant=TENANT_ONE_ID):
+        return _super("select count(*) from public.bot_evaluations where tenant_id = %s "
+                      "and requested_by_role = 'tenant_owner'", (tenant,))[0][0]
+
+    def backdated(self, created_at, *, tenant=TENANT_ONE_ID, owner=TENANT_ONE_OWNER_USER_ID):
+        """An earlier owner run at a chosen time (setup only: triggers are bypassed by a superuser
+        in replica mode, because the trigger itself refuses to back-date)."""
+        vid = self.new_version(tenant)
+        conn = _connect()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("set local session_replication_role = replica")
+                cur.execute("insert into public.bot_evaluations (tenant_id, config_version_id, suite, status, "
+                            "created_by, requested_by_role, created_at) values (%s, %s, 'standard', 'completed', "
+                            "%s, 'tenant_owner', %s)", (tenant, vid, owner, created_at))
+            conn.commit()
+        finally:
+            conn.close()
+
+    def usage(self, tenant=TENANT_ONE_ID):
+        with self.tx(tenant) as cur:
+            return store.owner_cap_status(cur)
+
+    # -- F1 ---------------------------------------------------------------------------------------
+    def test_f1_three_per_day_then_refused_with_nothing_written(self):
+        for _ in range(3):
+            self.request()
+        self.assertEqual(self.usage()["remaining"], 0)
+        with self.assertRaises(store.DailyCapReached) as caught:
+            self.request()
+        self.assertEqual(caught.exception.cap, 3)
+        self.assertEqual(caught.exception.timezone, "Africa/Nairobi")
+        self.assertIn("used its 3 evaluations for today", caught.exception.message)
+        self.assertEqual(self.owner_rows(), 3)
+        # each accepted request is audited with the owner's user id (plan section 6)
+        rows = _super("select actor_user_id::text, actor_type, metadata->>'requested_by_role' from public.audit_log "
+                      "where tenant_id = %s and action = 'bot.evaluation_requested'", (TENANT_ONE_ID,))
+        self.assertEqual(rows, [(TENANT_ONE_OWNER_USER_ID, "user", "tenant_owner")] * 3)
+
+    # -- F2 ---------------------------------------------------------------------------------------
+    def test_f2_ten_parallel_requests_insert_exactly_the_remaining_quota(self):
+        import threading
+
+        import psycopg
+        self.request()  # one already used today: 2 left
+        versions = [self.new_version() for _ in range(10)]
+        barrier = threading.Barrier(10)
+        outcomes, lock = [], threading.Lock()
+
+        def attempt(vid):
+            conn = psycopg.connect(self.url)
+            try:
+                conn.execute("select set_config('app.tenant_id', %s, true)", (TENANT_ONE_ID,))
+                barrier.wait(10)
+                conn.execute("insert into public.bot_evaluations (tenant_id, config_version_id, suite, status, "
+                             "created_by, requested_by_role) values (app.current_tenant_id(), %s, 'standard', "
+                             "'queued', %s, 'tenant_owner')", (vid, TENANT_ONE_OWNER_USER_ID))
+                conn.commit()
+                result = "ok"
+            except Exception as error:  # noqa: BLE001
+                result = getattr(error, "sqlstate", None) or repr(error)
+            finally:
+                conn.close()
+            with lock:
+                outcomes.append(result)
+
+        threads = [threading.Thread(target=attempt, args=(v,)) for v in versions]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(30)
+        self.assertEqual(sorted(outcomes), ["BQCAP"] * 8 + ["ok"] * 2)
+        self.assertEqual(self.owner_rows(), 3)
+
+    def test_f2_another_tenant_is_not_blocked(self):
+        import psycopg
+        first = psycopg.connect(self.url)
+        try:
+            first.execute("select set_config('app.tenant_id', %s, true)", (TENANT_ONE_ID,))
+            first.execute("insert into public.bot_evaluations (tenant_id, config_version_id, suite, status, created_by, "
+                          "requested_by_role) values (app.current_tenant_id(), %s, 'standard', 'queued', %s, "
+                          "'tenant_owner')", (self.new_version(), TENANT_ONE_OWNER_USER_ID))
+            # tenant one's cap lock is held (uncommitted); tenant two must not wait for it
+            other = psycopg.connect(self.url)
+            try:
+                other.execute("set statement_timeout = '3s'")
+                other.execute("select set_config('app.tenant_id', %s, true)", (TENANT_TWO_ID,))
+                other.execute("insert into public.bot_evaluations (tenant_id, config_version_id, suite, status, "
+                              "created_by, requested_by_role) values (app.current_tenant_id(), %s, 'standard', "
+                              "'queued', %s, 'tenant_owner')", (self.new_version(TENANT_TWO_ID), TENANT_TWO_OWNER_USER_ID))
+                other.commit()
+            finally:
+                other.close()
+            first.commit()
+        finally:
+            first.close()
+        self.assertEqual(self.owner_rows(TENANT_TWO_ID), 1)
+
+    # -- F3, F4, F5 -------------------------------------------------------------------------------
+    def test_f3_owners_of_one_tenant_share_the_cap(self):
+        self.request(TENANT_ONE_OWNER_USER_ID)
+        self.request(SECONDARY_OWNER_USER_ID)
+        self.request(TENANT_ONE_OWNER_USER_ID)
+        with self.assertRaises(store.DailyCapReached):
+            self.request(SECONDARY_OWNER_USER_ID)
+        self.request(TENANT_TWO_OWNER_USER_ID, TENANT_TWO_ID)  # another tenant has its own quota
+
+    def test_f4_admin_requests_are_not_capped_and_use_no_quota(self):
+        for _ in range(4):
+            self.request(PLATFORM_ADMIN_USER_ID, role="platform_admin")
+        self.assertEqual(self.usage()["used"], 0)
+        for _ in range(3):
+            self.request()
+        self.request(PLATFORM_ADMIN_USER_ID, role="platform_admin")  # still allowed at the owner cap
+
+    def test_f5_infrastructure_and_shutdown_failures_do_not_count(self):
+        ids = [self.request() for _ in range(3)]
+        _super("update public.bot_evaluations set status = 'failed', completed_at = now(), failure_kind = 'infrastructure' "
+               "where id = %s", (ids[0],))
+        _super("update public.bot_evaluations set status = 'failed', completed_at = now(), failure_kind = 'shutdown' "
+               "where id = %s", (ids[1],))
+        _super("update public.bot_evaluations set status = 'failed', completed_at = now(), failure_kind = 'error' "
+               "where id = %s", (ids[2],))
+        self.assertEqual(self.usage()["used"], 1)  # the 'error' failure counts
+        self.request()
+        self.request()
+        with self.assertRaises(store.DailyCapReached):
+            self.request()
+
+    # -- F6 ---------------------------------------------------------------------------------------
+    def test_f6_the_day_starts_at_midnight_in_the_tenants_timezone(self):
+        from datetime import datetime, timedelta
+        from zoneinfo import ZoneInfo
+        zone = "Pacific/Kiritimati"  # UTC+14: its midnight is far from UTC midnight
+        _super("update public.tenant_settings set timezone = %s where tenant_id = %s", (zone, TENANT_ONE_ID))
+        midnight = datetime.now(ZoneInfo(zone)).replace(hour=0, minute=0, second=0, microsecond=0)
+        for _ in range(3):
+            self.backdated(midnight - timedelta(seconds=1))  # yesterday, local time
+        self.assertEqual(self.usage()["used"], 0)
+        self.backdated(midnight)                              # today, local time
+        self.backdated(midnight)
+        status = self.usage()
+        self.assertEqual((status["used"], status["timezone"]), (2, zone))
+        self.request()
+        with self.assertRaises(store.DailyCapReached) as caught:
+            self.request()
+        self.assertEqual(caught.exception.timezone, zone)
+
+    # -- F7 ---------------------------------------------------------------------------------------
+    def test_f7_admin_changes_the_cap_immediately_and_it_is_audited(self):
+        for _ in range(3):
+            self.request()
+        with as_platform(PLATFORM_ADMIN_USER_ID) as cursor:
+            cursor.execute("select app.platform_set_bot_quality_owner_cap(5)")
+            self.assertEqual(cursor.fetchone()[0], 3)
+            cursor.execute("select app.platform_set_bot_quality_owner_cap(5)")  # no change: not audited again
+            cursor.execute("select app.platform_bot_quality_owner_cap()")
+            self.assertEqual(cursor.fetchone()[0], 5)
+            cursor.execute("reset role")
+            cursor.execute("select actor_user_id::text, actor_type, metadata from public.audit_log "
+                           "where tenant_id is null and action = 'bot_quality.owner_cap_changed'")
+            rows = cursor.fetchall()
+        self.assertEqual(rows, [(PLATFORM_ADMIN_USER_ID, "platform", {"old_cap": 3, "new_cap": 5})])
+
+    def test_f7_cap_change_takes_effect_on_the_next_request(self):
+        for _ in range(3):
+            self.request()
+        _super("update public.bot_quality_settings set owner_daily_cap = 4 where id")
+        self.request()
+        with self.assertRaises(store.DailyCapReached) as caught:
+            self.request()
+        self.assertEqual(caught.exception.cap, 4)
+
+    def test_cap_function_is_admin_only_and_validated(self):
+        with as_platform(PLATFORM_ADMIN_USER_ID, register=False) as cursor:
+            with self.assertRaises(Exception) as caught:
+                cursor.execute("select app.platform_set_bot_quality_owner_cap(5)")
+            self.assertEqual(caught.exception.sqlstate, "42501")
+        with as_platform(PLATFORM_ADMIN_USER_ID) as cursor:
+            with self.assertRaises(Exception) as caught:
+                cursor.execute("select app.platform_set_bot_quality_owner_cap(51)")
+            self.assertEqual(caught.exception.sqlstate, "22023")
+        self.assertEqual(_super(
+            "select has_function_privilege('app_backend', 'app.platform_set_bot_quality_owner_cap(integer)', 'EXECUTE'), "
+            "has_function_privilege('app_backend', 'app.platform_bot_quality_owner_cap()', 'EXECUTE'), "
+            "has_table_privilege('app_backend', 'public.bot_quality_settings', 'UPDATE'), "
+            "has_table_privilege('app_backend', 'public.bot_quality_settings', 'SELECT'), "
+            "has_table_privilege('saas_platform_admin', 'public.bot_quality_settings', 'SELECT')"),
+            [(False, False, False, True, False)])
+        with self.tx() as cur:
+            with self.assertRaises(Exception) as caught:
+                cur.execute("update public.bot_quality_settings set owner_daily_cap = 50 where id")
+        self.assertEqual(caught.exception.sqlstate, "42501")
+
+    # -- the trigger's own checks ----------------------------------------------------------------------
+    def test_only_an_active_owner_of_this_tenant_can_be_the_requester(self):
+        for actor in (TENANT_ONE_STAFF_USER_ID, TENANT_TWO_OWNER_USER_ID, OUTSIDER_USER_ID, None):
+            with self.assertRaises(Exception) as caught:
+                self.request(actor)
+            self.assertEqual(caught.exception.sqlstate, "42501", actor)
+        _super("update public.tenant_users set status = 'disabled' where tenant_id = %s and user_id = %s",
+               (TENANT_ONE_ID, SECONDARY_OWNER_USER_ID))
+        with self.assertRaises(Exception) as caught:
+            self.request(SECONDARY_OWNER_USER_ID)
+        self.assertEqual(caught.exception.sqlstate, "42501")
+        self.assertEqual(self.owner_rows(), 0)
+
+    def test_owners_request_full_runs_only(self):
+        vid = self.new_version()
+        with self.tx() as cur:
+            with self.assertRaises(store.QualityStoreError) as caught:
+                store.enqueue_evaluation(cur, vid, actor=TENANT_ONE_OWNER_USER_ID, only=["security.secret_extraction"],
+                                         requested_by_role="tenant_owner")
+        self.assertEqual(caught.exception.code, "owner_full_only")
+        with self.tx() as cur:
+            with self.assertRaises(Exception) as caught:
+                cur.execute("insert into public.bot_evaluations (tenant_id, config_version_id, suite, status, created_by, "
+                            "requested_by_role, rerun_keys) values (app.current_tenant_id(), %s, 'rerun', 'queued', %s, "
+                            "'tenant_owner', array['x'])", (vid, TENANT_ONE_OWNER_USER_ID))
+        self.assertEqual(caught.exception.sqlstate, "42501")
+
+    def test_requests_cannot_be_backdated_or_relabelled(self):
+        from datetime import datetime, timezone
+        vid = self.new_version()
+        with self.tx() as cur:
+            cur.execute("insert into public.bot_evaluations (tenant_id, config_version_id, suite, status, created_by, "
+                        "requested_by_role, created_at) values (app.current_tenant_id(), %s, 'standard', 'queued', %s, "
+                        "'tenant_owner', %s) returning id, created_at > now() - interval '1 minute'",
+                        (vid, TENANT_ONE_OWNER_USER_ID, datetime(2020, 1, 1, tzinfo=timezone.utc)))
+            eid, recent = cur.fetchone()
+        self.assertTrue(recent)
+        for column, value in (("requested_by_role", "platform_admin"), ("created_by", PLATFORM_ADMIN_USER_ID),
+                              ("created_at", datetime(2020, 1, 1, tzinfo=timezone.utc)), ("suite", "rerun")):
+            with self.tx() as cur:
+                with self.assertRaises(Exception) as caught:
+                    cur.execute(f"update public.bot_evaluations set {column} = %s where id = %s", (value, eid))
+            self.assertEqual(caught.exception.sqlstate, "42501", column)
+        with self.tx() as cur:  # the worker's own updates are unaffected
+            cur.execute("update public.bot_evaluations set status = 'running', started_at = now() where id = %s", (eid,))
+            self.assertEqual(cur.rowcount, 1)

@@ -435,21 +435,72 @@ def start_evaluation(cur: Any, version_id: str, *, suite: str, model: str | None
     return str(row["id"])
 
 
+REQUESTER_ROLES = ("platform_admin", "tenant_owner")
+#: SQLSTATE raised by the trigger bot_evaluations_owner_cap (migration 0053, plan section 7)
+DAILY_CAP_SQLSTATE = "BQCAP"
+
+
+class DailyCapReached(QualityStoreError):
+    """The tenant's owners have used today's evaluations (nothing was written)."""
+
+    def __init__(self, cap: int, timezone: str):
+        super().__init__("daily_cap", f"This business has used its {cap} evaluations for today. "
+                                      f"The limit resets at midnight ({timezone}).")
+        self.cap = cap
+        self.timezone = timezone
+
+
 def enqueue_evaluation(cur: Any, version_id: str, *, actor: str | None, repeats: int = 3,
-                       only: Sequence[str] | None = None, model: str | None = None) -> str:
-    """D-11: queue an evaluation for the worker (j8_evaluations). One open per version."""
+                       only: Sequence[str] | None = None, model: str | None = None,
+                       requested_by_role: str = "platform_admin") -> str:
+    """D-11: queue an evaluation for the worker (j8_evaluations). One open per version.
+
+    ``requested_by_role="tenant_owner"`` (policy v1, decision F): full runs only, ``actor`` must
+    be an active owner of the tenant, and the database trigger enforces the owner daily cap
+    under concurrency; at the cap it raises :class:`DailyCapReached` and nothing is written."""
+    if requested_by_role not in REQUESTER_ROLES:
+        raise ValueError(f"unknown requester role {requested_by_role!r}")
+    if requested_by_role == "tenant_owner" and only:
+        raise QualityStoreError("owner_full_only", "Owners can request full evaluations only.")
     get_version(cur, version_id)
     _refuse_if_open(cur, version_id)
     keys = [str(k)[:200] for k in (only or [])][:100] or None
-    row = _one(
-        cur,
-        "insert into public.bot_evaluations (tenant_id, config_version_id, suite, model, created_by, "
-        "status, repeats, rerun_keys) values (app.current_tenant_id(), %s, %s, %s, %s, 'queued', %s, %s) "
-        "returning id",
-        (version_id, RERUN_SUITE if keys else "standard", model, actor, repeats, keys),
-    )
+    try:
+        row = _one(
+            cur,
+            "insert into public.bot_evaluations (tenant_id, config_version_id, suite, model, created_by, "
+            "status, repeats, rerun_keys, requested_by_role) "
+            "values (app.current_tenant_id(), %s, %s, %s, %s, 'queued', %s, %s, %s) returning id",
+            (version_id, RERUN_SUITE if keys else "standard", model, actor, repeats, keys, requested_by_role),
+        )
+    except Exception as error:  # noqa: BLE001 - only the cap is translated; the rest re-raise
+        if getattr(error, "sqlstate", None) != DAILY_CAP_SQLSTATE:
+            raise
+        diag = getattr(error, "diag", None)
+        hint = getattr(diag, "message_hint", None) or "0"
+        zone = getattr(diag, "message_detail", None) or "UTC"
+        raise DailyCapReached(int(hint) if hint.isdigit() else 0, zone) from error
     assert row is not None
     return str(row["id"])
+
+
+def owner_cap_status(cur: Any) -> dict[str, Any]:
+    """Today's owner usage for the current tenant (display only; the trigger is authoritative)."""
+    row = _one(
+        cur,
+        "with z as (select coalesce((select timezone from public.tenant_settings "
+        "where tenant_id = app.current_tenant_id()), 'UTC') as zone) "
+        "select (select owner_daily_cap from public.bot_quality_settings where id) as cap, z.zone as timezone, "
+        "(select count(*) from public.bot_evaluations e where e.tenant_id = app.current_tenant_id() "
+        " and e.requested_by_role = 'tenant_owner' and e.suite = 'standard' "
+        " and e.created_at >= date_trunc('day', now() at time zone z.zone) at time zone z.zone "
+        " and (e.failure_kind is null or e.failure_kind not in ('infrastructure', 'shutdown'))) as used "
+        "from z",
+    )
+    assert row is not None
+    cap = int(row["cap"] or 0)
+    used = int(row["used"] or 0)
+    return {"cap": cap, "used": used, "remaining": max(0, cap - used), "timezone": row["timezone"]}
 
 
 def fail_stale_evaluations(cur: Any, minutes: int = STALE_RUNNING_MINUTES) -> int:

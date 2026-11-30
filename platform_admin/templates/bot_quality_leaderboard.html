@@ -64,5 +64,18 @@
   </table>
 </section>
 {% endfor %}
+
+<section class="card" id="owner-cap">
+  <h3>Business owner evaluation limit</h3>
+  <p class="muted">Business owners can request full evaluations of their own bot, up to this many per business per
+    day (shared by all owners, reset at midnight in the business's timezone). Platform administrators are not
+    limited. A change takes effect on the next request and is recorded in the audit log.</p>
+  <form method="post" action="{{ url_for('admin.bot_quality_owner_cap') }}">
+    {{ csrf_field() }}
+    <label>Evaluations per business per day
+      <input type="number" name="owner_daily_cap" min="0" max="50" value="{{ data.owner_cap }}" required></label>
+    <button type="submit">Save</button>
+  </form>
+</section>
 {% endif %}
 {% endblock %}

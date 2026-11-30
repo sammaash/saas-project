@@ -56,5 +56,18 @@ def leaderboard(settings: Settings, admin_id: str, filters: Mapping[str, Any]) -
         members = [e for e in entries if e["outcome"] == outcome]
         if members:
             groups.append({"outcome": outcome, "label": policy.OUTCOME_LABELS[outcome], "entries": members})
-    return {"groups": groups, "count": len(entries), "categories": policy.LABELS,
+    with translated():
+        owner_cap = platform.bot_quality_owner_cap(admin_id, url=settings.platform_database_url)
+    return {"groups": groups, "count": len(entries), "categories": policy.LABELS, "owner_cap": owner_cap,
             "band_labels": policy.BAND_LABELS, "policy_version": policy.POLICY_VERSION}
+
+
+def set_owner_cap(settings: Settings, admin_id: str, form: Mapping[str, Any]) -> tuple[int, int]:
+    """Admins only (plan section 7): the database function checks the administrator, validates the
+    range and audits the change. Returns (previous, new)."""
+    raw = str(form.get("owner_daily_cap") or "").strip()
+    if not raw.isdigit() or not 0 <= int(raw) <= 50:
+        raise ServiceError("The daily limit must be a whole number from 0 to 50.", 400)
+    with translated():
+        previous = platform.set_bot_quality_owner_cap(admin_id, int(raw), url=settings.platform_database_url)
+    return int(previous), int(raw)

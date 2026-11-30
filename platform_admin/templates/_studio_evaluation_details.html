@@ -14,7 +14,7 @@ sometimes gets them wrong: {{ ev.summary.flaky | join(', ') }}.</p>
 {# policy v1: a scenario that was not tested is neither passed nor failed #}
 {% set failed = ev.results | rejectattr('passed') | rejectattr('tested', 'sameas', false) | list %}
 <h3>What failed and how to fix it ({{ failed | length }})</h3>
-{% if failed %}
+{% if failed and portal != 'owner' %}
 <form method="post" action="{{ url_for('admin.studio_evaluate', tenant_id=tenant.id, version_id=ev.config_version_id) }}">
   {{ csrf_field() }}
   {% for r in failed %}<input type="hidden" name="only" value="{{ r.scenario_key }}">{% endfor %}
@@ -54,5 +54,5 @@ sometimes gets them wrong: {{ ev.summary.flaky | join(', ') }}.</p>
 </table>
 </details>
 {% if ev.previous %}
-<p><a href="{{ url_for('admin.studio_compare', tenant_id=tenant.id, before=ev.previous.id, after=ev.id) }}">Compare with the previous evaluation (v{{ ev.previous.version_no }}, {{ ev.previous.score if ev.previous.score is not none else 'incomplete' }})</a></p>
+<p><a href="{% if portal == 'owner' %}{{ url_for('tenant_dashboard.bot_quality_compare', tenant_id=g.tenant_id, before=ev.previous.id, after=ev.id) }}{% else %}{{ url_for('admin.studio_compare', tenant_id=tenant.id, before=ev.previous.id, after=ev.id) }}{% endif %}">Compare with the previous evaluation (v{{ ev.previous.version_no }}, {{ ev.previous.score if ev.previous.score is not none else 'incomplete' }})</a></p>
 {% endif %}

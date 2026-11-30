@@ -170,3 +170,16 @@ def bot_quality_leaderboard():
         filters, data = {"from": None, "to": None, "tenant": None}, None
     tenants = tenant_service.list_tenants(settings, g.admin_id)
     return render_template("bot_quality_leaderboard.html", data=data, filters=filters, tenants=tenants)
+
+
+@admin_bp.post("/bot-quality/owner-cap")
+@admin_required
+def bot_quality_owner_cap():
+    """Plan section 7: the tenant-owner daily evaluation limit (admins only, audited)."""
+    try:
+        previous, new = leaderboard_service.set_owner_cap(context().settings, g.admin_id, request.form)
+        flash(f"Owner daily limit changed from {previous} to {new}; it applies from the next request."
+              if previous != new else "The owner daily limit is unchanged.", "ok")
+    except ServiceError as error:
+        flash(error.message, "error")
+    return redirect(url_for("admin.bot_quality_leaderboard") + "#owner-cap")

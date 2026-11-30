@@ -1,0 +1,6 @@
+{% extends "tenant/base.html" %}
+{% block title %}Compare evaluations{% endblock %}
+{% block content %}
+<p><a href="{{ url_for('tenant_dashboard.bot_quality', tenant_id=g.tenant_id) }}">&larr; Back to Bot quality</a></p>
+{% include "_evaluation_compare_body.html" %}
+{% endblock %}
