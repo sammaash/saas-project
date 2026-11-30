@@ -27,12 +27,12 @@ These change nothing until someone switches them on:
 
 ## 2. Owner decisions before starting
 
-| # | Decision | Recommendation |
-|---|---|---|
-| D-19 | Fix the bot's input-validation weaknesses now (a live-prompt change), or after deploy | After deploy, as its own small change |
-| D-17 | Duplicate complaint handovers | Leave as is for now |
-| D-09 | Which OpenAI key J8 uses | A **separate key with a monthly spending limit**, not the shell key |
-| Final real-model run | About 350 calls on the latest code | Yes, before the pull request |
+| # | Decision | Recommendation | Status |
+|---|---|---|---|
+| D-19 | Fix the bot's input-validation weaknesses now (a live-prompt change), or after deploy | After deploy, as its own small change | **Decided 2026-11-30: after deploy** |
+| D-17 | Duplicate complaint handovers | Leave as is for now | **Decided 2026-11-30: leave as is** |
+| D-09 | Which OpenAI key J8 uses | A **separate key with a monthly spending limit**, not the shell key | **Decided 2026-11-30: separate capped key** (owner creates it) |
+| Final real-model run | About 350 calls on the latest code | Yes, before the pull request | Open |
 | Daily owner limit | Default 3 evaluations a day per business | Keep 3 |
 
 ## 3. Pull request (needs the owner's "push and open the PR")

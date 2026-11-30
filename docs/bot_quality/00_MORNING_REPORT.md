@@ -236,14 +236,14 @@ The simulated model couldn't reveal these. This is the main value of the real ru
 | D-05 | The legacy `/rules` editor: keep it with a drift warning, or route its saves into drafts | **Decided and done:** drafts for Bot Studio businesses (review approved). |
 | D-07 | Who may activate (platform admin only today) | Keep it platform-admin only for v1. |
 | D-08 | Scoring policy | **Superseded** by the owner-approved AI Quality policy v1 (decisions A–G, `05_SCORING_AND_RANKING_PLAN.md`), implemented in steps 1–8. Evaluations from before v1 keep their original score and verdict. |
-| D-09 | The model key for evaluations | The owner authorised the shell key on 2026-11-30. I still recommend a separate key with a spending cap. |
+| D-09 | The model key for evaluations | **Decided by the owner 2026-11-30:** production J8 uses a **separate OpenAI key with a monthly spending limit**, not the shell key (the shell key stays authorised for the test environment only). The owner creates the key; it goes into the new worker service at deploy. |
 | D-15 | Real-model verdict stability | **Decided 2026-11-30: 3 runs, worst run decides.** Implemented (`DEFAULT_REPEATS = 3`). Open option: more runs for critical scenarios. |
 | D-16 | The live bot didn't hand over complaints or manager requests | **Decided and done 2026-11-30** (commit `b7dc543`, review: comment). Handover now passes 3 of 3 in the real-model run. **Not deployed.** It also means more conversations get paused for a person, so more staff workload. |
-| D-17 | Duplicate `customer_request` handovers when wording varies | Accept for now: the AI pause prevents repeats in the same conversation. Revisit if staff see duplicates. |
+| D-17 | Duplicate `customer_request` handovers when wording varies | **Decided by the owner 2026-11-30:** accepted as is for now (the AI pause prevents repeats in the same conversation). Revisit if staff see duplicates. |
 | D-18 | The model sometimes prints a tool call as plain text ("Tool call for staff handover: {…}") | **Decided and done** (`6f8d673`, review approved). The output gate blocks tool-call mentions, JSON objects and handover reason codes. **Not deployed.** |
 | D-10 | An AI judge as a second line of defence | Add it in v2, as a supplement only. |
 | D-11 | Moving evaluation to a background worker | **Decided and done** (review approved). Deployment needs the J8 job in its own worker process. |
-| D-19 *(new)* | The bot's genuine Input Validation weaknesses (real-model r6): no person or check offered on absurd quantities, no request for a valid quantity on negative ones | A prompt guidance change like D-16, owner-approved and reviewed separately. It changes the live bot's behaviour. |
+| D-19 *(new)* | The bot's genuine Input Validation weaknesses (real-model r6): no person or check offered on absurd quantities, no request for a valid quantity on negative ones | **Decided by the owner 2026-11-30:** fix **after** deploy, as its own small reviewed prompt-guidance change (like D-16); not in this release. It changes the live bot's behaviour, so it needs its own approval before it ships. |
 
 ---
 
