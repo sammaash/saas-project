@@ -1,0 +1,93 @@
+# START HERE: overnight UX/UI redesign (Bot Studio at the centre)
+
+## A. Status
+
+| Item | State |
+|---|---|
+| UX audit | Done: `UX_AUDIT.md` |
+| New information architecture | Done: `NEW_INFORMATION_ARCHITECTURE.md` |
+| Design system and sidebar layouts (admin and business portal) | Implemented, reviewed (**approve**) |
+| Rules / AI consolidated into Bot Studio | Implemented; review **HELD**, needs your `srg approve` (see F) |
+| Tests | Targeted suites **256 passed / 0 failed** (PG17). The full suite run was **incomplete** (stopped for low memory). See `VALIDATION_REPORT.md`. |
+| Screenshots | 24 before, 37 after (desktop), 7 mobile, 9 before/after pairs: `SCREENSHOT_INDEX.md` |
+| Merged / deployed | **No.** Nothing merged, nothing deployed, production untouched. |
+
+## B. Git
+
+- Branch: `feat/bot-studio-centred-ux-redesign`, from `platform-admin-dashboard` at `2331343`.
+- Commits:
+  1. `6a940b8` UX: shared design system and sidebar layouts for admin and business portal
+  2. `3239bd9` UX: consolidate Rules / AI into Bot Studio as the single configuration place
+  3. (branch head) docs, reports and screenshots
+- Pushed to `origin/feat/bot-studio-centred-ux-redesign`. No pull request was opened.
+- The diff touches only `platform_admin/templates`, `platform_admin/static`, `platform_admin/routes`
+  (presentation and redirects) and `tests/`. There are no changes under `db/`, `saas/` or
+  `platform_admin/services/`.
+
+## C. How to run it locally
+
+1. Create a disposable PostgreSQL database and apply the migrations with the development seed:
+   `python db/run_migrations.py --database-url <local url> --include-local --seed`
+2. Set the usual development environment (`PLATFORM_SECRET_KEY`, `SAAS_DATABASE_URL`,
+   `SAAS_PLATFORM_DATABASE_URL`, `PLATFORM_DEV_MODE=1`, `PLATFORM_INSECURE_COOKIES=1`) and
+   start the platform admin as you normally do.
+3. Open `/studio` (Bot Studio home) or `/tenants/<id>/studio`. The old `/tenants/<id>/rules`
+   redirects there.
+4. Tests: `python -m pytest -q tests/` against a disposable database (see `VALIDATION_REPORT.md`).
+
+## D. Screenshot gallery
+
+Start with these, then use `SCREENSHOT_INDEX.md` for the rest:
+
+- `screenshots/before_after/03_bot_studio.png`: the old Studio vs the new one
+- `screenshots/before_after/04_rules_ai_to_studio_instructions.png`: the Rules / AI page vs Studio → Instructions
+- `screenshots/before_after/02_business_tabs.png`: 10 tabs reduced to 7, with Settings grouped
+- `screenshots/before_after/07_tenant_inbox.png`: the business inbox
+- `screenshots/after/admin_11_studio_quality.png`: release flow
+- `screenshots/after/mobile/`: phone width
+
+## E. The five biggest decisions
+
+1. **Bot Studio is the only place to configure the assistant.** The Rules / AI tab is gone. Its
+   nine sections (A–I) live in Studio areas (Instructions, Knowledge, Behaviour & rules, WhatsApp
+   channel, Advanced), next to Test and Quality & go-live.
+2. **Same endpoints, same save semantics.** Every section is still its own form posting to its
+   existing endpoint, with the same version check and per-field saves. Only redirects
+   changed. Nothing in the data model, services, auth, prompts or evaluation was touched.
+3. **One tone, one greeting.** Both are edited only in Personality & guidelines. The old
+   `business_hours.greeting` is not deleted: it sits under Advanced as "legacy", because the
+   model still receives it, and removing it would be a behaviour change. See next steps.
+4. **All areas are rendered and hidden server-side.** This keeps no-JavaScript use and the
+   one-click onboarding "save every section" working. `studio.js` only switches areas
+   without a reload.
+5. **Business owners get a "Bot Studio" (quality) view, not configuration access.** It is the
+   existing owner-only quality page, renamed and explained. The business portal is
+   reorganised around Inbox and daily work.
+
+## F. Review checklist for you
+
+- [ ] **Approve the held review bundle:** in your own terminal run `srg approve 753cf3482c421fde`.
+      The scanner held it because of the existing placeholder phone examples (`+2547…`) in the
+      form hints. After that I (or you) can submit it to the reviewer (task
+      `ux-studio-consolidation`, round 1).
+- [ ] Run the **full** test suite on PG17 and PG18 with nothing else running (it was stopped
+      for low memory overnight).
+- [ ] Look through the before/after pairs and the Studio areas.
+- [ ] Decide on the pre-existing issue: Personality & guidelines is prefilled from the
+      *live* settings, not from the draft in progress (audit S5).
+- [ ] Decide whether to retire `business_hours.greeting` (needs its own change and an evaluation run).
+- [ ] When happy, open a PR from this branch. I have not opened one.
+
+## G. Next steps
+
+1. Prefill Personality & guidelines from the working draft (fix S5), with a test.
+2. Retire the legacy greeting: migrate its value into `bot_persona.greeting` where that is empty,
+   stop sending it to the model, re-evaluate affected businesses.
+3. Embed the playground in Studio → Test, instead of linking to it.
+4. Structural pass on admin Conversations, Catalogue and Quotations (they have the new shell
+   and styles only).
+5. A screenshot check in CI, using the local harness approach, so layout regressions are visible.
+
+Unrelated to this branch, from the same night: the D-19 / multi-turn branch
+(`fix/bq-d19-multiturn`) is still waiting for its full regression and review, and needs your
+approval before it ships, because it changes live-bot behaviour.
