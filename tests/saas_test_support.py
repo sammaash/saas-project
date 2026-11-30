@@ -115,6 +115,9 @@ TENANT_SCOPED_TABLES: tuple[tuple[str, str], ...] = (
     ("knowledge_items", "tenant_id"),
     ("bot_evaluations", "tenant_id"),
     ("bot_evaluation_results", "tenant_id"),
+    # 0053, AI Quality policy v1: optional critical rules per tenant (app_backend SELECT own rows
+    # only; written by the platform definer function app.platform_set_bot_quality_rule).
+    ("bot_quality_tenant_rules", "tenant_id"),
     ("tenant_order_sequences", "tenant_id"),
     # Migration 0040. The encrypted credential vault is tenant-owned, but it is the one
     # table NO application role may read directly -- see APP_BACKEND_INACCESSIBLE_TABLES.
@@ -167,6 +170,7 @@ AUTHENTICATED_INACCESSIBLE_TABLES = frozenset(
         "knowledge_items",
         "bot_evaluations",
         "bot_evaluation_results",
+        "bot_quality_tenant_rules",
     }
 )
 
