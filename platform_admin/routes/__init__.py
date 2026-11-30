@@ -2762,7 +2762,7 @@ def _render_rules(
     operator's edits on screen next to the error instead of silently discarding them.
     """
     settings = context().settings
-    stored = bot_config_service.load_configuration(settings, tenant["id"])
+    stored = bot_config_service.editor_configuration(settings, tenant["id"])
     fields = bot_config_service.field_values(stored)
     if submitted:
         fields = {**fields, **{key: value for key, value in submitted.items() if key in fields}}
@@ -2792,6 +2792,7 @@ def _render_rules(
         constants=tenant_service,
         menu_actions=menu_service.MENU_ACTIONS,
         version=bot_config_service.version_of(stored),
+        studio=stored.get("studio"),
         errors=errors or {},
         preview=tenant_service.bot_config_preview(stored),
     )
@@ -2815,12 +2816,21 @@ def tenant_rules(tenant_id):
     tenant = _tenant(tenant_id)
     settings = context().settings
     if request.method == "POST":
-        if request.form.get("form_kind") == "whatsapp_onboarding":
-            return _act("admin.tenant_rules", tenant["id"], "Rules and AI configuration saved.",
-                        lambda: tenant_service.update_rules_from_form(
-                            settings, g.admin_id, tenant["id"], _section_payload()))
-        return _act("admin.tenant_rules", tenant["id"], "Rules and AI configuration saved.",
-                    lambda: tenant_service.update_rules(settings, g.admin_id, tenant["id"], _form()))
+        try:
+            if request.form.get("form_kind") == "whatsapp_onboarding":
+                draft_no = tenant_service.update_rules_from_form(
+                    settings, g.admin_id, tenant["id"], _section_payload())
+            else:
+                draft_no = tenant_service.update_rules(settings, g.admin_id, tenant["id"], _form())
+        except ServiceError as error:
+            flash(error.message, "error")
+        else:
+            if draft_no is None:
+                flash("Rules and AI configuration saved.", "ok")
+            else:  # D-05: a Bot Studio tenant
+                flash(f"Saved as draft v{draft_no}. It is not live: evaluate, approve and activate it "
+                      "in Bot Studio.", "ok")
+        return redirect(url_for("admin.tenant_rules", tenant_id=tenant["id"]))
     return _render_rules(tenant)
 
 
@@ -2858,13 +2868,20 @@ def tenant_rules_section(tenant_id, section):
         if error.status == 404:
             abort(404)
         return _render_rules(tenant, errors={section: error.message}, submitted=payload), error.status
+    studio = stored.get("studio")
     if request.is_json:
         return jsonify(
             ok=True,
             version=bot_config_service.version_of(stored),
             fields=bot_config_service.field_values(stored),
+            draft_version=(studio or {}).get("draft_version"),
         )
-    flash(f"{bot_config_service.SECTION_LABELS.get(section, 'Configuration')} saved.", "ok")
+    label = bot_config_service.SECTION_LABELS.get(section, "Configuration")
+    if studio:
+        flash(f"{label} saved as draft v{studio['draft_version']}. It is not live: evaluate, approve "
+              "and activate it in Bot Studio.", "ok")
+    else:
+        flash(f"{label} saved.", "ok")
     return redirect(url_for("admin.tenant_rules", tenant_id=tenant["id"]))
 
 

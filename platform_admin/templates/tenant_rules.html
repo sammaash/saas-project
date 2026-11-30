@@ -3,6 +3,16 @@
 {% from "_macros.html" import tenant_tabs %}
 {{ tenant_tabs(tenant, tab) }}
 
+{% if studio %}
+<div class="card notice">
+  <strong>This tenant uses Bot Studio.</strong>
+  Saving here creates a new draft; nothing changes for customers until a version is
+  evaluated, approved and activated in <a href="{{ url_for('admin.tenant_studio', tenant_id=tenant.id) }}">Bot Studio</a>.
+  {% if studio.draft_version %}You are editing draft v{{ studio.draft_version }} ({{ studio.draft_status }}).
+  {% else %}You are editing the live configuration.{% endif %}
+</div>
+{% endif %}
+
 {# ---------------------------------------------------------------------------
    Section-level and field-level saves.
 

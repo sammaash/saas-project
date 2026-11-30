@@ -10,7 +10,7 @@ from saas.bot import redact_sensitive_values
 from saas.tenant_admin import tenant_admin
 
 from ..config import Settings
-from . import audit, validation as v
+from . import audit, studio_drafts, validation as v
 from .config_merge import deep_merge
 
 RULE_DOCUMENTS = (
@@ -236,21 +236,20 @@ def _restore_masked(submitted: Any, stored: Any) -> Any:
     return restored
 
 
-def update_rules(settings: Settings, admin_id: str, tenant_id: str, form: dict[str, Any]) -> None:
+def update_rules(settings: Settings, admin_id: str, tenant_id: str, form: dict[str, Any]) -> int | None:
     with v.translated(), tenant_admin(tenant_id, settings.app_database_url) as ta:
-        current = ta.get_settings() or {}
+        current = studio_drafts.working(ta._cursor, ta.get_settings() or {})
         documents = {
             column: _restore_masked(
                 v.json_object(form.get(column), label), current.get(column) or {}
             )
             for column, label in RULE_DOCUMENTS
         }
-        ta.update_settings(**documents)
         # Section names only: values may be large or sensitive and do not belong in audit.
-        audit.record(
-            settings, admin_id, tenant_id, "tenant.rules_updated", "tenant_settings", tenant_id,
-            {"sections": sorted(documents)},
-        )
+        # D-05: a Bot Studio tenant's save becomes a draft (studio_drafts).
+        return studio_drafts.save(ta, settings, admin_id, tenant_id, current, documents,
+                                  note="Rules editor: raw documents", live_event="tenant.rules_updated",
+                                  details={"sections": sorted(documents)})
 
 
 def _structured_documents(form: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -420,7 +419,7 @@ def _structured_documents_config(
 
 def update_rules_from_form(
     settings: Settings, admin_id: str, tenant_id: str, form: dict[str, Any]
-) -> None:
+) -> int | None:
     """Save the structured WhatsApp AI agent onboarding form (sections A-G at once).
 
     Each document is deep-merged over the tenant's existing one, so values saved earlier --
@@ -429,16 +428,14 @@ def update_rules_from_form(
     """
     documents = _structured_documents(form)
     with v.translated(), tenant_admin(tenant_id, settings.app_database_url) as ta:
-        current = ta.get_settings() or {}
+        current = studio_drafts.working(ta._cursor, ta.get_settings() or {})
         merged = {
             column: deep_merge(current.get(column) or {}, documents[column])
             for column in documents
         }
-        ta.update_settings(**merged)
-        audit.record(
-            settings, admin_id, tenant_id, "tenant.rules_updated", "tenant_settings", tenant_id,
-            {"sections": sorted(merged), "form": "whatsapp_onboarding"},
-        )
+        return studio_drafts.save(ta, settings, admin_id, tenant_id, current, merged,
+                                  note="Rules editor: onboarding form", live_event="tenant.rules_updated",
+                                  details={"sections": sorted(merged), "form": "whatsapp_onboarding"})
 
 
 def rules_form_values(settings: Settings, tenant_id: str) -> dict[str, Any]:

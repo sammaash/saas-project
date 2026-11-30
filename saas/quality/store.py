@@ -207,15 +207,43 @@ def _plain(value: Any) -> Any:
     return json.loads(json.dumps(value, default=str))
 
 
+def working_copy(cur: Any) -> dict[str, Any] | None:
+    """D-05: the version a Bot Studio tenant is editing -- the newest draft, evaluated or
+    approved version created after the active version went live. ``None`` when the tenant
+    has no active version (not using Bot Studio) or has no newer version (edit from live).
+    After a rollback, versions older than the reactivation are not picked up."""
+    return _one(
+        cur,
+        "select v.id, v.version_no, v.status, v.snapshot, v.created_at "
+        "from public.bot_config_versions v join public.bot_config_versions a "
+        "on a.tenant_id = v.tenant_id and a.status = 'active' "
+        "where v.tenant_id = app.current_tenant_id() and v.status in ('draft', 'evaluated', 'approved') "
+        "and v.created_at > coalesce(a.activated_at, a.created_at) "
+        "order by v.version_no desc limit 1",
+    )
+
+
 def create_draft(
     cur: Any,
     *,
     changes: Mapping[str, Any] | None = None,
     note: str | None = None,
     actor: str | None = None,
+    replace: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Snapshot current settings + ``changes`` + active knowledge + catalogue as a draft."""
-    settings = _plain(current_settings(cur, lock=True))
+    """Snapshot the working settings + ``changes`` + active knowledge + catalogue as a draft.
+
+    The base is the tenant's working copy (D-05: the newest version after the active one,
+    so successive edits accumulate instead of overwriting each other), else the live
+    settings. ``changes`` are merged; ``replace`` sets whole settings documents (the legacy
+    rules editor computes each changed document in full)."""
+    live = _plain(current_settings(cur, lock=True))  # also serialises concurrent drafts
+    base = working_copy(cur)
+    settings = _plain((base["snapshot"] or {}).get("settings")) if base else live
+    for key, value in dict(replace or {}).items():
+        if key not in SETTINGS_KEYS or (key in JSON_KEYS and not isinstance(value, Mapping)):
+            raise QualityStoreError("invalid_change", f"Unsupported settings replacement: {key}")
+        settings[key] = _plain(value)
     changes = dict(changes or {})
     unknown = set(changes) - set(SETTINGS_KEYS)
     if unknown:
