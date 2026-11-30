@@ -1,0 +1,84 @@
+{% extends "tenant/base.html" %}
+{% block title %}Bot quality{% endblock %}
+{% block content %}
+<style>
+  .crit { color: #7a1010; font-weight: 600; } .nt { color: #666; font-style: italic; }
+</style>
+<h2>Bot quality</h2>
+<p class="muted">Each evaluation tests your bot version against the platform's standard scenarios and scores it
+  (AI Quality policy). Results are for your business only. Approving or activating a version is done by the
+  platform team.</p>
+
+<section class="card">
+  <h3>Request an evaluation</h3>
+  <p>Today: {{ data.usage.used }} of {{ data.usage.cap }} evaluations used
+     ({{ data.usage.remaining }} left). The limit is shared by all owners of this business and resets at
+     midnight ({{ data.usage.timezone }}). Evaluations that stop because of a platform problem do not count.</p>
+  {% if data.can_request and data.versions %}
+  <form method="post" action="{{ url_for('tenant_dashboard.bot_quality_request', tenant_id=g.tenant_id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>Version
+      <select name="version_id">
+        {% for v in data.versions %}<option value="{{ v.id }}">v{{ v.version_no }} ({{ v.status }})</option>{% endfor %}
+      </select></label>
+    <button type="submit" {{ 'disabled' if data.usage.remaining == 0 }}>Run a full evaluation</button>
+  </form>
+  {% elif not data.versions %}
+  <p class="muted">There is no bot version to evaluate yet.</p>
+  {% endif %}
+</section>
+
+<h3>Your versions ranked</h3>
+<p class="muted">Each version's latest full evaluation under the current policy. A version with a critical failure
+  is always listed below every version without one. Incomplete evaluations have no official score and are not ranked.</p>
+{% if data.ranking %}
+<table>
+  <thead><tr><th>Rank</th><th>Version</th><th>Outcome</th><th>Score</th><th>Band</th><th>Evaluated</th><th></th></tr></thead>
+  <tbody>
+  {% for e in data.ranking %}
+  <tr><td>{{ e.rank or '—' }}</td><td>v{{ e.version_no }} <span class="muted">({{ e.version_status }})</span></td>
+    <td{% if e.outcome == 'failed' %} class="crit"{% endif %}>{{ data.outcome_labels.get(e.outcome, e.outcome) }}</td>
+    <td>{% if e.score is not none %}{{ e.score }}{% elif e.provisional_score is not none %}<span class="nt">provisional {{ e.provisional_score }}, not official</span>{% else %}<span class="nt">no score</span>{% endif %}</td>
+    <td>{{ data.band_labels.get(e.band, '—') if e.band else '—' }}</td>
+    <td>{{ e.completed_at.strftime('%Y-%m-%d %H:%M') if e.completed_at else '' }}</td>
+    <td><a href="{{ url_for('tenant_dashboard.bot_quality_report', tenant_id=g.tenant_id, evaluation_id=e.evaluation_id) }}">Report</a></td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}<p class="muted">No version has a complete evaluation under the current policy yet.</p>{% endif %}
+
+<h3>Evaluation history</h3>
+{% if data.evaluations %}
+<form method="get" action="{{ url_for('tenant_dashboard.bot_quality_compare', tenant_id=g.tenant_id) }}">
+<table>
+  <thead><tr><th>Before</th><th>After</th><th>Version</th><th>Requested</th><th>Status</th><th>Result</th><th></th></tr></thead>
+  <tbody>
+  {% for e in data.evaluations %}
+  <tr>
+    <td>{% if e.status == 'completed' %}<input type="radio" name="before" value="{{ e.id }}">{% endif %}</td>
+    <td>{% if e.status == 'completed' %}<input type="radio" name="after" value="{{ e.id }}">{% endif %}</td>
+    <td>v{{ e.version_no }}{% if e.suite == 'rerun' %} <span class="muted">(partial re-run)</span>{% endif %}</td>
+    <td>{{ e.created_at.strftime('%Y-%m-%d %H:%M') }} <span class="muted">{{ 'by an owner' if e.requested_by_role == 'tenant_owner' else 'by the platform team' }}</span></td>
+    <td>{{ e.status }}</td>
+    <td>{% if e.status == 'completed' %}{% if e.policy_version %}{{ data.outcome_labels.get(e.outcome, e.outcome) }}{% if e.score is not none %} &middot; {{ e.score }}{% endif %}{% else %}{{ e.score }} &middot; {{ e.verdict }}{% endif %}{% endif %}</td>
+    <td><a href="{{ url_for('tenant_dashboard.bot_quality_report', tenant_id=g.tenant_id, evaluation_id=e.id) }}">Report</a></td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+<button type="submit">Compare the two selected evaluations</button>
+</form>
+{% else %}<p class="muted">No evaluations yet.</p>{% endif %}
+
+<h3>Critical rules</h3>
+<p class="muted">A critical failure makes an evaluation FAILED whatever its score. Mandatory rules apply to every
+  business; optional rules are switched on by the platform team. Read-only.</p>
+<table>
+  <thead><tr><th>Scenario</th><th>Rule</th><th>Applies</th></tr></thead>
+  <tbody>
+  {% for r in data.critical_rules %}
+  <tr><td>{{ r.rule_key }}</td><td>{{ r.kind }}</td><td>{{ 'yes' if r.enabled else 'no' }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

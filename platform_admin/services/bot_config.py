@@ -50,7 +50,7 @@ from saas.quotations import quotations_enabled
 from saas.tenant_admin import tenant_admin
 
 from ..config import Settings
-from . import audit, menu as menu_service, validation as v
+from . import audit, menu as menu_service, studio_drafts, validation as v
 from .config_merge import (
     UNSET,
     ItemRemoval,
@@ -617,6 +617,12 @@ def load_configuration(settings: Settings, tenant_id: str) -> dict[str, Any]:
     return stored
 
 
+def editor_configuration(settings: Settings, tenant_id: str) -> dict[str, Any]:
+    """What the rules editor shows: live settings, or a Bot Studio tenant's working copy."""
+    with tenant_admin(tenant_id, settings.app_database_url) as ta:
+        return studio_drafts.working(ta)
+
+
 def apply_section(
     settings: Settings,
     admin_id: str,
@@ -642,8 +648,11 @@ def apply_section(
     if not patch:
         raise v.ServiceError("Nothing to save: this section submitted no changes.")
     with v.translated(), tenant_admin(tenant_id, settings.app_database_url) as ta:
-        current = ta.get_settings() or {}
-        if expected_version and version_of(current) != expected_version:
+        current = studio_drafts.working(ta, lock=True)
+        if current.get("studio") is not None:
+            # D-05 review round 2: a Bot Studio save must say which version it was made on.
+            studio_drafts.check_version(current, expected_version)
+        elif expected_version and version_of(current) != expected_version:
             raise v.ServiceError(CONFLICT_MESSAGE, 409)
         updates: dict[str, Any] = {}
         for column, column_patch in patch.items():
@@ -651,13 +660,12 @@ def apply_section(
             if spec.derive is not None:
                 document = spec.derive(column, document, column_patch)
             updates[column] = document
-        ta.update_settings(**updates)
-        # Section and field names only: values may be large or sensitive.
-        audit.record(
-            settings, admin_id, tenant_id, "tenant.config_updated", "tenant_settings", tenant_id,
-            {"section": spec.name, "fields": sorted(field_paths(patch))},
-        )
-    return load_configuration(settings, tenant_id)
+        # Section and field names only: values may be large or sensitive. D-05: a Bot Studio
+        # tenant's edit becomes a new draft on top of its working copy; nothing live changes.
+        studio_drafts.save(ta, settings, admin_id, tenant_id, current, updates,
+                           note=f"Rules editor: {spec.label}", live_event="tenant.config_updated",
+                           details={"section": spec.name, "fields": sorted(field_paths(patch))})
+    return editor_configuration(settings, tenant_id)
 
 
 def field_values(stored: Mapping[str, Any]) -> dict[str, Any]:
@@ -748,7 +756,7 @@ def configuration_snapshot(settings: Settings, tenant_id: str) -> dict[str, Any]
     Secrets are redacted with the same helper the bot uses before configuration reaches a
     prompt, so a credential an operator pasted into a document cannot reach a browser.
     """
-    stored = load_configuration(settings, tenant_id)
+    stored = editor_configuration(settings, tenant_id)
     return {
         "tenant_id": str(tenant_id),
         "version": version_of(stored),

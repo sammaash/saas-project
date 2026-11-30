@@ -109,6 +109,15 @@ TENANT_SCOPED_TABLES: tuple[tuple[str, str], ...] = (
     # authenticated (access through SECURITY DEFINER functions); tenant_id is NULL for a
     # platform alert, so it is also listed in TABLES_WITH_NULLABLE_TENANT_ID.
     ("operational_alerts", "tenant_id"),
+    # Migration 0053 (bot quality platform): versions, knowledge, evaluations (backend only;
+    # no DELETE grant).
+    ("bot_config_versions", "tenant_id"),
+    ("knowledge_items", "tenant_id"),
+    ("bot_evaluations", "tenant_id"),
+    ("bot_evaluation_results", "tenant_id"),
+    # 0053, AI Quality policy v1: optional critical rules per tenant (app_backend SELECT own rows
+    # only; written by the platform definer function app.platform_set_bot_quality_rule).
+    ("bot_quality_tenant_rules", "tenant_id"),
     ("tenant_order_sequences", "tenant_id"),
     # Migration 0040. The encrypted credential vault is tenant-owned, but it is the one
     # table NO application role may read directly -- see APP_BACKEND_INACCESSIBLE_TABLES.
@@ -156,6 +165,12 @@ AUTHENTICATED_INACCESSIBLE_TABLES = frozenset(
         "dispatch_suppression_batches",
         # 0052: no grant to any client or backend role (definer functions only).
         "operational_alerts",
+        # 0053: app_backend only.
+        "bot_config_versions",
+        "knowledge_items",
+        "bot_evaluations",
+        "bot_evaluation_results",
+        "bot_quality_tenant_rules",
     }
 )
 

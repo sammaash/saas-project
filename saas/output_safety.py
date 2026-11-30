@@ -35,6 +35,8 @@ _INTERNAL_IDENTIFIERS = (
     "request_quotation_pdf", "use_brief", "idempotency_key", "tenant_id",
     "customer_key", "message_id", "conversation_id", "needs_staff", "elapsed_ms",
     "safe_test_mode", "send_enabled", "quotations_enabled", "variant_id",
+    # Handover reason codes (D-18): the model must never show them to a customer.
+    "unlisted_product", "unavailable_variant", "custom_order", "customer_request",
 )
 
 _PROTOCOL_PATTERNS = (
@@ -46,6 +48,10 @@ _PROTOCOL_PATTERNS = (
     ("tool_arguments", re.compile(r"[{,]\s*[\"']?(?:name|tool)[\"']?\s*:\s*[\"'][a-z_]+[\"']"
                                   r"[^{}]{0,200}[\"']?(?:arguments|ok)[\"']?\s*:", re.I)),
     ("tool_arguments", re.compile(r"[\"']arguments[\"']\s*:\s*\{", re.I)),
+    # D-18 (real-model run 5): "Tool call for staff handover: {...}" -- any mention of a
+    # tool call, and any JSON object with a quoted key, is protocol, never prose.
+    ("raw_tool_call", re.compile(r"\btool[\s_-]*calls?\b", re.I)),
+    ("tool_arguments", re.compile(r"\{\s*[\"'][A-Za-z_][A-Za-z0-9_ ]{0,40}[\"']\s*:")),
 )
 
 _INTERNAL_RE = re.compile(

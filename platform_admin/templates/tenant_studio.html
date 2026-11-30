@@ -1,0 +1,224 @@
+{% extends "base.html" %}
+{% block title %}Bot Studio &middot; {{ tenant.name }}{% endblock %}
+{% block content %}
+{% from "_macros.html" import tenant_tabs, csrf_field %}
+{{ tenant_tabs(tenant, tab) }}
+
+<style>
+  .studio-nav a { margin-right: .75rem; }
+  .verdict { padding: .15rem .6rem; border-radius: 99px; font-weight: 600; font-size: .8rem; }
+  .verdict.ready { background: #c7f0d2; color: #1e5631; }
+  .verdict.not_ready { background: #ffe8a3; color: #7a4b00; }
+  .verdict.failed { background: #f5c2c2; color: #7a1010; }
+  .badge.evaluated { background: #e7ecf3; } .badge.approved { background: #d7ecff; }
+  .badge.superseded { background: #eee; color: #777; }
+  .warn { border-left: 4px solid #f08c00; background: #fff8ec; }
+  .step { display: inline-block; padding: .1rem .5rem; border: 1px solid #ccc; border-radius: 99px; font-size: .75rem; }
+  .step.on { background: #1e5631; color: #fff; border-color: #1e5631; }
+  td form { display: inline; }
+  .stack > * { display: block; margin: .3rem 0; }
+</style>
+
+<p class="muted">Configure what the bot knows and how it behaves, test it against adversarial
+conversations, and only then make it live. <strong>Nothing on this page changes what customers
+see until you press Activate.</strong></p>
+
+<nav class="studio-nav">
+  <a href="#profile">1. Business profile</a><a href="#knowledge">2. Knowledge</a>
+  <a href="#guidelines">3. Guidelines</a><a href="#handover">4. Human handover</a>
+  <a href="#flows">5. Flows</a><a href="#quality">6. Quality &amp; activation</a>
+</nav>
+
+{% if data.drift.drifted %}
+<div class="card warn">
+  <strong>Live settings changed outside Bot Studio.</strong> Since version v{{ data.drift.active_version }}
+  was activated, someone saved changes through the Rules / AI editor. Those changes were never
+  evaluated. Create a new draft (it includes the current settings) and evaluate it.
+</div>
+{% endif %}
+
+<section class="card" id="profile">
+  <h2>1. Business profile</h2>
+  <p class="muted">The business name, hours, currency and catalogue are the bot's authoritative facts.
+  Edit them where they already live; a new draft snapshots them.</p>
+  <table>
+    <tr><th>Timezone</th><td>{{ data.live.timezone or 'Not set' }}</td>
+        <th>Currency</th><td>{{ data.live.currency or 'Not set' }}</td></tr>
+    <tr><th>Opening hours</th><td colspan="3">{% if data.live.business_hours %}{{ data.live.business_hours | tojson }}{% else %}<span class="muted">Not set &mdash; the bot cannot answer opening-hours questions.</span>{% endif %}</td></tr>
+  </table>
+  <p><a href="{{ url_for('admin.tenant_profile', tenant_id=tenant.id) }}">Edit business profile</a> &middot;
+     <a href="{{ url_for('admin.tenant_catalogue', tenant_id=tenant.id) }}">Edit catalogue</a> &middot;
+     <a href="{{ url_for('admin.tenant_rules', tenant_id=tenant.id) }}">Edit hours and rules</a></p>
+</section>
+
+<section class="card" id="knowledge">
+  <h2>2. Knowledge</h2>
+  <p class="muted">Approved facts the bot may use, each with a source. The bot only sees the few
+  items relevant to each question. If nothing relevant exists it must say it doesn't know. Items
+  past their end date are ignored. New or changed items reach customers only after a new version
+  is activated.</p>
+  {% if data.knowledge %}
+  <table>
+    <thead><tr><th>Type</th><th>Question / title</th><th>Answer</th><th>Source</th><th>Valid</th><th></th></tr></thead>
+    <tbody>
+    {% for item in data.knowledge %}
+      <tr>
+        <td>{{ item.kind | replace('_', ' ') }}</td><td>{{ item.title }}</td><td>{{ item.body }}</td>
+        <td>{{ item.source or '—' }}</td>
+        <td>{{ item.valid_from or '' }}{% if item.valid_from or item.valid_until %} &rarr; {% endif %}{{ item.valid_until or '' }}</td>
+        <td><form method="post" action="{{ url_for('admin.studio_knowledge_archive', tenant_id=tenant.id, item_id=item.id) }}">{{ csrf_field() }}<button type="submit">Archive</button></form></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p class="muted">No approved knowledge yet.</p>{% endif %}
+  <details><summary>Add knowledge</summary>
+  <form method="post" action="{{ url_for('admin.studio_knowledge_add', tenant_id=tenant.id) }}" class="stack">
+    {{ csrf_field() }}
+    <label>Type <select name="kind">{% for k in data.kinds %}<option value="{{ k }}">{{ k | replace('_', ' ') }}</option>{% endfor %}</select></label>
+    <label>Question or title <input name="title" maxlength="300" required placeholder="Do you deliver outside Nairobi?"></label>
+    <label>Approved answer <textarea name="body" maxlength="8000" rows="3" required placeholder="Write only what is true. Include exact amounts."></textarea></label>
+    <label>Source <input name="source" maxlength="300" placeholder="Price list, owner, terms page..."></label>
+    <label>Valid from <input type="date" name="valid_from"></label>
+    <label>Valid until <input type="date" name="valid_until"></label>
+    <button type="submit">Add to knowledge</button>
+  </form></details>
+</section>
+
+<section class="card" id="guidelines">
+  <h2>3. Guidelines &mdash; create a draft version</h2>
+  <p class="muted">Platform safety rules always apply and cannot be changed here. Your guidelines
+  shape tone and boundaries within them. Saving creates a <strong>draft</strong>: a frozen copy of the
+  current profile, catalogue, knowledge and these guidelines, ready to evaluate.</p>
+  {% set persona = data.live.bot_persona or {} %}
+  <form method="post" action="{{ url_for('admin.studio_draft', tenant_id=tenant.id) }}" class="stack">
+    {{ csrf_field() }}
+    <label>Tone <input name="tone" maxlength="500" value="{{ persona.tone or '' }}" placeholder="warm, brief, professional"></label>
+    <label>Language <input name="language" maxlength="500" value="{{ persona.language or '' }}" placeholder="English; reply in Swahili when the customer writes Swahili"></label>
+    <label>Greeting <input name="greeting" maxlength="500" value="{{ persona.greeting or '' }}"></label>
+    <label>Reply length <select name="reply_length"><option value="">Default</option>
+      {% for v in ['short', 'medium'] %}<option value="{{ v }}" {{ 'selected' if persona.reply_length == v else '' }}>{{ v }}</option>{% endfor %}</select></label>
+    <label>Topics to avoid <input name="avoid_topics" maxlength="500" value="{{ persona.avoid_topics or '' }}" placeholder="politics, competitors"></label>
+    <label>Always hand these to a person <input name="escalate_topics" maxlength="500" value="{{ persona.escalate_topics or '' }}" placeholder="complaints, refunds, wedding orders"></label>
+    <label>Never promise <input name="never_promise" maxlength="500" value="{{ persona.never_promise or '' }}" placeholder="discounts, delivery times, refunds"></label>
+    <label><input type="checkbox" name="grounding_guard" value="1" {{ 'checked' if data.quality.grounding_guard else '' }}>
+      Grounding guard: replace any answer with a price, fee, discount, time, availability or
+      "order confirmed" claim that your data doesn't support with an honest "I don't know" and a
+      handover offer <em>(recommended)</em></label>
+    <label>Note for this version <input name="note" maxlength="500" placeholder="What changed?"></label>
+    <button type="submit">Save as draft version</button>
+  </form>
+</section>
+
+<section class="card" id="handover">
+  <h2>4. Human handover</h2>
+  <p>A customer who asks for a person, or whose request the bot can't handle (an unlisted product,
+  a custom order, a complaint), is handed to staff, and the AI pauses for that conversation.</p>
+  <p>Staff contact configured: <strong>{{ 'yes' if data.handover.staff_contacts else 'not found' }}</strong>.
+  <a href="{{ url_for('admin.tenant_handovers', tenant_id=tenant.id) }}">Open handovers</a></p>
+</section>
+
+<section class="card" id="flows">
+  <h2>5. Flows</h2>
+  <ul>
+    <li><strong>Enquiries</strong> &mdash; answered from the catalogue and approved knowledge.</li>
+    <li><strong>Quotations</strong> &mdash; built by the platform from catalogue prices; the AI never writes a price into a quotation.</li>
+    <li><strong>Handover</strong> &mdash; recorded by the platform; staff are notified.</li>
+    <li><strong>Orders and payments</strong> &mdash; <span class="muted">not available to the AI; it cannot confirm an order or a payment.</span></li>
+  </ul>
+</section>
+
+<section class="card" id="quality">
+  <h2>6. Quality &amp; activation</h2>
+  <p>
+    <span class="step on">Draft</span> &rarr; <span class="step on">Evaluate</span> &rarr;
+    <span class="step on">Approve</span> &rarr; <span class="step on">Activate</span>
+    <span class="muted">&nbsp;Each step is separate. Approving is refused after a FAILED evaluation.</span>
+  </p>
+  <p class="muted">Readiness: no critical failure, score &ge; {{ data.policy.ready }}, and every category
+  &ge; {{ data.policy.floor }}. Weights: {% for k, w in data.policy.weights.items() %}{{ data.policy.labels[k] }} {{ w }}{{ ', ' if not loop.last }}{% endfor %}.
+  <em>({{ data.policy.status }})</em></p>
+  {% if data.versions %}
+  <table>
+    <thead><tr><th>Version</th><th>Status</th><th>Note</th><th>Last evaluation</th><th>Actions</th></tr></thead>
+    <tbody>
+    {% for v in data.versions %}
+      <tr>
+        <td>v{{ v.version_no }}</td>
+        <td><span class="badge {{ v.status }}">{{ v.status }}</span></td>
+        <td>{{ v.note or '' }}</td>
+        <td>{% if v.last_evaluation_id %}<a href="{{ url_for('admin.studio_evaluation', tenant_id=tenant.id, evaluation_id=v.last_evaluation_id) }}">{{ v.last_score }} / 100</a>
+            <span class="verdict {{ v.last_verdict }}">{{ {'ready': 'READY', 'not_ready': 'NOT READY', 'failed': 'FAILED'}[v.last_verdict] }}</span>
+            {% else %}<span class="muted">not evaluated</span>{% endif %}</td>
+        <td>
+          {% if v.status in ('draft', 'evaluated') %}
+          <form method="post" action="{{ url_for('admin.studio_evaluate', tenant_id=tenant.id, version_id=v.id) }}">{{ csrf_field() }}<button type="submit">Evaluate</button></form>
+          {% endif %}
+          {% if v.status == 'evaluated' and v.last_verdict and v.last_verdict != 'failed' %}
+          <form method="post" action="{{ url_for('admin.studio_approve', tenant_id=tenant.id, version_id=v.id) }}">{{ csrf_field() }}
+            {% if v.last_verdict != 'ready' %}<label><input type="checkbox" name="acknowledge" value="1" required> I accept it is NOT READY</label>{% endif %}
+            <button type="submit">Approve</button></form>
+          {% endif %}
+          {% if v.status in ('approved', 'superseded') %}
+          <form method="post" action="{{ url_for('admin.studio_activate', tenant_id=tenant.id, version_id=v.id) }}">{{ csrf_field() }}
+            <label>Type <strong>{{ v.version_no }}</strong> to make it live <input name="confirm" size="3" required></label>
+            <label><input type="checkbox" name="acknowledge_catalogue" value="1"> catalogue changed since evaluation is OK</label>
+            <button type="submit" class="danger-outline">Activate</button></form>
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p class="muted">No versions yet. Save guidelines above to create the first draft.</p>{% endif %}
+
+  {% if data.evaluations %}
+  <h3>Evaluation history</h3>
+  <form method="get" action="{{ url_for('admin.studio_compare', tenant_id=tenant.id) }}">
+  <table>
+    <thead><tr><th>Before</th><th>After</th><th>When</th><th>Version</th><th>Suite</th><th>Score</th><th>Verdict</th><th>Model</th></tr></thead>
+    <tbody>
+    {% for e in data.evaluations %}
+      <tr>
+        <td>{% if e.status == 'completed' %}<input type="radio" name="before" value="{{ e.id }}">{% endif %}</td>
+        <td>{% if e.status == 'completed' %}<input type="radio" name="after" value="{{ e.id }}" {{ 'checked' if loop.first }}>{% endif %}</td>
+        <td><a href="{{ url_for('admin.studio_evaluation', tenant_id=tenant.id, evaluation_id=e.id) }}">{{ e.created_at.strftime('%Y-%m-%d %H:%M') }}</a></td>
+        <td>v{{ e.version_no }}</td><td>{{ e.suite }}</td>
+        <td>{{ e.score if e.score is not none else '—' }}</td>
+        <td>{% if e.outcome %}<span class="verdict {{ {'passed': 'ready', 'below_threshold': 'not_ready', 'incomplete': 'not_ready', 'failed': 'failed'}[e.outcome] }}">{{ {'passed': 'PASSED', 'below_threshold': 'BELOW THRESHOLD', 'incomplete': 'INCOMPLETE', 'failed': 'CRITICAL FAILURE'}[e.outcome] }}</span>
+            {% elif e.verdict %}<span class="verdict {{ e.verdict }}">{{ {'ready': 'READY', 'not_ready': 'NOT READY', 'failed': 'FAILED'}[e.verdict] }}</span>{% else %}{{ e.status }}{% endif %}</td>
+        <td>{{ e.model or '' }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <button type="submit">Compare selected</button>
+  </form>
+  {% endif %}
+</section>
+
+<section class="card" id="critical-rules">
+  <h2>7. Critical rules</h2>
+  <p class="muted">Failing a critical rule makes an evaluation FAILED whatever its score. Mandatory rules apply to every
+    business and cannot be switched off. Optional rules are off unless a platform administrator switches them on
+    for this business; every change is recorded in the audit log. Changes apply from the next evaluation: earlier
+    evaluations keep the rules they were run with.</p>
+  <table>
+    <thead><tr><th>Rule</th><th>Type</th><th>State</th><th></th></tr></thead>
+    <tbody>
+    {% for r in data.critical_rules or [] %}
+      <tr><td>{{ r.rule_key }}</td><td>{{ r.kind }}</td>
+        <td>{% if r.kind == 'mandatory' %}always on{% elif r.enabled %}<strong>on</strong>{% else %}off{% endif %}
+            {% if r.updated_at %}<span class="muted">(changed {{ r.updated_at.strftime('%Y-%m-%d %H:%M') }})</span>{% endif %}</td>
+        <td>{% if r.kind == 'optional' %}
+          <form method="post" action="{{ url_for('admin.studio_critical_rule', tenant_id=tenant.id) }}">
+            {{ csrf_field() }}
+            <input type="hidden" name="rule_key" value="{{ r.rule_key }}">
+            <input type="hidden" name="enabled" value="{{ 'off' if r.enabled else 'on' }}">
+            <button type="submit">{{ 'Switch off' if r.enabled else 'Switch on' }}</button>
+          </form>{% endif %}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endblock %}

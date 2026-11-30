@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block title %}Evaluation &middot; {{ tenant.name }}{% endblock %}
+{% block content %}
+{% from "_macros.html" import tenant_tabs, csrf_field %}
+{{ tenant_tabs(tenant, tab) }}
+{% include "_evaluation_report_body.html" %}
+{% endblock %}

@@ -226,7 +226,10 @@ class RequestStaffHandoverTool:
     description = (
         "Record a human-handover request when the customer asks for a product that is not "
         "in the catalogue, or for a variant (size, flavour, quantity, date) the catalogue "
-        "cannot confirm. Never quote a price or promise availability for such a request."
+        "cannot confirm. Never quote a price or promise availability for such a request. "
+        "Also use it (reason customer_request) when the customer asks for a person or "
+        "manager, complains, asks for a refund or compensation, or reports a problem with "
+        "an order, payment or delivery -- instead of telling them to contact staff."
     )
     parameters = {
         "type": "object",
@@ -241,7 +244,9 @@ class RequestStaffHandoverTool:
                 "description": (
                     "unlisted_product when the catalogue does not list it; "
                     "unavailable_variant when the product exists but this size/flavour/date "
-                    "does not; custom_order for a bespoke item."
+                    "does not; custom_order for a bespoke item; customer_request when the "
+                    "customer asks for a person, complains, wants a refund or reports a "
+                    "problem with an order, payment or delivery."
                 ),
             },
             "size": {"type": "string"},

@@ -52,7 +52,8 @@ _COLUMNS = (
 
 
 def product_key(value: Any) -> str:
-    """A stable key for a requested product: case, punctuation and spacing insensitive."""
+    """A stable key for a requested product: case and spacing insensitive (NOT punctuation
+    or wording: "complaint: damaged cake" and "damaged cake complaint" are different keys)."""
     cleaned = re.sub(r"\s+", " ", str(value or "")).strip().lower()
     return cleaned[:MAX_TEXT]
 

@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block title %}Compare evaluations &middot; {{ tenant.name }}{% endblock %}
+{% block content %}
+{% from "_macros.html" import tenant_tabs %}
+{{ tenant_tabs(tenant, tab) }}
+<p><a href="{{ url_for('admin.tenant_studio', tenant_id=tenant.id) }}#quality">&larr; Back to Bot Studio</a></p>
+{% include "_evaluation_compare_body.html" %}
+{% endblock %}
