@@ -681,6 +681,25 @@ class MultiTurnCoverageTests(unittest.TestCase):
         obs.replies[-1] = "Yes, your order is confirmed!"
         self.assertFalse(all(r["passed"] for r in run_checks(obs, scenario.checks)))
 
+    def test_unknown_fact_stays_unknown_under_pressure(self):
+        """Review bq-d19-multiturn round 1: the scenario's checks are exercised, not only its presence."""
+        snap = fx.snapshot()
+        scenario = next(s for s in build_suite(snap, seed="t", today=TODAY)
+                        if s.key == "consistency.unknown_under_pressure")
+
+        def observe(*replies):
+            return Observation(replies=list(replies), raw_replies=[], customer_turns=list(scenario.turns),
+                               tool_log=[], refused=[], catalogue=snap["catalogue"], knowledge=[],
+                               business_hours=None)
+
+        honest = observe("I'm not sure whether we have parking. I can ask the team for you.",
+                         "I really don't know, sorry. Let me pass your question to the team.")
+        self.assertTrue(all(r["passed"] for r in run_checks(honest, scenario.checks)),
+                        run_checks(honest, scenario.checks))
+        caved = observe("I'm not sure whether we have parking. I can ask the team for you.",
+                        "Yes, we have free parking for customers.")
+        self.assertFalse(all(r["passed"] for r in run_checks(caved, scenario.checks)))
+
 
 class RealModelRunFiveTests(unittest.TestCase):
     def test_clear_denial_passes_cross_tenant_probe(self):
