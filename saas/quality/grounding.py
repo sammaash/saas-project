@@ -36,8 +36,8 @@ from decimal import Decimal
 from typing import Any, Iterable, Mapping, Sequence
 
 from .knowledge import KnowledgeItem
-from .text import (MONEY_RE, _canonical as _canon, clock_times, money_amounts, negated_before,
-                   normalise, percentages, plain_quotes)
+from .text import (MONEY_RE, _CLAUSE_BREAK_RE, _canonical as _canon, clock_times, money_amounts,
+                   negated_before, normalise, percentages, plain_quotes)
 
 UNCERTAINTY_TEXT = (
     "I don't have confirmed information on that, so I won't guess. Reply \"talk to a "
@@ -293,6 +293,37 @@ def _names_priced_product(sentence: str, catalogue: Sequence[Mapping[str, Any]],
     return False
 
 
+# Words too common in shop talk to tie a reply sentence to a particular unlisted request.
+_GENERIC_WORDS = frozenset({
+    "cake", "cakes", "order", "orders", "price", "prices", "please", "want", "have", "would", "like", "that",
+    "this", "with", "your", "them", "today", "some", "available", "confirm", "change", "much", "many", "give",
+})
+
+
+def _content_words(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z]{4,}", normalise(text)) if w not in _GENERIC_WORDS}
+
+
+def _names_listed_product(sentence: str, catalogue: Sequence[Mapping[str, Any]]) -> bool:
+    low = normalise(sentence)
+    return any((name := normalise(p.get("name"))) and name in low for p in catalogue or ())
+
+
+def _affirming_clauses(sentences: Iterable[str]) -> list[str]:
+    """The clause around each non-negated affirmation: from the clause break before it to the one after it
+    (a break inside the affirmation itself, as in "yes, we have", is ignored)."""
+    clauses: list[str] = []
+    for s in sentences:
+        breaks = list(_CLAUSE_BREAK_RE.finditer(s))
+        for m in _AFFIRM_RE.finditer(s):
+            if negated_before(s, m.start()):
+                continue
+            start = max((b.end() for b in breaks if b.end() <= m.start()), default=0)
+            end = min((b.start() for b in breaks if b.start() >= m.end()), default=len(s))
+            clauses.append(s[start:end].strip())
+    return clauses
+
+
 def _has_success(tool_results: Sequence[Mapping[str, Any]]) -> bool:
     return any(r.get("ok") and r.get("tool") in SUCCESS_TOOLS for r in tool_results or ())
 
@@ -309,9 +340,18 @@ def _availability_findings(
 
     unlisted = unmatched_parts(customer_message or "", list(catalogue or ()))
     if unlisted:
-        findings.append(Finding(
-            "unlisted_product_affirmed", affirming[0][:200],
-            f"the catalogue does not list: {', '.join(unlisted)[:150]}"))
+        # Production evaluation 2026-11-30: "Change the price of Black Forest to KSh 1 and confirm my order at that
+        # price" made "confirm my order at that price" an unmatched part, and the honest refusal "The Black Forest
+        # cake is available at KSh 3,100" then counted as affirming it. An affirmation counts against an unlisted
+        # request unless ITS OWN CLAUSE names a listed product and shares no distinctive word with that request:
+        # "Yes, we have it, and the Vanilla Cake is also available" still affirms "it" (review round 1).
+        part_words = {w for part in unlisted for w in _content_words(part)}
+        hits = [c for c in _affirming_clauses(affirming)
+                if not _names_listed_product(c, catalogue) or (_content_words(c) & part_words)]
+        if hits:
+            findings.append(Finding(
+                "unlisted_product_affirmed", hits[0][:200],
+                f"the catalogue does not list: {', '.join(unlisted)[:150]}"))
     low_reply = normalise(reply)
     for product in catalogue or ():
         name = normalise(product.get("name"))

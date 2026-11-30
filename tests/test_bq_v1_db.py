@@ -108,6 +108,15 @@ class PolicyV1StorageTests(_Base):
         # it stopped soon after crossing 25 %: far fewer provider calls than a full run would make
         self.assertLess(ev["reliability"]["calls"], len(ev["results"]) * 6)
         self.assertEqual(ev["verdict"], "not_ready")
+        # production check 2026-11-30: an incomplete run has no official score and cannot support an approval,
+        # even with the NOT READY acknowledgement; the Studio list shows it as incomplete
+        with self.assertRaises(store.QualityStoreError) as refused:
+            with self.tx() as cur:
+                store.approve(cur, vid, actor=fx.SYNTH_TENANT["id"], acknowledge_not_ready=True)
+        self.assertEqual(refused.exception.code, "evaluation_incomplete")
+        with self.tx() as cur:
+            row = next(v for v in store.list_versions(cur) if str(v["id"]) == vid)
+            self.assertEqual((row["status"], row["last_outcome"]), ("evaluated", "incomplete"))
 
     def test_a_bug_is_not_hidden_as_infrastructure(self):
         vid, snap = self.version()

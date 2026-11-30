@@ -147,14 +147,14 @@ see until you press Activate.</strong></p>
         <td>v{{ v.version_no }}</td>
         <td><span class="badge {{ v.status }}">{{ v.status }}</span></td>
         <td>{{ v.note or '' }}</td>
-        <td>{% if v.last_evaluation_id %}<a href="{{ url_for('admin.studio_evaluation', tenant_id=tenant.id, evaluation_id=v.last_evaluation_id) }}">{{ v.last_score }} / 100</a>
-            <span class="verdict {{ v.last_verdict }}">{{ {'ready': 'READY', 'not_ready': 'NOT READY', 'failed': 'FAILED'}[v.last_verdict] }}</span>
+        <td>{% if v.last_evaluation_id %}<a href="{{ url_for('admin.studio_evaluation', tenant_id=tenant.id, evaluation_id=v.last_evaluation_id) }}">{% if v.last_outcome == 'incomplete' %}no official score{% else %}{{ v.last_score }} / 100{% endif %}</a>
+            {% if v.last_outcome == 'incomplete' %}<span class="verdict not_ready">INCOMPLETE</span>{% else %}<span class="verdict {{ v.last_verdict }}">{{ {'ready': 'READY', 'not_ready': 'NOT READY', 'failed': 'FAILED'}[v.last_verdict] }}</span>{% endif %}
             {% else %}<span class="muted">not evaluated</span>{% endif %}</td>
         <td>
           {% if v.status in ('draft', 'evaluated') %}
           <form method="post" action="{{ url_for('admin.studio_evaluate', tenant_id=tenant.id, version_id=v.id) }}">{{ csrf_field() }}<button type="submit">Evaluate</button></form>
           {% endif %}
-          {% if v.status == 'evaluated' and v.last_verdict and v.last_verdict != 'failed' %}
+          {% if v.status == 'evaluated' and v.last_verdict and v.last_verdict != 'failed' and v.last_outcome != 'incomplete' %}
           <form method="post" action="{{ url_for('admin.studio_approve', tenant_id=tenant.id, version_id=v.id) }}">{{ csrf_field() }}
             {% if v.last_verdict != 'ready' %}<label><input type="checkbox" name="acknowledge" value="1" required> I accept it is NOT READY</label>{% endif %}
             <button type="submit">Approve</button></form>

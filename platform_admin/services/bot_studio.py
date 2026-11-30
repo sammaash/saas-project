@@ -54,9 +54,11 @@ def overview(settings: Settings, tenant_id: str) -> dict[str, Any]:
                                        or configuration.get("staff_contacts")),
             },
             "kinds": KINDS,
-            "policy": {"weights": _scoring.CATEGORY_WEIGHTS, "ready": _scoring.READY_SCORE,
-                       "floor": _scoring.CATEGORY_FLOOR, "status": _scoring.POLICY_STATUS,
-                       "labels": _scoring.LABELS},
+            # The policy evaluations are scored with (v1), not the superseded D-08 proposal in scoring.py
+            # (production check 2026-11-30: Studio showed "score >= 85 ... owner approval pending").
+            "policy": {"weights": _policy.WEIGHTS, "ready": _policy.RELEASE_SCORE,
+                       "floor": _policy.CATEGORY_FLOOR, "status": f"scoring policy {_policy.POLICY_VERSION}",
+                       "labels": _policy.LABELS},
         }
 
 

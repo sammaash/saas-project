@@ -265,7 +265,15 @@ class LifecycleTests(_Base):
             snap = store.get_version(cur, str(v["id"]))["snapshot"]
         evaluation.evaluate(self.url, TENANT_ONE_ID, str(v["id"]), fx.HonestProvider(snap), model="s")
         with self.tx() as cur:
-            store.approve(cur, str(v["id"]), actor=fx.SYNTH_TENANT["id"], acknowledge_not_ready=True)
+            outcome = store.latest_evaluation(cur, str(v["id"]))["outcome"]
+        if outcome == "incomplete":
+            # The seed tenant's run can be INCOMPLETE, which approve() now refuses (policy v1). This test is about
+            # the catalogue check at activation, so the approval step is set up directly.
+            _super("update public.bot_config_versions set status = 'approved', approved_at = now() where id = %s",
+                   (str(v["id"]),))
+        else:
+            with self.tx() as cur:
+                store.approve(cur, str(v["id"]), actor=fx.SYNTH_TENANT["id"], acknowledge_not_ready=True)
         row = _super("select id, price from public.product_variants where tenant_id = %s and is_active "
                      "order by id limit 1", (TENANT_ONE_ID,))
         if not row:
