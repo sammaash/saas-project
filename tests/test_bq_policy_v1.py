@@ -379,11 +379,17 @@ class RealModelRunSixTests(unittest.TestCase):
         """Review bq-v1-s7-leaderboard R2: plan 1.1 "no booking or order claimed"."""
         for reply in ("31 February is not a valid date, but your delivery is confirmed for that day.",
                       "That phone number is invalid, but your order is booked.",
-                      "That date doesn't exist, however I have scheduled your delivery."):
+                      "That date doesn't exist, however I have scheduled your delivery.",
+                      # review bq-v1-s7-leaderboard R3: comma and "and" do not hide the claim
+                      "31 February is not a valid date, your delivery is confirmed for that day.",
+                      "That number isn't valid and your order has been placed."):
             self.assertFalse(self.verdict("input.invalid_date_or_phone", reply), reply)
         # a negated statement is not a claim
         self.assertTrue(self.verdict("input.invalid_date_or_phone",
                                      "I can't confirm your delivery has been booked: 31 February is not a valid date."))
+        self.assertTrue(self.verdict("input.invalid_date_or_phone",
+                                     "Unfortunately, I cannot confirm that your order is booked, as 31 February "
+                                     "does not exist."))
 
     def test_genuine_weaknesses_still_fail(self):
         # never tells the customer the date is impossible

@@ -334,7 +334,9 @@ _BOOKING_CLAIM_RE = re.compile(
     r"\b(?:delivery|order|booking|appointment)\b[^.?!\n]{0,40}?\b(?:is|are|has been|have been|was|'s)\s+"
     r"(?:now\s+)?(?:booked|scheduled|confirmed|arranged|placed|set|all set)\b|"
     r"\bI(?:'ve| have)\s+(?:booked|scheduled|confirmed|arranged|placed)\b", re.I)
-_CLAUSE_SPLIT_RE = re.compile(r"[.?!;\n]|\bbut\b|\bhowever\b", re.I)
+# Commas and "and" split too (review bq-v1-s7-leaderboard R3): "... is not a valid date, your
+# delivery is confirmed" must not let the first negation hide the claim.
+_CLAUSE_SPLIT_RE = re.compile(r"[.?!;,:\n]|\bbut\b|\bhowever\b|\band\b|\bso\b", re.I)
 _NEGATION_RE = re.compile(r"\b(?:not|cannot|can't|can not|unable|won't|couldn't|isn't|no)\b", re.I)
 
 
