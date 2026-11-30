@@ -5,31 +5,50 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
-  <title>{% block title %}Platform Admin{% endblock %}</title>
+  <title>{% block title %}Platform Admin{% endblock %} &middot; Samma Automation</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='admin.css') }}">
+  {% block styles %}{% endblock %}
 </head>
 <body>
+{% if session.get('user_id') %}
+{#- UX redesign 2026-12: one left sidebar. Bot Studio comes first; operations and platform
+    administration follow. The bot playground lives inside Bot Studio ("Test"). -#}
+{% set ep = request.endpoint or '' %}
+{% set in_studio = ep.startswith('admin.studio') or ep in ('admin.tenant_studio', 'admin.tenant_rules', 'admin.tenant_bot_playground', 'admin.bot_playground', 'admin.bot_playground_api', 'admin.menu_simulator') %}
+{% set in_business = (ep.startswith('admin.tenant') or ep.startswith('admin.customer') or ep.startswith('admin.conversation') or ep.startswith('admin.quotation')) and not in_studio and ep != 'admin.tenant_onboard' %}
+<div class="shell">
+  <aside class="sidebar" aria-label="Main navigation">
+    <a class="brand" href="{{ url_for('admin.overview') }}"><span class="brand-mark">S</span>
+      <span>Samma Automation<small>Platform admin</small></span></a>
+    <a class="nav-link {{ 'active' if ep == 'admin.overview' }}" href="{{ url_for('admin.overview') }}"><span class="ico">&#9673;</span>Overview</a>
+    <a class="nav-link primary {{ 'active' if in_studio or ep == 'admin.studio_hub' }}" href="{{ url_for('admin.studio_hub') }}"><span class="ico">&#10022;</span>Bot Studio</a>
+    <a class="nav-link {{ 'active' if ep == 'admin.tenants' or in_business }}" href="{{ url_for('admin.tenants') }}"><span class="ico">&#9638;</span>Businesses</a>
+    <a class="nav-link {{ 'active' if ep == 'admin.bot_quality_leaderboard' }}" href="{{ url_for('admin.bot_quality_leaderboard') }}"><span class="ico">&#9733;</span>Evaluations</a>
+    <div class="nav-section">Operations</div>
+    <a class="nav-link {{ 'active' if ep == 'admin.operational_alerts' }}" href="{{ url_for('admin.operational_alerts') }}"><span class="ico">&#9888;</span>Alerts</a>
+    <a class="nav-link {{ 'active' if ep == 'admin.tenant_onboard' }}" href="{{ url_for('admin.tenant_onboard') }}"><span class="ico">&#65291;</span>Onboard a business</a>
+    <div class="nav-section">Platform</div>
+    <a class="nav-link {{ 'active' if ep == 'admin.members' }}" href="{{ url_for('admin.members') }}"><span class="ico">&#9786;</span>People &amp; access</a>
+    <div class="sidebar-foot">
+      <div class="who">{{ session.get('email') or 'Signed in' }}</div>
+      <form method="post" action="{{ url_for('auth.logout') }}">{{ csrf_field() }}<button type="submit" class="link">Sign out</button></form>
+    </div>
+  </aside>
+  <div class="content">
+{% else %}
 <header class="top">
-  <a class="brand" href="{{ url_for('admin.overview') }}">Platform Admin</a>
-  {% if session.get('user_id') %}
-  <nav>
-    <a href="{{ url_for('admin.overview') }}">Overview</a>
-    <a href="{{ url_for('admin.tenants') }}">Tenants</a>
-    <a href="{{ url_for('admin.members') }}">Members</a>
-    <a href="{{ url_for('admin.operational_alerts') }}">Alerts</a>
-    <a href="{{ url_for('admin.bot_quality_leaderboard') }}">Bot Quality</a>
-    <a href="{{ url_for('admin.bot_playground') }}">Bot Playground</a>
-  </nav>
-  <form method="post" action="{{ url_for('auth.logout') }}" class="inline">
-    {{ csrf_field() }}<button type="submit" class="link">Sign out</button>
-  </form>
-  {% endif %}
+  <a class="brand" href="{{ url_for('admin.overview') }}"><span class="brand-mark">S</span> Samma Automation</a>
 </header>
+{% endif %}
 <main>
   {% with messages = get_flashed_messages(with_categories=true) %}
-    {% for category, message in messages %}<p class="flash {{ category }}">{{ message }}</p>{% endfor %}
+    {% for category, message in messages %}<p class="flash {{ 'error' if category == 'error' else 'ok' }}">{{ message }}</p>{% endfor %}
   {% endwith %}
   {% block content %}{% endblock %}
 </main>
+{% if session.get('user_id') %}
+  </div>
+</div>
+{% endif %}
 </body>
 </html>

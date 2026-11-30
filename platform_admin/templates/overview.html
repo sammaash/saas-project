@@ -1,17 +1,37 @@
 {% extends "base.html" %}
+{% block title %}Overview{% endblock %}
 {% block content %}
-<h1>Overview</h1>
+<div class="page-head">
+  <div><h1>Overview</h1><p>Every business on the platform at a glance.</p></div>
+  <div class="actions">
+    <a class="button secondary" href="{{ url_for('admin.tenant_onboard') }}">Onboard a business</a>
+    <a class="button" href="{{ url_for('admin.studio_hub') }}">Open Bot Studio</a>
+  </div>
+</div>
 <section class="grid">
-  <div class="card"><h2>{{ data.tenants_total }}</h2><p>Total tenants</p></div>
-  <div class="card"><h2>{{ data.tenants_by_status.get('active', 0) }}</h2><p>Active tenants</p></div>
-  <div class="card"><h2>{{ data.tenants_by_status.get('draft', 0) }}</h2><p>Draft tenants</p></div>
-  <div class="card"><h2>{{ data.products_active }} / {{ data.products_total }}</h2><p>Active / total products</p></div>
-  <div class="card"><h2>{{ data.variants_active }} / {{ data.variants_total }}</h2><p>Active / total variants</p></div>
+  <div class="stat"><a href="{{ url_for('admin.tenants') }}"><div class="v">{{ data.tenants_total }}</div><div class="l">Total tenants (businesses)</div></a></div>
+  <div class="stat"><a href="{{ url_for('admin.tenants', status='active') }}"><div class="v">{{ data.tenants_by_status.get('active', 0) }}</div><div class="l">Active tenants</div></a></div>
+  <div class="stat"><a href="{{ url_for('admin.tenants', status='draft') }}"><div class="v">{{ data.tenants_by_status.get('draft', 0) }}</div><div class="l">Draft tenants</div></a></div>
+  <div class="stat"><div class="v">{{ data.products_active }} / {{ data.products_total }}</div><div class="l">Active / total products</div></div>
+  <div class="stat"><div class="v">{{ data.variants_active }} / {{ data.variants_total }}</div><div class="l">Active / total variants</div></div>
 </section>
-<h2>Subscriptions</h2>
-{% if data.subscriptions_by_status %}
-<ul>{% for status, count in data.subscriptions_by_status.items() %}<li>{{ status }}: {{ count }}</li>{% endfor %}</ul>
-{% else %}<p class="muted">No subscriptions yet.</p>{% endif %}
+<div class="grid-2" style="margin-top:1rem">
+  <section class="card">
+    <h2>Subscriptions</h2>
+    {% if data.subscriptions_by_status %}
+    <ul class="list-plain">{% for status, count in data.subscriptions_by_status.items() %}<li><span>{{ status }}</span><strong>{{ count }}</strong></li>{% endfor %}</ul>
+    {% else %}<p class="empty">No subscriptions yet.</p>{% endif %}
+  </section>
+  <section class="card">
+    <h2>Quick links</h2>
+    <ul class="list-plain">
+      <li><a href="{{ url_for('admin.bot_quality_leaderboard') }}">Evaluation results across businesses</a></li>
+      <li><a href="{{ url_for('admin.operational_alerts') }}">Unresolved operational alerts</a></li>
+      <li><a href="{{ url_for('admin.bot_playground') }}">Bot playground</a></li>
+      <li><a href="{{ url_for('admin.members') }}">People &amp; access</a></li>
+    </ul>
+  </section>
+</div>
 <h2>Recent audit activity</h2>
 <table>
   <tr><th>When</th><th>Tenant</th><th>Action</th><th>Actor</th></tr>

@@ -1,21 +1,27 @@
 {% extends "base.html" %}
 {% block content %}
-<h1>Tenants</h1>
-<p><a class="button" href="{{ url_for('admin.tenant_onboard') }}">Onboard a business</a>
-<a class="button" href="{{ url_for('admin.tenant_new') }}">Create tenant</a>
-  Filter:
+<div class="page-head">
+  <div><h1>Businesses</h1><p>Every business (tenant) on the platform. Open one to work on its assistant, conversations and settings.</p></div>
+  <div class="actions">
+    <a class="button secondary" href="{{ url_for('admin.tenant_new') }}">Create tenant</a>
+    <a class="button" href="{{ url_for('admin.tenant_onboard') }}">Onboard a business</a>
+  </div>
+</div>
+<nav class="tabs" aria-label="Filter by status">
   {% for s in ['', 'draft', 'active', 'suspended', 'inactive'] %}
-    <a href="{{ url_for('admin.tenants', status=s) }}">{{ s or 'all' }}</a>
-  {% endfor %}</p>
+    <a href="{{ url_for('admin.tenants', status=s) }}" class="{{ 'active' if (status or '') == s else '' }}">{{ (s or 'all') | title }}</a>
+  {% endfor %}
+</nav>
 <table>
-  <tr><th>Name</th><th>Slug</th><th>Status</th><th>Products</th><th>Active variants</th><th>Owners</th><th>WhatsApp</th><th>Subscription</th></tr>
+  <tr><th>Name</th><th>Slug</th><th>Status</th><th>Products</th><th>Active variants</th><th>Owners</th><th>WhatsApp</th><th>Subscription</th><th></th></tr>
   {% for t in tenants %}
   <tr>
     <td><a href="{{ url_for('admin.tenant_overview', tenant_id=t.id) }}">{{ t.name }}</a></td>
     <td>{{ t.slug }}</td><td><span class="badge {{ t.status }}">{{ t.status }}</span></td>
     <td>{{ t.product_count }}</td><td>{{ t.active_variant_count }}</td><td>{{ t.owner_count }}</td>
     <td>{{ t.channel_status or '-' }}</td><td>{{ t.subscription_status or '-' }}</td>
+    <td><a class="button small secondary" href="{{ url_for('admin.tenant_studio', tenant_id=t.id) }}">Bot Studio</a></td>
   </tr>
-  {% else %}<tr><td colspan="8" class="muted">No tenants yet.</td></tr>{% endfor %}
+  {% else %}<tr><td colspan="9" class="muted">No tenants yet.</td></tr>{% endfor %}
 </table>
 {% endblock %}

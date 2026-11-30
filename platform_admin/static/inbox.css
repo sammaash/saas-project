@@ -86,3 +86,12 @@
 .resume-ai-button::-webkit-details-marker { display: none; }
 .resume-confirm { margin-top: .5rem; padding: .6rem .75rem; border: 1px solid #2f9e44; border-radius: 8px; background: #ebfbee; }
 .resume-confirm button { min-height: 44px; padding: .5rem .9rem; border-radius: 8px; border: 1px solid #2f9e44; background: #2f9e44; color: #fff; font-size: .95rem; }
+
+/* UX redesign 2026-12: the shared design system makes form controls full width; the inbox
+   filter bar stays one row, and the conversation pane fills its column. */
+.inbox-filters input[type="search"], .inbox-filters select { display: inline-block; width: auto; margin-top: 0; font-size: .95rem; }
+.inbox-filters input[type="search"] { flex: 1 1 260px; }
+.inbox-shell .inbox-chat { flex-direction: column; }
+.inbox-chat > * { width: 100%; }
+.thread { border-color: var(--border, #ddd); box-shadow: var(--shadow, none); }
+.thread.active { border-color: var(--brand, #3b5bdb); box-shadow: 0 0 0 1px var(--brand, #3b5bdb); }
