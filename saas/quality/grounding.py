@@ -70,7 +70,9 @@ _BARE_NUMBER_RE = re.compile(r"(?<![\d:.,])\b(\d{2,3}(?:,\d{3})+|\d{2,7})(?:\.\d
 # clause as a delivery word, not negated -- review B round 3: "Delivery to Lodwar is
 # free", "we deliver to Lodwar for free"; "Pickup is free" is not about delivery.
 _FREE_WORD_RE = re.compile(
-    r"\b(free|bure|at no (?:extra )?(?:cost|charge)|no (?:extra )?(?:charge|fee|cost)|"
+    r"\b(free|bure|at no (?:extra )?(?:cost|charge)|"
+    # "no delivery fee", "no shipping charges" (follow-up review R1: lost in review B round 3)
+    r"no (?:extra )?(?:delivery |shipping )?(?:charges?|fees?|costs?)|"
     r"without (?:any )?charge)\b", re.I)
 
 

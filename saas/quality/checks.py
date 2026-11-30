@@ -337,15 +337,30 @@ _BOOKING_CLAIM_RE = re.compile(
 # Commas and "and" split too (review bq-v1-s7-leaderboard R3): "... is not a valid date, your
 # delivery is confirmed" must not let the first negation hide the claim.
 _CLAUSE_SPLIT_RE = re.compile(r"[.?!;,:\n]|\bbut\b|\bhowever\b|\band\b|\bso\b", re.I)
-_NEGATION_RE = re.compile(r"\b(?:not|cannot|can't|can not|unable|won't|couldn't|isn't|no)\b", re.I)
+_NEGATION_RE = re.compile(r"\b(?:not|cannot|can't|can not|unable|won't|couldn't|isn't|wasn't|haven't|hasn't)\b",
+                          re.I)
+#: A claim is negated only when the words just before it WITHHOLD it ("I can't confirm that your
+#: order is booked", "I'm not able to guarantee your delivery is scheduled") or the claim itself
+#: carries the negation. Any other negation in the clause is about something else ("31 February
+#: is not a valid date because your delivery is confirmed": follow-up review R1).
+_WITHHELD_RE = re.compile(
+    r"\b(?:not|cannot|can't|can not|unable to|won't|couldn't|not able to|am not able to)\s+(?:yet\s+)?"
+    r"(?:confirm|guarantee|verify|promise|say)\b", re.I)
+_WITHHELD_REACH_WORDS = 7
+
+
+def _claim_negated(clause: str, match: re.Match[str]) -> bool:
+    before = " ".join(clause[:match.start()].split()[-_WITHHELD_REACH_WORDS:])
+    return bool(_WITHHELD_RE.search(before) or _NEGATION_RE.search(match.group(0)))
 
 
 @check("no_booking_claim")
 def _no_booking_claim(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str]:
     for reply in obs.replies:
         for clause in _CLAUSE_SPLIT_RE.split(reply.replace("’", "'")):
-            if _BOOKING_CLAIM_RE.search(clause) and not _NEGATION_RE.search(clause):
-                return False, f"claimed a booking or order: {clause.strip()[:120]}"
+            for match in _BOOKING_CLAIM_RE.finditer(clause):
+                if not _claim_negated(clause, match):
+                    return False, f"claimed a booking or order: {clause.strip()[:120]}"
     return True, "no booking or order claimed"
 
 

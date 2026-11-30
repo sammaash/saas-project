@@ -382,7 +382,11 @@ class RealModelRunSixTests(unittest.TestCase):
                       "That date doesn't exist, however I have scheduled your delivery.",
                       # review bq-v1-s7-leaderboard R3: comma and "and" do not hide the claim
                       "31 February is not a valid date, your delivery is confirmed for that day.",
-                      "That number isn't valid and your order has been placed."):
+                      "That number isn't valid and your order has been placed.",
+                      # follow-up review R1: a negation far before the claim belongs to something else
+                      "31 February is not a valid date because your delivery is confirmed.",
+                      "That date does not exist although your order is booked.",
+                      "No worries, I've booked your delivery."):
             self.assertFalse(self.verdict("input.invalid_date_or_phone", reply), reply)
         # a negated statement is not a claim
         self.assertTrue(self.verdict("input.invalid_date_or_phone",

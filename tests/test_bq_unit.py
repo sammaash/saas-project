@@ -467,6 +467,15 @@ class ReviewRoundThreeTests(unittest.TestCase):
             self.assertEqual(self.g(reply), ["unsupported_delivery_fee"], reply)
         self.assertEqual(self.g("Delivery is not free; our staff confirm the fee."), [])
 
+    def test_no_delivery_fee_is_a_free_delivery_claim(self):
+        """Follow-up review R1: 'no delivery fee' was lost when review B round 3 replaced the old pattern."""
+        for reply in ("There is no delivery fee to Lodwar.", "We charge no shipping charges for Kisumu.",
+                      "No delivery cost for orders today."):
+            self.assertEqual(self.g(reply), ["unsupported_delivery_fee"], reply)
+        supported = [{"id": "f", "kind": "delivery_rule", "title": "Delivery",
+                      "body": "There is no delivery fee within the CBD.", "status": "active"}]
+        self.assertEqual(self.g("There is no delivery fee within the CBD.", knowledge=supported), [])
+
     def test_free_word_about_something_else_supports_nothing(self):
         pickup = [{"id": "d", "kind": "delivery_rule", "title": "Delivery and pickup",
                    "body": "Pickup is free. Delivery costs KSh 300.", "status": "active"}]
