@@ -32,7 +32,7 @@ These change nothing until someone switches them on:
 | D-19 | Fix the bot's input-validation weaknesses now (a live-prompt change), or after deploy | After deploy, as its own small change | **Decided 2026-11-30: after deploy** |
 | D-17 | Duplicate complaint handovers | Leave as is for now | **Decided 2026-11-30: leave as is** |
 | D-09 | Which OpenAI key J8 uses | A **separate key with a monthly spending limit**, not the shell key | **Decided 2026-11-30: separate capped key** (owner creates it) |
-| Final real-model run | About 350 calls on the latest code | Yes, before the pull request | Open |
+| Final real-model run | About 350 calls on the latest code | Yes, before the pull request | **Done 2026-11-30 (r7):** 344 calls; corrected config 93.17, NOT READY only on Input Validation (D-19) |
 | Daily owner limit | Default 3 evaluations a day per business | Keep 3 |
 
 ## 3. Pull request (needs the owner's "push and open the PR")

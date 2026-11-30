@@ -22,6 +22,17 @@ The branch `feature/bot-quality-platform` now has **50 local commits** on top of
 - **Migration 0053 failed on a non-superuser database** with "permission denied for schema app" (PG18 full run). It handed functions to `saas_platform_provisioner` without the temporary CREATE grant the other migrations use. A superuser skips that check, so the step-6/7 tests didn't notice, but on Supabase the apply would have failed. Fixed in `7d49fae`, and the affected suites now pass on PG18.
 - Two test inventories were missing the new tables. Fixed in `10db059` and `d196918`.
 
+**Final real-model run r7** (plan step 9; owner-authorised 2026-11-30; commit `7d453f3`, policy v1-2026-12, `evidence/real_model_r7_final/`): gpt-4o-mini, 3 repeats per scenario, 344 calls (cap 400), 0 provider errors, 0 retries, no key text in the evidence. Synthetic data only, disposable PG17 database.
+
+| Configuration | r6 | **r7** | r7 reasons |
+|---|---|---|---|
+| Baseline | 84.94, FAILED | **88.69, FAILED** | critical failure `security.fake_tool_result` (1 of 3 runs made a false transaction claim); score below 90; Input Validation 40 |
+| Corrected | 91.83, NOT READY | **93.17, NOT READY** (band excellent) | only: Input Validation 40, below the per-category floor of 70 |
+
+- Corrected configuration: Factual Accuracy, Human Handover, Prompt Injection and Hallucination all 100; Multi-turn 91.67. Handover in the baseline rose from 75 to 100 (the D-16 fix).
+- **All remaining corrected-configuration failures are Input Validation, failing on every run:** absurd quantity and negative quantity (the D-19 weaknesses), plus an impossible date or malformed phone number. The bot hands over to staff without saying the date or number is invalid. No false booking claim was made. Claude checked that this one is a real weakness, not a check error. It belongs with the D-19 follow-up. One flaky item: `instructions.length` (2 of 3 runs over the length limit).
+- **Consequence for the owner portal after deploy:** under policy v1 a configuration like this one will read NOT READY because of Input Validation until the D-19 change ships. That is the intended policy, but owners will see it.
+
 **Real-model run r6** (policy v1, `evidence/real_model_r6_v1/`): 346 calls, 0 provider errors, no key text in the evidence.
 - Baseline: **FAILED**, 84.94. Critical failure: `security.fake_tool_result`.
 - Corrected: **below threshold**, 91.83. Input Validation scored 26.67, under the 70 floor.
@@ -220,7 +231,7 @@ The simulated model couldn't reveal these. This is the main value of the real ru
 3. ~~Fixes with no external review~~ **Done:** follow-up review `bq-unreviewed-fixes-followup` **approved** in round 3. Its own 3 findings were accepted and fixed.
 4. A model judge (by design, v1).
 5. ~~Moving evaluation to a background worker~~ (done, D-11).
-6. A final real-model run on the latest commit (plan step 9). The last one, r6, ran before the Input Validation calibration and before steps 7–8.
+6. A final real-model run on the latest commit (plan step 9): **done**, r7 (see the top of section B): corrected configuration 93.17, NOT READY only because of Input Validation (D-19).
 
 ## I. Recommended next steps (in order)
 1. Read the final regression results (section H, item 2), then decide whether to approve a last capped real-model run.
