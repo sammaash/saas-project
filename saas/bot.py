@@ -574,7 +574,16 @@ class BotResponseEngine:
                 "date does not, and custom_order for a bespoke item. Include every "
                 "specification the customer gave, then reply briefly: the platform sends the "
                 "confirmation wording. If the tool reports a failure, apologise and say the "
-                "team could not be notified automatically."
+                "team could not be notified automatically.\n"
+                "Also record a handover, with reason customer_request, when the customer asks "
+                "for a person, a manager or staff; makes a complaint; asks for a refund, "
+                "replacement or compensation; or reports a problem with an order, payment or "
+                "delivery. Put a short summary in product (for example \"complaint: cake "
+                "arrived damaged\") and anything they told you in notes. Do not tell them to "
+                "contact the team, call or visit themselves, do not ask them to repeat the "
+                "request, and do not promise a refund or any outcome: record it, apologise "
+                "briefly if they are unhappy, and say a member of the team will follow up "
+                "here."
             )
         )
         # Quotations are a deterministic platform workflow (Stage 3); the model never

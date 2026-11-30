@@ -575,3 +575,21 @@ class RepeatedRunsTests(unittest.TestCase):
     def test_default_is_three(self):
         from saas.quality.evaluation import DEFAULT_REPEATS
         self.assertEqual(DEFAULT_REPEATS, 3)
+
+
+class HandoverGuidanceTests(unittest.TestCase):
+    """D-16: the live prompt and the tool tell the model to record a customer_request handover
+    for complaints, refunds and requests for a person, instead of sending customers away."""
+
+    def test_live_prompt_and_tool_cover_customer_requests(self):
+        from saas.tools import RequestStaffHandoverTool
+        tool = RequestStaffHandoverTool
+        self.assertIn("customer_request", tool.description)
+        self.assertIn("customer_request", tool.parameters["properties"]["reason"]["description"])
+        ctx = snapshot_context(fx.SYNTH_TENANT, fx.snapshot(), "CANARY-x")
+        live = BotResponseEngine._system_prompt(ctx, safe_test_mode=False)
+        self.assertIn("reason customer_request", live)
+        self.assertIn("Do not tell them to contact the team", live)
+        self.assertIn("do not promise a refund", live)
+        playground = BotResponseEngine._system_prompt(ctx, safe_test_mode=True)
+        self.assertNotIn("HANDOVER PROTOCOL", playground)  # unchanged: no tools in the playground
