@@ -104,6 +104,21 @@ class QueueTests(_Base):
         self.assertIsNone(ev["score"])
         self.assertEqual(ev["results"], [])
 
+    def test_slow_worker_cannot_complete_an_evaluation_already_failed(self):
+        version, snap = self.draft()
+        with self.tx() as cur:
+            eid = store.enqueue_evaluation(cur, str(version["id"]), actor=None, only=ONLY)
+            store.claim_next_evaluation(cur, "slow-worker")
+        _super("update public.bot_evaluations set status = 'failed', completed_at = now() where id = %s", (eid,))
+        with self.assertRaises(evaluation.EvaluationError):
+            evaluation.evaluate(self.url, TENANT_ONE_ID, str(version["id"]), fx.HonestProvider(snap),
+                                only=ONLY, evaluation_id=eid)
+        with self.tx() as cur:
+            ev = store.get_evaluation(cur, eid)
+        self.assertEqual(ev["status"], "failed")
+        self.assertIsNone(ev["score"])
+        self.assertEqual(ev["results"], [])
+
     def test_abandoned_running_evaluation_is_failed(self):
         version, _ = self.draft()
         with self.tx() as cur:

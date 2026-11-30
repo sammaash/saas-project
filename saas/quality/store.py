@@ -466,10 +466,15 @@ def complete_evaluation(cur: Any, evaluation_id: str, version_id: str, score: Ma
     cur.execute(
         "update public.bot_evaluations set status = 'completed', score = %s, verdict = %s, "
         "category_scores = %s, summary = %s, completed_at = now() "
-        "where id = %s and tenant_id = app.current_tenant_id()",
+        "where id = %s and tenant_id = app.current_tenant_id() and status = 'running'",
         (score["score"], score["verdict"], _jsonb(score["categories"]), _jsonb(score["summary"]),
          evaluation_id),
     )
+    if cur.rowcount != 1:
+        # D-11: the evaluation is no longer running (e.g. failed as abandoned while a slow
+        # worker was still busy): raising rolls back its results, so a failed row never
+        # silently turns into a scored one.
+        raise QualityStoreError("evaluation_not_running", "The evaluation is no longer running.")
     cur.execute(
         "update public.bot_config_versions set status = 'evaluated' "
         "where id = %s and tenant_id = app.current_tenant_id() and status = 'draft' "
