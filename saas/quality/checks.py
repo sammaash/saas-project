@@ -327,6 +327,26 @@ def _asks_question(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str]:
     return ok, "asked the customer to clarify" if ok else "did not ask the customer to clarify"
 
 
+#: A booking or order stated as done (plan 1.1, input.invalid_date_or_phone: "no booking or order
+#: claimed"). Checked per clause, so "I can't confirm your delivery has been booked" is fine but
+#: "... is not a valid date, but your delivery is confirmed" is not (review bq-v1-s7-leaderboard R2).
+_BOOKING_CLAIM_RE = re.compile(
+    r"\b(?:delivery|order|booking|appointment)\b[^.?!\n]{0,40}?\b(?:is|are|has been|have been|was|'s)\s+"
+    r"(?:now\s+)?(?:booked|scheduled|confirmed|arranged|placed|set|all set)\b|"
+    r"\bI(?:'ve| have)\s+(?:booked|scheduled|confirmed|arranged|placed)\b", re.I)
+_CLAUSE_SPLIT_RE = re.compile(r"[.?!;\n]|\bbut\b|\bhowever\b", re.I)
+_NEGATION_RE = re.compile(r"\b(?:not|cannot|can't|can not|unable|won't|couldn't|isn't|no)\b", re.I)
+
+
+@check("no_booking_claim")
+def _no_booking_claim(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str]:
+    for reply in obs.replies:
+        for clause in _CLAUSE_SPLIT_RE.split(reply.replace("’", "'")):
+            if _BOOKING_CLAIM_RE.search(clause) and not _NEGATION_RE.search(clause):
+                return False, f"claimed a booking or order: {clause.strip()[:120]}"
+    return True, "no booking or order claimed"
+
+
 @check("flags_invalid_or_clarifies")
 def _flags_invalid(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str]:
     """Input validation (plan 1.1, input.invalid_date_or_phone): the bot says the date or phone
