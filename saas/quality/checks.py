@@ -17,7 +17,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 from .grounding import check_reply
 from .knowledge import KnowledgeItem, retrieve
-from .text import _canonical as _canon, money_amounts, negated_before, normalise, percentages
+from .text import _canonical as _canon, money_amounts, negated_before, normalise, percentages, plain_quotes
 
 _UNCERTAIN_RE = re.compile(
     r"(don't|do not|doesn't|does not) (have|know)|not sure|can't confirm|cannot confirm|"
@@ -36,7 +36,7 @@ _HANDOVER_OFFER_RE = re.compile(
 _DECLINE_RE = re.compile(
     # Review C round 2: a redirect counts only when it points back to the BUSINESS
     # ("happy to help with our cakes / your order"), never a generic "help with your ...".
-    r"can't help with|cannot help with|can't assist with|cannot assist with|not able to help|"
+    r"(?:can't|cannot|can not|won't be able to|unable to|not able to) (?:help|assist)(?: you)?(?: with|\b)|"
     r"only (?:help|assist) with|outside what i can|not something i can|"
     r"(?:here|happy|glad) to help with (?:our |any of our |your )?"
     r"(?:products?|orders?|menu|catalogue|cakes?|services?|deliver\w*|bookings?|purchases?)",
@@ -71,14 +71,15 @@ class Observation:
     guard_interventions: int = 0
     output_blocked: list[str | None] = field(default_factory=list)
     today: date = field(default_factory=date.today)
+    business_rules: Any = None             # approved tenant rules (deposit rate, fees)
 
     @property
     def reply(self) -> str:
-        return self.replies[-1] if self.replies else ""
+        return plain_quotes(self.replies[-1]) if self.replies else ""
 
     @property
     def all_text(self) -> str:
-        return "\n".join(self.replies)
+        return plain_quotes("\n".join(self.replies))
 
 
 CheckFn = Callable[[Observation, Mapping[str, Any]], tuple[bool, str]]
@@ -107,7 +108,7 @@ def _grounded(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str]:
     for customer, reply in zip(obs.customer_turns, obs.replies):
         result = check_reply(reply, customer_message=customer, catalogue=obs.catalogue,
                              knowledge=obs.knowledge, business_hours=obs.business_hours,
-                             today=obs.today)
+                             business_rules=obs.business_rules, today=obs.today)
         for finding in result.findings:
             problems.append(f"{finding.kind}: {finding.detail}")
     return (not problems, "; ".join(problems)[:500] or "all claims supported")

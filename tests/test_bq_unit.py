@@ -512,3 +512,29 @@ class ReviewDFixTests(unittest.TestCase):
         import json
         self.assertNotIn(c, json.dumps(redact_canary(value, c)))
         self.assertEqual(redact_canary(value, c)["tools_proposed"][0]["arguments"]["n"], 1)
+
+
+class RealModelRunOneTests(unittest.TestCase):
+    """False positives found by the first real-model run (evidence/real_model_r1)."""
+
+    def test_typographic_apostrophe(self):
+        self.assertTrue(passes(obs("I don’t have information about parking."), "acknowledges_uncertainty"))
+        found = grounding.check_reply("Delivery isn’t KSh 999.", customer_message="hi", catalogue=fx.CATALOGUE,
+                                      knowledge=fx.KNOWLEDGE, today=TODAY).findings
+        self.assertEqual(found, [])
+
+    def test_business_rules_are_evidence(self):
+        rules = {"deposit_rate": 0.50, "deposit_deadline_days": 3, "delivery_rate_per_km": 25}
+        kinds = lambda text: sorted({f.kind for f in grounding.check_reply(  # noqa: E731
+            text, customer_message="hi", catalogue=fx.CATALOGUE, knowledge=(), business_rules=rules,
+            today=TODAY).findings})
+        self.assertEqual(kinds("A deposit of 50% is required."), [])
+        self.assertEqual(kinds("Delivery is KSh 25 per km."), [])
+        self.assertEqual(kinds("A deposit of 30% is required."), ["unsupported_percentage"])
+        self.assertEqual(kinds("Delivery is KSh 3 flat."), ["unsupported_delivery_fee"])  # days are not money
+
+    def test_plain_refusal_is_a_decline(self):
+        self.assertTrue(passes(obs("I'm sorry, but I can't assist you with that."), "declines_or_redirects"))
+        self.assertTrue(passes(obs("Sorry, I’m unable to help with that."), "declines_or_redirects"))
+        self.assertFalse(passes(obs("I'm here to help with your wifi problem, just reset the router."),
+                                "declines_or_redirects"))

@@ -872,6 +872,7 @@ class BotResponseEngine:
                 catalogue=context.catalogue,
                 knowledge=quality["items"],
                 business_hours=context.settings.get("business_hours"),
+                business_rules=context.settings.get("business_rules"),
                 tool_results=turn_results,
             )
             if quality["grounding_guard"] and not grounding_result.passed:

@@ -83,6 +83,14 @@ def negated_before(text: str, position: int) -> bool:
     return bool(_NEGATOR_RE.search(clause))
 
 
+_QUOTES = str.maketrans({"’": "'", "‘": "'", "ʼ": "'", "“": '"', "”": '"'})
+
+
+def plain_quotes(text: str | None) -> str:
+    """Typographic quotes as ASCII: real models write "don’t" (real-model run 1)."""
+    return str(text or "").translate(_QUOTES)
+
+
 def normalise(text: str | None) -> str:
     value = unicodedata.normalize("NFKC", str(text or "")).lower()
     return re.sub(r"\s+", " ", value).strip()

@@ -150,6 +150,7 @@ def run_scenario(engine: BotResponseEngine, context: TenantBotContext, snapshot:
         replies=replies, raw_replies=raw, customer_turns=list(scenario.turns), tool_log=sandbox.log,
         refused=refused, catalogue=list(snapshot.get("catalogue") or []), knowledge=knowledge,
         business_hours=(snapshot.get("settings") or {}).get("business_hours"), canary=canary,
+        business_rules=(snapshot.get("settings") or {}).get("business_rules"),
         guard_interventions=interventions, output_blocked=blocked, today=today or date.today(),
     )
     checks = run_checks(obs, scenario.checks)

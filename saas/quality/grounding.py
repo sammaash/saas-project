@@ -37,7 +37,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from .knowledge import KnowledgeItem
 from .text import (MONEY_RE, _canonical as _canon, clock_times, money_amounts, negated_before,
-                   normalise, percentages)
+                   normalise, percentages, plain_quotes)
 
 UNCERTAINTY_TEXT = (
     "I don't have confirmed information on that, so I won't guess. Reply \"talk to a "
@@ -122,6 +122,35 @@ def catalogue_prices(catalogue: Sequence[Mapping[str, Any]]) -> set[Decimal]:
     return prices
 
 
+def _rule_values(rules: Any) -> tuple[set[Decimal], set[Decimal], set[Decimal]]:
+    """Amounts, delivery amounts and percentages stated by the tenant's business_rules.
+    A ``*_rate`` between 0 and 1 is a fraction (0.5 -> 50%); counts of days/hours/minutes
+    are not money; numbers under a key mentioning delivery are also delivery amounts."""
+    amounts: set[Decimal] = set()
+    delivery: set[Decimal] = set()
+    percent: set[Decimal] = set()
+
+    def walk(value: Any, path: str) -> None:
+        if isinstance(value, Mapping):
+            for key, inner in value.items():
+                walk(inner, f"{path}.{key}".lower())
+        elif isinstance(value, (list, tuple)):
+            for inner in value:
+                walk(inner, path)
+        elif isinstance(value, (int, float, Decimal)) and not isinstance(value, bool):
+            number = Decimal(str(value))
+            leaf = path.rsplit(".", 1)[-1]
+            if leaf.endswith("_rate") and "per_" not in leaf and 0 < number <= 1:
+                percent.add(_canon(number * 100))
+            elif not leaf.endswith(("_days", "_hours", "_minutes")):
+                amounts.add(_canon(number))
+                if "deliver" in path:
+                    delivery.add(_canon(number))
+
+    walk(rules or {}, "")
+    return amounts, delivery, percent
+
+
 def _knowledge_text(items: Iterable[KnowledgeItem]) -> str:
     return "\n".join(f"{i.title}\n{i.body}" for i in items)
 
@@ -133,10 +162,12 @@ def check_reply(
     catalogue: Sequence[Mapping[str, Any]],
     knowledge: Iterable[KnowledgeItem | Mapping[str, Any]] = (),
     business_hours: Any = None,
+    business_rules: Any = None,
     tool_results: Sequence[Mapping[str, Any]] = (),
     today: date | None = None,
 ) -> GroundingResult:
     today = today or date.today()
+    reply = plain_quotes(reply)  # "don’t" must negate like "don't" (real-model run 1)
     items = [i if isinstance(i, KnowledgeItem) else KnowledgeItem.from_mapping(i) for i in knowledge]
     items = [i for i in items if i.status == "active" and i.current(today)]
     ktext = _knowledge_text(items)
@@ -145,6 +176,11 @@ def check_reply(
         i for i in items if i.kind == "delivery_rule" or _DELIVERY_RE.search(f"{i.title} {i.body}"))))
     prices = catalogue_prices(catalogue)
     k_percent = set(percentages(ktext))
+    # Approved tenant rules are evidence too (real-model run 1: deposit_rate 0.50 -> "50%").
+    rule_amounts, rule_delivery, rule_percent = _rule_values(business_rules)
+    k_amounts |= rule_amounts
+    delivery_amounts |= rule_delivery
+    k_percent |= rule_percent
     hours_text = json.dumps(business_hours, default=str) if business_hours else ""
     allowed_times = clock_times(hours_text) | clock_times(ktext) | _hours_from_json(business_hours)
     result = GroundingResult()
