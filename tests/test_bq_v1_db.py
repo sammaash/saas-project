@@ -351,7 +351,7 @@ class LeaderboardTests(_Base):
         return vid
 
     def evaluation(self, tenant, vid, completed_at, *, suite="standard", status="completed", v1=True,
-                   outcome="passed", score=93):
+                   outcome="passed", score=93, policy_version=None):
         import json
         cols = {"tenant_id": tenant, "config_version_id": vid, "suite": suite, "status": status,
                 "completed_at": completed_at, "score": score if outcome != "incomplete" else None,
@@ -360,7 +360,7 @@ class LeaderboardTests(_Base):
                 "reliability": json.dumps({"calls": 10, "completion_rate": 1.0, "timeouts": 0,
                                            "latency_ms": {"p95": 1500}})}
         if v1:
-            cols.update(policy_version=policy.POLICY_VERSION, outcome=outcome,
+            cols.update(policy_version=policy_version or policy.POLICY_VERSION, outcome=outcome,
                         band="excellent" if outcome != "incomplete" else None)
         names = ", ".join(cols)
         marks = ", ".join("%s::jsonb" if k in ("category_scores", "summary", "reliability") else "%s" for k in cols)
@@ -369,7 +369,8 @@ class LeaderboardTests(_Base):
 
     def board(self, *args):
         with as_platform(PLATFORM_ADMIN_USER_ID) as cursor:
-            cursor.execute("select * from app.platform_bot_quality_leaderboard(%s, %s, %s)", args or (None, None, None))
+            cursor.execute("select * from app.platform_bot_quality_leaderboard(%s, %s, %s, %s)",
+                           (policy.POLICY_VERSION, *(args or (None, None, None))))
             names = [c.name for c in cursor.description]
             return names, [dict(zip(names, row)) for row in cursor.fetchall()]
 
@@ -383,6 +384,9 @@ class LeaderboardTests(_Base):
         self.evaluation(TENANT_ONE_ID, active, t0 + timedelta(days=2), suite="rerun")     # partial rerun
         self.evaluation(TENANT_ONE_ID, active, t0 + timedelta(days=3), v1=False, score=97)  # pre-v1
         self.evaluation(TENANT_ONE_ID, active, None, status="running", score=None, v1=False)
+        # review R1: another (future) policy version and any suite other than the full one never rank
+        self.evaluation(TENANT_ONE_ID, active, t0 + timedelta(days=4), policy_version="v2-2027-01", score=98)
+        self.evaluation(TENANT_ONE_ID, active, t0 + timedelta(days=6), suite="diagnostic", score=98)
         two = self.version(TENANT_TWO_ID, "active")
         self.evaluation(TENANT_TWO_ID, two, t0, outcome="incomplete")
         names, rows = self.board()
@@ -413,10 +417,10 @@ class LeaderboardTests(_Base):
     def test_admin_only(self):
         with as_platform(PLATFORM_ADMIN_USER_ID, register=False) as cursor:
             with self.assertRaises(Exception) as caught:
-                cursor.execute("select * from app.platform_bot_quality_leaderboard()")
+                cursor.execute("select * from app.platform_bot_quality_leaderboard(%s)", (policy.POLICY_VERSION,))
             self.assertEqual(caught.exception.sqlstate, "42501")
         self.assertEqual(_super("select has_function_privilege('app_backend', "
-                                "'app.platform_bot_quality_leaderboard(timestamptz, timestamptz, uuid)', 'EXECUTE'), "
+                                "'app.platform_bot_quality_leaderboard(text, timestamptz, timestamptz, uuid)', 'EXECUTE'), "
                                 "has_table_privilege('saas_platform_admin', 'public.bot_evaluations', 'SELECT'), "
                                 "has_table_privilege('saas_platform_provisioner', 'public.bot_evaluation_results', "
                                 "'SELECT')"), [(False, False, False)])

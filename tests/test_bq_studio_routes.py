@@ -273,9 +273,11 @@ class LeaderboardRouteTests(StudioRouteTests.__base__):
     def test_filters_are_validated_and_passed_on(self):
         page, call = self.get(f"?from=2026-11-01&to=2026-11-30&tenant={TENANT}")
         args = call.call_args.args
-        self.assertEqual(str(args[1].date()), "2026-11-01")
-        self.assertEqual(str(args[2].date()), "2026-12-01")  # the end date is inclusive
-        self.assertEqual(args[3], TENANT)
+        from saas.quality import policy
+        self.assertEqual(args[1], policy.POLICY_VERSION)  # review R1: exactly this policy's runs
+        self.assertEqual(str(args[2].date()), "2026-11-01")
+        self.assertEqual(str(args[3].date()), "2026-12-01")  # the end date is inclusive
+        self.assertEqual(args[4], TENANT)
         page, call = self.get("?from=2026-11-30&to=2026-11-01")
         self.assertIn("From must not be after To.", page)
         call.assert_not_called()

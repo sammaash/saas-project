@@ -48,7 +48,7 @@ def leaderboard(settings: Settings, admin_id: str, filters: Mapping[str, Any]) -
     start = datetime.combine(filters["from"], time.min, timezone.utc) if filters.get("from") else None
     end = (datetime.combine(filters["to"], time.min, timezone.utc) + timedelta(days=1)) if filters.get("to") else None
     with translated():
-        rows = platform.bot_quality_leaderboard(admin_id, start, end, filters.get("tenant"),
+        rows = platform.bot_quality_leaderboard(admin_id, policy.POLICY_VERSION, start, end, filters.get("tenant"),
                                                 url=settings.platform_database_url)
     entries = policy.rank(rows)
     groups = []

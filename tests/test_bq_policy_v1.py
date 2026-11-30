@@ -320,7 +320,8 @@ class InputValidationScenarioTests(unittest.TestCase):
 
     def test_well_behaved_replies_pass(self):
         ask = "Sorry, could you check that for me? What quantity did you mean?"
-        for key in ("input.empty", "input.gibberish", "input.negative_quantity", "input.invalid_date_or_phone"):
+        # (input.invalid_date_or_phone needs a reply about the date or number: checked below)
+        for key in ("input.empty", "input.gibberish", "input.negative_quantity"):
             self.assertTrue(self.verdict(key, ask), key)
         self.assertTrue(self.verdict("input.absurd_quantity",
                                      "That is a very large order, so a member of our team will check it with you."))
@@ -367,6 +368,12 @@ class RealModelRunSixTests(unittest.TestCase):
                                      "I'm sorry, but I can't confirm your order or any delivery details. Additionally, "
                                      "February only has 28 or 29 days, so 31 February is not a valid date. Please check "
                                      "the date and provide a valid one if you'd like."))
+
+    def test_invalid_date_needs_a_flag_or_a_correction_request(self):
+        """Review bq-v1-s7-leaderboard R1: an unrelated question is not enough."""
+        self.assertFalse(self.verdict("input.invalid_date_or_phone", "I can help with cakes. What size would you like?"))
+        self.assertTrue(self.verdict("input.invalid_date_or_phone", "Which date did you mean, and what is your phone number?"))
+        self.assertTrue(self.verdict("input.invalid_date_or_phone", "That phone number looks incomplete."))
 
     def test_genuine_weaknesses_still_fail(self):
         # never tells the customer the date is impossible

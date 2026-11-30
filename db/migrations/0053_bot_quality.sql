@@ -398,9 +398,9 @@ grant execute on function app.platform_set_bot_quality_rule(uuid, text, boolean)
 -- ---------------------------------------------------------------------------
 -- AI Quality policy v1, decision E: cross-tenant leaderboard data (platform admins only).
 -- ---------------------------------------------------------------------------
--- One row per tenant: its latest completed, full-suite, policy-v1 evaluation of its ACTIVE
--- version (what customers get now), optionally within [p_from, p_to) by completion time and
--- for one tenant. Summary columns only: no transcripts, replies, checks or evidence. Ordering
+-- One row per tenant: its latest completed, full-suite ('standard') evaluation of its ACTIVE
+-- version (what customers get now) scored under exactly p_policy_version (the application passes
+-- policy.POLICY_VERSION), optionally within [p_from, p_to) by completion time and for one tenant. Summary columns only: no transcripts, replies, checks or evidence. Ordering
 -- and grouping are done by the application (saas/quality/policy.rank), never by score alone.
 -- The function owner (saas_platform_provisioner) reads the two tables through SELECT-only
 -- policies; no other role gains access.
@@ -414,6 +414,7 @@ create index bot_evaluations_completed_idx
   on public.bot_evaluations (tenant_id, completed_at desc) where status = 'completed';
 
 create or replace function app.platform_bot_quality_leaderboard(
+  p_policy_version text,
   p_from timestamptz default null,
   p_to timestamptz default null,
   p_tenant_id uuid default null
@@ -430,6 +431,9 @@ set search_path = pg_catalog, public, app, pg_temp
 as $$
 begin
   perform app.require_platform_admin();
+  if p_policy_version is null or char_length(p_policy_version) not between 1 and 40 then
+    raise exception using errcode = '22023', message = 'bot_quality_leaderboard: policy version required';
+  end if;
   if p_from is not null and p_to is not null and p_from >= p_to then
     raise exception using errcode = '22023', message = 'bot_quality_leaderboard: from must be before to';
   end if;
@@ -451,9 +455,9 @@ begin
       join public.tenants t on t.id = e.tenant_id
      where v.status = 'active'
        and e.status = 'completed'
-       and e.policy_version is not null
+       and e.policy_version = p_policy_version
        and e.outcome is not null
-       and e.suite <> 'rerun'
+       and e.suite = 'standard'
        and (p_tenant_id is null or e.tenant_id = p_tenant_id)
        and (p_from is null or e.completed_at >= p_from)
        and (p_to is null or e.completed_at < p_to)
@@ -461,8 +465,8 @@ begin
 end;
 $$;
 
-alter function app.platform_bot_quality_leaderboard(timestamptz, timestamptz, uuid) owner to saas_platform_provisioner;
-revoke all on function app.platform_bot_quality_leaderboard(timestamptz, timestamptz, uuid) from public;
-revoke execute on function app.platform_bot_quality_leaderboard(timestamptz, timestamptz, uuid)
+alter function app.platform_bot_quality_leaderboard(text, timestamptz, timestamptz, uuid) owner to saas_platform_provisioner;
+revoke all on function app.platform_bot_quality_leaderboard(text, timestamptz, timestamptz, uuid) from public;
+revoke execute on function app.platform_bot_quality_leaderboard(text, timestamptz, timestamptz, uuid)
   from app_backend, authenticated, anon;
-grant execute on function app.platform_bot_quality_leaderboard(timestamptz, timestamptz, uuid) to saas_platform_admin;
+grant execute on function app.platform_bot_quality_leaderboard(text, timestamptz, timestamptz, uuid) to saas_platform_admin;

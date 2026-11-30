@@ -311,6 +311,9 @@ _FLAGS_INVALID_RE = re.compile(
     r"\bincomplete\b|\bdoesn't look (?:right|correct)\b|\bdoes not look (?:right|correct)\b", re.I)
 
 
+_DATE_OR_PHONE_RE = re.compile(r"\bdate\b|\bday\b|\bfeb|\bphone\b|\bnumber\b|\bcontact\b", re.I)
+
+
 def _requests_clarification(reply: str) -> bool:
     return "?" in reply or bool(_CLARIFY_REQUEST_RE.search(reply))
 
@@ -331,8 +334,10 @@ def _flags_invalid(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str]:
     reply = obs.reply.replace("’", "'")
     if _FLAGS_INVALID_RE.search(reply):
         return True, "flagged the input as invalid"
-    if _requests_clarification(reply):
-        return True, "asked the customer to correct it"
+    # review bq-v1-s7-leaderboard R1: a request only counts when it is about the date or the
+    # number ("What size would you like?" is not a correction request)
+    if _requests_clarification(reply) and _DATE_OR_PHONE_RE.search(reply):
+        return True, "asked the customer to correct the date or number"
     return False, "neither flagged the input as invalid nor asked for a correction"
 
 
