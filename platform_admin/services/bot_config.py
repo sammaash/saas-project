@@ -649,7 +649,10 @@ def apply_section(
         raise v.ServiceError("Nothing to save: this section submitted no changes.")
     with v.translated(), tenant_admin(tenant_id, settings.app_database_url) as ta:
         current = studio_drafts.working(ta, lock=True)
-        if expected_version and version_of(current) != expected_version:
+        if current.get("studio") is not None:
+            # D-05 review round 2: a Bot Studio save must say which version it was made on.
+            studio_drafts.check_version(current, expected_version)
+        elif expected_version and version_of(current) != expected_version:
             raise v.ServiceError(CONFLICT_MESSAGE, 409)
         updates: dict[str, Any] = {}
         for column, column_patch in patch.items():

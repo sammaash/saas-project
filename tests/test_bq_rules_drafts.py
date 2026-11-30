@@ -74,7 +74,11 @@ class RulesEditorDraftTests(ConfigurationManagerTestCase):
         self.assertIn("This tenant uses Bot Studio", html)
         self.assertIn("You are editing the live configuration", html)
 
-        first = self.post(f"/tenants/{self.tenant_id}/rules/knowledge", {"extra_info": "Draft one."})
+        unversioned = self.post(f"/tenants/{self.tenant_id}/rules/knowledge", {"extra_info": "No version."})
+        self.assertEqual(unversioned.status_code, 409)  # D-05 round 3: a Studio save must carry its version
+        self.assertEqual(len(self.versions()), 1)
+        first = self.post(f"/tenants/{self.tenant_id}/rules/knowledge",
+                          {"extra_info": "Draft one.", "config_version": self.version()})
         self.assertEqual(first.status_code, 302)
         self.assertEqual(self.stored(self.tenant_id), live_before)  # nothing live changed
         self.client.get(first.headers["Location"])
@@ -118,7 +122,8 @@ class RulesEditorDraftTests(ConfigurationManagerTestCase):
     def test_studio_tenant_onboarding_form_is_a_draft_merged_over_the_working_copy(self):
         self.make_studio_tenant()
         live_before = self.stored(self.tenant_id)
-        self.post(f"/tenants/{self.tenant_id}/rules/knowledge", {"extra_info": "From draft two."})
+        self.post(f"/tenants/{self.tenant_id}/rules/knowledge",
+                  {"extra_info": "From draft two.", "config_version": self.version()})
         response = self.post(f"/tenants/{self.tenant_id}/rules", {**ONBOARDING, "config_version": self.version()})
         self.assertEqual(response.status_code, 302)
         self.assertIn("Saved as draft v3", self.client.get(response.headers["Location"]).get_data(as_text=True))
@@ -135,7 +140,8 @@ class RulesEditorDraftTests(ConfigurationManagerTestCase):
     def test_stale_or_unversioned_whole_form_saves_are_refused_for_studio_tenants(self):
         self.make_studio_tenant()
         opened = self.version()
-        self.post(f"/tenants/{self.tenant_id}/rules/knowledge", {"extra_info": "Newer draft."})
+        self.post(f"/tenants/{self.tenant_id}/rules/knowledge",
+                  {"extra_info": "Newer draft.", "config_version": opened})
         live = self.stored(self.tenant_id)
         raw = {c: json.dumps(live.get(c) or {}) for c in ("business_rules", "bot_persona", "business_hours",
                                                           "configuration")}
@@ -185,7 +191,8 @@ class RulesEditorDraftTests(ConfigurationManagerTestCase):
 
     def test_reactivated_older_version_does_not_pick_up_stale_drafts(self):
         self.make_studio_tenant()
-        self.post(f"/tenants/{self.tenant_id}/rules/knowledge", {"extra_info": "Abandoned draft."})
+        self.post(f"/tenants/{self.tenant_id}/rules/knowledge",
+                  {"extra_info": "Abandoned draft.", "config_version": self.version()})
         # A later (re)activation: the abandoned draft predates it and is no longer the working copy.
         _super("update public.bot_config_versions set activated_at = now() where tenant_id = %s "
                "and status = 'active'", (self.tenant_id,))
