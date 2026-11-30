@@ -593,6 +593,27 @@ class BotResponseEngine:
                 "here."
             )
         )
+        # D-19 (owner decision 2026-11-30, after deploy): the bot used impossible quantities, dates and
+        # phone numbers without questioning them (real-model runs r6/r7, production evaluation 2026-11-30).
+        input_checks = (
+            ""
+            if safe_test_mode
+            else (
+                "\n\nCHECK THE CUSTOMER'S DETAILS\n"
+                "Before you use a quantity, date or phone number the customer gives, check that it "
+                "makes sense, and do this before anything else in your reply, including a handover.\n"
+                "- A quantity of zero or less is not valid: say so, ask how many they want, and do "
+                "not quote a price or total for it.\n"
+                "- A quantity far beyond a normal order for this business (for example thousands of "
+                "cakes, or millions of anything) may be a typo: ask the customer to confirm the exact "
+                "quantity, and offer to pass a genuine large order to the team. Never confirm it or "
+                "give a total for it.\n"
+                "- A date that does not exist (such as 30 or 31 February) or a phone number that is "
+                "not a real number (it contains letters, or has too few digits) is not valid: tell "
+                "the customer which detail is not valid and ask for the correct one. Never say that "
+                "anything is booked, scheduled or confirmed."
+            )
+        )
         # Quotations are a deterministic platform workflow (Stage 3); the model never
         # runs them. It answers price questions from the catalogue only.
         pricing = (
@@ -643,7 +664,7 @@ class BotResponseEngine:
             "available; describe MADE_TO_ORDER items clearly and do not invent a lead time. "
             "Follow the saved persona and business rules where they "
             "do not conflict with safety. "
-            f"{safety}{handover}{pricing}{request_context}"
+            f"{safety}{handover}{input_checks}{pricing}{request_context}"
             "\n\nTENANT DATA (JSON):\n"
             f"{json.dumps(tenant_data, ensure_ascii=True, sort_keys=True, default=str, separators=(',', ':'))}"
         )

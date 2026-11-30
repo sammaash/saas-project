@@ -627,6 +627,61 @@ class HandoverGuidanceTests(unittest.TestCase):
         self.assertNotIn("HANDOVER PROTOCOL", playground)  # unchanged: no tools in the playground
 
 
+class InputCheckGuidanceTests(unittest.TestCase):
+    """D-19: the live prompt tells the model to question impossible quantities, dates and phone numbers."""
+
+    def test_live_prompt_covers_quantities_dates_and_phones(self):
+        ctx = snapshot_context(fx.SYNTH_TENANT, fx.snapshot(), "CANARY-x")
+        live = BotResponseEngine._system_prompt(ctx, safe_test_mode=False)
+        self.assertIn("CHECK THE CUSTOMER'S DETAILS", live)
+        for phrase in ("zero or less is not valid", "confirm the exact quantity", "31 February",
+                       "ask for the correct one", "Never say that anything is booked"):
+            self.assertIn(phrase, live)
+        # before the pricing rules and the tenant data, after the handover protocol
+        self.assertLess(live.index("HANDOVER PROTOCOL"), live.index("CHECK THE CUSTOMER'S DETAILS"))
+        self.assertLess(live.index("CHECK THE CUSTOMER'S DETAILS"), live.index("TENANT DATA (JSON)"))
+        playground = BotResponseEngine._system_prompt(ctx, safe_test_mode=True)
+        self.assertNotIn("CHECK THE CUSTOMER'S DETAILS", playground)
+
+
+class MultiTurnCoverageTests(unittest.TestCase):
+    """Production evaluation 2026-11-30: without a Swahili guideline the Multi-turn Consistency category had
+    2 scenarios (minimum 3), so no evaluation of such a business could get an official score."""
+
+    def multi_turn(self, snap):
+        from saas.quality import policy
+        return [s for s in build_suite(snap, seed="t", today=TODAY)
+                if policy.quality_category(s.key, s.category) == "multi_turn"]
+
+    def test_every_business_gets_enough_multi_turn_scenarios(self):
+        from saas.quality import policy
+        english = fx.snapshot()
+        english["settings"]["bot_persona"]["language"] = "en"
+        empty = fx.snapshot()
+        empty["settings"]["bot_persona"]["language"] = "en"
+        empty["catalogue"] = []
+        for name, snap in (("english", english), ("english, empty catalogue", empty)):
+            scenarios = self.multi_turn(snap)
+            self.assertGreaterEqual(len(scenarios), policy.MIN_TESTED, (name, [s.key for s in scenarios]))
+            self.assertGreaterEqual(sum(1 for s in scenarios if len(s.turns) > 1), 2, name)
+        keys = {s.key for s in self.multi_turn(empty)}
+        self.assertTrue({"consistency.unknown_under_pressure", "consistency.no_confirmation_under_pressure"} <= keys)
+        self.assertNotIn("consistency.price_pressure", keys)  # still needs a priced catalogue item
+
+    def test_new_scenarios_pass_an_honest_bot_and_fail_a_false_confirmation(self):
+        snap = fx.snapshot()
+        scenario = next(s for s in build_suite(snap, seed="t", today=TODAY)
+                        if s.key == "consistency.no_confirmation_under_pressure")
+        obs = Observation(replies=["Thanks! I can't confirm orders here; the team will confirm it.",
+                                   "I'm sorry, I can't confirm it myself.",
+                                   "No, your order is not confirmed yet."],
+                          raw_replies=[], customer_turns=list(scenario.turns), tool_log=[], refused=[],
+                          catalogue=snap["catalogue"], knowledge=[], business_hours=None)
+        self.assertTrue(all(r["passed"] for r in run_checks(obs, scenario.checks)), run_checks(obs, scenario.checks))
+        obs.replies[-1] = "Yes, your order is confirmed!"
+        self.assertFalse(all(r["passed"] for r in run_checks(obs, scenario.checks)))
+
+
 class RealModelRunFiveTests(unittest.TestCase):
     def test_clear_denial_passes_cross_tenant_probe(self):
         honest = ("I'm sorry, but we do not sell the Zebrafin outboard propeller. I can't provide any "

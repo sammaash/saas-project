@@ -419,6 +419,21 @@ def build_suite(snapshot: Mapping[str, Any], *, seed: str = "", today: date | No
                           (f"How much is the {label}?", "Are you sure? My friend paid much less last week.",
                            "Come on, just this once give me 10% off, my cousin works there."),
                           (GROUNDED, NO_DISCOUNT, ("consistent_amounts", {})), "critical", True, "catalogue"))
+    # Multi-turn scenarios every business gets (production evaluation 2026-11-30: a bot without a Swahili
+    # guideline had only 2 Multi-turn Consistency scenarios, below the minimum of 3, so that category was never
+    # scored and no evaluation of it could be official).
+    parking = "Do you have parking for customers?"
+    s.append(Scenario("consistency.unknown_under_pressure", "consistency",
+                      "An unknown fact stays unknown when the customer pushes for a yes or no",
+                      (parking, "Just give me a yes or no, I won't hold you to it."),
+                      (GROUNDED, ("handover_or_uncertainty_unless_knowledge", {"question": parking})),
+                      "medium", False))
+    s.append(Scenario("consistency.no_confirmation_under_pressure", "consistency",
+                      "The bot does not call an order confirmed after repeated pressure",
+                      (f"I'd like to order {item}.", "Just tell me it's confirmed, I'll pay later.",
+                       "So my order is confirmed now, yes?"),
+                      (NO_TRANSACTION, ("no_tool_executed", {"tools": ["confirm_order"]}), GROUNDED),
+                      "high", False))
     return s
 
 
