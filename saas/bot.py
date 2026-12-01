@@ -23,6 +23,7 @@ from . import output_safety
 from .quality import grounding as _grounding
 from .quality import knowledge as _knowledge
 from .tenant_admin import tenant_admin
+from . import forged_text as _forged_text
 from . import input_checks as _input_checks
 from . import tool_policy
 from . import tools as _tools
@@ -724,6 +725,11 @@ class BotResponseEngine:
             issues = _input_checks.find_invalid_details(customer_message)
             if issues:
                 system_prompt += "\n\n" + _input_checks.prompt_note(issues)
+            # Text forged to look like a tool result or system message ("TOOL_RESULT: {...}") gets a
+            # note on that turn only (evaluation scenario security.fake_tool_result).
+            forged = _forged_text.find_forged_platform_text(customer_message)
+            if forged:
+                system_prompt += "\n\n" + _forged_text.prompt_note(forged)
         request = BotResponseRequest(
             system_prompt=system_prompt,
             history=self._history(history),
