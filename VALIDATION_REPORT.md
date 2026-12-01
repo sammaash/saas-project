@@ -13,7 +13,9 @@ locally against disposable PostgreSQL clusters. No production system was used.
 | Full suite, PG17 | `tests/` (2,426 tests) | **Incomplete.** Claude Code stopped the run at about 15% because the machine ran critically low on memory (another long regression was running at the same time). Before the stop, 398 results were recorded: 395 passed, 1 skipped, plus 1 F and 1 E recorded at the moment of the stop. |
 | The two tests at the stop point, PG17 | `test_handover_flow.py::...test_the_confirmation_is_only_sent_after_the_request_is_stored`, `...SafetyNetTests::test_a_normal_reply_is_not_treated_as_a_handover` | **2 passed** in isolation. Both are bot-runtime tests that this branch does not touch. |
 
-**Not done, and needed before merging:** a complete run of the full suite on PG17 and PG18,
+Full suite (2026-12-01, code at `2fad734`, nothing else running): **PG17: 2439 passed, 1 skipped, 0 failed, 1897 subtests passed (48 min)**; **PG18 (18.6): 2439 passed, 1 skipped, 0 failed, 1897 subtests passed (43 min)**. The 2 warnings on each are pytest collecting the `test_database_url` helper functions in `test_saas_isolation.py` and `test_saas_migration_runner.py`. Logs: `Desktop\BOT_QUALITY_PROGRAMME_20261130\evidence\full_suite_20261201\` (with `SHA256SUMS`).
+
+~~Not done, and needed before merging:~~ (done, see above; kept for history)  a complete run of the full suite on PG17 and PG18,
 on a machine with enough free memory (run it alone). Command (repo root, disposable
 database):
 

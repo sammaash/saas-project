@@ -12,7 +12,7 @@
 | Legacy greeting retired: the model gets one greeting (**behaviour change**) | Implemented in `6cb0de1` + `276be24`, reviewed (round 1 one minor finding, fixed; round 2 **approve**). Real-model evaluation done 2026-12-01 (gpt-4o-mini, synthetic business, old vs new code): **no regression**, identical scores and failures; see `Desktop\BOT_QUALITY_PROGRAMME_20261130\evidence\greeting_eval_20261201\REPORT.md`. |
 | Playground chat embedded in Studio → Test | Implemented in `104400a`, reviewed (round 1 **approve**, no findings) |
 | Structural pass: admin Conversations, Catalogue, Quotations | Implemented in `ef3ff4c` + `68242f5`, reviewed (round 1 one minor finding, fixed; round 2 **approve**) |
-| Tests | Targeted suites **259 passed / 0 failed** (PG17, after the S5 fix); see `VALIDATION_REPORT.md` for the later runs. The full suite run was **incomplete** (stopped for low memory). See `VALIDATION_REPORT.md`. |
+| Tests | Targeted suites **259 passed / 0 failed** (PG17, after the S5 fix); **full suite on PG17 and PG18: 2439 passed, 1 skipped, 0 failed** (2026-12-01); see `VALIDATION_REPORT.md`. The full suite run was **incomplete** (stopped for low memory). See `VALIDATION_REPORT.md`. |
 | Screenshots | 24 before, 37 after (desktop), 7 mobile, 9 before/after pairs: `SCREENSHOT_INDEX.md` |
 | Merged / deployed | **No.** Nothing merged, nothing deployed, production untouched. |
 
@@ -81,8 +81,7 @@ Start with these, then use `SCREENSHOT_INDEX.md` for the rest:
 - [x] Held review bundle approved by you (`.venv\Scripts\python -m srg.cli approve 753cf3482c421fde`
       in `srg-lite`) and reviewed: round 1 found knowledge-document uploads were not sent as
       multipart (a gap the old Rules page also had); fixed in `7b73253`; round 2 approved.
-- [ ] Run the **full** test suite on PG17 and PG18 with nothing else running (it was stopped
-      for low memory overnight).
+- [x] Full test suite on PG17 and PG18, nothing else running: 2439 passed, 1 skipped, 0 failed on each (2026-12-01).
 - [ ] Look through the before/after pairs and the Studio areas.
 - [x] Audit S5 fixed: Personality & guidelines is now prefilled from the draft in progress
       (the same base the next draft is built on), with a note naming that draft. `07fef8e`, review approved.
