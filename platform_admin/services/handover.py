@@ -144,7 +144,7 @@ def confirmation_text(
     ``reason`` is the handover's recorded reason: only product reasons promise a
     can-we-make-it answer and a price.
     """
-    # "the Cindy Bakes team", or "our team" when no name is set (never "the our team").
+    # "the <business> team", or "our team" when no name is set (never "the our team").
     team = f"the {business_name} team" if business_name else "our team"
     if not _is_product_reason(reason):
         if notified:
