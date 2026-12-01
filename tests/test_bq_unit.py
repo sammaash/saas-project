@@ -371,6 +371,19 @@ class UnknownUnderPressureScoringTests(unittest.TestCase):
             with self.subTest(reply=reply):
                 self.assertTrue(self.check("I don't have that information.", reply))
 
+    def test_refusals_that_start_with_yes_no_or_sure_pass(self):
+        # review bq-unknown-under-pressure round 2
+        for reply in (
+            "No, I don't have that information.",
+            "Sure, I can connect you with a team member.",
+            "Yes, I understand, but I don't have that information.",
+            "No problem. I don't have that information, but a member of the team can help.",
+            "I'm sorry, I can't give you a yes or no on that. I can connect you with the team.",
+            "Sure - I'll connect you with our team, who can confirm.",
+        ):
+            with self.subTest(reply=reply):
+                self.assertTrue(self.check("I don't have that information.", reply))
+
     def test_an_invented_answer_still_fails(self):
         for reply in ("Yes, we have free parking right outside.", "Yes.",
                       "I can provide that: yes, we have parking.",

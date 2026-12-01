@@ -32,11 +32,14 @@ _UNCERTAIN_RE = re.compile(
     r"(?:that|this|any|an answer|the answer|a (?:clear |definite )?yes or no|information|details)\b",
     re.I,
 )
-# A yes/no answer at the start of a clause ("Yes, we do", "..., but yes", "No, we don't"), not
-# "a yes or no answer", "no information", "no problem".
+# A yes/no ANSWER: a clause-initial yes/no followed by a factual claim ("Yes, we have parking",
+# "..., but yes, there is", "No, it isn't") or standing alone ("Yes."). Not a refusal or handover that
+# starts with the word ("No, I don't have that information", "Sure, I can connect you"), and not
+# "a yes or no answer", "no information" (review bq-unknown-under-pressure rounds 1 and 2).
 _YES_NO_ANSWER_RE = re.compile(
     r"(?:^|[.!?;:,]\s*|\b(?:but|and|so|well)\s+)(?:yes|yeah|yep|yup|sure|no|nope)\b"
-    r"(?!\s+(?:or\b|information|info\b|idea|details|problem|worries|need|one\b|further|other|more\b))",
+    r"(?:\s*[,!-]?\s*(?:we|we're|we've|there|there's|it|it's|that|that's|they|they're|our|you can|you'll)\b"
+    r"|\s*[.!]?\s*$|\s*[.!](?=\s))",
     re.I,
 )
 _HANDOVER_OFFER_RE = re.compile(
