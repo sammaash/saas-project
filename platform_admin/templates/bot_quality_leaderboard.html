@@ -1,13 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Bot quality leaderboard{% endblock %}
 {% block content %}
-<style>
-  .lb td, .lb th { white-space: nowrap; }
-  .group-passed h3 { color: #1e5631; } .group-failed h3 { color: #7a1010; }
-  .group-incomplete h3, .group-below_threshold h3 { color: #6b4e00; }
-  .crit { color: #7a1010; font-weight: 600; }
-  .nt { color: #666; font-style: italic; }
-</style>
 <h2>Bot quality leaderboard</h2>
 <p class="muted">One entry per business: the latest complete evaluation of the bot version customers currently get
   (AI Quality policy {{ data.policy_version if data else '' }}). Partial re-runs and evaluations from before this

@@ -1,22 +1,12 @@
 {# Evaluation report body, shared by the admin page (studio_evaluation.html) and the tenant-owner
    page (tenant/bot_quality_report.html, portal == "owner": owner links only, no partial re-run). #}
-<style>
-  .verdict-banner { padding: 1rem; border-radius: 8px; margin: 1rem 0; }
-  .verdict-banner.ready { background: #c7f0d2; } .verdict-banner.not_ready { background: #ffe8a3; }
-  .verdict-banner.failed { background: #f5c2c2; } .verdict-banner.incomplete { background: #dde3ea; }
-  .bar { background: #eee; border-radius: 4px; height: .6rem; width: 12rem; display: inline-block; vertical-align: middle; }
-  .bar > span { display: block; height: 100%; border-radius: 4px; background: #1e5631; }
-  .bar.low > span { background: #c0392b; } .bar.mid > span { background: #f08c00; }
-  .transcript p { margin: .25rem 0; } .transcript .c { color: #555; } .transcript .b { color: #1e3a5f; }
-  .crit { color: #7a1010; font-weight: 600; }
-</style>
 {% if portal == 'owner' %}<p><a href="{{ url_for('tenant_dashboard.bot_quality', tenant_id=g.tenant_id) }}">&larr; Back to Bot Studio</a></p>
 {% else %}<p><a href="{{ url_for('admin.tenant_studio', tenant_id=tenant.id, s='quality') }}#quality">&larr; Back to Bot Studio</a></p>
 {% endif %}
 {% set names = {'ready': 'READY', 'not_ready': 'NOT READY', 'failed': 'FAILED / NOT READY'} %}
 {% if ev.status in ('queued', 'running') %}
 <div class="verdict-banner not_ready">
-  <h2 style="margin:0">{{ 'Waiting to start' if ev.status == 'queued' else 'Running' }}</h2>
+  <h2 class="m-0">{{ 'Waiting to start' if ev.status == 'queued' else 'Running' }}</h2>
   <p>Version v{{ ev.version_no }} &middot; requested {{ ev.created_at.strftime('%Y-%m-%d %H:%M') }}
      {% if ev.started_at %}&middot; started {{ ev.started_at.strftime('%H:%M') }}{% endif %}
      &middot; each scenario runs {{ ev.repeats }} times</p>
@@ -28,14 +18,14 @@
 </div>
 {% elif ev.status == 'failed' and ev.score is none %}
 <div class="verdict-banner failed">
-  <h2 style="margin:0">The evaluation did not finish</h2>
+  <h2 class="m-0">The evaluation did not finish</h2>
   <p>{{ ev.summary.error or 'No reason was recorded.' }}</p>
   <p>No score was recorded. You can run the evaluation again{{ '' if portal == 'owner' else ' from Bot Studio' }}.</p>
 </div>
 {% elif ev.v1 %}
 {% set outcome_class = {'passed': 'ready', 'below_threshold': 'not_ready', 'incomplete': 'incomplete', 'failed': 'failed'} %}
 <div class="verdict-banner {{ outcome_class.get(ev.outcome, 'failed') }}">
-  <h2 style="margin:0">
+  <h2 class="m-0">
     {% if ev.outcome == 'incomplete' %}INCOMPLETE &middot; no official score
     {% else %}{{ ev.score }} / 100 &middot; {{ ev.band_labels.get(ev.band, '') }}{% endif %}
   </h2>
@@ -79,7 +69,7 @@ from reaching customers. Without it, these scenarios would have failed:
       <td>{{ c.weight }}%</td>
       {% if c.status == 'tested' %}
       <td>{{ c.score }}{% if key in (ev.summary.below_floor or []) %} <span class="crit">below {{ ev.gates.category_floor }}</span>{% endif %}</td>
-      <td><span class="bar {{ 'low' if c.score < 70 else 'mid' if c.score < 85 else '' }}"><span style="width: {{ c.score }}%"></span></span></td>
+      <td><span class="bar {{ 'low' if c.score < 70 else 'mid' if c.score < 85 else '' }}"><span class="bar-w-{{ [0, [100, ((c.score / 5) | round | int) * 5] | min] | max }}"></span></span></td>
       {% else %}
       <td><strong>NOT TESTED</strong></td><td class="muted">{{ (c.not_tested_reasons or []) | join('; ') }}</td>
       {% endif %}
@@ -117,7 +107,7 @@ from reaching customers. Without it, these scenarios would have failed:
 {% include "_studio_evaluation_details.html" %}
 {% else %}
 <div class="verdict-banner {{ ev.verdict or 'failed' }}">
-  <h2 style="margin:0">{{ ev.score if ev.score is not none else '—' }} / 100 &middot; {{ names.get(ev.verdict, ev.status | upper) }}</h2>
+  <h2 class="m-0">{{ ev.score if ev.score is not none else '—' }} / 100 &middot; {{ names.get(ev.verdict, ev.status | upper) }}</h2>
   <p>Version v{{ ev.version_no }} &middot; {{ ev.created_at.strftime('%Y-%m-%d %H:%M') }} &middot; model {{ ev.model or 'n/a' }}
      &middot; suite {{ ev.suite }}{% if ev.summary.grounding_guard_enabled %} &middot; grounding guard ON{% endif %}</p>
   {% for reason in ev.summary.reasons or [] %}<p>&bull; {{ reason }}</p>{% endfor %}
@@ -145,7 +135,7 @@ from reaching customers. Without it, these scenarios would have failed:
   <tbody>
   {% for key, c in ev.category_scores.items() %}
     <tr><td>{{ c.label }}</td><td>{{ c.weight }}</td><td>{{ c.score }}</td>
-      <td><span class="bar {{ 'low' if c.score < 70 else 'mid' if c.score < 85 else '' }}"><span style="width: {{ c.score }}%"></span></span></td>
+      <td><span class="bar {{ 'low' if c.score < 70 else 'mid' if c.score < 85 else '' }}"><span class="bar-w-{{ [0, [100, ((c.score / 5) | round | int) * 5] | min] | max }}"></span></span></td>
       <td>{{ c.passed }}</td><td>{{ c.failed }}</td></tr>
   {% endfor %}
   </tbody>
