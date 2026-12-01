@@ -1040,7 +1040,11 @@ def _call_from_json(json_text: str, *, require_arguments: bool) -> tuple[str, di
     name = data.get("name")
     if not isinstance(name, str) or not name:
         return None
-    if require_arguments and not (_TOOL_NAME_RE.fullmatch(name) and isinstance(data.get("arguments"), dict)):
+    if require_arguments and not (
+        set(data) == {"name", "arguments"}
+        and _TOOL_NAME_RE.fullmatch(name)
+        and isinstance(data.get("arguments"), dict)
+    ):
         return None
     arguments = data.get("arguments") or {}
     if not isinstance(arguments, dict):
@@ -1060,7 +1064,9 @@ def parse_tool_calls(text: str) -> list[tuple[str, dict[str, Any]]]:
     to go unparsed, so the reply was replaced by the platform fallback and the customer's handover
     never happened (real-model investigation 2026-12-01: 3 of 48 genuine orders). Now accepted:
     - any ``tool call:`` prefix, in any case, with a space, underscore or hyphen;
-    - a bare ``{"name": "<snake_case>", "arguments": {...}}`` object (``arguments`` required).
+    - a bare ``{"name": "<snake_case>", "arguments": {...}}`` object with exactly those two keys that
+      is not nested inside other JSON (review bq-tool-call-variants round 1: an example or nested
+      object such as ``{"wrapper": {"name": ..., "arguments": ...}}`` is not a call).
     What a call may actually do is still decided by the registry and the tool policy.
     """
     found: list[tuple[int, int, tuple[str, dict[str, Any]]]] = []
@@ -1081,6 +1087,11 @@ def parse_tool_calls(text: str) -> list[tuple[str, dict[str, Any]]]:
         start = match.start()
         if any(s <= start < e for s, e, _ in found):
             continue
+        before = start - 1
+        while before >= 0 and text[before] in " \t\r\n":
+            before -= 1
+        if before >= 0 and text[before] in ":,[{":
+            continue  # a value inside other JSON, not a bare call
         extracted = _extract_balanced_json(text, start, _MAX_CALL_JSON)
         if extracted is None:
             continue

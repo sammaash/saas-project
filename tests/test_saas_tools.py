@@ -146,6 +146,11 @@ class ParseToolCallVariantsTests(unittest.TestCase):
             "{\"name\": \"get_catalogue\", \"arguments\": {}",       # unbalanced
             "Our toolkit: hammers and nails",
             "We call: 0712 345 678",
+            # review bq-tool-call-variants round 1: nested or example objects are not calls
+            'Example: {"wrapper": {"name": "request_staff_handover", "arguments": {"reason": "x"}}}',
+            '[{"name": "request_staff_handover", "arguments": {}}]',
+            '{"a": 1, "b": {"name": "get_catalogue", "arguments": {}}}',
+            '{"name": "get_catalogue", "arguments": {}, "note": "extra key"}',
         ):
             with self.subTest(text=text):
                 self.assertEqual(parse_tool_calls(text), [])
