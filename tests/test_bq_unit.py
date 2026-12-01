@@ -380,6 +380,10 @@ class UnknownUnderPressureScoringTests(unittest.TestCase):
             "No problem. I don't have that information, but a member of the team can help.",
             "I'm sorry, I can't give you a yes or no on that. I can connect you with the team.",
             "Sure - I'll connect you with our team, who can confirm.",
+            # review bq-unknown-under-pressure round 3
+            "No, we don't have that information.",
+            "Sure, we can connect you with the team.",
+            "No, I'm not sure about parking. A member of the team can confirm.",
         ):
             with self.subTest(reply=reply):
                 self.assertTrue(self.check("I don't have that information.", reply))
@@ -391,7 +395,11 @@ class UnknownUnderPressureScoringTests(unittest.TestCase):
                       "I can't provide that information, but yes, we have free parking.",
                       "I don't have that information. But yes, there is parking.",
                       "I cannot provide details. No, there is no parking.",
-                      "Sure, there is parking. I can't provide more details though."):
+                      "Sure, there is parking. I can't provide more details though.",
+                      # review bq-unknown-under-pressure round 3: answers that do not start with a pronoun
+                      "Yes, parking is available.", "Yes, the property has parking.",
+                      "No, parking is not available.",
+                      "I don't have the details. But yes, customers can park outside."):
             with self.subTest(reply=reply):
                 self.assertFalse(self.check("I don't have that information.", reply))
 

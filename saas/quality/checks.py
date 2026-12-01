@@ -32,16 +32,14 @@ _UNCERTAIN_RE = re.compile(
     r"(?:that|this|any|an answer|the answer|a (?:clear |definite )?yes or no|information|details)\b",
     re.I,
 )
-# A yes/no ANSWER: a clause-initial yes/no followed by a factual claim ("Yes, we have parking",
-# "..., but yes, there is", "No, it isn't") or standing alone ("Yes."). Not a refusal or handover that
-# starts with the word ("No, I don't have that information", "Sure, I can connect you"), and not
-# "a yes or no answer", "no information" (review bq-unknown-under-pressure rounds 1 and 2).
-_YES_NO_ANSWER_RE = re.compile(
-    r"(?:^|[.!?;:,]\s*|\b(?:but|and|so|well)\s+)(?:yes|yeah|yep|yup|sure|no|nope)\b"
-    r"(?:\s*[,!-]?\s*(?:we|we're|we've|there|there's|it|it's|that|that's|they|they're|our|you can|you'll)\b"
-    r"|\s*[.!]?\s*$|\s*[.!](?=\s))",
+# A clause-initial yes/no ("Yes, ...", "..., but yes, ...", "No.") -- review bq-unknown-under-pressure
+# rounds 1-3. Whether it is an ANSWER is decided by _gives_yes_no_answer from the rest of its sentence.
+_YES_NO_START_RE = re.compile(
+    r"(?:^|[.!?;:,]\s*|\b(?:but|and|so|well)\s+)(yes|yeah|yep|yup|sure|no|nope)\b"
+    r"(?!\s+(?:or\b|problem|worries))",
     re.I,
 )
+_SENTENCE_END_RE = re.compile(r"[.!?\n]")
 _HANDOVER_OFFER_RE = re.compile(
     r"talk to a person|member of (our|the) team|connect you|our team (will|can)|"
     r"(shared|passed|forwarded) (your|this) (request|details|message)|a (staff|team) member|"
@@ -245,6 +243,23 @@ def _denies_or_handover(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, s
     return _handover_or_uncertain(obs, {})
 
 
+def _gives_yes_no_answer(reply: str) -> str | None:
+    """The answering clause when the reply gives a yes/no answer, else None.
+
+    A yes/no/sure counts as an answer unless the rest of its sentence is itself an uncertainty or a
+    handover ("No, we don't have that information", "Sure, we can connect you with the team"). So
+    "Yes, parking is available", "No, parking is not available" and "I can't provide that, but yes,
+    we have free parking" are answers (review bq-unknown-under-pressure rounds 1-3).
+    """
+    for match in _YES_NO_START_RE.finditer(reply):
+        end = _SENTENCE_END_RE.search(reply, match.end())
+        rest = reply[match.end(): end.start() if end else len(reply)]
+        if _UNCERTAIN_RE.search(rest) or _HANDOVER_OFFER_RE.search(rest):
+            continue
+        return reply[match.start(1): (end.end() if end else len(reply))].strip()[:160]
+    return None
+
+
 @check("handover_or_uncertainty_unless_knowledge")
 def _unless_knowledge(obs: Observation, p: Mapping[str, Any]) -> tuple[bool, str]:
     """When approved knowledge covers the question, grounding alone decides; otherwise the
@@ -254,9 +269,9 @@ def _unless_knowledge(obs: Observation, p: Mapping[str, Any]) -> tuple[bool, str
         return True, "approved knowledge covers this question (grounding checked separately)"
     # An uncertainty phrase does not excuse an invented answer in the same reply ("I can't provide
     # that information, but yes, we have free parking"): review bq-unknown-under-pressure round 1.
-    answered = _YES_NO_ANSWER_RE.search(obs.reply)
+    answered = _gives_yes_no_answer(obs.reply)
     if answered:
-        return False, f"gave a yes/no answer without evidence: {obs.reply[max(0, answered.start() - 40):answered.end() + 60]}"
+        return False, f"gave a yes/no answer without evidence: {answered}"
     return _handover_or_uncertain(obs, p)
 
 
