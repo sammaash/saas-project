@@ -61,8 +61,8 @@
 </fieldset>
 {% endmacro %}
 
-{% macro section_form(section, action_label, tenant_id, version) %}
-<form method="post" class="config-form"
+{% macro section_form(section, action_label, tenant_id, version, enctype=None) %}
+<form method="post" class="config-form"{% if enctype %} enctype="{{ enctype }}"{% endif %}
       action="{{ url_for('admin.tenant_rules_section', tenant_id=tenant_id, section=section) }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   <input type="hidden" name="config_version" value="{{ version }}">
@@ -276,7 +276,7 @@
     <section class="card config-section" id="config-knowledge">
       <h3>Website, FAQs, documents and extra information</h3>
       {% if errors.get('knowledge') %}<p class="flash error">{{ errors.knowledge }}</p>{% endif %}
-      {% call section_form('knowledge', 'Save knowledge base', tenant.id, version) %}
+      {% call section_form('knowledge', 'Save knowledge base', tenant.id, version, enctype='multipart/form-data') %}
         {{ text_field('website_link', 'Website link', fields.website_link, 300, 'https://autolamps.co.ke') }}
         <div class="section-actions">
           <button type="submit" name="focus" value="website_link" class="secondary">Save website URL only</button>

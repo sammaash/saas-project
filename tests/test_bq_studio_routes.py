@@ -150,6 +150,19 @@ class StudioRouteTests(unittest.TestCase):
         self.assertEqual(page.count('name="greeting"'), 2)  # + the labelled legacy field under Advanced
         self.assertIn("Legacy greeting", page)
 
+    def test_knowledge_form_can_upload_documents(self):
+        # The knowledge section has a file input, so its form must be multipart, or the browser
+        # sends no files.
+        self.login()
+        page = self.client.get(f"/tenants/{TENANT}/studio?s=knowledge").get_data(as_text=True)
+        start = page.index(f'action="/tenants/{TENANT}/rules/knowledge"')
+        form_tag = page[page.rindex("<form", 0, start):start]
+        self.assertIn('enctype="multipart/form-data"', form_tag)
+        self.assertIn('name="document_uploads"', page[start:page.index("</form>", start)])
+        # Other section forms keep the default encoding.
+        start = page.index(f'action="/tenants/{TENANT}/rules/persona"')
+        self.assertNotIn("enctype", page[page.rindex("<form", 0, start):start])
+
     def test_studio_home_lists_businesses(self):
         self.login()
         with patch("platform_admin.routes.studio.tenant_service.list_tenants", return_value=[

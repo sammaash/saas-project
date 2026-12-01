@@ -587,6 +587,18 @@ class KnowledgeBaseTests(ConfigurationManagerTestCase):
         self.assertIn("no longer exists", response.get_data(as_text=True))
         self.assertEqual(self.stored(self.tenant_id), before)
 
+    def test_an_uploaded_document_is_registered_by_the_knowledge_save(self):
+        import io
+
+        response = self.post(f"/tenants/{self.tenant_id}/rules/knowledge", {
+            "present_documents": "1",
+            "documents": ["warranty.pdf", "returns.docx"],
+            "document_uploads": (io.BytesIO(b"%PDF-1.4 test"), "menu.pdf"),
+        })
+        self.assertEqual(response.status_code, 302)
+        knowledge = self.stored(self.tenant_id)["configuration"]["knowledge_base"]
+        self.assertEqual(knowledge["documents"], ["menu.pdf", "returns.docx", "warranty.pdf"])
+
     def test_removing_a_document_is_an_explicit_single_item_action(self):
         response = self.section("document", document_name="warranty.pdf")
         self.assertEqual(response.status_code, 302)
