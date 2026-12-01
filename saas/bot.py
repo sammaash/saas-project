@@ -7,6 +7,7 @@ channel-specific orchestration outside this module.
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import re
@@ -254,6 +255,10 @@ class OpenAIChatProvider:
             return "provider network request failed"
         if isinstance(error, (TimeoutError, socket.timeout)):
             return "provider connection timed out"
+        if isinstance(error, (OSError, http.client.HTTPException)) and not isinstance(
+            error, urllib.error.HTTPError
+        ):
+            return "provider network request failed"
         if isinstance(error, (TypeError, ValueError, KeyError, IndexError)):
             return "provider response was malformed"
         if parameter == "max_tokens":
@@ -311,6 +316,10 @@ class OpenAIChatProvider:
         elif isinstance(error, (TimeoutError, socket.timeout)):
             code = "timeout"
             message = "request timed out"
+        elif isinstance(error, (OSError, http.client.HTTPException)):
+            # A connection reset or truncated body while reading the response (not wrapped in URLError).
+            code = "network_error"
+            message = "provider connection failed"
         elif isinstance(error, ValueError):
             code = "malformed_response"
             message = "response body could not be parsed"
@@ -420,6 +429,13 @@ class OpenAIChatProvider:
         except (TimeoutError, socket.timeout) as error:
             self._log_request_timing(
                 started, api_started, response_processing_started, "timeout"
+            )
+            self._raise_provider_error(error, request)
+        except (OSError, http.client.HTTPException) as error:
+            # urlopen wraps connection errors in URLError, but a reset or a truncated body
+            # while reading the response escapes as ConnectionResetError / IncompleteRead.
+            self._log_request_timing(
+                started, api_started, response_processing_started, "network_error"
             )
             self._raise_provider_error(error, request)
         except (TypeError, ValueError, KeyError, IndexError) as error:

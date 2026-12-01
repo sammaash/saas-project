@@ -346,6 +346,39 @@ class BotResponseEngineTests(unittest.TestCase):
         self.assertNotIn("private customer message", diagnostic)
         self.assertNotIn("example.invalid", diagnostic)
 
+    def test_openai_provider_classifies_connection_errors_while_reading(self):
+        """A reset or truncated body during response.read() is a provider network failure, not a crash."""
+        import http.client
+        from unittest.mock import MagicMock
+
+        request = BotResponseRequest(
+            system_prompt="system",
+            history=(),
+            customer_message="private customer message",
+            channel="admin-playground",
+            safe_test_mode=True,
+        )
+        provider = OpenAIChatProvider("test-key", "gpt-4o-mini")
+        for error in (
+            ConnectionResetError(10054, "An existing connection was forcibly closed by the remote host"),
+            http.client.IncompleteRead(b"partial private customer message"),
+            http.client.RemoteDisconnected("Remote end closed connection without response"),
+        ):
+            with self.subTest(type(error).__name__):
+                response = MagicMock()
+                response.__enter__.return_value.read.side_effect = error
+                with self.assertLogs("saas.bot", level="ERROR") as captured:
+                    with patch("saas.bot.urllib.request.urlopen", return_value=response):
+                        with self.assertRaises(BotProviderError) as raised:
+                            provider.generate(request)
+                self.assertEqual(str(raised.exception), PROVIDER_FAILURE_MESSAGE)
+                diagnostic = "\n".join(captured.output)
+                self.assertIn("code=network_error", diagnostic)
+                self.assertIn(f"type={type(error).__name__}", diagnostic)
+                self.assertIn("message=provider network request failed", diagnostic)
+                self.assertNotIn("test-key", diagnostic)
+                self.assertNotIn("private customer message", diagnostic)
+
     def test_openai_provider_logs_malformed_response_without_body(self):
         request = BotResponseRequest(
             system_prompt="system",
