@@ -92,10 +92,10 @@ to any service function, to any save semantics, or to the model's prompts or eva
    not from the draft in progress (audit S5). Saving a second draft from it can therefore undo
    a guideline change, such as the grounding guard, made in the first draft. Fixing it means
    choosing which values to prefill, which is a data-behaviour decision. Left for the owner.
-2. The legacy `business_hours.greeting` is still sent to the model alongside
-   `bot_persona.greeting`. Retiring it is a prompt/data change and needs its own review and an
-   evaluation run.
-3. The global Bot Playground and the menu simulator are separate pages linked from Studio →
-   Test. They are not embedded.
-4. The admin Conversations, catalogue and quotation pages got the new shell and styles but no
-   structural redesign.
+2. **Done in `6cb0de1` (review approved):** the model now receives one greeting:
+   `bot_persona.greeting`, or the legacy `business_hours.greeting` only while that is empty
+   (live bot, evaluation snapshots and the `get_business_rules` tool). Stored data is unchanged.
+   A real-model evaluation is still needed before it ships.
+3. **Done in `104400a`:** the playground chat is embedded in Studio → Test (same session history
+   and API). The menu simulator is still a linked page.
+4. **Done in `ef3ff4c`:** structural pass on the admin Conversations, catalogue and quotation pages.

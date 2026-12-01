@@ -9,7 +9,10 @@
 | Design system and sidebar layouts (admin and business portal) | Implemented, reviewed (**approve**) |
 | Rules / AI consolidated into Bot Studio | Implemented, reviewed (round 1 request changes, fixed; round 2 **approve**) |
 | Guidelines form prefilled from the working draft (audit S5) | Implemented in `07fef8e`, reviewed (round 1 **approve**, no findings) |
-| Tests | Targeted suites **259 passed / 0 failed** (PG17, after the S5 fix). The full suite run was **incomplete** (stopped for low memory). See `VALIDATION_REPORT.md`. |
+| Legacy greeting retired: the model gets one greeting (**behaviour change**) | Implemented in `6cb0de1` + `276be24`, reviewed (round 1 one minor finding, fixed; round 2 **approve**). **Needs a real-model evaluation before it ships.** |
+| Playground chat embedded in Studio → Test | Implemented in `104400a`, reviewed (round 1 **approve**, no findings) |
+| Structural pass: admin Conversations, Catalogue, Quotations | Implemented in `ef3ff4c` + `68242f5`, reviewed (round 1 one minor finding, fixed; round 2 **approve**) |
+| Tests | Targeted suites **259 passed / 0 failed** (PG17, after the S5 fix); see `VALIDATION_REPORT.md` for the later runs. The full suite run was **incomplete** (stopped for low memory). See `VALIDATION_REPORT.md`. |
 | Screenshots | 24 before, 37 after (desktop), 7 mobile, 9 before/after pairs: `SCREENSHOT_INDEX.md` |
 | Merged / deployed | **No.** Nothing merged, nothing deployed, production untouched. |
 
@@ -22,11 +25,16 @@
   3. `080d376` docs, reports and screenshots
   4. `7b73253` knowledge uploads sent as multipart
   5. `07fef8e` guidelines form prefilled from the working draft (audit S5)
+  6. `6cb0de1`, `276be24` legacy greeting retired (one greeting reaches the model)
+  7. `104400a` playground chat embedded in Studio → Test
+  8. `ef3ff4c`, `68242f5` structural pass on Conversations, Catalogue and Quotations
 - Pushed to `origin/feat/bot-studio-centred-ux-redesign` up to `a33284a`. **`07fef8e` and later are local only.** No pull request was opened.
 - The diff touches only `platform_admin/templates`, `platform_admin/static`, `platform_admin/routes`
   (presentation and redirects) and `tests/`, plus one read-only addition in
   `platform_admin/services/bot_studio.py` for the S5 fix (`overview()` also returns the working
-  copy). There are no changes under `db/` or `saas/`.
+  copy). The greeting retirement changes `saas/` (`saas/persona.py` new; `saas/bot.py`,
+  `saas/tools.py`, `saas/quality/evaluation.py` use it): what the model receives changes.
+  There are no changes under `db/` and no stored data is changed.
 
 ## C. How to run it locally
 
@@ -84,11 +92,12 @@ Start with these, then use `SCREENSHOT_INDEX.md` for the rest:
 ## G. Next steps
 
 1. ~~Prefill Personality & guidelines from the working draft (fix S5)~~ Done, `07fef8e`.
-2. Retire the legacy greeting: migrate its value into `bot_persona.greeting` where that is empty,
-   stop sending it to the model, re-evaluate affected businesses.
-3. Embed the playground in Studio → Test, instead of linking to it.
-4. Structural pass on admin Conversations, Catalogue and Quotations (they have the new shell
-   and styles only).
+2. ~~Retire the legacy greeting~~ Done in code (`6cb0de1`), without a data migration: the legacy
+   value is used only while the Personality greeting is empty. **Still needed:** a real-model
+   evaluation of businesses that have both greetings set, before this ships.
+3. ~~Embed the playground in Studio → Test~~ Done, `104400a` (chat only; catalogue, cart and
+   checkout stay on the full playground page).
+4. ~~Structural pass on admin Conversations, Catalogue and Quotations~~ Done, `ef3ff4c`.
 5. A screenshot check in CI, using the local harness approach, so layout regressions are visible.
 
 Unrelated to this branch, from the same night: the D-19 / multi-turn branch

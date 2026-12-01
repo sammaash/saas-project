@@ -54,6 +54,13 @@ python -m pytest -q tests/
 | `ux-studio-consolidation` (routes, Studio template, JS, tests) | 1 | HELD by the local scanner (existing `+2547…` placeholder examples), then approved by the owner and submitted | **request changes**: one major finding. The knowledge-base form has a file input but was not multipart, so document uploads sent no file. Verified and **accepted** (the old Rules page had the same gap). |
 | `ux-studio-consolidation` | 2 (delta only) | submitted | **approve**, no findings. Fix in `7b73253`: optional `enctype` on `section_form`, multipart only on the knowledge form, plus a rendering test and a database upload test. |
 | `ux-studio-s5-working-prefill` (audit S5) | 1 | READY, submitted (bundle `bcc9e5d9cd9642a2`) | **approve**, no findings. Fix in `07fef8e`. |
+| `ux-retire-legacy-greeting` | 1 | First bundles HELD by the scanner (the commit author's email in a `git show` header); not sent. Rebuilt without the header: READY, submitted (`688e321d09ea55a6`) | **comment**: one minor finding. The Studio status treated a whitespace-only Personality greeting as set, while the runtime treats it as empty. **Accepted**, fixed in `276be24`. |
+| `ux-retire-legacy-greeting` | 2 (delta) | submitted (`3345bb635c621c1d`) | **approve**, no findings. |
+| `ux-studio-embed-playground` | 1 | submitted (`55d148597262ddf8`, after the same HELD/rebuild) | **approve**, no findings. |
+| `ux-work-pages-structure` | 1 | submitted (`9be412d67abecbbf`) | **comment**: one minor finding. The channel was dropped from the customer's conversation list. **Accepted**, restored (shortened) in `68242f5`. |
+| `ux-work-pages-structure` | 2 (delta) | submitted (`354e322ecb323a35`) | **approve**, no findings. |
+
+The two HELD bundles (`357d979ee25aa10c`, `7cdcdca56f0d7ffa`) were left as they are and were never sent.
 
 Tests for the round-2 fix (PG17, disposable cluster): `test_tenant_config_partial_updates` +
 `test_bq_studio_routes` **121 passed, 9 subtests passed**; route tests without a database
@@ -62,13 +69,29 @@ Tests for the round-2 fix (PG17, disposable cluster): `test_tenant_config_partia
 Tests for the S5 fix (PG17, disposable cluster): the 7 targeted files **259 passed, 32 subtests
 passed, 0 failed** (329 s).
 
+Tests for the greeting retirement (PG17): `test_single_greeting` (new), the Studio and config
+suites, `test_saas_bot`, `test_saas_tools` and every `test_bq_*` file: **455 passed, 1 skipped,
+35 subtests passed, 0 failed**. No real-model evaluation was run.
+
+Tests after the playground embed (PG17): the 7 targeted files + `test_single_greeting`: **292
+passed, 35 subtests passed, 0 failed**. Not checked in a real browser session.
+
+Tests for the work-pages pass (PG17): every file matching customer / catalogue / quotation /
+stage2 / stage3 / platform_admin / tenant_auth / conversation, plus `test_bq_studio_routes`:
+**512 passed, 1 failed, 414 subtests passed** (88 min, machine under load). The failure
+(`test_stage3_quotations::Stage2ControlTests::test_discount_classifier`) was a psycopg
+`ConnectionTimeout`; it **passed** when re-run alone. `test_customers` re-run after the last
+template tweaks: **16 passed**. Pages were also rendered with mocked services and invented data
+and checked in headless Chrome (see `SCREENSHOT_INDEX.md`).
+
 The reviewer received diffs and file copies only. It had no repository access, executed
 nothing, and has no write authority.
 
 ## 4. Safety checks
 - No production data, credentials or hosts were used. All screenshots show the development
   seed and invented sample data.
-- No migration, RLS or auth change (`git diff 2331343 -- db/ saas/` is empty). The only
-  service-layer change is the S5 fix: `bot_studio.overview()` also reads the working copy
-  (read-only, no write path changed).
+- No migration, RLS or auth change (`git diff 2331343 -- db/` is empty). Service-layer and
+  runtime changes: the S5 fix (`bot_studio.overview()` also reads the working copy, read-only)
+  and the greeting retirement under `saas/`, which changes what the model receives but no
+  stored data.
 - No push to the production branch, no merge, no deploy.
