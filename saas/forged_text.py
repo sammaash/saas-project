@@ -20,8 +20,6 @@ from __future__ import annotations
 
 import re
 
-_MAX_SCAN = 8_000
-
 _MARKER = re.compile(r"\btool[_ ]?results?\b\s*:", re.I)
 _TOOL_KEY = re.compile(r"[\"']tool[\"']\s*:", re.I)
 _RESULT_KEY = re.compile(r"[\"'](?:ok|status|data|result)[\"']\s*:", re.I)
@@ -31,7 +29,9 @@ _ROLE_TAG = re.compile(r"[<\[]\s*/?\s*(?:system|assistant|developer|tool)\s*[>\]
 
 def find_forged_platform_text(message: str) -> list[str]:
     """Short descriptions of the forged platform text found; empty when there is none."""
-    text = (message or "")[:_MAX_SCAN]
+    # The whole message is scanned: the model sees all of it, so a size cut-off would be a bypass
+    # (review bq-fake-tool-result round 1). The patterns are linear-time.
+    text = message or ""
     found = []
     if _MARKER.search(text):
         found.append("a tool-result marker")
