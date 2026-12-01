@@ -71,7 +71,17 @@ passed, 0 failed** (329 s).
 
 Tests for the greeting retirement (PG17): `test_single_greeting` (new), the Studio and config
 suites, `test_saas_bot`, `test_saas_tools` and every `test_bq_*` file: **455 passed, 1 skipped,
-35 subtests passed, 0 failed**. No real-model evaluation was run.
+35 subtests passed, 0 failed**.
+
+Real-model evaluation of the greeting change (2026-12-01, owner go-ahead; gpt-4o-mini, synthetic
+seed business, disposable PG17; same configuration on `4566717` and on the branch head):
+- Full standard suite, both greetings set: **identical** on old and new code: provisional 91.14,
+  the same category scores, the same 5 failed scenarios and outcome FAILED. That outcome is the seed
+  business's unguarded baseline configuration, not this change.
+- Greeting probe (9 replies per case): with both greetings, the Personality greeting was used 9/9
+  on both versions and the legacy one 0/9; with only a legacy greeting it was used 7/9 (old) and
+  9/9 (new).
+- Evidence: `Desktop\BOT_QUALITY_PROGRAMME_20261130\evidence\greeting_eval_20261201\REPORT.md` (with `SHA256SUMS`). 189 + 190 model calls, no provider errors.
 
 Tests after the playground embed (PG17): the 7 targeted files + `test_single_greeting`: **292
 passed, 35 subtests passed, 0 failed**. Not checked in a real browser session.

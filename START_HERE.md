@@ -9,7 +9,7 @@
 | Design system and sidebar layouts (admin and business portal) | Implemented, reviewed (**approve**) |
 | Rules / AI consolidated into Bot Studio | Implemented, reviewed (round 1 request changes, fixed; round 2 **approve**) |
 | Guidelines form prefilled from the working draft (audit S5) | Implemented in `07fef8e`, reviewed (round 1 **approve**, no findings) |
-| Legacy greeting retired: the model gets one greeting (**behaviour change**) | Implemented in `6cb0de1` + `276be24`, reviewed (round 1 one minor finding, fixed; round 2 **approve**). **Needs a real-model evaluation before it ships.** |
+| Legacy greeting retired: the model gets one greeting (**behaviour change**) | Implemented in `6cb0de1` + `276be24`, reviewed (round 1 one minor finding, fixed; round 2 **approve**). Real-model evaluation done 2026-12-01 (gpt-4o-mini, synthetic business, old vs new code): **no regression**, identical scores and failures; see `Desktop\BOT_QUALITY_PROGRAMME_20261130\evidence\greeting_eval_20261201\REPORT.md`. |
 | Playground chat embedded in Studio → Test | Implemented in `104400a`, reviewed (round 1 **approve**, no findings) |
 | Structural pass: admin Conversations, Catalogue, Quotations | Implemented in `ef3ff4c` + `68242f5`, reviewed (round 1 one minor finding, fixed; round 2 **approve**) |
 | Tests | Targeted suites **259 passed / 0 failed** (PG17, after the S5 fix); see `VALIDATION_REPORT.md` for the later runs. The full suite run was **incomplete** (stopped for low memory). See `VALIDATION_REPORT.md`. |
@@ -93,8 +93,8 @@ Start with these, then use `SCREENSHOT_INDEX.md` for the rest:
 
 1. ~~Prefill Personality & guidelines from the working draft (fix S5)~~ Done, `07fef8e`.
 2. ~~Retire the legacy greeting~~ Done in code (`6cb0de1`), without a data migration: the legacy
-   value is used only while the Personality greeting is empty. **Still needed:** a real-model
-   evaluation of businesses that have both greetings set, before this ships.
+   value is used only while the Personality greeting is empty. Real-model evaluation done
+   2026-12-01: no regression (`Desktop\BOT_QUALITY_PROGRAMME_20261130\evidence\greeting_eval_20261201\REPORT.md`).
 3. ~~Embed the playground in Studio → Test~~ Done, `104400a` (chat only; catalogue, cart and
    checkout stay on the full playground page).
 4. ~~Structural pass on admin Conversations, Catalogue and Quotations~~ Done, `ef3ff4c`.

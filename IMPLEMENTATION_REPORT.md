@@ -95,7 +95,8 @@ to any service function, to any save semantics, or to the model's prompts or eva
 2. **Done in `6cb0de1` (review approved):** the model now receives one greeting:
    `bot_persona.greeting`, or the legacy `business_hours.greeting` only while that is empty
    (live bot, evaluation snapshots and the `get_business_rules` tool). Stored data is unchanged.
-   A real-model evaluation is still needed before it ships.
+   Real-model evaluation 2026-12-01: no regression against the previous code on the same
+   configuration (`Desktop\BOT_QUALITY_PROGRAMME_20261130\evidence\greeting_eval_20261201\REPORT.md`).
 3. **Done in `104400a`:** the playground chat is embedded in Studio → Test (same session history
    and API). The menu simulator is still a linked page.
 4. **Done in `ef3ff4c`:** structural pass on the admin Conversations, catalogue and quotation pages.
