@@ -8,7 +8,8 @@
 | New information architecture | Done: `NEW_INFORMATION_ARCHITECTURE.md` |
 | Design system and sidebar layouts (admin and business portal) | Implemented, reviewed (**approve**) |
 | Rules / AI consolidated into Bot Studio | Implemented, reviewed (round 1 request changes, fixed; round 2 **approve**) |
-| Tests | Targeted suites **256 passed / 0 failed** (PG17). The full suite run was **incomplete** (stopped for low memory). See `VALIDATION_REPORT.md`. |
+| Guidelines form prefilled from the working draft (audit S5) | Implemented in `07fef8e`, reviewed (round 1 **approve**, no findings) |
+| Tests | Targeted suites **259 passed / 0 failed** (PG17, after the S5 fix). The full suite run was **incomplete** (stopped for low memory). See `VALIDATION_REPORT.md`. |
 | Screenshots | 24 before, 37 after (desktop), 7 mobile, 9 before/after pairs: `SCREENSHOT_INDEX.md` |
 | Merged / deployed | **No.** Nothing merged, nothing deployed, production untouched. |
 
@@ -18,11 +19,14 @@
 - Commits:
   1. `6a940b8` UX: shared design system and sidebar layouts for admin and business portal
   2. `3239bd9` UX: consolidate Rules / AI into Bot Studio as the single configuration place
-  3. (branch head) docs, reports and screenshots
-- Pushed to `origin/feat/bot-studio-centred-ux-redesign`. No pull request was opened.
+  3. `080d376` docs, reports and screenshots
+  4. `7b73253` knowledge uploads sent as multipart
+  5. `07fef8e` guidelines form prefilled from the working draft (audit S5)
+- Pushed to `origin/feat/bot-studio-centred-ux-redesign` up to `a33284a`. **`07fef8e` and later are local only.** No pull request was opened.
 - The diff touches only `platform_admin/templates`, `platform_admin/static`, `platform_admin/routes`
-  (presentation and redirects) and `tests/`. There are no changes under `db/`, `saas/` or
-  `platform_admin/services/`.
+  (presentation and redirects) and `tests/`, plus one read-only addition in
+  `platform_admin/services/bot_studio.py` for the S5 fix (`overview()` also returns the working
+  copy). There are no changes under `db/` or `saas/`.
 
 ## C. How to run it locally
 
@@ -72,14 +76,14 @@ Start with these, then use `SCREENSHOT_INDEX.md` for the rest:
 - [ ] Run the **full** test suite on PG17 and PG18 with nothing else running (it was stopped
       for low memory overnight).
 - [ ] Look through the before/after pairs and the Studio areas.
-- [ ] Decide on the pre-existing issue: Personality & guidelines is prefilled from the
-      *live* settings, not from the draft in progress (audit S5).
+- [x] Audit S5 fixed: Personality & guidelines is now prefilled from the draft in progress
+      (the same base the next draft is built on), with a note naming that draft. `07fef8e`, review approved.
 - [ ] Decide whether to retire `business_hours.greeting` (needs its own change and an evaluation run).
 - [ ] When happy, open a PR from this branch. I have not opened one.
 
 ## G. Next steps
 
-1. Prefill Personality & guidelines from the working draft (fix S5), with a test.
+1. ~~Prefill Personality & guidelines from the working draft (fix S5)~~ Done, `07fef8e`.
 2. Retire the legacy greeting: migrate its value into `bot_persona.greeting` where that is empty,
    stop sending it to the model, re-evaluate affected businesses.
 3. Embed the playground in Studio → Test, instead of linking to it.

@@ -30,7 +30,7 @@ people down or confuses them. **Low** is polish.
 | S2 | The page never shows the current state at a glance: which version is live, which draft is in progress, the latest result, or whether the grounding guard is on. You have to scroll to the version table. | Medium |
 | S3 | The "Business profile" section prints opening hours as raw JSON (`{"mon": {"close": "18:00", ...}}`). | Low |
 | S4 | The "Edit hours and rules" link sends the admin to the other configuration tab (A1). | Medium |
-| S5 | The guidelines form is prefilled from the **live** settings, not from the draft being worked on. After saving a draft with the guard on, the form shows the guard checkbox unticked, so a second draft saved from it would switch the guard off. The redesign keeps this data behaviour and labels the status-strip guard value "(live)". The fix is listed under next steps. | Medium (pre-existing) |
+| S5 | The guidelines form is prefilled from the **live** settings, not from the draft being worked on. After saving a draft with the guard on, the form shows the guard checkbox unticked, so a second draft saved from it would switch the guard off. The redesign keeps this data behaviour and labels the status-strip guard value "(live)". **Fixed in `07fef8e`**: the form is prefilled from the working draft. | Medium (pre-existing) |
 | S6 | Button styles are uniform: Evaluate, Approve and Archive look the same as the primary "Save as draft". Only Activate has a distinct outline. | Low |
 
 ### 1.3 Rules / AI (before)

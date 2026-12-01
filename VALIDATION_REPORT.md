@@ -53,10 +53,14 @@ python -m pytest -q tests/
 | `ux-shell-design-system` (CSS and layouts) | 1 | submitted | **approve**, no findings |
 | `ux-studio-consolidation` (routes, Studio template, JS, tests) | 1 | HELD by the local scanner (existing `+2547…` placeholder examples), then approved by the owner and submitted | **request changes**: one major finding. The knowledge-base form has a file input but was not multipart, so document uploads sent no file. Verified and **accepted** (the old Rules page had the same gap). |
 | `ux-studio-consolidation` | 2 (delta only) | submitted | **approve**, no findings. Fix in `7b73253`: optional `enctype` on `section_form`, multipart only on the knowledge form, plus a rendering test and a database upload test. |
+| `ux-studio-s5-working-prefill` (audit S5) | 1 | READY, submitted (bundle `bcc9e5d9cd9642a2`) | **approve**, no findings. Fix in `07fef8e`. |
 
 Tests for the round-2 fix (PG17, disposable cluster): `test_tenant_config_partial_updates` +
 `test_bq_studio_routes` **121 passed, 9 subtests passed**; route tests without a database
 (`test_bq_studio_routes`, `test_menu_simulator`, `test_bq_owner_routes`) **65 passed**.
+
+Tests for the S5 fix (PG17, disposable cluster): the 7 targeted files **259 passed, 32 subtests
+passed, 0 failed** (329 s).
 
 The reviewer received diffs and file copies only. It had no repository access, executed
 nothing, and has no write authority.
@@ -64,6 +68,7 @@ nothing, and has no write authority.
 ## 4. Safety checks
 - No production data, credentials or hosts were used. All screenshots show the development
   seed and invented sample data.
-- No migration, RLS, auth or service-layer change (`git diff 2331343 -- db/ saas/
-  platform_admin/services/` is empty).
+- No migration, RLS or auth change (`git diff 2331343 -- db/ saas/` is empty). The only
+  service-layer change is the S5 fix: `bot_studio.overview()` also reads the working copy
+  (read-only, no write path changed).
 - No push to the production branch, no merge, no deploy.

@@ -88,7 +88,7 @@ to any service function, to any save semantics, or to the model's prompts or eva
 - All JSON endpoints (`/rules/config`, playground API, inbox updates).
 
 ## 3. Known limitations and follow-ups
-1. **Pre-existing:** the Personality & guidelines form is prefilled from the *live* settings,
+1. **Fixed in `07fef8e` (review approved):** was: the Personality & guidelines form is prefilled from the *live* settings,
    not from the draft in progress (audit S5). Saving a second draft from it can therefore undo
    a guideline change, such as the grounding guard, made in the first draft. Fixing it means
    choosing which values to prefill, which is a data-behaviour decision. Left for the owner.
