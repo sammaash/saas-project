@@ -41,10 +41,10 @@ from tests.fakes.fake_whatsapp import FakeWhatsAppProvider
 
 try:
     from .saas_test_support import SaasDatabaseTestCase, app_backend_test_url
-    from .saas_test_support import test_database_url as _superuser_url
+    from .saas_test_support import configured_test_database_url as _superuser_url
 except ImportError:  # pragma: no cover
     from saas_test_support import SaasDatabaseTestCase, app_backend_test_url  # type: ignore[no-redef]
-    from saas_test_support import test_database_url as _superuser_url  # type: ignore[no-redef]
+    from saas_test_support import configured_test_database_url as _superuser_url  # type: ignore[no-redef]
 
 _REPO = pathlib.Path(__file__).resolve().parents[1]
 _SHUTDOWN_TARGET_S = 20.0

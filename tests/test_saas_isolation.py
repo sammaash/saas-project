@@ -40,7 +40,7 @@ try:  # `tests` is a package when run as `python -m unittest tests.test_...`
         TENANT_TWO_PHONE_NUMBER_ID,
         app_backend_test_url,
         SaasDatabaseTestCase,
-        test_database_url,
+        configured_test_database_url,
     )
 except ImportError:  # ...and a plain directory under `discover -s tests`
     from saas_test_support import (  # type: ignore[no-redef]
@@ -63,7 +63,7 @@ except ImportError:  # ...and a plain directory under `discover -s tests`
         TENANT_TWO_PHONE_NUMBER_ID,
         app_backend_test_url,
         SaasDatabaseTestCase,
-        test_database_url,
+        configured_test_database_url,
     )
 
 try:  # optional dependency: the whole suite is skipped without it
@@ -627,7 +627,7 @@ class TenantContextHelperTests(SaasDatabaseTestCase):
         from saas import db
 
         with self.assertRaisesRegex(RuntimeError, "expected session and current role"):
-            db.connect(test_database_url())
+            db.connect(configured_test_database_url())
 
         url = _app_backend_url()
         self.assertIsNotNone(url)
