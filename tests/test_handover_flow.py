@@ -767,8 +767,18 @@ class HandoverTextTests(unittest.TestCase):
         for text in (shared, logged):
             self.assertNotIn("actual price", text)
             self.assertNotIn("make it", text)
-        self.assertIn(
-            "our team", handover_service.confirmation_text("", None, notified=True, reason="customer_request")
+        for reason in ("customer_request", "custom_order", None):
+            for notified in (True, False):
+                with self.subTest(reason=reason, notified=notified):
+                    text = handover_service.confirmation_text("", "cake", notified=notified, reason=reason)
+                    self.assertIn("our team", text)
+                    self.assertNotIn("the our", text)
+        # A named business keeps the existing product wording exactly.
+        self.assertEqual(
+            handover_service.confirmation_text("Test Bakery", "pina colada cake", notified=True),
+            "Thanks for your interest in our pina colada cake! I've shared your request with the "
+            "Test Bakery team. Our staff will get back to you soon to confirm whether we can make "
+            "it and provide the actual price.",
         )
 
     def test_a_non_product_notification_asks_staff_to_reply_not_to_quote(self):

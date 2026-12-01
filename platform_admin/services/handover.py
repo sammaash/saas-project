@@ -144,9 +144,9 @@ def confirmation_text(
     ``reason`` is the handover's recorded reason: only product reasons promise a
     can-we-make-it answer and a price.
     """
-    business = business_name or "our"
+    # "the Cindy Bakes team", or "our team" when no name is set (never "the our team").
+    team = f"the {business_name} team" if business_name else "our team"
     if not _is_product_reason(reason):
-        team = f"the {business_name} team" if business_name else "our team"
         if notified:
             return (
                 f"Thanks for your message! I've passed it to {team}, and a member of staff "
@@ -162,11 +162,11 @@ def confirmation_text(
         opener = "Thanks for your message!"
     if notified:
         return (
-            f"{opener} I've shared your request with the {business} team. Our staff will get "
+            f"{opener} I've shared your request with {team}. Our staff will get "
             "back to you soon to confirm whether we can make it and provide the actual price."
         )
     return (
-        f"{opener} I've logged your request for the {business} team. Our staff will get back "
+        f"{opener} I've logged your request for {team}. Our staff will get back "
         "to you soon to confirm whether we can make it and provide the actual price."
     )
 
