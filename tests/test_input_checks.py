@@ -85,7 +85,9 @@ class LongInput(unittest.TestCase):
                         "-" * 4000 + "1 cake", "31 " * 1300 + "February"):
             started = time.perf_counter()
             find_invalid_details(message)
-            self.assertLess(time.perf_counter() - started, 0.5, message[:30])
+            # generous for loaded CI machines; runaway backtracking would take seconds to minutes
+            # (review bq-d19-detector round 2)
+            self.assertLess(time.perf_counter() - started, 2.0, message[:30])
 
 
 class PromptNote(unittest.TestCase):
