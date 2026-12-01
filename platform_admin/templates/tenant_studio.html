@@ -711,7 +711,9 @@
       <em>Personality &amp; guidelines</em>, and uses this one only while that is empty. Set the greeting there,
       then clear this field.</p>
       {% if fields.greeting %}
-        {% if (data.live.bot_persona or {}).greeting %}
+        {% set live_greeting = (data.live.bot_persona or {}).greeting %}
+        {# Same rule as saas.persona.single_greeting: a blank Personality greeting counts as empty. #}
+        {% if live_greeting is string and live_greeting | trim %}
         <p class="flash" id="legacy-greeting-status">Not used: the live Personality greeting is set, so the assistant ignores this one.</p>
         {% else %}
         <p class="flash" id="legacy-greeting-status">In use: the live Personality greeting is empty, so the assistant uses this one.</p>

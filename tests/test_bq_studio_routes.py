@@ -165,6 +165,10 @@ class StudioRouteTests(unittest.TestCase):
             self.overview.return_value = overview
             page = self.client.get(f"/tenants/{TENANT}/studio?s=advanced").get_data(as_text=True)
             self.assertIn("Not used: the live Personality greeting is set", page)
+            # Blank counts as empty, as in saas.persona.single_greeting.
+            overview["live"]["bot_persona"] = {"greeting": "   "}
+            page = self.client.get(f"/tenants/{TENANT}/studio?s=advanced").get_data(as_text=True)
+            self.assertIn("In use: the live Personality greeting is empty", page)
         # No legacy value: no status line.
         page = self.client.get(f"/tenants/{TENANT}/studio?s=advanced").get_data(as_text=True)
         self.assertNotIn('id="legacy-greeting-status"', page)
