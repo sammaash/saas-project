@@ -1051,13 +1051,17 @@ class RuntimeEffectTests(ConfigurationManagerTestCase):
 
     def test_the_bot_context_loader_sees_a_saved_change_immediately(self):
         loader = TenantBotContextLoader(app_backend_test_url())
+        # The legacy business_hours.greeting is retired: with no Personality greeting it
+        # reaches the model as bot_persona.greeting, and never as part of the hours.
         self.assertEqual(
-            loader.load(self.tenant_id).settings["business_hours"]["greeting"], "Karibu Autolamps!"
+            loader.load(self.tenant_id).settings["bot_persona"]["greeting"], "Karibu Autolamps!"
         )
         self.assertEqual(self.section("hours", greeting="Habari! Karibu.").status_code, 302)
 
         context = loader.load(self.tenant_id)
-        self.assertEqual(context.settings["business_hours"]["greeting"], "Habari! Karibu.")
+        self.assertEqual(context.settings["bot_persona"]["greeting"], "Habari! Karibu.")
+        self.assertNotIn("greeting", context.settings["business_hours"])
+        self.assertEqual(context.settings["business_hours"]["bot_hours"], "24/7")
         self.assertEqual(context.settings["business_rules"]["delivery"], "Countrywide")
         self.assertEqual(context.settings["bot_persona"]["tone"], "Professional Short")
         self.assertEqual(
@@ -1069,14 +1073,29 @@ class RuntimeEffectTests(ConfigurationManagerTestCase):
         other = self.create_client("Runtime Other Client")
         loader = TenantBotContextLoader(app_backend_test_url())
         self.assertEqual(
-            loader.load(other).settings["business_hours"]["greeting"], "Karibu Autolamps!"
+            loader.load(other).settings["bot_persona"]["greeting"], "Karibu Autolamps!"
         )
         self.assertEqual(
             self.section("hours", greeting="Only for the first client.").status_code, 302
         )
         self.assertEqual(
-            loader.load(other).settings["business_hours"]["greeting"], "Karibu Autolamps!"
+            loader.load(other).settings["bot_persona"]["greeting"], "Karibu Autolamps!"
         )
+
+    def test_the_personality_greeting_replaces_the_legacy_one_for_the_model(self):
+        loader = TenantBotContextLoader(app_backend_test_url())
+        conn = _connect()
+        with conn, conn.cursor() as cur:
+            cur.execute("update public.tenant_settings set bot_persona = bot_persona || "
+                        "jsonb_build_object('greeting', 'Karibu! Personality greeting.') where tenant_id = %s",
+                        (self.tenant_id,))
+        conn.close()
+        context = loader.load(self.tenant_id)
+        self.assertEqual(context.settings["bot_persona"]["greeting"], "Karibu! Personality greeting.")
+        self.assertNotIn("greeting", context.settings["business_hours"])
+        self.assertNotIn("Karibu Autolamps!", json.dumps(context.settings))
+        # Stored settings are untouched: the legacy value is still there, only not sent.
+        self.assertEqual(self.stored(self.tenant_id)["business_hours"]["greeting"], "Karibu Autolamps!")
 
 
 

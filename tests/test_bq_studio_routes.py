@@ -150,6 +150,25 @@ class StudioRouteTests(unittest.TestCase):
         self.assertEqual(page.count('name="greeting"'), 2)  # + the labelled legacy field under Advanced
         self.assertIn("Legacy greeting", page)
 
+    def test_legacy_greeting_says_whether_the_assistant_uses_it(self):
+        self.login()
+        with patch("platform_admin.routes.rules_context") as rules_context:
+            from platform_admin.services import tenants as tenant_constants
+            rules_context.return_value = {
+                "fields": {"faqs": [], "documents": [], "menu_options": [], "greeting": "Old hello"},
+                "categories": [], "constants": tenant_constants, "menu_actions": [], "version": "v-test",
+                "studio": None, "errors": {}, "preview": {}, "documents": {}, "labels": []}
+            page = self.client.get(f"/tenants/{TENANT}/studio?s=advanced").get_data(as_text=True)
+            self.assertIn("In use: the live Personality greeting is empty", page)
+            overview = _overview()
+            overview["live"]["bot_persona"] = {"greeting": "Karibu!"}
+            self.overview.return_value = overview
+            page = self.client.get(f"/tenants/{TENANT}/studio?s=advanced").get_data(as_text=True)
+            self.assertIn("Not used: the live Personality greeting is set", page)
+        # No legacy value: no status line.
+        page = self.client.get(f"/tenants/{TENANT}/studio?s=advanced").get_data(as_text=True)
+        self.assertNotIn('id="legacy-greeting-status"', page)
+
     def test_knowledge_form_can_upload_documents(self):
         # The knowledge section has a file input, so its form must be multipart, or the browser
         # sends no files.

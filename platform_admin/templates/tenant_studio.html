@@ -684,8 +684,16 @@
     <section class="card config-section" id="config-legacy-greeting">
       <h3>Always-on first message (legacy)</h3>
       <p class="muted">Older configurations also stored a greeting under the business hours
-      (<code>business_hours.greeting</code>). The assistant receives both, so keep this empty or identical to the
-      greeting under <em>Personality &amp; guidelines</em>, which is the one to edit.</p>
+      (<code>business_hours.greeting</code>). It is retired: the assistant receives one greeting, the one under
+      <em>Personality &amp; guidelines</em>, and uses this one only while that is empty. Set the greeting there,
+      then clear this field.</p>
+      {% if fields.greeting %}
+        {% if (data.live.bot_persona or {}).greeting %}
+        <p class="flash" id="legacy-greeting-status">Not used: the live Personality greeting is set, so the assistant ignores this one.</p>
+        {% else %}
+        <p class="flash" id="legacy-greeting-status">In use: the live Personality greeting is empty, so the assistant uses this one.</p>
+        {% endif %}
+      {% endif %}
       {# Not a "config-form": the onboarding "save every section" action must not send two greetings. #}
       <form method="post" action="{{ url_for('admin.tenant_rules_section', tenant_id=tenant.id, section='hours', area='advanced') }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

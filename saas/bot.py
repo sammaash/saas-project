@@ -15,7 +15,7 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
-from typing import Any, NoReturn, Protocol, Sequence
+from typing import Any, Mapping, NoReturn, Protocol, Sequence
 
 from .catalogue import CatalogueService
 from . import output_safety
@@ -24,6 +24,7 @@ from .quality import knowledge as _knowledge
 from .tenant_admin import tenant_admin
 from . import tool_policy
 from . import tools as _tools
+from .persona import single_greeting
 
 # Conversation window sent to the model (S2, D7; decision DP-4: shared for all tenants,
 # bounded, token cost monitored). The newest turns are kept; the oldest are dropped
@@ -149,6 +150,19 @@ def redact_sensitive_values(value: Any) -> Any:
     return value
 
 
+def prompt_settings(settings: Mapping[str, Any]) -> dict[str, Any]:
+    """The settings a bot turn sees: one greeting, secret-like values redacted."""
+    persona, hours = single_greeting(settings.get("bot_persona") or {}, settings.get("business_hours") or {})
+    return {
+        "timezone": settings.get("timezone"),
+        "currency": settings.get("currency"),
+        "business_rules": redact_sensitive_values(settings.get("business_rules") or {}),
+        "bot_persona": redact_sensitive_values(persona),
+        "business_hours": redact_sensitive_values(hours),
+        "configuration": redact_sensitive_values(settings.get("configuration") or {}),
+    }
+
+
 class TenantBotContextLoader:
     """Load one tenant's context through the existing RLS-scoped data layer."""
 
@@ -169,14 +183,7 @@ class TenantBotContextLoader:
             raise BotContextError("The selected tenant does not have complete bot configuration.")
 
         catalogue = CatalogueService(tenant_id, self._database_url).list_active_products()
-        safe_settings = {
-            "timezone": settings.get("timezone"),
-            "currency": settings.get("currency"),
-            "business_rules": redact_sensitive_values(settings.get("business_rules") or {}),
-            "bot_persona": redact_sensitive_values(settings.get("bot_persona") or {}),
-            "business_hours": redact_sensitive_values(settings.get("business_hours") or {}),
-            "configuration": redact_sensitive_values(settings.get("configuration") or {}),
-        }
+        safe_settings = prompt_settings(settings)
         safe_catalogue = redact_sensitive_values(catalogue)
         context = TenantBotContext(
             tenant={
