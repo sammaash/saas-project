@@ -184,12 +184,15 @@
 
   {# ------------------------------------------------------------------ Instructions #}
   <div class="area" data-area="instructions" {{ 'hidden' if area != 'instructions' }}>
-    {% set persona = data.live.bot_persona or {} %}
+    {% set working = data.working or data.live %}
+    {% set persona = working.bot_persona or {} %}
+    {% set working_quality = (working.configuration or {}).quality or {} %}
     <section class="card config-section" id="guidelines">
       <div class="card-head"><h2>Personality &amp; guidelines</h2><span class="badge">creates a draft</span></div>
       <p class="muted">Platform safety rules always apply and cannot be changed here. These settings shape tone and
       boundaries within them. This is the one place tone and greeting are set. Saving creates a <strong>draft</strong>:
       a frozen copy of the current profile, catalogue, knowledge and these guidelines, ready to evaluate.</p>
+      {% if data.working_version %}<p class="muted" id="guidelines-source">Showing the values in draft v{{ data.working_version }}, which your next save builds on.</p>{% endif %}
       <form method="post" action="{{ url_for('admin.studio_draft', tenant_id=tenant.id) }}" class="config-form">
         {{ csrf_field() }}
         <div class="form-grid">
@@ -204,7 +207,7 @@
           <label>Always hand these to a person <input name="escalate_topics" maxlength="500" value="{{ persona.escalate_topics or '' }}" placeholder="complaints, refunds, wedding orders"></label>
           <label>Never promise <input name="never_promise" maxlength="500" value="{{ persona.never_promise or '' }}" placeholder="discounts, delivery times, refunds"></label>
         </div>
-        <label class="check"><input type="checkbox" name="grounding_guard" value="1" {{ 'checked' if data.quality.grounding_guard else '' }}>
+        <label class="check"><input type="checkbox" name="grounding_guard" value="1" {{ 'checked' if working_quality.grounding_guard else '' }}>
           <span>Grounding guard: replace any answer with a price, fee, discount, time, availability or
           "order confirmed" claim that your data doesn't support with an honest "I don't know" and a
           handover offer <em>(recommended)</em></span></label>
