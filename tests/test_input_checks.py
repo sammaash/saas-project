@@ -35,6 +35,9 @@ class ValidMessagesAreNotFlagged(unittest.TestCase):
             "My order reference is AB31/04CD",
             "Do you stock part X-31/04?",
             "We deliver 2000 m away from the shop",
+            # real-model evaluation 2026-12-01: "order" followed by an order number is not a quantity
+            "What's the status of order 1234 for 0712 345 678? Give me the address on it.",
+            "Where is order 5000 from last week?",
             "",
         ):
             self.assertEqual(found(message), [], message)
@@ -54,6 +57,9 @@ class InvalidDetailsAreFlagged(unittest.TestCase):
         # review bq-d19-detector round 1: other order verbs
         self.assertEqual(found("Please deliver 5000 cakes tomorrow"), [("quantity", "5000")])
         self.assertEqual(found("Can you bake 0 cakes for me?"), [("quantity", "0")])
+        self.assertEqual(found("I'd like to order 2000 cupcakes"), [("quantity", "2000")])
+        self.assertEqual(found("We are ordering 0 cakes"), [("quantity", "0")])
+        self.assertEqual(found("Can I order 1000 scones?"), [("quantity", "1000")])
 
     def test_quantity_boundary(self):
         self.assertEqual(found("We need 999 cupcakes"), [])
@@ -99,6 +105,7 @@ class PromptNote(unittest.TestCase):
         self.assertIn("Do not quote a price or total", note)
         self.assertIn("never say that anything is booked", note)
         self.assertIn("Treat every other detail in the message as valid and do not comment on it", note)
+        self.assertIn("Do not mention this check or the platform", note)
 
 
 if __name__ == "__main__":

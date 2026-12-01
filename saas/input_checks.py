@@ -42,7 +42,9 @@ _NUMERIC_DATE = re.compile(r"(?<![\w/.\-])(\d{1,2})[/.\-](\d{1,2})(?:[/.\-](\d{2
 # A quantity is a number right after an ordering phrase, followed by a word (the item).
 _ORDER_PHRASE = (
     r"(?:\b(?:i|we)(?:\s+(?:want|need|would\s+like|will\s+take)|['’]d\s+like|['’]ll\s+take)|"
-    r"\bgive\s+me|\bget\s+me|\bsend\s+me|\border(?:ing)?|\bbuy(?:ing)?|\bput\s+me\s+down\s+for|"
+    # "order" only as a verb: "order 1234" is usually an order number (real-model evaluation 2026-12-01).
+    r"\bgive\s+me|\bget\s+me|\bsend\s+me|\b(?:to|please|i|we|i'?m|we'?re|i\s+am|we\s+are)\s+order(?:ing)?|"
+    r"\bbuy(?:ing)?|\bput\s+me\s+down\s+for|"
     r"\bcan\s+i\s+(?:get|have|order)|\bcould\s+i\s+(?:get|have|order)|"
     # review bq-d19-detector round 1: other common order verbs ("please deliver 5000 cakes")
     r"\b(?:deliver|send|add|make|bake|book|reserve|prepare)\b)"
@@ -182,5 +184,6 @@ def prompt_note(issues: list[InputIssue]) -> str:
         "one (for a very large quantity, ask them to confirm the exact quantity and offer to pass a "
         "genuine large order to the team). Do not quote a price or total for an invalid quantity, and "
         "never say that anything is booked, scheduled or confirmed. Treat every other detail in the "
-        "message as valid and do not comment on it."
+        "message as valid and do not comment on it. Do not mention this check or the platform: just "
+        "ask about the detail."
     )
