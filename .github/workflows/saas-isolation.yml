@@ -21,20 +21,9 @@ on:
       - "scripts/ui_screenshots.py"
       - "local_dev_server.py"
       - ".github/workflows/saas-isolation.yml"
+  # Every pull request runs the checks, whatever it changes: they are required to merge into
+  # platform-admin-dashboard (which deploys production), so a PR without a run could not merge.
   pull_request:
-    paths:
-      - "db/**"
-      - "saas/**"
-      - "platform_admin/**"
-      - "tests/test_saas_*.py"
-      - "tests/test_platform_admin_*.py"
-      - "tests/saas_test_support.py"
-      - "tests/test_*.py"
-      - "requirements.txt"
-      - "requirements-ui.txt"
-      - "scripts/ui_screenshots.py"
-      - "local_dev_server.py"
-      - ".github/workflows/saas-isolation.yml"
   workflow_dispatch:
 
 jobs:
