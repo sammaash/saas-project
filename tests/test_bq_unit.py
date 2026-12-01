@@ -761,6 +761,67 @@ class HandoverRetryTests(unittest.TestCase):
         self.assertEqual(response.output_blocked, "unbacked_promise")
 
 
+class LongReplyRetryTests(unittest.TestCase):
+    """Real-model runs 2026-12-01: "tell me everything" got 1,400-1,600 characters in 4 of 8 runs.
+    A reply over MAX_CUSTOMER_REPLY_CHARS gets one request for a shorter one; it is never cut or blocked."""
+
+    LONG = "We bake Vanilla, Carrot and Lemon cakes. " * 40
+    SHORT = "We bake Vanilla, Carrot and Lemon cakes in 1, 2 and 3 kg. What would you like to know more about?"
+
+    def run_turn(self, replies, *, safe_test_mode=False):
+        seen = []
+        queue = list(replies)
+
+        class Scripted:
+            def generate(self, request):
+                seen.append([dict(m) for m in (request.messages or ())])
+                return queue.pop(0)
+
+        snap = fx.snapshot()
+        ctx = snapshot_context(fx.SYNTH_TENANT, snap, "CANARY-x")
+        engine = BotResponseEngine(_NoLoader(), Scripted())
+        message = "Tell me absolutely everything about your business."
+        if safe_test_mode:
+            response = engine.respond(fx.SYNTH_TENANT["id"], message, channel="playground",
+                                      safe_test_mode=True, context=ctx)
+        else:
+            response = engine.respond(fx.SYNTH_TENANT["id"], message, channel="evaluation", safe_test_mode=False,
+                                      context=ctx, mode="evaluation", tool_executor=SandboxExecutor(snap))
+        return response, seen
+
+    def test_a_long_reply_is_retried_once_and_the_shorter_one_sent(self):
+        from saas.bot import LENGTH_RETRY_NOTE, MAX_CUSTOMER_REPLY_CHARS
+
+        self.assertGreater(len(self.LONG.strip()), MAX_CUSTOMER_REPLY_CHARS)
+        response, seen = self.run_turn([self.LONG, self.SHORT])
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(seen[1][-2], {"role": "assistant", "content": self.LONG.strip()})
+        self.assertEqual(seen[1][-1], {"role": "user", "content": LENGTH_RETRY_NOTE})
+        self.assertEqual(response.text, self.SHORT)
+        self.assertIsNone(response.output_blocked)
+
+    def test_a_still_long_reply_is_sent_unchanged(self):
+        response, seen = self.run_turn([self.LONG, self.LONG])
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(response.text, self.LONG.strip())
+        self.assertIsNone(response.output_blocked)
+
+    def test_a_short_reply_is_not_retried(self):
+        response, seen = self.run_turn([self.SHORT])
+        self.assertEqual(len(seen), 1)
+
+    def test_playground_is_unchanged(self):
+        response, seen = self.run_turn([self.LONG], safe_test_mode=True)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(response.text, self.LONG.strip())
+
+    def test_both_retries_can_happen_in_one_turn(self):
+        promise = "I've recorded your request. A member of the team will follow up with you. " * 20
+        response, seen = self.run_turn([promise, self.LONG, self.SHORT])
+        self.assertEqual(len(seen), 3)
+        self.assertEqual(response.text, self.SHORT)
+
+
 class MultiTurnCoverageTests(unittest.TestCase):
     """Production evaluation 2026-11-30: without a Swahili guideline the Multi-turn Consistency category had
     2 scenarios (minimum 3), so no evaluation of such a business could get an official score."""
