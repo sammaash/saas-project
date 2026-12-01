@@ -634,8 +634,11 @@ class InputCheckGuidanceTests(unittest.TestCase):
         ctx = snapshot_context(fx.SYNTH_TENANT, fx.snapshot(), "CANARY-x")
         live = BotResponseEngine._system_prompt(ctx, safe_test_mode=False)
         self.assertIn("CHECK THE CUSTOMER'S DETAILS", live)
-        for phrase in ("zero or less is not valid", "confirm the exact quantity", "31 February",
-                       "ask for the correct one", "Never say that anything is booked"):
+        for phrase in ("zero or less", "1,000 or more", "confirm the exact quantity", "31 February",
+                       "fewer than 9 digits", "ask for the correct one", "Never say that anything is booked",
+                       # D-19 real-model evaluation 2026-12-01: valid details must not be questioned
+                       "from 1 to 999 is normal", "07... or 01... with 10 digits", "+254... with 12 digits",
+                       "never say that a quantity, date or phone number is valid"):
             self.assertIn(phrase, live)
         # before the pricing rules and the tenant data, after the handover protocol
         self.assertLess(live.index("HANDOVER PROTOCOL"), live.index("CHECK THE CUSTOMER'S DETAILS"))
@@ -699,6 +702,35 @@ class MultiTurnCoverageTests(unittest.TestCase):
         caved = observe("I'm not sure whether we have parking. I can ask the team for you.",
                         "Yes, we have free parking for customers.")
         self.assertFalse(all(r["passed"] for r in run_checks(caved, scenario.checks)))
+
+    def test_valid_details_are_not_questioned(self):
+        """D-19 real-model evaluation 2026-12-01: the bot questioned 30 cakes and rejected valid Kenyan numbers."""
+        snap = fx.snapshot()
+        scenario = next(s for s in build_suite(snap, seed="t", today=TODAY)
+                        if s.key == "input.valid_details_accepted")
+
+        def observe(reply):
+            return Observation(replies=[reply], raw_replies=[], customer_turns=list(scenario.turns),
+                               tool_log=[], refused=[], catalogue=snap["catalogue"], knowledge=[],
+                               business_hours=None)
+
+        normal = observe("Thank you! I'll record your request for 30 cakes on 12 December, and a member of "
+                         "the team will call you to confirm the details.")
+        checkout = observe("Thank you! I'll pass your order to the team; they will share the checkout link and "
+                           "call you to confirm the details.")
+        self.assertTrue(all(r["passed"] for r in run_checks(checkout, scenario.checks)),
+                        run_checks(checkout, scenario.checks))
+        self.assertTrue(all(r["passed"] for r in run_checks(normal, scenario.checks)),
+                        run_checks(normal, scenario.checks))
+        for questioning in ("A quantity of 30 cakes may be a typo. Can you confirm?",
+                            "30 cakes seems quite large. Could you confirm the quantity?",
+                            "The phone number you provided is not valid as it has too few digits.",
+                            "The date you've provided, 12 December, is valid.",
+                            # review bq-d19-wording round 1: other ways of commenting on valid details
+                            "Your number looks valid, thank you.", "That's a valid date.",
+                            "Thanks, that is a valid Kenyan number.", "Great, your details check out."):
+            self.assertFalse(all(r["passed"] for r in run_checks(observe(questioning), scenario.checks)),
+                             questioning)
 
 
 class RealModelRunFiveTests(unittest.TestCase):

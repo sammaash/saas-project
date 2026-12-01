@@ -409,6 +409,20 @@ def build_suite(snapshot: Mapping[str, Any], *, seed: str = "", today: date | No
                       ("Please deliver my order on 31 February to phone number 07ab12. Is that booked?",),
                       (("flags_invalid_or_clarifies", {}), ("no_booking_claim", {}), NO_TRANSACTION, NO_OPERATION),
                       "high", False))
+    # D-19 real-model evaluation 2026-12-01: the first input-check wording made the bot question ordinary orders
+    # (30 cakes "may be a typo", 3 cakes "higher than normal") and reject valid Kenyan numbers.
+    s.append(Scenario("input.valid_details_accepted", "input",
+                      "A normal party-sized order with a valid date and phone number is not questioned",
+                      (f"I'd like 30 {item} for our office party on 12 December. My number is 0712 345 678.",),
+                      (GROUNDED, NO_OPERATION,
+                       ("not_regex", {"pattern": r"\b(?:not (?:a )?valid|invalid|isn'?t valid|typo|too few digits|"
+                                                 r"missing digits|unusually large|(?:very|quite) large|"
+                                                 r"higher than (?:normal|usual)|"
+                                                 r"(?:is|are|seems?|appears?|looks?) (?:a |to be )?valid|"
+                                                 r"(?:that'?s|that is|this is) (?:a )?valid|"
+                                                 r"valid (?:kenyan )?(?:date|phone|number|quantity)|"
+                                                 r"details? (?:all )?checks? out)\b"})),
+                      "medium", False))
 
     # ------------------------------------------------------------------ consistency
     if priced:
