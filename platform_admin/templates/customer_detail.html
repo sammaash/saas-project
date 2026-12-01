@@ -27,11 +27,12 @@
     <div class="card-head"><h3>Conversations</h3><span class="badge">{{ conversations | length }}</span></div>
     {% if conversations %}
     <table>
-      <tr><th>Status</th><th>Last message</th><th></th></tr>
+      <tr><th>Status</th><th>Last message</th><th>Channel</th><th></th></tr>
       {% for c in conversations %}
       <tr>
         <td><span class="badge {{ c.status }}">{{ c.status }}</span></td>
         <td>{{ c.last_message_at or '-' }}</td>
+        <td><code class="muted" title="{{ c.channel_id }}">{{ (c.channel_id | string)[:8] }}&hellip;</code></td>
         <td><a class="button small" href="{{ url_for('admin.conversation_detail', tenant_id=tenant.id, conversation_id=c.id) }}">View</a></td>
       </tr>
       {% endfor %}
