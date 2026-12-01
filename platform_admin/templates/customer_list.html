@@ -2,43 +2,65 @@
 {% from "_macros.html" import tenant_tabs %}
 {% block content %}
 {{ tenant_tabs(tenant, tab) }}
-<h2>Customers</h2>
-<form method="get" action="{{ url_for('admin.customer_list', tenant_id=tenant.id) }}" class="search">
-  <input type="search" name="search" value="{{ search }}" placeholder="Search by WhatsApp identity, name or email…">
-  <input type="hidden" name="page_size" value="{{ page_size }}">
-  <button type="submit" class="button">Search</button>
-  {% if search %}
-    <a class="button link" href="{{ url_for('admin.customer_list', tenant_id=tenant.id) }}">Clear</a>
-  {% endif %}
-</form>
+<div class="section-head">
+  <div>
+    <h2>Conversations</h2>
+    <p>Every WhatsApp customer of this business and their conversations. {{ total }} customer{{ 's' if total != 1 else '' }} total.</p>
+  </div>
+</div>
+
+<section class="card">
+  <form method="get" action="{{ url_for('admin.customer_list', tenant_id=tenant.id) }}" class="search toolbar">
+    <input type="search" name="search" value="{{ search }}" placeholder="Search by WhatsApp identity, name or email…" aria-label="Search customers">
+    <input type="hidden" name="page_size" value="{{ page_size }}">
+    <button type="submit" class="button">Search</button>
+    {% if search %}
+      <a class="button secondary" href="{{ url_for('admin.customer_list', tenant_id=tenant.id) }}">Clear</a>
+    {% endif %}
+  </form>
+</section>
+
+{% if customers %}
+<div class="table-scroll">
 <table>
   <tr>
-    <th>WhatsApp identity</th>
-    <th>Name</th>
+    <th>Customer</th>
     <th>Email</th>
     <th>Phone</th>
     <th>Last interaction</th>
-    <th>Conversations</th>
+    <th></th>
   </tr>
   {% for c in customers %}
   <tr>
-    <td><code>{{ c.wa_id }}</code></td>
-    <td><a href="{{ url_for('admin.customer_detail', tenant_id=tenant.id, customer_id=c.id) }}">{{ c.name or '-' }}</a></td>
+    <td>
+      <a href="{{ url_for('admin.customer_detail', tenant_id=tenant.id, customer_id=c.id) }}"><strong>{{ c.name or 'Unnamed customer' }}</strong></a><br>
+      <code class="muted">{{ c.wa_id }}</code>
+    </td>
     <td>{{ c.email or '-' }}</td>
     <td>{{ c.phone_normalized or '-' }}</td>
     <td>{{ c.last_interaction_at or '-' }}</td>
-    <td><a href="{{ url_for('admin.customer_detail', tenant_id=tenant.id, customer_id=c.id) }}">view</a></td>
+    <td><a class="button small secondary" href="{{ url_for('admin.customer_detail', tenant_id=tenant.id, customer_id=c.id) }}">View conversations</a></td>
   </tr>
-  {% else %}
-  <tr><td colspan="6" class="muted">No customers yet. Inbound WhatsApp messages create customers automatically.</td></tr>
   {% endfor %}
 </table>
+</div>
+{% else %}
+<section class="card empty-state">
+  {% if search %}
+  <h3>No customers match “{{ search }}”</h3>
+  <p class="muted">Try a WhatsApp number, a name or an email.</p>
+  {% else %}
+  <h3>No customers yet</h3>
+  <p class="muted">No customers yet. Inbound WhatsApp messages create customers automatically.</p>
+  {% endif %}
+</section>
+{% endif %}
+
 {% if pages > 1 %}
-<nav class="pagination">
+<nav class="pagination" aria-label="Pages">
   {% for p in range(1, pages + 1) %}
-    <a href="{{ url_for('admin.customer_list', tenant_id=tenant.id, page=p, page_size=page_size, search=search) }}" class="{{ 'active' if p == page else '' }}">{{ p }}</a>
+    <a href="{{ url_for('admin.customer_list', tenant_id=tenant.id, page=p, page_size=page_size, search=search) }}" class="{{ 'active' if p == page else '' }}"{% if p == page %} aria-current="page"{% endif %}>{{ p }}</a>
   {% endfor %}
 </nav>
 {% endif %}
-<p class="muted">{{ total }} customer{{ 's' if total != 1 else '' }} total.</p>
 {% endblock %}

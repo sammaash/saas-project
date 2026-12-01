@@ -51,7 +51,7 @@
     <p>The saved <code>configuration.menu.enabled</code> value is not <code>true</code>.
     The live webhook would fall through to the ordinary AI path. The simulator does not
     call the AI and does not send a WhatsApp message.</p>
-    <p><a class="button-link" href="{{ url_for('admin.tenant_rules', tenant_id=tenant.id) }}#config-menu">Open Rules / AI to enable the menu</a></p>
+    <p><a class="button-link" href="{{ url_for('admin.tenant_studio', tenant_id=tenant.id, s='channel') }}#config-menu">Open Bot Studio to enable the menu</a></p>
   </section>
   {% else %}
   <div class="playground-shell">
@@ -126,7 +126,7 @@
       customer action without an inbound WhatsApp request.</p>
       <p class="warning-note">Local simulation only. No WhatsApp send, provider delivery receipt,
       payment, checkout, or real customer conversation is created.</p>
-      <p><a href="{{ url_for('admin.tenant_rules', tenant_id=tenant.id) }}#config-menu">Edit menu setting in Rules / AI</a></p>
+      <p><a href="{{ url_for('admin.tenant_studio', tenant_id=tenant.id, s='channel') }}#config-menu">Edit the menu in Bot Studio</a></p>
       <form method="post" action="{{ url_for('admin.menu_simulator') }}">
         {{ csrf_field() }}
         <input type="hidden" name="tenant_id" value="{{ tenant.id }}">

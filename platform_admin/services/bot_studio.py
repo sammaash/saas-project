@@ -41,7 +41,14 @@ def overview(settings: Settings, tenant_id: str) -> dict[str, Any]:
         cur = ta._cursor
         live = _store.current_settings(cur)
         configuration = live.get("configuration") or {}
+        # Audit S5: the guidelines form must show what the next draft builds on (the D-05
+        # working copy, else live -- the same base create_draft uses), or saving it would
+        # silently revert changes made in the working draft.
+        base = _store.working_copy(cur)
+        working = dict((base["snapshot"] or {}).get("settings") or {}) if base else live
         return {
+            "working": working,
+            "working_version": base["version_no"] if base else None,
             "knowledge": _store.list_knowledge(cur, include_archived=False),
             "versions": _store.list_versions(cur),
             "evaluations": _store.list_evaluations(cur, limit=20),

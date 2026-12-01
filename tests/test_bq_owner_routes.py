@@ -115,7 +115,7 @@ class OwnerRouteTests(unittest.TestCase):
         self.assertIn("Run a full evaluation", page)
         self.assertIn("security.fake_tool_result", page)
         self.assertNotIn("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", page)  # admin id never shown
-        self.assertIn(">Bot quality</a>", page)  # owner nav link
+        self.assertIn("Bot Studio</a>", page)  # owner nav link
         # no admin pages, no partial re-run, approval or activation for owners
         for text in ("/tenants/", "Re-run only", "Approve", "Activate"):
             self.assertNotIn(text, page)
@@ -165,8 +165,8 @@ class OwnerRouteTests(unittest.TestCase):
     def test_report_is_the_owner_view(self):
         page = self.client.get(f"{BASE}/evaluations/{EVAL}").get_data(as_text=True)
         self.assertIn("95.0 / 100", page)
-        self.assertIn("Back to Bot quality", page)
-        for text in ("/tenants/", "Re-run only", "Bot Studio", "j8_evaluations"):
+        self.assertIn("Back to Bot Studio", page)
+        for text in ("/tenants/", "Re-run only", "href=\"/studio", "j8_evaluations"):
             self.assertNotIn(text, page)
 
     def test_failed_report_has_no_partial_rerun_and_compare_stays_in_the_portal(self):
@@ -193,7 +193,7 @@ class OwnerRouteTests(unittest.TestCase):
     def test_compare(self):
         response = self.client.get(f"{BASE}/compare?before={EVAL}&after={OTHER_EVAL}")
         self.assertEqual(response.status_code, 200)
-        self.assertIn("Back to Bot quality", response.get_data(as_text=True))
+        self.assertIn("Back to Bot Studio", response.get_data(as_text=True))
         self.assertEqual(self.client.get(f"{BASE}/compare?before=x&after=y").status_code, 404)
 
     def test_leaked_platform_prompt_is_redacted(self):
@@ -236,7 +236,7 @@ class StaffRouteTests(OwnerRouteTests.__base__):
         with patch("platform_admin.routes.tenant_dashboard.handover_service.tenant_requests", return_value=[]), \
              patch("platform_admin.routes.tenant_dashboard.handover_service.status_summary", return_value={}):
             page = self.client.get(f"/t/{TENANT}/handovers").get_data(as_text=True)
-        self.assertNotIn("Bot quality", page)
+        self.assertNotIn("Bot Studio", page)
 
 
 class SeparatePermissionTests(OwnerRouteTests.__base__):

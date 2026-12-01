@@ -2,10 +2,17 @@
 {% block content %}
 {% from "_macros.html" import csrf_field, tenant_tabs %}
 {{ tenant_tabs(tenant, tab) }}
-<h2>Catalogue import preview</h2>
+<div class="section-head">
+  <div>
+    <div class="crumbs"><a href="{{ url_for('admin.tenant_catalogue', tenant_id=tenant.id) }}">Catalogue</a> &rsaquo; Import preview</div>
+    <h2>Catalogue import preview</h2>
+    <p>Nothing has changed yet. Check the rows, then apply them all at once.</p>
+  </div>
+  <div class="actions"><a class="button secondary" href="{{ url_for('admin.tenant_catalogue', tenant_id=tenant.id) }}">Back to catalogue</a></div>
+</div>
 
 {% if preview.errors %}
-<section class="card">
+<section class="card flash error">
   <h3>Import cannot be applied</h3>
   <p>Correct every row error and upload the workbook again. No catalogue records were changed.</p>
   <ul>
@@ -17,18 +24,20 @@
 {% else %}
 <section class="card">
   <h3>Validated changes</h3>
-  <p>
-    New: {{ preview.counts.new }} · Updates: {{ preview.counts.updates }} ·
-    Availability changes: {{ preview.counts.availability_changes }} ·
-    Unchanged: {{ preview.counts.unchanged }}
-  </p>
+  <div class="grid">
+    <div class="stat"><div class="v">{{ preview.counts.new }}</div><div class="l">New</div></div>
+    <div class="stat"><div class="v">{{ preview.counts.updates }}</div><div class="l">Updates</div></div>
+    <div class="stat"><div class="v">{{ preview.counts.availability_changes }}</div><div class="l">Availability changes</div></div>
+    <div class="stat"><div class="v">{{ preview.counts.unchanged }}</div><div class="l">Unchanged</div></div>
+  </div>
   <form method="post" action="{{ url_for('admin.catalogue_import_apply', tenant_id=tenant.id, batch_id=preview.batch_id) }}">
     {{ csrf_field() }}
-    <button type="submit">Apply import atomically</button>
+    <div class="section-actions"><button type="submit">Apply import atomically</button></div>
   </form>
 </section>
 {% endif %}
 
+<div class="table-scroll">
 <table>
   <tr>
     <th>Row</th><th>SKU</th><th>Product</th><th>Variant</th><th>Price</th>
@@ -37,7 +46,7 @@
   {% for row in preview.rows %}
   <tr>
     <td>{{ row.row_number }}</td>
-    <td>{{ row.sku }}</td>
+    <td><code>{{ row.sku }}</code></td>
     <td>{{ row.product_name }}</td>
     <td>{{ row.variant or 'Default' }}</td>
     <td>{{ row.currency }} {{ row.price }}</td>
@@ -49,5 +58,5 @@
   </tr>
   {% endfor %}
 </table>
-<p><a href="{{ url_for('admin.tenant_catalogue', tenant_id=tenant.id) }}">Back to catalogue</a></p>
+</div>
 {% endblock %}

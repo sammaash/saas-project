@@ -8,6 +8,7 @@ service layer runs in the tenant's RLS transaction and audits every action.
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 
 from flask import abort, flash, redirect, render_template, request, url_for
 
@@ -27,8 +28,35 @@ def _uuid(value: str) -> str:
         abort(404)
 
 
+#: UX redesign 2026-12: Bot Studio is one workspace with these areas (``?s=``). Every area is
+#: rendered in the same page; the selected one is shown first.
+AREAS = ("home", "instructions", "knowledge", "behaviour", "channel", "test", "quality", "advanced")
+_ANCHOR_AREA = {"quality": "quality", "critical-rules": "quality", "knowledge": "knowledge",
+                "guidelines": "instructions"}
+
+
 def _back(tenant_id: str, anchor: str = "quality"):
-    return redirect(url_for("admin.tenant_studio", tenant_id=tenant_id) + f"#{anchor}")
+    area = _ANCHOR_AREA.get(anchor, "home")
+    return redirect(url_for("admin.tenant_studio", tenant_id=tenant_id, s=area) + f"#{anchor}")
+
+
+def render_studio(tenant: dict, *, area: str | None = None, rules: dict | None = None):
+    """Bot Studio: the single place where a business's assistant is configured, tested,
+    evaluated and made live. ``rules`` is the configuration-section context (formerly the
+    "Rules / AI" tab); it is built here when the caller has not built it (with errors)."""
+    if rules is None:
+        from . import rules_context  # noqa: PLC0415
+
+        rules = rules_context(tenant)
+    area = area if area in AREAS else (request.args.get("s") if request.args.get("s") in AREAS else "home")
+    data = studio_service.overview(context().settings, tenant["id"])
+    # Studio -> Test embeds the playground chat. It reuses the playground's session history and
+    # JSON API (playground.js), so a conversation continues between here and the full page.
+    from . import _playground_histories  # noqa: PLC0415
+
+    return render_template("tenant_studio.html", tenant=tenant, tab="studio", data=data, area=area,
+                           areas=AREAS, history=_playground_histories().get(str(tenant["id"]), []),
+                           demo_time=datetime.now().astimezone().strftime("%H:%M"), **rules)
 
 
 def _run(tenant_id: str, success: str, action, anchor: str = "quality"):
@@ -44,8 +72,24 @@ def _run(tenant_id: str, success: str, action, anchor: str = "quality"):
 @admin_required
 def tenant_studio(tenant_id):
     tenant = _tenant(tenant_id)
-    data = studio_service.overview(context().settings, tenant["id"])
-    return render_template("tenant_studio.html", tenant=tenant, tab="studio", data=data)
+    return render_studio(tenant)
+
+
+@admin_bp.get("/studio")
+@admin_required
+def studio_hub():
+    """Bot Studio home: every business's assistant, with its latest evaluation (summary data only)."""
+    settings = context().settings
+    tenants = tenant_service.list_tenants(settings, g.admin_id)
+    latest = {}
+    try:
+        board = leaderboard_service.leaderboard(settings, g.admin_id, leaderboard_service.filters_from({}))
+        for group in (board or {}).get("groups") or []:
+            for entry in group.get("entries") or []:
+                latest[str(entry.get("tenant_id"))] = entry
+    except ServiceError:
+        board = None
+    return render_template("studio_hub.html", tenants=tenants, latest=latest)
 
 
 @admin_bp.post("/tenants/<tenant_id>/studio/critical-rules")

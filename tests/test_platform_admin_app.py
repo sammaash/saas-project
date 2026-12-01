@@ -313,7 +313,7 @@ class OnboardingTests(DashboardTestCase):
         ids = [self.onboard(spec) for spec in SPECS]
         for tenant_id, spec in zip(ids, SPECS, strict=True):
             self.assertEqual(self.tenant_status(tenant_id), "active", spec["name"])
-            rules = self.page(f"/tenants/{tenant_id}/rules")
+            rules = self.page(f"/tenants/{tenant_id}/studio")
             for key in spec["rules"]:
                 self.assertIn(key, rules)
             for other in (s for s in SPECS if s is not spec):

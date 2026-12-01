@@ -1,13 +1,18 @@
 {% extends "tenant/base.html" %}
-{% block title %}Bot quality{% endblock %}
+{% block title %}Bot Studio{% endblock %}
 {% block content %}
 <style>
   .crit { color: #7a1010; font-weight: 600; } .nt { color: #666; font-style: italic; }
 </style>
-<h2>Bot quality</h2>
-<p class="muted">Each evaluation tests your bot version against the platform's standard scenarios and scores it
-  (AI Quality policy). Results are for your business only. Approving or activating a version is done by the
-  platform team.</p>
+<div class="page-head">
+  <div>
+    <h1>Bot Studio</h1>
+    <p>How well your WhatsApp assistant performs. Each evaluation tests a version of your assistant against the
+    platform's standard scenarios and scores it (AI Quality policy). Results are for your business only.</p>
+  </div>
+</div>
+<div class="card notice">Changes to what the assistant knows and how it behaves, and approving or activating a version,
+  are done by the Samma team. Tell us what to change and we will prepare and evaluate a new version.</div>
 
 <section class="card">
   <h3>Request an evaluation</h3>

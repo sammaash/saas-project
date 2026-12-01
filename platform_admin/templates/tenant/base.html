@@ -4,39 +4,58 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
-  <title>{% block title %}Tenant Portal{% endblock %}</title>
+  <title>{% block title %}Business portal{% endblock %} &middot; Samma Automation</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='admin.css') }}">
   {% block styles %}{% endblock %}
 </head>
 <body>
-<header class="top">
-  <a class="brand" href="{{ url_for('tenant_dashboard.home') }}">Tenant Portal</a>
-  {% if session.get('t_user_id') %}
-  <nav>
+{% set signed_in = session.get('t_user_id') %}
+{% if signed_in %}
+{#- UX redesign 2026-12: business portal sidebar. Day-to-day work (conversations) first, then
+    the business's assistant (Bot Studio: quality and evaluations, owners only) and its data. -#}
+{% set ep = request.endpoint or '' %}
+<div class="shell">
+  <aside class="sidebar" aria-label="Main navigation">
+    <a class="brand" href="{{ url_for('tenant_dashboard.home') }}"><span class="brand-mark">S</span>
+      <span>Samma Automation<small>Business portal</small></span></a>
     {% if g.get('tenant_id') %}
-    <a href="{{ url_for('tenant_dashboard.inbox', tenant_id=g.tenant_id) }}">Inbox</a>
-    <a href="{{ url_for('tenant_dashboard.tenant_home', tenant_id=g.tenant_id) }}">Overview</a>
-    <a href="{{ url_for('tenant_dashboard.catalogue', tenant_id=g.tenant_id) }}">Catalogue</a>
-    <a href="{{ url_for('tenant_dashboard.enquiries', tenant_id=g.tenant_id) }}">Enquiries</a>
-    <a href="{{ url_for('tenant_dashboard.quotations', tenant_id=g.tenant_id) }}">Quotations</a>
-    <a href="{{ url_for('tenant_dashboard.handovers', tenant_id=g.tenant_id) }}">Handovers</a>
-    {% if g.get('tenant_role') == 'owner' %}<a href="{{ url_for('tenant_dashboard.bot_quality', tenant_id=g.tenant_id) }}">Bot quality</a>{% endif %}
-    <a href="{{ url_for('tenant_auth.select_tenant') }}">Switch tenant</a>
+    <a class="nav-link {{ 'active' if ep == 'tenant_dashboard.tenant_home' }}" href="{{ url_for('tenant_dashboard.tenant_home', tenant_id=g.tenant_id) }}"><span class="ico">&#9673;</span>Overview</a>
+    <div class="nav-section">Customers</div>
+    <a class="nav-link primary {{ 'active' if ep in ('tenant_dashboard.inbox', 'tenant_dashboard.conversation_detail') }}" href="{{ url_for('tenant_dashboard.inbox', tenant_id=g.tenant_id) }}"><span class="ico">&#9993;</span>Inbox</a>
+    <a class="nav-link {{ 'active' if ep.startswith('tenant_dashboard.handover') }}" href="{{ url_for('tenant_dashboard.handovers', tenant_id=g.tenant_id) }}"><span class="ico">&#9758;</span>Handovers</a>
+    <a class="nav-link {{ 'active' if ep.startswith('tenant_dashboard.enquir') }}" href="{{ url_for('tenant_dashboard.enquiries', tenant_id=g.tenant_id) }}"><span class="ico">&#63;</span>Enquiries</a>
+    <a class="nav-link {{ 'active' if ep.startswith('tenant_dashboard.quotation') }}" href="{{ url_for('tenant_dashboard.quotations', tenant_id=g.tenant_id) }}"><span class="ico">&#9636;</span>Quotations</a>
+    <div class="nav-section">Your business</div>
+    {% if g.get('tenant_role') == 'owner' %}<a class="nav-link {{ 'active' if ep.startswith('tenant_dashboard.bot_quality') }}" href="{{ url_for('tenant_dashboard.bot_quality', tenant_id=g.tenant_id) }}"><span class="ico">&#10022;</span>Bot Studio</a>{% endif %}
+    <a class="nav-link {{ 'active' if ep.startswith('tenant_dashboard.catalogue') }}" href="{{ url_for('tenant_dashboard.catalogue', tenant_id=g.tenant_id) }}"><span class="ico">&#9638;</span>Catalogue</a>
+    <a class="nav-link {{ 'active' if ep == 'tenant_dashboard.settings' }}" href="{{ url_for('tenant_dashboard.settings', tenant_id=g.tenant_id) }}"><span class="ico">&#9881;</span>Settings</a>
     {% else %}
-    <a href="{{ url_for('tenant_dashboard.home') }}">My tenants</a>
+    <a class="nav-link active" href="{{ url_for('tenant_dashboard.home') }}"><span class="ico">&#9638;</span>My businesses</a>
     {% endif %}
-  </nav>
-  <form method="post" action="{{ url_for('tenant_auth.logout') }}" class="inline">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <button type="submit" class="link">Sign out</button>
-  </form>
-  {% endif %}
+    <div class="sidebar-foot">
+      <div class="who">{{ session.get('t_email') or 'Signed in' }}</div>
+      {% if g.get('tenant_id') %}<a class="nav-link" href="{{ url_for('tenant_auth.select_tenant') }}">Switch business</a>{% endif %}
+      <form method="post" action="{{ url_for('tenant_auth.logout') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit" class="link">Sign out</button>
+      </form>
+    </div>
+  </aside>
+  <div class="content">
+{% else %}
+<header class="top">
+  <a class="brand" href="{{ url_for('tenant_dashboard.home') }}"><span class="brand-mark">S</span> Samma Automation</a>
 </header>
+{% endif %}
 <main>
   {% with messages = get_flashed_messages(with_categories=true) %}
-    {% for category, message in messages %}<p class="flash {{ category }}">{{ message }}</p>{% endfor %}
+    {% for category, message in messages %}<p class="flash {{ 'error' if category == 'error' else 'ok' }}">{{ message }}</p>{% endfor %}
   {% endwith %}
   {% block content %}{% endblock %}
 </main>
+{% if signed_in %}
+  </div>
+</div>
+{% endif %}
 </body>
 </html>

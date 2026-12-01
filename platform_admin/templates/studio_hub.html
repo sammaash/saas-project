@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}Bot Studio{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Bot Studio</h1>
+    <p>Configure, test, evaluate and launch each business's WhatsApp assistant. Pick a business to open its studio.</p>
+  </div>
+  <div class="actions">
+    <a class="button secondary" href="{{ url_for('admin.bot_quality_leaderboard') }}">All evaluations</a>
+  </div>
+</div>
+
+{% if tenants %}
+<table>
+  <thead><tr><th>Business</th><th>Status</th><th>Latest scored evaluation</th><th></th></tr></thead>
+  <tbody>
+  {% for t in tenants %}
+    {% set e = latest.get(t.id | string) %}
+    <tr>
+      <td><a href="{{ url_for('admin.tenant_studio', tenant_id=t.id) }}"><strong>{{ t.name }}</strong></a><br><span class="muted">{{ t.slug }}</span></td>
+      <td><span class="badge {{ t.status }}">{{ t.status }}</span></td>
+      <td>{% if e %}
+          <span class="verdict {{ {'passed': 'ready', 'below_threshold': 'not_ready', 'incomplete': 'incomplete', 'failed': 'failed'}[e.outcome] }}">{{ {'passed': 'PASSED', 'below_threshold': 'BELOW THRESHOLD', 'incomplete': 'INCOMPLETE', 'failed': 'CRITICAL FAILURE'}[e.outcome] }}</span>
+          {% if e.score is not none %}{{ e.score }}{% endif %}
+          <a href="{{ url_for('admin.studio_evaluation', tenant_id=t.id, evaluation_id=e.evaluation_id) }}">report</a>
+        {% else %}<span class="muted">not evaluated</span>{% endif %}</td>
+      <td style="text-align:right">
+        <a class="button small" href="{{ url_for('admin.tenant_studio', tenant_id=t.id) }}">Open studio</a>
+        <a class="button small secondary" href="{{ url_for('admin.tenant_bot_playground', tenant_id=t.id) }}">Test</a>
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<div class="card empty">No businesses yet. <a href="{{ url_for('admin.tenant_onboard') }}">Onboard a business</a> to build its assistant.</div>
+{% endif %}
+{% endblock %}

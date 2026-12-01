@@ -172,7 +172,7 @@ class MenuSimulatorRouteTests(unittest.TestCase):
         ):
             self.assertIn(title, html)
         self.assertIn("No WhatsApp send", html)
-        self.assertIn(f'href="/tenants/{TENANT_A}/rules#config-menu"', html)
+        self.assertIn(f'href="/tenants/{TENANT_A}/studio?s=channel#config-menu"', html)
         self.assertEqual(self.main.call_count, 1)
 
     def test_disabled_menu_shows_actual_state_and_configuration_link(self):
@@ -182,7 +182,7 @@ class MenuSimulatorRouteTests(unittest.TestCase):
         html = response.get_data(as_text=True)
         self.assertEqual(response.status_code, 200)
         self.assertIn("WhatsApp menu is disabled", html)
-        self.assertIn(f'href="/tenants/{TENANT_A}/rules#config-menu"', html)
+        self.assertIn(f'href="/tenants/{TENANT_A}/studio?s=channel#config-menu"', html)
         self.assertNotIn("Browse Products", html)
         self.main.assert_not_called()
 

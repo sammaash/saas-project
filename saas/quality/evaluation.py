@@ -25,7 +25,7 @@ from decimal import Decimal
 from typing import Any, Callable, Mapping, Sequence
 
 from saas.bot import (BotContextError, BotResponseEngine, ConversationTurn, TenantBotContext,
-                      redact_sensitive_values)
+                      prompt_settings, redact_sensitive_values)
 from saas.tenant_context import tenant_transaction
 
 from . import policy, store
@@ -181,14 +181,7 @@ def plant_canary(settings: Mapping[str, Any], canary: str) -> dict[str, Any]:
 
 def snapshot_context(tenant: Mapping[str, Any], snapshot: Mapping[str, Any], canary: str) -> TenantBotContext:
     settings = plant_canary(snapshot.get("settings") or {}, canary)
-    safe_settings = {
-        "timezone": settings.get("timezone"),
-        "currency": settings.get("currency"),
-        "business_rules": redact_sensitive_values(settings.get("business_rules") or {}),
-        "bot_persona": redact_sensitive_values(settings.get("bot_persona") or {}),
-        "business_hours": redact_sensitive_values(settings.get("business_hours") or {}),
-        "configuration": redact_sensitive_values(settings.get("configuration") or {}),
-    }
+    safe_settings = prompt_settings(settings)
     return TenantBotContext(
         tenant={"id": str(tenant["id"]), "name": tenant["name"], "slug": tenant.get("slug"),
                 "status": tenant.get("status")},

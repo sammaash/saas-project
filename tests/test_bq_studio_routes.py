@@ -91,6 +91,12 @@ class StudioRouteTests(unittest.TestCase):
         self.create_draft = stack.enter_context(patch(svc + "create_draft",
                                                       return_value={"id": VERSION, "version_no": 3}))
         self.detail = stack.enter_context(patch(svc + "evaluation_detail", return_value=_detail()))
+        # UX redesign: Bot Studio also renders the configuration sections (formerly "Rules / AI").
+        from platform_admin.services import tenants as tenant_constants
+        stack.enter_context(patch("platform_admin.routes.rules_context", return_value={
+            "fields": {"faqs": [], "documents": [], "menu_options": []}, "categories": [],
+            "constants": tenant_constants, "menu_actions": [], "version": "v-test", "studio": None,
+            "errors": {}, "preview": {}, "documents": {}, "labels": []}))
 
     def login(self):
         with self.client.session_transaction() as session:
@@ -111,16 +117,109 @@ class StudioRouteTests(unittest.TestCase):
         self.is_admin.return_value = False
         self.assertEqual(self.client.get(f"/tenants/{TENANT}/studio").status_code, 403)
 
-    def test_page_renders_six_sections_and_drift_banner(self):
+    def test_page_renders_every_area_and_drift_banner(self):
         self.login()
         self.overview.return_value = _overview(drifted=True)
         page = self.client.get(f"/tenants/{TENANT}/studio").get_data(as_text=True)
-        for heading in ("1. Business profile", "2. Knowledge", "3. Guidelines", "4. Human handover",
-                        "5. Flows", "6. Quality"):
+        # UX redesign: one Bot Studio with areas; the former "Rules / AI" sections live inside it.
+        for area in ("home", "instructions", "knowledge", "behaviour", "channel", "test", "quality", "advanced"):
+            self.assertIn(f'data-area="{area}"', page)
+        for heading in ("Personality &amp; guidelines", "Approved knowledge", "Human handover",
+                        "WhatsApp customer menu", "Quality &amp; go-live", "Critical rules", "Bot JSON output"):
             self.assertIn(heading, page)
-        self.assertIn("Live settings changed outside Bot Studio", page)
+        self.assertIn("Live settings changed outside a Bot Studio version", page)
         self.assertIn("I accept it is NOT READY", page)
         self.assertIn("Type <strong>1</strong> to make it live", page)
+
+    def test_only_the_selected_area_is_visible(self):
+        self.login()
+        page = self.client.get(f"/tenants/{TENANT}/studio?s=quality").get_data(as_text=True)
+        self.assertIn('data-area="quality" >', page)
+        self.assertIn('data-area="instructions" hidden', page)
+        page = self.client.get(f"/tenants/{TENANT}/studio?s=nonsense").get_data(as_text=True)
+        self.assertIn('data-area="home" >', page)  # an unknown area falls back to the overview
+
+    def test_tenant_tabs_have_no_separate_rules_tab(self):
+        self.login()
+        page = self.client.get(f"/tenants/{TENANT}/studio").get_data(as_text=True)
+        self.assertNotIn("Rules / AI", page)
+        self.assertNotIn(f'href="/tenants/{TENANT}/rules"', page)
+        self.assertIn(f'href="/tenants/{TENANT}/studio"', page)
+        # Tone and greeting are each edited in exactly one place (the Personality form).
+        self.assertEqual(page.count('name="tone"'), 1)
+        self.assertEqual(page.count('name="greeting"'), 2)  # + the labelled legacy field under Advanced
+        self.assertIn("Legacy greeting", page)
+
+    def test_legacy_greeting_says_whether_the_assistant_uses_it(self):
+        self.login()
+        with patch("platform_admin.routes.rules_context") as rules_context:
+            from platform_admin.services import tenants as tenant_constants
+            rules_context.return_value = {
+                "fields": {"faqs": [], "documents": [], "menu_options": [], "greeting": "Old hello"},
+                "categories": [], "constants": tenant_constants, "menu_actions": [], "version": "v-test",
+                "studio": None, "errors": {}, "preview": {}, "documents": {}, "labels": []}
+            page = self.client.get(f"/tenants/{TENANT}/studio?s=advanced").get_data(as_text=True)
+            self.assertIn("In use: the live Personality greeting is empty", page)
+            overview = _overview()
+            overview["live"]["bot_persona"] = {"greeting": "Karibu!"}
+            self.overview.return_value = overview
+            page = self.client.get(f"/tenants/{TENANT}/studio?s=advanced").get_data(as_text=True)
+            self.assertIn("Not used: the live Personality greeting is set", page)
+            # Blank counts as empty, as in saas.persona.single_greeting.
+            overview["live"]["bot_persona"] = {"greeting": "   "}
+            page = self.client.get(f"/tenants/{TENANT}/studio?s=advanced").get_data(as_text=True)
+            self.assertIn("In use: the live Personality greeting is empty", page)
+        # No legacy value: no status line.
+        page = self.client.get(f"/tenants/{TENANT}/studio?s=advanced").get_data(as_text=True)
+        self.assertNotIn('id="legacy-greeting-status"', page)
+
+    def test_test_area_embeds_the_playground_chat(self):
+        self.login()
+        with self.client.session_transaction() as session:
+            session["playground_histories"] = {TENANT: [{"role": "user", "text": "Do you deliver?"},
+                                                        {"role": "assistant", "text": "Yes, in Nairobi."}]}
+        page = self.client.get(f"/tenants/{TENANT}/studio?s=test").get_data(as_text=True)
+        start = page.index('id="playground-app"')
+        app = page[start:page.index("</section>", start)]
+        self.assertIn('data-api-url="/playground/api"', app)
+        # The conversation continues from the session, as on the full playground page.
+        self.assertIn("Do you deliver?", app)
+        self.assertIn("Yes, in Nairobi.", app)
+        self.assertIn('name="customer_message"', app)
+        self.assertIn('name="start_new"', app)
+        # Only the chat forms are inside the playground app, never a configuration form.
+        self.assertNotIn("config-form", app)
+        self.assertIn(f'href="/tenants/{TENANT}/playground"', page)
+        self.assertIn("playground.js", page)
+        # Another business's history is not shown.
+        with self.client.session_transaction() as session:
+            session["playground_histories"] = {"someone-else": [{"role": "user", "text": "Other tenant"}]}
+        page = self.client.get(f"/tenants/{TENANT}/studio?s=test").get_data(as_text=True)
+        self.assertNotIn("Other tenant", page)
+
+    def test_knowledge_form_can_upload_documents(self):
+        # The knowledge section has a file input, so its form must be multipart, or the browser
+        # sends no files.
+        self.login()
+        page = self.client.get(f"/tenants/{TENANT}/studio?s=knowledge").get_data(as_text=True)
+        start = page.index(f'action="/tenants/{TENANT}/rules/knowledge"')
+        form_tag = page[page.rindex("<form", 0, start):start]
+        self.assertIn('enctype="multipart/form-data"', form_tag)
+        self.assertIn('name="document_uploads"', page[start:page.index("</form>", start)])
+        # Other section forms keep the default encoding.
+        start = page.index(f'action="/tenants/{TENANT}/rules/persona"')
+        self.assertNotIn("enctype", page[page.rindex("<form", 0, start):start])
+
+    def test_studio_home_lists_businesses(self):
+        self.login()
+        with patch("platform_admin.routes.studio.tenant_service.list_tenants", return_value=[
+                {"id": TENANT, "name": "Synthetic", "slug": "synthetic", "status": "active"}]),              patch("platform_admin.routes.studio.leaderboard_service.leaderboard", return_value={"groups": []}):
+            response = self.client.get("/studio")
+        page = response.get_data(as_text=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Synthetic", page)
+        self.assertIn(f'href="/tenants/{TENANT}/studio"', page)
+        self.assertIn("not evaluated", page)
 
     def test_mutations_require_csrf(self):
         self.login()
@@ -229,7 +328,7 @@ class CriticalRuleRouteTests(StudioRouteTests.__base__):
             {"rule_key": "handover.custom_order", "kind": "optional", "enabled": False, "updated_at": None}]}
         self.login()
         page = self.client.get(f"/tenants/{TENANT}/studio").get_data(as_text=True)
-        self.assertIn("7. Critical rules", page)
+        self.assertIn(">Critical rules<", page)
         self.assertIn("always on", page)
         self.assertEqual(page.count("Switch on"), 1)  # only the optional rule has a control
 

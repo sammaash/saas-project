@@ -64,15 +64,16 @@ class RulesEditorDraftTests(ConfigurationManagerTestCase):
         self.assertEqual(response.status_code, 302)
         self.assertEqual(self.stored(self.tenant_id)["configuration"]["knowledge_base"]["extra_info"], "Direct save.")
         self.assertEqual(self.versions(), [])
-        html = self.page(f"/tenants/{self.tenant_id}/rules")
-        self.assertNotIn("This tenant uses Bot Studio", html)
+        html = self.page(f"/tenants/{self.tenant_id}/studio")  # UX redesign: the sections live in Bot Studio
+        self.assertIn("apply immediately", html)
+        self.assertNotIn("create a new draft", html)
 
     def test_studio_tenant_section_saves_become_accumulating_drafts(self):
         self.make_studio_tenant()
         live_before = self.stored(self.tenant_id)
-        html = self.page(f"/tenants/{self.tenant_id}/rules")
-        self.assertIn("This tenant uses Bot Studio", html)
-        self.assertIn("You are editing the live configuration", html)
+        html = self.page(f"/tenants/{self.tenant_id}/studio")
+        self.assertIn("create a new draft", html)
+        self.assertIn("editing the live configuration", html)
 
         unversioned = self.post(f"/tenants/{self.tenant_id}/rules/knowledge", {"extra_info": "No version."})
         self.assertEqual(unversioned.status_code, 409)  # D-05 round 3: a Studio save must carry its version
@@ -102,6 +103,34 @@ class RulesEditorDraftTests(ConfigurationManagerTestCase):
         audit = _super("select action from public.audit_log where tenant_id = %s and action like 'tenant.config_%%'",
                        (self.tenant_id,))
         self.assertEqual(sorted(a[0] for a in audit), ["tenant.config_drafted", "tenant.config_drafted"])
+
+    def test_guidelines_form_is_prefilled_from_the_working_draft(self):
+        # Audit S5: the form used to show the live values, so re-saving it from the page
+        # silently switched the grounding guard (and other guideline changes) back off.
+        import re
+
+        self.make_studio_tenant()
+        live_before = self.stored(self.tenant_id)
+        first = self.post(f"/tenants/{self.tenant_id}/studio/draft",
+                          {"tone": "Draft tone", "grounding_guard": "1", "note": "guard on"})
+        self.assertEqual(first.status_code, 302)
+
+        html = self.page(f"/tenants/{self.tenant_id}/studio?s=instructions")
+        form = html[html.index('id="guidelines"'):]
+        form = form[:form.index("</form>")]
+        self.assertIn('value="Draft tone"', form)
+        guard = re.search(r'<input type="checkbox" name="grounding_guard"[^>]*>', form).group(0)
+        self.assertIn("checked", guard)
+        self.assertIn("Showing the values in draft v2", form)
+
+        # Re-saving the form exactly as rendered keeps the draft's guideline changes.
+        fields = dict(re.findall(r'<input name="(\w+)"[^>]*value="([^"]*)"', form))
+        fields.update({"grounding_guard": "1", "note": "second save"})
+        self.assertEqual(self.post(f"/tenants/{self.tenant_id}/studio/draft", fields).status_code, 302)
+        latest = json.loads(self.versions()[-1][2])["settings"]
+        self.assertEqual(latest["bot_persona"]["tone"], "Draft tone")
+        self.assertTrue(latest["configuration"]["quality"]["grounding_guard"])
+        self.assertEqual(self.stored(self.tenant_id), live_before)  # nothing live changed
 
     def test_studio_tenant_raw_editor_save_is_a_draft(self):
         self.make_studio_tenant()

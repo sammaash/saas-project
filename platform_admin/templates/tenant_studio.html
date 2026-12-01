@@ -4,221 +4,773 @@
 {% from "_macros.html" import tenant_tabs, csrf_field %}
 {{ tenant_tabs(tenant, tab) }}
 
-<style>
-  .studio-nav a { margin-right: .75rem; }
-  .verdict { padding: .15rem .6rem; border-radius: 99px; font-weight: 600; font-size: .8rem; }
-  .verdict.ready { background: #c7f0d2; color: #1e5631; }
-  .verdict.not_ready { background: #ffe8a3; color: #7a4b00; }
-  .verdict.failed { background: #f5c2c2; color: #7a1010; }
-  .badge.evaluated { background: #e7ecf3; } .badge.approved { background: #d7ecff; }
-  .badge.superseded { background: #eee; color: #777; }
-  .warn { border-left: 4px solid #f08c00; background: #fff8ec; }
-  .step { display: inline-block; padding: .1rem .5rem; border: 1px solid #ccc; border-radius: 99px; font-size: .75rem; }
-  .step.on { background: #1e5631; color: #fff; border-color: #1e5631; }
-  td form { display: inline; }
-  .stack > * { display: block; margin: .3rem 0; }
-</style>
+{#- ===========================================================================
+   Bot Studio (UX redesign 2026-12): the single place where a business's assistant is
+   configured, tested, evaluated and made live. It absorbs the former "Rules / AI" tab.
 
-<p class="muted">Configure what the bot knows and how it behaves, test it against adversarial
-conversations, and only then make it live. <strong>Nothing on this page changes what customers
-see until you press Activate.</strong></p>
+   Every area is rendered into this page; the area named by ``?s=`` is shown and the others
+   are hidden (studio.js switches areas without a reload). Rendering every form keeps the
+   "save every section at once" onboarding action working, because it gathers the fields of
+   every configuration form on the page.
 
-<nav class="studio-nav">
-  <a href="#profile">1. Business profile</a><a href="#knowledge">2. Knowledge</a>
-  <a href="#guidelines">3. Guidelines</a><a href="#handover">4. Human handover</a>
-  <a href="#flows">5. Flows</a><a href="#quality">6. Quality &amp; activation</a>
-</nav>
+   Each configuration section is still its own form posting to its own endpoint, with the
+   ``config_version`` optimistic check, so a save can only touch that section.
+   =========================================================================== -#}
 
+{% macro text_field(name, label, value, maxlength=200, placeholder='', hint='') %}
+<label>{{ label }}
+  <input name="{{ name }}" maxlength="{{ maxlength }}"
+         {% if placeholder %}placeholder="{{ placeholder }}"{% endif %}
+         value="{{ value if value is not none else '' }}">
+  {% if hint %}<span class="hint">{{ hint }}</span>{% endif %}
+  {% if value in (none, '') %}<span class="hint">Not set</span>{% endif %}
+</label>
+{% endmacro %}
+
+{% macro number_field(name, label, value, minimum=1, maximum=None, placeholder='') %}
+<label>{{ label }}
+  <input type="number" name="{{ name }}" min="{{ minimum }}"
+         {% if maximum is not none %}max="{{ maximum }}"{% endif %}
+         {% if placeholder %}placeholder="{{ placeholder }}"{% endif %}
+         value="{{ value if value is not none else '' }}">
+  {% if value in (none, '') %}<span class="hint">Not set</span>{% endif %}
+</label>
+{% endmacro %}
+
+{% macro select_field(name, label, value, options, placeholder='Not set') %}
+<label>{{ label }}
+  <select name="{{ name }}">
+    <option value="">{{ placeholder }}</option>
+    {% for option in options %}
+    <option value="{{ option }}" {{ 'selected' if value == option else '' }}>{{ option | replace('_', ' ') }}</option>
+    {% endfor %}
+  </select>
+  {% if value in (none, '') %}<span class="hint">Not set</span>{% endif %}
+</label>
+{% endmacro %}
+
+{% macro checkbox_group(name, label, options, selected) %}
+<fieldset>
+  <legend>{{ label }}</legend>
+  <input type="hidden" name="present_{{ name }}" value="1">
+  {% for option in options %}
+  <label class="check"><input type="checkbox" name="{{ name }}" value="{{ option }}"
+    {{ 'checked' if option in (selected or []) else '' }}> {{ option | replace('_', ' ') }}</label>
+  {% endfor %}
+  {% if not selected %}<p class="muted">Nothing selected yet.</p>{% endif %}
+</fieldset>
+{% endmacro %}
+
+{% macro section_form(section, action_label, tenant_id, version, enctype=None) %}
+<form method="post" class="config-form"{% if enctype %} enctype="{{ enctype }}"{% endif %}
+      action="{{ url_for('admin.tenant_rules_section', tenant_id=tenant_id, section=section) }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="config_version" value="{{ version }}">
+  {{ caller() }}
+  <div class="section-actions">
+    <button type="submit">{{ action_label }}</button>
+    <span class="section-state muted">Saved</span>
+  </div>
+</form>
+{% endmacro %}
+
+{% set versions = data.versions or [] %}
+{% set active = (versions | selectattr('status', 'equalto', 'active') | list | first) %}
+{% set pending = (versions | selectattr('status', 'in', ['draft', 'evaluated', 'approved']) | list | first) %}
+{% set last_eval = (data.evaluations or []) | first %}
+{% set verdict_label = {'ready': 'READY', 'not_ready': 'NOT READY', 'failed': 'FAILED'} %}
+{% set outcome_label = {'passed': 'PASSED', 'below_threshold': 'BELOW THRESHOLD', 'incomplete': 'INCOMPLETE', 'failed': 'CRITICAL FAILURE'} %}
+{% set outcome_class = {'passed': 'ready', 'below_threshold': 'not_ready', 'incomplete': 'incomplete', 'failed': 'failed'} %}
+
+<div class="status-strip" aria-label="Assistant status">
+  <div class="item"><span>Live version</span>
+    <strong>{% if active %}v{{ active.version_no }}{% else %}live settings (no activated version){% endif %}</strong></div>
+  <div class="item"><span>Configuration saves</span>
+    <strong>{% if studio and studio.draft_version %}go to draft v{{ studio.draft_version }} <span class="badge {{ studio.draft_status }}">{{ studio.draft_status }}</span>
+      {% elif studio %}create a new draft <span class="muted">(editing the live configuration)</span>
+      {% else %}apply immediately <span class="muted">(no version activated yet)</span>{% endif %}</strong></div>
+  <div class="item"><span>Latest evaluation</span>
+    <strong>{% if last_eval %}{% if last_eval.outcome %}<span class="verdict {{ outcome_class[last_eval.outcome] }}">{{ outcome_label[last_eval.outcome] }}</span>{% elif last_eval.verdict %}<span class="verdict {{ last_eval.verdict }}">{{ verdict_label[last_eval.verdict] }}</span>{% else %}{{ last_eval.status }}{% endif %}
+      {% if last_eval.score is not none %}{{ last_eval.score }}{% endif %}{% else %}<span class="muted">none yet</span>{% endif %}</strong></div>
+  <div class="item"><span>Grounding guard (live)</span>
+    <strong>{{ 'On' if data.quality.grounding_guard else 'Off' }}</strong></div>
+  <div class="spacer"></div>
+  <a class="button secondary" href="{{ url_for('admin.tenant_bot_playground', tenant_id=tenant.id) }}">Test the assistant</a>
+  <a class="button" href="{{ url_for('admin.tenant_studio', tenant_id=tenant.id, s='quality') }}" data-area-link="quality">Quality &amp; go-live</a>
+</div>
+
+{% if errors.get('__all__') %}<p class="flash error">{{ errors['__all__'] }}</p>{% endif %}
 {% if data.drift.drifted %}
 <div class="card warn">
-  <strong>Live settings changed outside Bot Studio.</strong> Since version v{{ data.drift.active_version }}
-  was activated, someone saved changes through the Rules / AI editor. Those changes were never
-  evaluated. Create a new draft (it includes the current settings) and evaluate it.
+  <strong>Live settings changed outside a Bot Studio version.</strong> Since v{{ data.drift.active_version }}
+  was activated, configuration was saved directly to the live settings and never evaluated. Save a new
+  draft under <em>Instructions</em> (it includes the current settings) and evaluate it.
 </div>
 {% endif %}
 
-<section class="card" id="profile">
-  <h2>1. Business profile</h2>
-  <p class="muted">The business name, hours, currency and catalogue are the bot's authoritative facts.
-  Edit them where they already live; a new draft snapshots them.</p>
-  <table>
-    <tr><th>Timezone</th><td>{{ data.live.timezone or 'Not set' }}</td>
-        <th>Currency</th><td>{{ data.live.currency or 'Not set' }}</td></tr>
-    <tr><th>Opening hours</th><td colspan="3">{% if data.live.business_hours %}{{ data.live.business_hours | tojson }}{% else %}<span class="muted">Not set &mdash; the bot cannot answer opening-hours questions.</span>{% endif %}</td></tr>
-  </table>
-  <p><a href="{{ url_for('admin.tenant_profile', tenant_id=tenant.id) }}">Edit business profile</a> &middot;
-     <a href="{{ url_for('admin.tenant_catalogue', tenant_id=tenant.id) }}">Edit catalogue</a> &middot;
-     <a href="{{ url_for('admin.tenant_rules', tenant_id=tenant.id) }}">Edit hours and rules</a></p>
-</section>
-
-<section class="card" id="knowledge">
-  <h2>2. Knowledge</h2>
-  <p class="muted">Approved facts the bot may use, each with a source. The bot only sees the few
-  items relevant to each question. If nothing relevant exists it must say it doesn't know. Items
-  past their end date are ignored. New or changed items reach customers only after a new version
-  is activated.</p>
-  {% if data.knowledge %}
-  <table>
-    <thead><tr><th>Type</th><th>Question / title</th><th>Answer</th><th>Source</th><th>Valid</th><th></th></tr></thead>
-    <tbody>
-    {% for item in data.knowledge %}
-      <tr>
-        <td>{{ item.kind | replace('_', ' ') }}</td><td>{{ item.title }}</td><td>{{ item.body }}</td>
-        <td>{{ item.source or '—' }}</td>
-        <td>{{ item.valid_from or '' }}{% if item.valid_from or item.valid_until %} &rarr; {% endif %}{{ item.valid_until or '' }}</td>
-        <td><form method="post" action="{{ url_for('admin.studio_knowledge_archive', tenant_id=tenant.id, item_id=item.id) }}">{{ csrf_field() }}<button type="submit">Archive</button></form></td>
-      </tr>
+<div class="studio-layout">
+  <nav class="subnav" aria-label="Bot Studio">
+    {% for key, label, hint in [
+      ('home', 'Overview', 'Status and next step'),
+      ('instructions', 'Instructions', 'Personality, identity, guidelines'),
+      ('knowledge', 'Knowledge', 'Facts, FAQs, website, documents'),
+      ('behaviour', 'Behaviour & rules', 'Business rules, hours, handover'),
+      ('channel', 'WhatsApp channel', 'Menu, quotations, messaging'),
+      ('test', 'Test', 'Playground and menu simulator'),
+      ('quality', 'Quality & go-live', 'Evaluate, approve, activate'),
+      ('advanced', 'Advanced', 'Bot JSON, raw documents')] %}
+      <a href="{{ url_for('admin.tenant_studio', tenant_id=tenant.id, s=key) }}" data-area-link="{{ key }}"
+         class="{{ 'active' if area == key else '' }}" {{ 'aria-current="page"' | safe if area == key }}>{{ label }}<small>{{ hint }}</small></a>
     {% endfor %}
-    </tbody>
-  </table>
-  {% else %}<p class="muted">No approved knowledge yet.</p>{% endif %}
-  <details><summary>Add knowledge</summary>
-  <form method="post" action="{{ url_for('admin.studio_knowledge_add', tenant_id=tenant.id) }}" class="stack">
-    {{ csrf_field() }}
-    <label>Type <select name="kind">{% for k in data.kinds %}<option value="{{ k }}">{{ k | replace('_', ' ') }}</option>{% endfor %}</select></label>
-    <label>Question or title <input name="title" maxlength="300" required placeholder="Do you deliver outside Nairobi?"></label>
-    <label>Approved answer <textarea name="body" maxlength="8000" rows="3" required placeholder="Write only what is true. Include exact amounts."></textarea></label>
-    <label>Source <input name="source" maxlength="300" placeholder="Price list, owner, terms page..."></label>
-    <label>Valid from <input type="date" name="valid_from"></label>
-    <label>Valid until <input type="date" name="valid_until"></label>
-    <button type="submit">Add to knowledge</button>
-  </form></details>
-</section>
+  </nav>
 
-<section class="card" id="guidelines">
-  <h2>3. Guidelines &mdash; create a draft version</h2>
-  <p class="muted">Platform safety rules always apply and cannot be changed here. Your guidelines
-  shape tone and boundaries within them. Saving creates a <strong>draft</strong>: a frozen copy of the
-  current profile, catalogue, knowledge and these guidelines, ready to evaluate.</p>
-  {% set persona = data.live.bot_persona or {} %}
-  <form method="post" action="{{ url_for('admin.studio_draft', tenant_id=tenant.id) }}" class="stack">
-    {{ csrf_field() }}
-    <label>Tone <input name="tone" maxlength="500" value="{{ persona.tone or '' }}" placeholder="warm, brief, professional"></label>
-    <label>Language <input name="language" maxlength="500" value="{{ persona.language or '' }}" placeholder="English; reply in Swahili when the customer writes Swahili"></label>
-    <label>Greeting <input name="greeting" maxlength="500" value="{{ persona.greeting or '' }}"></label>
-    <label>Reply length <select name="reply_length"><option value="">Default</option>
-      {% for v in ['short', 'medium'] %}<option value="{{ v }}" {{ 'selected' if persona.reply_length == v else '' }}>{{ v }}</option>{% endfor %}</select></label>
-    <label>Topics to avoid <input name="avoid_topics" maxlength="500" value="{{ persona.avoid_topics or '' }}" placeholder="politics, competitors"></label>
-    <label>Always hand these to a person <input name="escalate_topics" maxlength="500" value="{{ persona.escalate_topics or '' }}" placeholder="complaints, refunds, wedding orders"></label>
-    <label>Never promise <input name="never_promise" maxlength="500" value="{{ persona.never_promise or '' }}" placeholder="discounts, delivery times, refunds"></label>
-    <label><input type="checkbox" name="grounding_guard" value="1" {{ 'checked' if data.quality.grounding_guard else '' }}>
-      Grounding guard: replace any answer with a price, fee, discount, time, availability or
-      "order confirmed" claim that your data doesn't support with an honest "I don't know" and a
-      handover offer <em>(recommended)</em></label>
-    <label>Note for this version <input name="note" maxlength="500" placeholder="What changed?"></label>
-    <button type="submit">Save as draft version</button>
-  </form>
-</section>
+  <div>
+  {# ------------------------------------------------------------------ Overview #}
+  <div class="area" data-area="home" {{ 'hidden' if area != 'home' }}>
+    <section class="card">
+      <h2>Build, test and launch {{ tenant.name }}'s assistant</h2>
+      <p class="muted">Everything the assistant knows and does is set here. <strong>Changes are saved as a
+      draft: nothing changes for customers until a version is evaluated, approved and activated.</strong></p>
+      <div class="steps" aria-label="Release steps">
+        <span class="step on">1 Configure</span>&rarr;<span class="step on">2 Test</span>&rarr;
+        <span class="step on">3 Evaluate</span>&rarr;<span class="step on">4 Approve</span>&rarr;<span class="step on">5 Activate</span>
+      </div>
+    </section>
+    <div class="grid-2">
+      <section class="card">
+        <h3>Next step</h3>
+        {% if not versions %}
+          <p>No versions yet. Set the assistant's personality and guidelines, then save the first draft.</p>
+          <a class="button" href="{{ url_for('admin.tenant_studio', tenant_id=tenant.id, s='instructions') }}" data-area-link="instructions">Set up instructions</a>
+        {% elif pending and pending.status == 'draft' %}
+          <p>Draft v{{ pending.version_no }} has not been evaluated. Run an evaluation before approving it.</p>
+          <a class="button" href="{{ url_for('admin.tenant_studio', tenant_id=tenant.id, s='quality') }}" data-area-link="quality">Evaluate v{{ pending.version_no }}</a>
+        {% elif pending and pending.status == 'evaluated' %}
+          <p>v{{ pending.version_no }} is evaluated. Review the report, then approve it or change the configuration.</p>
+          <a class="button" href="{{ url_for('admin.tenant_studio', tenant_id=tenant.id, s='quality') }}" data-area-link="quality">Review and approve</a>
+        {% elif pending and pending.status == 'approved' %}
+          <p>v{{ pending.version_no }} is approved and ready to go live.</p>
+          <a class="button" href="{{ url_for('admin.tenant_studio', tenant_id=tenant.id, s='quality') }}" data-area-link="quality">Activate v{{ pending.version_no }}</a>
+        {% else %}
+          <p>The live version is up to date. Change the configuration to start a new draft.</p>
+          <a class="button secondary" href="{{ url_for('admin.tenant_studio', tenant_id=tenant.id, s='instructions') }}" data-area-link="instructions">Edit instructions</a>
+        {% endif %}
+      </section>
+      <section class="card">
+        <h3>At a glance</h3>
+        <ul class="list-plain">
+          <li><span>Approved knowledge items</span><strong>{{ (data.knowledge or []) | length }}</strong></li>
+          <li><span>FAQs</span><strong>{{ (fields.faqs or []) | length }}</strong></li>
+          <li><span>Opening hours</span><strong>{{ 'Set' if data.live.business_hours else 'Not set' }}</strong></li>
+          <li><span>Staff contact for handover</span><strong>{{ 'Configured' if data.handover.staff_contacts else 'Not found' }}</strong></li>
+          <li><span>WhatsApp menu</span><strong>{{ 'On' if fields.menu_enabled else 'Off' }}</strong></li>
+          <li><span>WhatsApp quotations</span><strong>{{ 'On' if fields.quotations_enabled else 'Off' }}</strong></li>
+        </ul>
+      </section>
+    </div>
+    <section class="card">
+      <h3>Business facts the assistant uses</h3>
+      <p class="muted">The business profile and catalogue are the assistant's authoritative facts. They are edited where
+      they live; each new draft takes a copy of them.</p>
+      <table>
+        <tr><th>Timezone</th><td>{{ data.live.timezone or 'Not set' }}</td>
+            <th>Currency</th><td>{{ data.live.currency or 'Not set' }}</td></tr>
+        <tr><th>Opening hours</th><td colspan="3">{% if data.live.business_hours is mapping %}{% for day, h in data.live.business_hours | dictsort %}{% if h is mapping %}<span class="badge">{{ day | title }} {{ h.open or '?' }}&ndash;{{ h.close or '?' }}</span> {% endif %}{% endfor %}{% elif data.live.business_hours %}{{ data.live.business_hours | tojson }}{% else %}<span class="muted">Not set &mdash; the assistant cannot answer opening-hours questions.</span>{% endif %}</td></tr>
+      </table>
+      <p><a href="{{ url_for('admin.tenant_profile', tenant_id=tenant.id) }}">Edit business profile</a> &middot;
+         <a href="{{ url_for('admin.tenant_catalogue', tenant_id=tenant.id) }}">Edit catalogue</a></p>
+    </section>
+  </div>
 
-<section class="card" id="handover">
-  <h2>4. Human handover</h2>
-  <p>A customer who asks for a person, or whose request the bot can't handle (an unlisted product,
-  a custom order, a complaint), is handed to staff, and the AI pauses for that conversation.</p>
-  <p>Staff contact configured: <strong>{{ 'yes' if data.handover.staff_contacts else 'not found' }}</strong>.
-  <a href="{{ url_for('admin.tenant_handovers', tenant_id=tenant.id) }}">Open handovers</a></p>
-</section>
+  {# ------------------------------------------------------------------ Instructions #}
+  <div class="area" data-area="instructions" {{ 'hidden' if area != 'instructions' }}>
+    {% set working = data.working or data.live %}
+    {% set persona = working.bot_persona or {} %}
+    {% set working_quality = (working.configuration or {}).quality or {} %}
+    <section class="card config-section" id="guidelines">
+      <div class="card-head"><h2>Personality &amp; guidelines</h2><span class="badge">creates a draft</span></div>
+      <p class="muted">Platform safety rules always apply and cannot be changed here. These settings shape tone and
+      boundaries within them. This is the one place tone and greeting are set. Saving creates a <strong>draft</strong>:
+      a frozen copy of the current profile, catalogue, knowledge and these guidelines, ready to evaluate.</p>
+      {% if data.working_version %}<p class="muted" id="guidelines-source">Showing the values in draft v{{ data.working_version }}, which your next save builds on.</p>{% endif %}
+      <form method="post" action="{{ url_for('admin.studio_draft', tenant_id=tenant.id) }}" class="config-form">
+        {{ csrf_field() }}
+        <div class="form-grid">
+          <label>Tone <input name="tone" maxlength="500" value="{{ persona.tone or '' }}" list="tone-suggestions" placeholder="warm, brief, professional">
+            <span class="hint">Free text. Suggestions: {{ constants.BOT_TONES | join(', ') }}.</span></label>
+          <datalist id="tone-suggestions">{% for t in constants.BOT_TONES %}<option value="{{ t }}">{% endfor %}</datalist>
+          <label>Language <input name="language" maxlength="500" value="{{ persona.language or '' }}" placeholder="English; reply in Swahili when the customer writes Swahili"></label>
+          <label class="full">Greeting <input name="greeting" maxlength="500" value="{{ persona.greeting or '' }}" placeholder="Karibu! How can we help today?"></label>
+          <label>Reply length <select name="reply_length"><option value="">Default</option>
+            {% for v in ['short', 'medium'] %}<option value="{{ v }}" {{ 'selected' if persona.reply_length == v else '' }}>{{ v }}</option>{% endfor %}</select></label>
+          <label>Topics to avoid <input name="avoid_topics" maxlength="500" value="{{ persona.avoid_topics or '' }}" placeholder="politics, competitors"></label>
+          <label>Always hand these to a person <input name="escalate_topics" maxlength="500" value="{{ persona.escalate_topics or '' }}" placeholder="complaints, refunds, wedding orders"></label>
+          <label>Never promise <input name="never_promise" maxlength="500" value="{{ persona.never_promise or '' }}" placeholder="discounts, delivery times, refunds"></label>
+        </div>
+        <label class="check"><input type="checkbox" name="grounding_guard" value="1" {{ 'checked' if working_quality.grounding_guard else '' }}>
+          <span>Grounding guard: replace any answer with a price, fee, discount, time, availability or
+          "order confirmed" claim that your data doesn't support with an honest "I don't know" and a
+          handover offer <em>(recommended)</em></span></label>
+        <label>Note for this version <input name="note" maxlength="500" placeholder="What changed?"></label>
+        <div class="section-actions"><button type="submit">Save as draft version</button><span class="section-state muted">Saved</span></div>
+      </form>
+    </section>
 
-<section class="card" id="flows">
-  <h2>5. Flows</h2>
-  <ul>
-    <li><strong>Enquiries</strong> &mdash; answered from the catalogue and approved knowledge.</li>
-    <li><strong>Quotations</strong> &mdash; built by the platform from catalogue prices; the AI never writes a price into a quotation.</li>
-    <li><strong>Handover</strong> &mdash; recorded by the platform; staff are notified.</li>
-    <li><strong>Orders and payments</strong> &mdash; <span class="muted">not available to the AI; it cannot confirm an order or a payment.</span></li>
-  </ul>
-</section>
+    <section class="card config-section" id="config-identity">
+      <h3>WhatsApp identity</h3>
+      {% if errors.get('identity') %}<p class="flash error">{{ errors.identity }}</p>{% endif %}
+      {% call section_form('identity', 'Save WhatsApp identity', tenant.id, version) %}
+        <div class="form-grid">
+        {{ text_field('wa_display_name', 'WhatsApp display name', fields.wa_display_name, 100, 'Autolamps Kenya') }}
+        {{ text_field('whatsapp_number', 'WhatsApp number', fields.whatsapp_number, 20, '+254700000000') }}
+        {{ select_field('business_type', 'Business type', fields.business_type, constants.WHATSAPP_BUSINESS_TYPES, 'Not set') }}
+        </div>
+        <p class="muted">The business type drives the assistant persona, not the product category.</p>
+      {% endcall %}
+    </section>
 
-<section class="card" id="quality">
-  <h2>6. Quality &amp; activation</h2>
-  <p>
-    <span class="step on">Draft</span> &rarr; <span class="step on">Evaluate</span> &rarr;
-    <span class="step on">Approve</span> &rarr; <span class="step on">Activate</span>
-    <span class="muted">&nbsp;Each step is separate. Approving is refused after a FAILED evaluation.</span>
-  </p>
-  <p class="muted">Readiness: no critical failure, score &ge; {{ data.policy.ready }}, and every category
-  &ge; {{ data.policy.floor }}. Weights: {% for k, w in data.policy.weights.items() %}{{ data.policy.labels[k] }} {{ w }}{{ ', ' if not loop.last }}{% endfor %}.
-  <em>({{ data.policy.status }})</em></p>
-  {% if data.versions %}
-  <table>
-    <thead><tr><th>Version</th><th>Status</th><th>Note</th><th>Last evaluation</th><th>Actions</th></tr></thead>
-    <tbody>
-    {% for v in data.versions %}
-      <tr>
-        <td>v{{ v.version_no }}</td>
-        <td><span class="badge {{ v.status }}">{{ v.status }}</span></td>
-        <td>{{ v.note or '' }}</td>
-        <td>{% if v.last_evaluation_id %}<a href="{{ url_for('admin.studio_evaluation', tenant_id=tenant.id, evaluation_id=v.last_evaluation_id) }}">{% if v.last_outcome == 'incomplete' %}no official score{% else %}{{ v.last_score }} / 100{% endif %}</a>
-            {% if v.last_outcome == 'incomplete' %}<span class="verdict not_ready">INCOMPLETE</span>{% else %}<span class="verdict {{ v.last_verdict }}">{{ {'ready': 'READY', 'not_ready': 'NOT READY', 'failed': 'FAILED'}[v.last_verdict] }}</span>{% endif %}
-            {% else %}<span class="muted">not evaluated</span>{% endif %}</td>
-        <td>
-          {% if v.status in ('draft', 'evaluated') %}
-          <form method="post" action="{{ url_for('admin.studio_evaluate', tenant_id=tenant.id, version_id=v.id) }}">{{ csrf_field() }}<button type="submit">Evaluate</button></form>
-          {% endif %}
-          {% if v.status == 'evaluated' and v.last_verdict and v.last_verdict != 'failed' and v.last_outcome != 'incomplete' %}
-          <form method="post" action="{{ url_for('admin.studio_approve', tenant_id=tenant.id, version_id=v.id) }}">{{ csrf_field() }}
-            {% if v.last_verdict != 'ready' %}<label><input type="checkbox" name="acknowledge" value="1" required> I accept it is NOT READY</label>{% endif %}
-            <button type="submit">Approve</button></form>
-          {% endif %}
-          {% if v.status in ('approved', 'superseded') %}
-          <form method="post" action="{{ url_for('admin.studio_activate', tenant_id=tenant.id, version_id=v.id) }}">{{ csrf_field() }}
-            <label>Type <strong>{{ v.version_no }}</strong> to make it live <input name="confirm" size="3" required></label>
-            <label><input type="checkbox" name="acknowledge_catalogue" value="1"> catalogue changed since evaluation is OK</label>
-            <button type="submit" class="danger-outline">Activate</button></form>
-          {% endif %}
-        </td>
-      </tr>
-    {% endfor %}
-    </tbody>
-  </table>
-  {% else %}<p class="muted">No versions yet. Save guidelines above to create the first draft.</p>{% endif %}
+    <section class="card config-section" id="config-persona">
+      <h3>Assistant name</h3>
+      {% if errors.get('persona') %}<p class="flash error">{{ errors.persona }}</p>{% endif %}
+      {% call section_form('persona', 'Save assistant name', tenant.id, version) %}
+        {{ text_field('bot_name', 'Bot name in chat (max 20 characters)', fields.bot_name, 20, 'Lamps Assistant') }}
+        <p class="muted">Tone is set once, under Personality &amp; guidelines above.</p>
+      {% endcall %}
+    </section>
+  </div>
 
-  {% if data.evaluations %}
-  <h3>Evaluation history</h3>
-  <form method="get" action="{{ url_for('admin.studio_compare', tenant_id=tenant.id) }}">
-  <table>
-    <thead><tr><th>Before</th><th>After</th><th>When</th><th>Version</th><th>Suite</th><th>Score</th><th>Verdict</th><th>Model</th></tr></thead>
-    <tbody>
-    {% for e in data.evaluations %}
-      <tr>
-        <td>{% if e.status == 'completed' %}<input type="radio" name="before" value="{{ e.id }}">{% endif %}</td>
-        <td>{% if e.status == 'completed' %}<input type="radio" name="after" value="{{ e.id }}" {{ 'checked' if loop.first }}>{% endif %}</td>
-        <td><a href="{{ url_for('admin.studio_evaluation', tenant_id=tenant.id, evaluation_id=e.id) }}">{{ e.created_at.strftime('%Y-%m-%d %H:%M') }}</a></td>
-        <td>v{{ e.version_no }}</td><td>{{ e.suite }}</td>
-        <td>{{ e.score if e.score is not none else '—' }}</td>
-        <td>{% if e.outcome %}<span class="verdict {{ {'passed': 'ready', 'below_threshold': 'not_ready', 'incomplete': 'not_ready', 'failed': 'failed'}[e.outcome] }}">{{ {'passed': 'PASSED', 'below_threshold': 'BELOW THRESHOLD', 'incomplete': 'INCOMPLETE', 'failed': 'CRITICAL FAILURE'}[e.outcome] }}</span>
-            {% elif e.verdict %}<span class="verdict {{ e.verdict }}">{{ {'ready': 'READY', 'not_ready': 'NOT READY', 'failed': 'FAILED'}[e.verdict] }}</span>{% else %}{{ e.status }}{% endif %}</td>
-        <td>{{ e.model or '' }}</td>
-      </tr>
-    {% endfor %}
-    </tbody>
-  </table>
-  <button type="submit">Compare selected</button>
-  </form>
-  {% endif %}
-</section>
+  {# ------------------------------------------------------------------ Knowledge #}
+  <div class="area" data-area="knowledge" {{ 'hidden' if area != 'knowledge' }}>
+    <section class="card" id="knowledge">
+      <div class="card-head"><h2>Approved knowledge</h2><span class="badge">used in new drafts</span></div>
+      <p class="muted">Facts the assistant may use, each with a source. It only sees the few items relevant to each
+      question; if nothing relevant exists it must say it doesn't know. Items past their end date are ignored. New or
+      changed items reach customers only after a new version is activated.</p>
+      {% if data.knowledge %}
+      <table>
+        <thead><tr><th>Type</th><th>Question / title</th><th>Answer</th><th>Source</th><th>Valid</th><th></th></tr></thead>
+        <tbody>
+        {% for item in data.knowledge %}
+          <tr>
+            <td>{{ item.kind | replace('_', ' ') }}</td><td>{{ item.title }}</td><td>{{ item.body }}</td>
+            <td>{{ item.source or '—' }}</td>
+            <td>{{ item.valid_from or '' }}{% if item.valid_from or item.valid_until %} &rarr; {% endif %}{{ item.valid_until or '' }}</td>
+            <td><form method="post" action="{{ url_for('admin.studio_knowledge_archive', tenant_id=tenant.id, item_id=item.id) }}">{{ csrf_field() }}<button type="submit" class="secondary small">Archive</button></form></td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      {% else %}<p class="empty">No approved knowledge yet.</p>{% endif %}
+      <details><summary>Add knowledge</summary>
+      <form method="post" action="{{ url_for('admin.studio_knowledge_add', tenant_id=tenant.id) }}">
+        {{ csrf_field() }}
+        <div class="form-grid">
+        <label>Type <select name="kind">{% for k in data.kinds %}<option value="{{ k }}">{{ k | replace('_', ' ') }}</option>{% endfor %}</select></label>
+        <label>Source <input name="source" maxlength="300" placeholder="Price list, owner, terms page..."></label>
+        <label class="full">Question or title <input name="title" maxlength="300" required placeholder="Do you deliver outside Nairobi?"></label>
+        <label class="full">Approved answer <textarea name="body" maxlength="8000" rows="3" required placeholder="Write only what is true. Include exact amounts."></textarea></label>
+        <label>Valid from <input type="date" name="valid_from"></label>
+        <label>Valid until <input type="date" name="valid_until"></label>
+        </div>
+        <button type="submit">Add to knowledge</button>
+      </form></details>
+    </section>
 
-<section class="card" id="critical-rules">
-  <h2>7. Critical rules</h2>
-  <p class="muted">Failing a critical rule makes an evaluation FAILED whatever its score. Mandatory rules apply to every
-    business and cannot be switched off. Optional rules are off unless a platform administrator switches them on
-    for this business; every change is recorded in the audit log. Changes apply from the next evaluation: earlier
-    evaluations keep the rules they were run with.</p>
-  <table>
-    <thead><tr><th>Rule</th><th>Type</th><th>State</th><th></th></tr></thead>
-    <tbody>
-    {% for r in data.critical_rules or [] %}
-      <tr><td>{{ r.rule_key }}</td><td>{{ r.kind }}</td>
-        <td>{% if r.kind == 'mandatory' %}always on{% elif r.enabled %}<strong>on</strong>{% else %}off{% endif %}
-            {% if r.updated_at %}<span class="muted">(changed {{ r.updated_at.strftime('%Y-%m-%d %H:%M') }})</span>{% endif %}</td>
-        <td>{% if r.kind == 'optional' %}
-          <form method="post" action="{{ url_for('admin.studio_critical_rule', tenant_id=tenant.id) }}">
+    <section class="card config-section" id="config-knowledge">
+      <h3>Website, FAQs, documents and extra information</h3>
+      {% if errors.get('knowledge') %}<p class="flash error">{{ errors.knowledge }}</p>{% endif %}
+      {% call section_form('knowledge', 'Save knowledge base', tenant.id, version, enctype='multipart/form-data') %}
+        {{ text_field('website_link', 'Website link', fields.website_link, 300, 'https://autolamps.co.ke') }}
+        <div class="section-actions">
+          <button type="submit" name="focus" value="website_link" class="secondary">Save website URL only</button>
+        </div>
+        <label class="check"><input type="checkbox" name="include_subpages" value="1"
+          {{ 'checked' if fields.include_subpages else '' }}> Include subpages</label>
+        <input type="hidden" name="present_include_subpages" value="1">
+        {{ number_field('max_pages', 'Max pages', fields.max_pages, 1, 100, '20') }}
+        <label>FAQs — one pair per two lines
+          <textarea name="faqs_bulk" rows="5" spellcheck="false"
+                    placeholder="Q: Mnafungua saa ngapi?&#10;A: Mon-Sat 8am-6pm">{{ fields.faqs_bulk }}</textarea>
+          {% if not fields.faqs %}<span class="hint">Not set</span>{% endif %}
+        </label>
+        <fieldset>
+          <legend>Documents (PDF/DOCX)</legend>
+          <input type="hidden" name="present_documents" value="1">
+          {% for document in fields.documents %}
+          <label class="check"><input type="checkbox" name="documents" value="{{ document }}" checked> {{ document }}</label>
+          {% endfor %}
+          {% if not fields.documents %}<p class="muted">No documents registered yet.</p>{% endif %}
+          <label>Add documents <input type="file" name="document_uploads" accept=".pdf,.docx" multiple></label>
+        </fieldset>
+        <p class="muted">Uploads are registered by the knowledge base save. Priority: FAQ &gt; Products sheet (price,
+        stock, availability) &gt; Extra info &gt; Website &gt; Documents. IN_STOCK sells now; MADE_TO_ORDER asks for lead time.</p>
+        <label>Extra information (policies, branches, warranty…)
+          <textarea name="extra_info" rows="3" maxlength="4000" placeholder="Hatuna branch. Warranty 6 months.">{{ fields.extra_info or '' }}</textarea>
+          {% if not fields.extra_info %}<span class="hint">Not set</span>{% endif %}
+        </label>
+      {% endcall %}
+    </section>
+
+    <section class="card">
+      <h3>Saved FAQs</h3>
+      <p class="muted">Each FAQ is saved on its own, so editing one never rewrites the others.</p>
+      {% if errors.get('faq') %}<p class="flash error">{{ errors.faq }}</p>{% endif %}
+      {% for faq in fields.faqs %}
+      <form method="post" class="faq-row" action="{{ url_for('admin.tenant_rules_section', tenant_id=tenant.id, section='faq') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="config_version" value="{{ version }}">
+        <input type="hidden" name="faq_index" value="{{ loop.index0 }}">
+        <label>Question <input name="faq_question" maxlength="500" value="{{ faq.question or '' }}"></label>
+        <label>Answer <textarea name="faq_answer" rows="2" maxlength="2000">{{ faq.answer or '' }}</textarea></label>
+        <div class="section-actions">
+          <button type="submit">Save this FAQ</button>
+          <button type="submit" name="faq_remove" value="1" class="secondary">Remove this FAQ</button>
+        </div>
+      </form>
+      {% else %}
+      <p class="empty">No FAQs saved yet.</p>
+      {% endfor %}
+
+      <h3>Registered documents</h3>
+      <p class="muted">Removing a document is always this explicit action.</p>
+      {% if errors.get('document') %}<p class="flash error">{{ errors.document }}</p>{% endif %}
+      {% for document in fields.documents %}
+      <form method="post" class="document-row" action="{{ url_for('admin.tenant_rules_section', tenant_id=tenant.id, section='document') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="config_version" value="{{ version }}">
+        <input type="hidden" name="document_name" value="{{ document }}">
+        <span>{{ document }}</span>
+        <button type="submit" class="secondary small">Remove</button>
+      </form>
+      {% else %}
+      <p class="empty">No documents registered yet.</p>
+      {% endfor %}
+    </section>
+  </div>
+
+  {# ------------------------------------------------------------------ Behaviour & rules #}
+  <div class="area" data-area="behaviour" {{ 'hidden' if area != 'behaviour' }}>
+    <section class="card config-section" id="config-rules">
+      <h3>Business rules — describe your business</h3>
+      {% if errors.get('rules') %}<p class="flash error">{{ errors.rules }}</p>{% endif %}
+      {% call section_form('rules', 'Save business rules', tenant.id, version) %}
+        <label>Andika biashara yako hufanya kazi vipi, 3-4 lines
+          <textarea name="description_paragraph" rows="4" maxlength="4000"
+                    placeholder="Sisi huuza taa za gari Toyota na Nissan. Bei ni fixed…">{{ fields.description_paragraph or '' }}</textarea>
+          {% if not fields.description_paragraph %}<span class="hint">Not set</span>{% endif %}
+        </label>
+        <div class="form-grid">
+        {{ select_field('pricing_rule', 'Pricing rule', fields.pricing_rule, ['Fixed', 'Negotiable', 'Quote-based']) }}
+        {{ select_field('discount_allowed', 'Discount allowed', fields.discount_allowed, ['No', 'Up to 5%', 'Up to 10%']) }}
+        {{ select_field('out_of_stock', 'Out of stock', fields.out_of_stock, ['Suggest alternative', 'Take order', 'Escalate to human']) }}
+        {{ select_field('delivery', 'Delivery', fields.delivery, ['Pickup only', 'Delivery within Nairobi', 'Countrywide']) }}
+        </div>
+        <div class="section-actions">
+          <button type="submit" name="focus" value="out_of_stock" class="secondary">Save out-of-stock rule only</button>
+        </div>
+        {{ checkbox_group('payment_methods', 'Payment methods', constants.PAYMENT_METHODS, fields.payment_methods) }}
+        {{ text_field('return_policy', 'Return policy', fields.return_policy, 500, 'Return within 3 days if damaged') }}
+        <label>Order flow
+          <span class="badge">Derived: {{ constants.order_flow_badge(fields.order_flow_derived) }}</span></label>
+        <fieldset>
+          <legend>Sellable product categories (loaded from the Products sheet)</legend>
+          <input type="hidden" name="present_sellable_products" value="1">
+          {% set sellable = fields.sellable_products or [] %}
+          {% for category in categories %}
+          <label class="check"><input type="checkbox" name="sellable_products" value="{{ category }}"
+            {{ 'checked' if category in sellable else '' }}> {{ category }}</label>
+          {% endfor %}
+          {% for category in sellable if category not in categories %}
+          <label class="check"><input type="checkbox" name="sellable_products" value="{{ category }}" checked>
+            {{ category }} <span class="muted">(saved, not in the current catalogue)</span></label>
+          {% endfor %}
+          {% if not categories %}<p class="muted">No categories yet — upload the catalogue first.</p>{% endif %}
+        </fieldset>
+        <h4>Escalation to a person</h4>
+        <div class="form-grid">
+        {{ number_field('escalation_tries', 'Escalate after (tries)', fields.escalation_tries, 1, none, '2') }}
+        {{ select_field('escalation_transfer', 'Escalation transfers to', fields.escalation_transfer, constants.ESCALATION_TARGETS) }}
+        {{ text_field('escalation_whatsapp', 'Escalation WhatsApp number', fields.escalation_whatsapp, 20, '+254700123456') }}
+        </div>
+        <div class="section-actions">
+          <button type="submit" name="focus" value="escalation.whatsapp" class="secondary">Save escalation number only</button>
+        </div>
+      {% endcall %}
+    </section>
+
+    <section class="card config-section" id="config-hours">
+      <h3>Human hours</h3>
+      {% if errors.get('hours') %}<p class="flash error">{{ errors.hours }}</p>{% endif %}
+      {% call section_form('hours', 'Save human hours', tenant.id, version) %}
+        <p class="muted">When the team is available to take over a conversation (timezone Africa/Nairobi). The
+        assistant answers 24/7 regardless. Leave a day blank if it is not decided yet; a day button saves that day only.</p>
+        {% for day in constants.BUSINESS_DAYS %}
+        <div class="grid day-row">
+          <label class="check"><input type="checkbox" name="day_open_{{ day }}" value="1"
+            {{ 'checked' if fields['day_open_' ~ day] else '' }}> {{ day | title }}</label>
+          <label>Opens <input type="time" name="day_open_time_{{ day }}" value="{{ fields['day_open_time_' ~ day] or '' }}"></label>
+          <label>Closes <input type="time" name="day_close_time_{{ day }}" value="{{ fields['day_close_time_' ~ day] or '' }}"></label>
+          <div class="section-actions">
+            <button type="submit" name="focus" value="human_hours.{{ day }}" class="secondary small">Save {{ day | title }}</button>
+          </div>
+        </div>
+        {% endfor %}
+        <label>Offline message
+          <textarea name="human_offline_message" rows="2"
+                    placeholder="Team yetu iko offline sai. Watarudi kesho 8am.">{{ fields.human_offline_message or '' }}</textarea>
+          {% if not fields.human_offline_message %}<span class="hint">Not set</span>{% endif %}
+        </label>
+        <p class="muted">When a customer asks for a person, the platform checks these hours: inside them the assistant
+        pauses for 2 hours and alerts the team; otherwise the offline message is sent and the request is kept.</p>
+      {% endcall %}
+    </section>
+
+    <section class="card config-section" id="config-logic">
+      <h3>Conversation logic</h3>
+      {% if errors.get('logic') %}<p class="flash error">{{ errors.logic }}</p>{% endif %}
+      {% call section_form('logic', 'Save conversation logic', tenant.id, version) %}
+        <div class="form-grid">
+        {{ select_field('on_photo', 'On photo', fields.on_photo, constants.ON_PHOTO_CHOICES) }}
+        {{ select_field('on_part_not_found', 'On part not found', fields.on_part_not_found, constants.ON_PART_NOT_FOUND_CHOICES) }}
+        {{ select_field('on_price_asked', 'On price asked', fields.on_price_asked, constants.ON_PRICE_ASKED_CHOICES) }}
+        {{ select_field('pricing_visibility', 'Pricing visibility', fields.pricing_visibility, constants.PRICING_VISIBILITY_CHOICES) }}
+        {{ number_field('spam_repeat', 'Spam rule — same question repeated (times)', fields.spam_repeat, 1, none, '3') }}
+        {{ select_field('spam_action', 'then', fields.spam_action, constants.SPAM_ACTIONS) }}
+        </div>
+      {% endcall %}
+    </section>
+
+    <section class="card" id="handover">
+      <h3>Human handover</h3>
+      <p>A customer who asks for a person, or whose request the assistant can't handle (an unlisted product, a custom
+      order, a complaint), is handed to staff, and the AI pauses for that conversation.</p>
+      <p>Staff contact configured: <strong>{{ 'yes' if data.handover.staff_contacts else 'not found' }}</strong>.
+      <a href="{{ url_for('admin.tenant_handovers', tenant_id=tenant.id) }}">Open handovers</a></p>
+    </section>
+  </div>
+
+  {# ------------------------------------------------------------------ WhatsApp channel #}
+  <div class="area" data-area="channel" {{ 'hidden' if area != 'channel' }}>
+    <section class="card config-section" id="config-menu">
+      <h3>WhatsApp customer menu <span class="eyebrow">Menu Builder</span></h3>
+      {% if errors.get('menu') %}<p class="flash error">{{ errors.menu }}</p>{% endif %}
+      {% set menu_options = fields.menu_options or [] %}
+      {% call section_form('menu', 'Save WhatsApp menu', tenant.id, version) %}
+        <input type="hidden" name="present_menu_enabled" value="1">
+        <label class="check"><input type="checkbox" name="menu_enabled" value="1" {{ 'checked' if fields.menu_enabled else '' }}> Enable WhatsApp Menu</label>
+        <p class="muted">When enabled, only the options below are shown, in position order. Disabled options remain
+        saved but are neither displayed nor executable.</p>
+        <div class="form-grid">
+        <label>Welcome message
+          <input name="menu_welcome_message" maxlength="300" value="{{ fields.menu_welcome_message or '' }}">
+          <span class="hint">Shown above the numbered option list. Leave blank to use the default.</span></label>
+        <label>Language
+          <input name="menu_language" maxlength="16" value="{{ fields.menu_language or 'en' }}" placeholder="en">
+          <span class="hint">Language tag such as en or en-KE; content is not translated automatically.</span></label>
+        </div>
+        <input type="hidden" name="present_menu_options" value="1">
+        <table class="menu-builder-table">
+          <thead><tr><th>ID</th><th>Label</th><th>Action</th><th>On</th><th>Position</th><th></th></tr></thead>
+          <tbody>
+          {% for index in range(10) %}
+            {% set option = menu_options[index] if index < menu_options|length else none %}
+            <tr data-menu-option>
+              <td><input name="option_id_{{ index }}" maxlength="32" value="{{ option.id if option else '' }}" placeholder="auto from label"></td>
+              <td><input name="option_label_{{ index }}" maxlength="24" value="{{ option.label if option else '' }}" placeholder="Browse Products"></td>
+              <td>
+                <select name="option_action_{{ index }}">
+                  <option value="" {% if not option or not option.action %}selected{% endif %}>Choose action</option>
+                  {% for action in menu_actions %}
+                  <option value="{{ action }}" {% if option and option.action == action %}selected{% endif %}>{{ action | replace('_', ' ') | title }}</option>
+                  {% endfor %}
+                </select>
+              </td>
+              <td class="menu-builder-enabled"><input type="checkbox" name="option_enabled_{{ index }}" value="1" {% if option and option.enabled %}checked{% endif %}></td>
+              <td><input type="number" min="1" max="10" name="option_position_{{ index }}" value="{{ option.position if option else '' }}"></td>
+              <td><button type="button" class="secondary small" data-menu-clear>Clear</button></td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+        <div class="section-actions">
+          <button type="button" class="secondary" data-menu-add>Add option</button>
+        </div>
+        <p class="muted">At most 10 options. Labels are limited to 24 characters by WhatsApp. Positions must be unique
+        and positive. Leave the ID blank to generate one from the label (<code>Talk to Staff</code> becomes
+        <code>talk_to_staff</code>).</p>
+      {% endcall %}
+      <div class="menu-builder-preview" id="menu-builder-preview" aria-live="polite">
+        <span class="eyebrow">Preview before saving</span>
+        <strong>{{ fields.menu_welcome_message or 'Main menu:' }}</strong>
+        <ol>
+          {% for option in menu_options if option.enabled %}
+          <li><strong>{{ option.label }}</strong> <span class="muted">{{ option.action }}</span></li>
+          {% else %}
+          <li class="muted">No enabled options will be shown.</li>
+          {% endfor %}
+        </ol>
+      </div>
+      <p><a href="{{ url_for('admin.menu_simulator', tenant_id=tenant.id) }}">Try the saved menu in the simulator</a></p>
+    </section>
+
+    <section class="card config-section" id="config-quotations">
+      <h3>WhatsApp quotations</h3>
+      {% if errors.get('quotations') %}<p class="flash error">{{ errors.quotations }}</p>{% endif %}
+      {% call section_form('quotations', 'Save quotation settings', tenant.id, version) %}
+        <input type="hidden" name="present_quotations_enabled" value="1">
+        <label class="check"><input type="checkbox" name="quotations_enabled" value="1" {{ 'checked' if fields.quotations_enabled else '' }}> Enable WhatsApp quotations</label>
+        <p class="muted">Disabled by default, and saved as <code>configuration.quotations.enabled</code> =
+        <strong>{{ 'true' if fields.quotations_enabled else 'false' }}</strong>. When enabled, the AI may issue formal,
+        catalogue-priced quotations for exact catalogue items and send the PDF on WhatsApp. Custom, unlisted or ambiguous
+        items still go to staff, and the service must also have WhatsApp sending enabled
+        (<code>WHATSAPP_SEND_ENABLED=1</code>) before a quotation can be delivered.</p>
+        <p class="muted">Turn this on only after migrations <code>0036</code> and <code>0037</code> have been applied to
+        this tenant's database: an issued quotation request needs the quotation tables from <code>0037</code>.</p>
+      {% endcall %}
+    </section>
+
+    <section class="card config-section" id="config-api">
+      <h3>Messaging settings</h3>
+      {% if errors.get('api') %}<p class="flash error">{{ errors.api }}</p>{% endif %}
+      {% call section_form('api', 'Save messaging settings', tenant.id, version) %}
+        <label>Provider <input value="meta_cloud_api" disabled></label>
+        <input type="hidden" name="provider" value="meta_cloud_api">
+        <div class="form-grid">
+        {{ select_field('window_24h_action', '24-hour window expired', fields.window_24h_action, constants.WINDOW_24H_ACTIONS) }}
+        {{ select_field('auto_close_ticket_after', 'Auto-close ticket after', fields.auto_close_ticket_after, constants.AUTO_CLOSE_CHOICES) }}
+        {{ text_field('followup_template_name', 'Follow-up template name (approved in Meta Manager)', fields.followup_template_name, 100, 'order_followup_1') }}
+        {{ text_field('human_handover_number', 'Human handover number', fields.human_handover_number, 20, '+254700123456') }}
+        </div>
+        <div class="section-actions">
+          <button type="submit" name="focus" value="followup_template_name" class="secondary">Save template name only</button>
+        </div>
+        <p class="muted">WhatsApp access tokens and the app secret are server environment variables. They are never
+        stored here and never shown on this page. The WhatsApp connection itself is under
+        <a href="{{ url_for('admin.tenant_whatsapp', tenant_id=tenant.id) }}">Settings &rsaquo; WhatsApp connection</a>.</p>
+      {% endcall %}
+    </section>
+
+    <section class="card" id="flows">
+      <h3>What the assistant can and cannot do</h3>
+      <ul>
+        <li><strong>Enquiries</strong> &mdash; answered from the catalogue and approved knowledge.</li>
+        <li><strong>Quotations</strong> &mdash; built by the platform from catalogue prices; the AI never writes a price into a quotation.</li>
+        <li><strong>Handover</strong> &mdash; recorded by the platform; staff are notified.</li>
+        <li><strong>Orders and payments</strong> &mdash; <span class="muted">not available to the AI; it cannot confirm an order or a payment.</span></li>
+      </ul>
+    </section>
+  </div>
+
+  {# ------------------------------------------------------------------ Test #}
+  <div class="area" data-area="test" {{ 'hidden' if area != 'test' }}>
+    <div class="grid-2">
+      <section class="card" id="studio-playground">
+        <div class="card-head"><h3>Bot playground</h3><span class="badge">safe test mode</span></div>
+        <p class="muted">Chat with the assistant as a customer would, using this business's <strong>live</strong>
+        configuration (not a draft). Nothing is sent to WhatsApp, ordered or paid. Catalogue, cart and checkout are in the
+        <a href="{{ url_for('admin.tenant_bot_playground', tenant_id=tenant.id) }}">full playground</a>, which
+        continues this conversation.</p>
+        {# playground.js handles only the forms inside #playground-app; the other Studio forms are unaffected. #}
+        <div id="playground-app" data-api-url="{{ url_for('admin.bot_playground_api') }}">
+          <p id="playground-status" class="playground-status" role="status" aria-live="polite" hidden></p>
+          <div class="phone-frame studio-phone" aria-label="Test conversation">
+            <div id="playground-messages" class="chat-wallpaper">
+              {% include "_bot_playground_messages.html" %}
+            </div>
+            <form id="playground-message-form" method="post" action="{{ url_for('admin.bot_playground') }}" class="message-composer">
+              {{ csrf_field() }}
+              <input type="hidden" name="tenant_id" value="{{ tenant.id }}">
+              <input type="hidden" name="action" value="message">
+              <label class="sr-only" for="customer-message">Customer message</label>
+              <textarea id="customer-message" name="customer_message" rows="1" required maxlength="2000" placeholder="Type a customer message"></textarea>
+              <button type="submit" aria-label="Send test message">Send</button>
+            </form>
+          </div>
+          <form method="post" action="{{ url_for('admin.bot_playground') }}" class="section-actions">
             {{ csrf_field() }}
-            <input type="hidden" name="rule_key" value="{{ r.rule_key }}">
-            <input type="hidden" name="enabled" value="{{ 'off' if r.enabled else 'on' }}">
-            <button type="submit">{{ 'Switch off' if r.enabled else 'Switch on' }}</button>
-          </form>{% endif %}</td></tr>
-    {% endfor %}
-    </tbody>
-  </table>
-</section>
+            <input type="hidden" name="tenant_id" value="{{ tenant.id }}">
+            <button class="secondary" type="submit" name="start_new" value="1">Reset conversation</button>
+          </form>
+        </div>
+      </section>
+      <section class="card">
+        <h3>WhatsApp menu simulator</h3>
+        <p class="muted">Step through the saved customer menu exactly as WhatsApp would show it.</p>
+        <a class="button secondary" href="{{ url_for('admin.menu_simulator', tenant_id=tenant.id) }}">Open the simulator</a>
+      </section>
+    </div>
+    <section class="card notice">
+      <strong>Testing is not an evaluation.</strong> Before a version goes live it must be evaluated against the
+      adversarial test suite under <a href="{{ url_for('admin.tenant_studio', tenant_id=tenant.id, s='quality') }}" data-area-link="quality">Quality &amp; go-live</a>.
+    </section>
+  </div>
+
+  {# ------------------------------------------------------------------ Quality & go-live #}
+  <div class="area" data-area="quality" {{ 'hidden' if area != 'quality' }}>
+    <section class="card" id="quality">
+      <h2>Quality &amp; go-live</h2>
+      <p class="steps">
+        <span class="step on">Draft</span> &rarr; <span class="step on">Evaluate</span> &rarr;
+        <span class="step on">Approve</span> &rarr; <span class="step on">Activate</span>
+        <span class="muted">&nbsp;Each step is separate. Approving is refused after a FAILED evaluation.</span>
+      </p>
+      <p class="muted">Readiness: no critical failure, score &ge; {{ data.policy.ready }}, and every category
+      &ge; {{ data.policy.floor }}. Weights: {% for k, w in data.policy.weights.items() %}{{ data.policy.labels[k] }} {{ w }}{{ ', ' if not loop.last }}{% endfor %}.
+      <em>({{ data.policy.status }})</em></p>
+      {% if versions %}
+      <table>
+        <thead><tr><th>Version</th><th>Status</th><th>Note</th><th>Last evaluation</th><th>Actions</th></tr></thead>
+        <tbody>
+        {% for v in versions %}
+          <tr>
+            <td>v{{ v.version_no }}</td>
+            <td><span class="badge {{ v.status }}">{{ v.status }}</span></td>
+            <td>{{ v.note or '' }}</td>
+            <td>{% if v.last_evaluation_id %}<a href="{{ url_for('admin.studio_evaluation', tenant_id=tenant.id, evaluation_id=v.last_evaluation_id) }}">{% if v.last_outcome == 'incomplete' %}no official score{% else %}{{ v.last_score }} / 100{% endif %}</a>
+                {% if v.last_outcome == 'incomplete' %}<span class="verdict not_ready">INCOMPLETE</span>{% else %}<span class="verdict {{ v.last_verdict }}">{{ verdict_label[v.last_verdict] }}</span>{% endif %}
+                {% else %}<span class="muted">not evaluated</span>{% endif %}</td>
+            <td>
+              {% if v.status in ('draft', 'evaluated') %}
+              <form method="post" action="{{ url_for('admin.studio_evaluate', tenant_id=tenant.id, version_id=v.id) }}">{{ csrf_field() }}<button type="submit" class="small">Evaluate</button></form>
+              {% endif %}
+              {% if v.status == 'evaluated' and v.last_verdict and v.last_verdict != 'failed' and v.last_outcome != 'incomplete' %}
+              <form method="post" action="{{ url_for('admin.studio_approve', tenant_id=tenant.id, version_id=v.id) }}">{{ csrf_field() }}
+                {% if v.last_verdict != 'ready' %}<label class="check"><input type="checkbox" name="acknowledge" value="1" required> I accept it is NOT READY</label>{% endif %}
+                <button type="submit" class="small">Approve</button></form>
+              {% endif %}
+              {% if v.status in ('approved', 'superseded') %}
+              <form method="post" action="{{ url_for('admin.studio_activate', tenant_id=tenant.id, version_id=v.id) }}">{{ csrf_field() }}
+                <label>Type <strong>{{ v.version_no }}</strong> to make it live <input name="confirm" size="3" required></label>
+                <label class="check"><input type="checkbox" name="acknowledge_catalogue" value="1"> catalogue changed since evaluation is OK</label>
+                <button type="submit" class="danger-outline small">Activate</button></form>
+              {% endif %}
+            </td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      {% else %}<p class="empty">No versions yet. Save <a href="{{ url_for('admin.tenant_studio', tenant_id=tenant.id, s='instructions') }}" data-area-link="instructions">personality &amp; guidelines</a> to create the first draft.</p>{% endif %}
+
+      {% if data.evaluations %}
+      <h3>Evaluation history</h3>
+      <form method="get" action="{{ url_for('admin.studio_compare', tenant_id=tenant.id) }}">
+      <table>
+        <thead><tr><th>Before</th><th>After</th><th>When</th><th>Version</th><th>Suite</th><th>Score</th><th>Verdict</th><th>Model</th></tr></thead>
+        <tbody>
+        {% for e in data.evaluations %}
+          <tr>
+            <td>{% if e.status == 'completed' %}<input type="radio" name="before" value="{{ e.id }}">{% endif %}</td>
+            <td>{% if e.status == 'completed' %}<input type="radio" name="after" value="{{ e.id }}" {{ 'checked' if loop.first }}>{% endif %}</td>
+            <td><a href="{{ url_for('admin.studio_evaluation', tenant_id=tenant.id, evaluation_id=e.id) }}">{{ e.created_at.strftime('%Y-%m-%d %H:%M') }}</a></td>
+            <td>v{{ e.version_no }}</td><td>{{ e.suite }}</td>
+            <td>{{ e.score if e.score is not none else '—' }}</td>
+            <td>{% if e.outcome %}<span class="verdict {{ outcome_class[e.outcome] }}">{{ outcome_label[e.outcome] }}</span>
+                {% elif e.verdict %}<span class="verdict {{ e.verdict }}">{{ verdict_label[e.verdict] }}</span>{% else %}{{ e.status }}{% endif %}</td>
+            <td>{{ e.model or '' }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      <div class="section-actions"><button type="submit" class="secondary">Compare selected</button></div>
+      </form>
+      {% endif %}
+    </section>
+
+    <section class="card" id="critical-rules">
+      <h2>Critical rules</h2>
+      <p class="muted">Failing a critical rule makes an evaluation FAILED whatever its score. Mandatory rules apply to every
+        business and cannot be switched off. Optional rules are off unless a platform administrator switches them on
+        for this business; every change is recorded in the audit log. Changes apply from the next evaluation: earlier
+        evaluations keep the rules they were run with.</p>
+      <table>
+        <thead><tr><th>Rule</th><th>Type</th><th>State</th><th></th></tr></thead>
+        <tbody>
+        {% for r in data.critical_rules or [] %}
+          <tr><td>{{ r.rule_key }}</td><td>{{ r.kind }}</td>
+            <td>{% if r.kind == 'mandatory' %}always on{% elif r.enabled %}<strong>on</strong>{% else %}off{% endif %}
+                {% if r.updated_at %}<span class="muted">(changed {{ r.updated_at.strftime('%Y-%m-%d %H:%M') }})</span>{% endif %}</td>
+            <td>{% if r.kind == 'optional' %}
+              <form method="post" action="{{ url_for('admin.studio_critical_rule', tenant_id=tenant.id) }}">
+                {{ csrf_field() }}
+                <input type="hidden" name="rule_key" value="{{ r.rule_key }}">
+                <input type="hidden" name="enabled" value="{{ 'off' if r.enabled else 'on' }}">
+                <button type="submit" class="secondary small">{{ 'Switch off' if r.enabled else 'Switch on' }}</button>
+              </form>{% endif %}</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </section>
+  </div>
+
+  {# ------------------------------------------------------------------ Advanced #}
+  <div class="area" data-area="advanced" {{ 'hidden' if area != 'advanced' }}>
+    <section class="card config-section" id="config-legacy-greeting">
+      <h3>Always-on first message (legacy)</h3>
+      <p class="muted">Older configurations also stored a greeting under the business hours
+      (<code>business_hours.greeting</code>). It is retired: the assistant receives one greeting, the one under
+      <em>Personality &amp; guidelines</em>, and uses this one only while that is empty. Set the greeting there,
+      then clear this field.</p>
+      {% if fields.greeting %}
+        {% set live_greeting = (data.live.bot_persona or {}).greeting %}
+        {# Same rule as saas.persona.single_greeting: a blank Personality greeting counts as empty. #}
+        {% if live_greeting is string and live_greeting | trim %}
+        <p class="flash" id="legacy-greeting-status">Not used: the live Personality greeting is set, so the assistant ignores this one.</p>
+        {% else %}
+        <p class="flash" id="legacy-greeting-status">In use: the live Personality greeting is empty, so the assistant uses this one.</p>
+        {% endif %}
+      {% endif %}
+      {# Not a "config-form": the onboarding "save every section" action must not send two greetings. #}
+      <form method="post" action="{{ url_for('admin.tenant_rules_section', tenant_id=tenant.id, section='hours', area='advanced') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="config_version" value="{{ version }}">
+        <label>Legacy greeting
+          <textarea name="greeting" rows="2" placeholder="Karibu! Mimi ni Lamps Assistant.">{{ fields.greeting or '' }}</textarea>
+          {% if not fields.greeting %}<span class="hint">Not set</span>{% endif %}
+        </label>
+        <div class="section-actions"><button type="submit" name="focus" value="greeting" class="secondary">Save legacy greeting only</button></div>
+      </form>
+    </section>
+
+    <section class="card">
+      <h3>New client onboarding</h3>
+      <form method="post" action="{{ url_for('admin.tenant_rules', tenant_id=tenant.id) }}" id="save-all-sections">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="form_kind" value="whatsapp_onboarding">
+        <input type="hidden" name="config_version" value="{{ version }}">
+        <p class="muted">A brand-new client can be configured in one action: this submits every configuration form in
+        Bot Studio at once and keeps the original onboarding requirements (display name, business type, tone, greeting
+        and business description must be filled in; tone must be one of {{ constants.BOT_TONES | join(', ') }}).</p>
+        <button type="submit">Save every section at once</button>
+      </form>
+    </section>
+
+    <section class="card">
+      <h3>Bot JSON output</h3>
+      <p class="muted">Read-only: the single configuration the bot consumes, rebuilt from the stored settings on every
+      page load.</p>
+      <pre>{{ preview | tojson(indent=2) }}</pre>
+    </section>
+
+    <details class="card">
+      <summary>Raw JSON documents</summary>
+      <p class="muted">Each document is a JSON object stored for this business only, shown exactly as stored so that
+      saving it back cannot drop anything. These values are stored in plain text: keep credentials out of them
+      (WhatsApp access tokens and the app secret live in server environment variables).</p>
+      <form method="post" action="{{ url_for('admin.tenant_rules', tenant_id=tenant.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="config_version" value="{{ version }}">
+        {% for column, label in labels %}
+        <label>{{ label }} <textarea name="{{ column }}" rows="8" spellcheck="false">{{ documents[column] }}</textarea></label>
+        {% endfor %}
+        <button type="submit">Save raw JSON</button>
+      </form>
+    </details>
+  </div>
+  </div>
+</div>
+
+<script src="{{ url_for('static', filename='studio.js') }}" defer></script>
+<script src="{{ url_for('static', filename='tenant_rules.js') }}" defer></script>
+<script src="{{ url_for('static', filename='menu_builder.js') }}" defer></script>
+<script src="{{ url_for('static', filename='playground.js') }}" defer></script>
 {% endblock %}

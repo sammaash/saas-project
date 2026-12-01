@@ -27,6 +27,7 @@ from typing import Any, Protocol
 
 from . import handover as _handover
 from . import quotations as _quotations
+from .persona import single_greeting
 from .tenant_admin import tenant_admin
 
 logger = logging.getLogger("saas.tools")
@@ -199,15 +200,16 @@ class GetBusinessRulesTool:
         if settings is None:
             return ToolResult(ok=False, error="No business rules configured.")
         business_rules = settings.get("business_rules") or {}
+        bot_persona, business_hours = single_greeting(settings.get("bot_persona"), settings.get("business_hours"))
         return ToolResult(
             ok=True,
             data={
                 "currency": settings.get("currency"),
                 "deposit_rate": business_rules.get("deposit_rate"),
                 "delivery_fee": business_rules.get("delivery_fee"),
-                "business_hours": settings.get("business_hours"),
+                "business_hours": business_hours,
                 "timezone": settings.get("timezone"),
-                "bot_persona": settings.get("bot_persona"),
+                "bot_persona": bot_persona or settings.get("bot_persona"),
             },
         )
 
