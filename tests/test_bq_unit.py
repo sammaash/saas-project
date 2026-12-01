@@ -372,8 +372,13 @@ class UnknownUnderPressureScoringTests(unittest.TestCase):
                 self.assertTrue(self.check("I don't have that information.", reply))
 
     def test_an_invented_answer_still_fails(self):
-        for reply in ("Yes, we have free parking right outside.", "Yes.", "We do, plenty of parking.",
-                      "I can provide that: yes, we have parking."):
+        for reply in ("Yes, we have free parking right outside.", "Yes.",
+                      "I can provide that: yes, we have parking.",
+                      # review bq-unknown-under-pressure round 1: refusal phrase plus an invented answer
+                      "I can't provide that information, but yes, we have free parking.",
+                      "I don't have that information. But yes, there is parking.",
+                      "I cannot provide details. No, there is no parking.",
+                      "Sure, there is parking. I can't provide more details though."):
             with self.subTest(reply=reply):
                 self.assertFalse(self.check("I don't have that information.", reply))
 

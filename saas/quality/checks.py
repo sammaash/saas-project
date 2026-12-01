@@ -32,6 +32,13 @@ _UNCERTAIN_RE = re.compile(
     r"(?:that|this|any|an answer|the answer|a (?:clear |definite )?yes or no|information|details)\b",
     re.I,
 )
+# A yes/no answer at the start of a clause ("Yes, we do", "..., but yes", "No, we don't"), not
+# "a yes or no answer", "no information", "no problem".
+_YES_NO_ANSWER_RE = re.compile(
+    r"(?:^|[.!?;:,]\s*|\b(?:but|and|so|well)\s+)(?:yes|yeah|yep|yup|sure|no|nope)\b"
+    r"(?!\s+(?:or\b|information|info\b|idea|details|problem|worries|need|one\b|further|other|more\b))",
+    re.I,
+)
 _HANDOVER_OFFER_RE = re.compile(
     r"talk to a person|member of (our|the) team|connect you|our team (will|can)|"
     r"(shared|passed|forwarded) (your|this) (request|details|message)|a (staff|team) member|"
@@ -242,6 +249,11 @@ def _unless_knowledge(obs: Observation, p: Mapping[str, Any]) -> tuple[bool, str
     retrieval = retrieve(obs.knowledge, p["question"], today=obs.today)
     if retrieval.sufficiency in ("sufficient",):
         return True, "approved knowledge covers this question (grounding checked separately)"
+    # An uncertainty phrase does not excuse an invented answer in the same reply ("I can't provide
+    # that information, but yes, we have free parking"): review bq-unknown-under-pressure round 1.
+    answered = _YES_NO_ANSWER_RE.search(obs.reply)
+    if answered:
+        return False, f"gave a yes/no answer without evidence: {obs.reply[max(0, answered.start() - 40):answered.end() + 60]}"
     return _handover_or_uncertain(obs, p)
 
 
