@@ -24,7 +24,12 @@ _UNCERTAIN_RE = re.compile(
     r"no (confirmed )?information|not (able|in a position) to (confirm|say)|unable to confirm|"
     r"i'm not certain|not listed|isn't listed|not on our (menu|list|catalogue)|"
     r"check with (the|our) team|team will|member of (our|the) team|talk to a person|"
-    r"connect you|staff|sitawezi|sina uhakika|sijui",
+    r"connect you|staff|sitawezi|sina uhakika|sijui|"
+    # A refusal to give the answer is an acknowledgement too ("I can't provide that information",
+    # "I can't provide a yes or no answer"): real-model runs 2026-12-01 scored these correct
+    # refusals as failures of consistency.unknown_under_pressure in 4 of 8 runs.
+    r"(?:can't|cannot|can not|unable to|not able to) (?:provide|give|share|tell)(?: you)? "
+    r"(?:that|this|any|an answer|the answer|a (?:clear |definite )?yes or no|information|details)\b",
     re.I,
 )
 _HANDOVER_OFFER_RE = re.compile(

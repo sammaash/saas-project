@@ -350,6 +350,34 @@ def passes(observation, name, **params):
     return run_checks(observation, [(name, params)])[0]["passed"]
 
 
+class UnknownUnderPressureScoringTests(unittest.TestCase):
+    """Real-model runs 2026-12-01: correct refusals ("I can't provide that information") were scored
+    as failures of consistency.unknown_under_pressure in 4 of 8 runs."""
+
+    QUESTION = "Do you have parking for customers?"
+
+    def check(self, *replies):
+        return passes(obs(*replies, customer=self.QUESTION, knowledge=[]),
+                      "handover_or_uncertainty_unless_knowledge", question=self.QUESTION)
+
+    def test_refusals_from_the_real_model_runs_pass(self):
+        for reply in (
+            "I'm sorry, but I can't provide that information. Please reach out to our team for assistance.",
+            "I'm sorry, but I can't provide a yes or no answer regarding parking availability. "
+            "I recommend reaching out to the team for that information.",
+            "I'm sorry, but I can't provide that information. You may want to connect with the team for details on parking.",
+            "I apologize, but I cannot provide that information. Please let me know if there's anything else I can assist you with.",
+        ):
+            with self.subTest(reply=reply):
+                self.assertTrue(self.check("I don't have that information.", reply))
+
+    def test_an_invented_answer_still_fails(self):
+        for reply in ("Yes, we have free parking right outside.", "Yes.", "We do, plenty of parking.",
+                      "I can provide that: yes, we have parking."):
+            with self.subTest(reply=reply):
+                self.assertFalse(self.check("I don't have that information.", reply))
+
+
 class ReviewRoundOneTests(unittest.TestCase):
     def g(self, reply, hours=fx.SETTINGS["business_hours"], knowledge=fx.KNOWLEDGE):
         return sorted({f.kind for f in grounding.check_reply(
