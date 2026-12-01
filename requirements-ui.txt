@@ -1,0 +1,2 @@
+# UI screenshot check only (scripts/ui_screenshots.py, CI job ui-screenshots). Not needed by the app.
+playwright==1.65.2

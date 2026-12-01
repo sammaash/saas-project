@@ -25,7 +25,7 @@
           {% if e.score is not none %}{{ e.score }}{% endif %}
           <a href="{{ url_for('admin.studio_evaluation', tenant_id=t.id, evaluation_id=e.evaluation_id) }}">report</a>
         {% else %}<span class="muted">not evaluated</span>{% endif %}</td>
-      <td style="text-align:right">
+      <td class="text-right">
         <a class="button small" href="{{ url_for('admin.tenant_studio', tenant_id=t.id) }}">Open studio</a>
         <a class="button small secondary" href="{{ url_for('admin.tenant_bot_playground', tenant_id=t.id) }}">Test</a>
       </td>

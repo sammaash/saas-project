@@ -17,6 +17,9 @@ on:
       - "tests/saas_test_support.py"
       - "tests/test_*.py"
       - "requirements.txt"
+      - "requirements-ui.txt"
+      - "scripts/ui_screenshots.py"
+      - "local_dev_server.py"
       - ".github/workflows/saas-isolation.yml"
   pull_request:
     paths:
@@ -28,6 +31,9 @@ on:
       - "tests/saas_test_support.py"
       - "tests/test_*.py"
       - "requirements.txt"
+      - "requirements-ui.txt"
+      - "scripts/ui_screenshots.py"
+      - "local_dev_server.py"
       - ".github/workflows/saas-isolation.yml"
   workflow_dispatch:
 
@@ -120,3 +126,94 @@ jobs:
 
       - name: Run the complete repository test suite
         run: python -m unittest discover -s tests -p "test_*.py" -v
+  ui-screenshots:
+    # Signs in to the dashboard (local_dev_server.py, its local-only sign-in) on a disposable,
+    # seeded database, captures the main pages at desktop and phone width, and fails on an HTTP
+    # error, a wrong redirect, a browser/console error (including styles blocked by the CSP) or a
+    # page wider than the phone screen. The screenshots and report are uploaded for review.
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: saas_platform
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      # Throwaway values for a disposable CI database; nothing here is a real credential.
+      # The two role passwords are the development ones set by db/local/*.sql.
+      PLATFORM_DEV_MODE: "1"
+      PLATFORM_INSECURE_COOKIES: "1"
+      PLATFORM_SECRET_KEY: ci-only-screenshot-secret-key-0123456789abcdef
+      SUPABASE_URL: http://127.0.0.1:54321
+      SUPABASE_ANON_KEY: ci-only-anon-key
+      SAAS_DATABASE_URL: postgresql://app_backend:dev_app_backend_password@127.0.0.1:5432/saas_platform
+      SAAS_PLATFORM_DATABASE_URL: postgresql://saas_platform_admin:dev_platform_admin_password@127.0.0.1:5432/saas_platform
+      LOCAL_DEV_EMAIL: ui-check@example.invalid
+      LOCAL_DEV_PASSWORD: ci-only-local-password
+      LOCAL_DEV_ADMIN_USER_ID: f0000000-0000-4000-8000-0000000000c1
+      LOCAL_DEV_DATABASE_NAME: saas_platform
+      UI_SCREENSHOT_DIR: ui-screenshots
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install requirements and Chromium
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-ui.txt
+          python -m playwright install --with-deps chromium
+
+      - name: Apply migrations, local roles and seed data
+        env:
+          SAAS_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/saas_platform
+        run: python db/run_migrations.py --include-local --seed
+
+      - name: Make the local sign-in a platform admin
+        run: |
+          python - <<'PY'
+          import os, psycopg
+          with psycopg.connect("postgresql://postgres:postgres@localhost:5432/saas_platform") as conn:
+              conn.execute(
+                  "insert into public.platform_admins (user_id) values (%s) on conflict do nothing",
+                  (os.environ["LOCAL_DEV_ADMIN_USER_ID"],),
+              )
+          PY
+
+      - name: Start the dashboard
+        run: |
+          python local_dev_server.py > /tmp/dashboard.log 2>&1 &
+          for i in $(seq 1 60); do
+            curl -sf -o /dev/null http://127.0.0.1:5055/login && exit 0
+            sleep 1
+          done
+          echo "The dashboard did not start:" >&2
+          cat /tmp/dashboard.log >&2
+          exit 1
+
+      - name: Capture and check pages
+        run: python scripts/ui_screenshots.py
+
+      - name: Add the report to the job summary
+        if: always()
+        run: test -f ui-screenshots/report.md && cat ui-screenshots/report.md >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-screenshots
+          path: ui-screenshots/
+          retention-days: 14
