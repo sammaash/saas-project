@@ -169,6 +169,30 @@ class StudioRouteTests(unittest.TestCase):
         page = self.client.get(f"/tenants/{TENANT}/studio?s=advanced").get_data(as_text=True)
         self.assertNotIn('id="legacy-greeting-status"', page)
 
+    def test_test_area_embeds_the_playground_chat(self):
+        self.login()
+        with self.client.session_transaction() as session:
+            session["playground_histories"] = {TENANT: [{"role": "user", "text": "Do you deliver?"},
+                                                        {"role": "assistant", "text": "Yes, in Nairobi."}]}
+        page = self.client.get(f"/tenants/{TENANT}/studio?s=test").get_data(as_text=True)
+        start = page.index('id="playground-app"')
+        app = page[start:page.index("</section>", start)]
+        self.assertIn('data-api-url="/playground/api"', app)
+        # The conversation continues from the session, as on the full playground page.
+        self.assertIn("Do you deliver?", app)
+        self.assertIn("Yes, in Nairobi.", app)
+        self.assertIn('name="customer_message"', app)
+        self.assertIn('name="start_new"', app)
+        # Only the chat forms are inside the playground app, never a configuration form.
+        self.assertNotIn("config-form", app)
+        self.assertIn(f'href="/tenants/{TENANT}/playground"', page)
+        self.assertIn("playground.js", page)
+        # Another business's history is not shown.
+        with self.client.session_transaction() as session:
+            session["playground_histories"] = {"someone-else": [{"role": "user", "text": "Other tenant"}]}
+        page = self.client.get(f"/tenants/{TENANT}/studio?s=test").get_data(as_text=True)
+        self.assertNotIn("Other tenant", page)
+
     def test_knowledge_form_can_upload_documents(self):
         # The knowledge section has a file input, so its form must be multipart, or the browser
         # sends no files.

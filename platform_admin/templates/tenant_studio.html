@@ -564,11 +564,34 @@
   {# ------------------------------------------------------------------ Test #}
   <div class="area" data-area="test" {{ 'hidden' if area != 'test' }}>
     <div class="grid-2">
-      <section class="card">
-        <h3>Bot playground</h3>
-        <p class="muted">Chat with the assistant as a customer would, using this business's saved configuration.
-        Playground conversations are not sent to WhatsApp.</p>
-        <a class="button" href="{{ url_for('admin.tenant_bot_playground', tenant_id=tenant.id) }}">Open the playground</a>
+      <section class="card" id="studio-playground">
+        <div class="card-head"><h3>Bot playground</h3><span class="badge">safe test mode</span></div>
+        <p class="muted">Chat with the assistant as a customer would, using this business's <strong>live</strong>
+        configuration (not a draft). Nothing is sent to WhatsApp, ordered or paid. Catalogue, cart and checkout are in the
+        <a href="{{ url_for('admin.tenant_bot_playground', tenant_id=tenant.id) }}">full playground</a>, which
+        continues this conversation.</p>
+        {# playground.js handles only the forms inside #playground-app; the other Studio forms are unaffected. #}
+        <div id="playground-app" data-api-url="{{ url_for('admin.bot_playground_api') }}">
+          <p id="playground-status" class="playground-status" role="status" aria-live="polite" hidden></p>
+          <div class="phone-frame studio-phone" aria-label="Test conversation">
+            <div id="playground-messages" class="chat-wallpaper">
+              {% include "_bot_playground_messages.html" %}
+            </div>
+            <form id="playground-message-form" method="post" action="{{ url_for('admin.bot_playground') }}" class="message-composer">
+              {{ csrf_field() }}
+              <input type="hidden" name="tenant_id" value="{{ tenant.id }}">
+              <input type="hidden" name="action" value="message">
+              <label class="sr-only" for="customer-message">Customer message</label>
+              <textarea id="customer-message" name="customer_message" rows="1" required maxlength="2000" placeholder="Type a customer message"></textarea>
+              <button type="submit" aria-label="Send test message">Send</button>
+            </form>
+          </div>
+          <form method="post" action="{{ url_for('admin.bot_playground') }}" class="section-actions">
+            {{ csrf_field() }}
+            <input type="hidden" name="tenant_id" value="{{ tenant.id }}">
+            <button class="secondary" type="submit" name="start_new" value="1">Reset conversation</button>
+          </form>
+        </div>
       </section>
       <section class="card">
         <h3>WhatsApp menu simulator</h3>
@@ -747,4 +770,5 @@
 <script src="{{ url_for('static', filename='studio.js') }}" defer></script>
 <script src="{{ url_for('static', filename='tenant_rules.js') }}" defer></script>
 <script src="{{ url_for('static', filename='menu_builder.js') }}" defer></script>
+<script src="{{ url_for('static', filename='playground.js') }}" defer></script>
 {% endblock %}

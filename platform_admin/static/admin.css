@@ -238,6 +238,9 @@ pre { background: var(--surface-2); border: 1px solid var(--border); border-radi
 .message-composer { display: grid; grid-template-columns: 1fr auto; gap: .45rem; padding: .55rem; background: #f0f2f5; }
 .message-composer textarea { resize: none; border: 0; border-radius: 20px; margin: 0; padding: .65rem .8rem; }
 .message-composer button { border-radius: 20px; background: #00a884; }
+/* Bot Studio -> Test: the playground chat inside a card (no sticky full-height phone). */
+.phone-frame.studio-phone { position: static; min-height: 0; border-width: 6px; border-radius: 20px; }
+.studio-phone .chat-wallpaper { min-height: 280px; max-height: 420px; }
 .playground-status { margin: .5rem 0; padding: .55rem .75rem; border-radius: 6px; background: #e5f4ef; color: #075e54; }
 .playground-status.error { background: #fadada; color: #7e2525; }
 #playground-app.is-pending { cursor: progress; }

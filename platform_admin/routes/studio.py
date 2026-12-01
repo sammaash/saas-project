@@ -8,6 +8,7 @@ service layer runs in the tenant's RLS transaction and audits every action.
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 
 from flask import abort, flash, redirect, render_template, request, url_for
 
@@ -49,8 +50,13 @@ def render_studio(tenant: dict, *, area: str | None = None, rules: dict | None =
         rules = rules_context(tenant)
     area = area if area in AREAS else (request.args.get("s") if request.args.get("s") in AREAS else "home")
     data = studio_service.overview(context().settings, tenant["id"])
+    # Studio -> Test embeds the playground chat. It reuses the playground's session history and
+    # JSON API (playground.js), so a conversation continues between here and the full page.
+    from . import _playground_histories  # noqa: PLC0415
+
     return render_template("tenant_studio.html", tenant=tenant, tab="studio", data=data, area=area,
-                           areas=AREAS, **rules)
+                           areas=AREAS, history=_playground_histories().get(str(tenant["id"]), []),
+                           demo_time=datetime.now().astimezone().strftime("%H:%M"), **rules)
 
 
 def _run(tenant_id: str, success: str, action, anchor: str = "quality"):
