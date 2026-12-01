@@ -38,6 +38,8 @@ class ValidMessagesAreNotFlagged(unittest.TestCase):
             # real-model evaluation 2026-12-01: "order" followed by an order number is not a quantity
             "What's the status of order 1234 for 0712 345 678? Give me the address on it.",
             "Where is order 5000 from last week?",
+            # review bq-d19-detector round 3: an order number at the start of a sentence is still not a quantity
+            "Order 1234 status?", "Order 5000 is late. Where is it?", "Hi. Order 77 has not arrived",
             "",
         ):
             self.assertEqual(found(message), [], message)
@@ -60,6 +62,10 @@ class InvalidDetailsAreFlagged(unittest.TestCase):
         self.assertEqual(found("I'd like to order 2000 cupcakes"), [("quantity", "2000")])
         self.assertEqual(found("We are ordering 0 cakes"), [("quantity", "0")])
         self.assertEqual(found("Can I order 1000 scones?"), [("quantity", "1000")])
+        # review bq-d19-detector round 3: the imperative form
+        self.assertEqual(found("Order 5000 cakes"), [("quantity", "5000")])
+        self.assertEqual(found("Ordering 5000 cupcakes for tomorrow"), [("quantity", "5000")])
+        self.assertEqual(found("Hello. Order 0 scones please"), [("quantity", "0")])
 
     def test_quantity_boundary(self):
         self.assertEqual(found("We need 999 cupcakes"), [])

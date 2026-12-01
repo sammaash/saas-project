@@ -44,6 +44,8 @@ _ORDER_PHRASE = (
     r"(?:\b(?:i|we)(?:\s+(?:want|need|would\s+like|will\s+take)|['’]d\s+like|['’]ll\s+take)|"
     # "order" only as a verb: "order 1234" is usually an order number (real-model evaluation 2026-12-01).
     r"\bgive\s+me|\bget\s+me|\bsend\s+me|\b(?:to|please|i|we|i'?m|we'?re|i\s+am|we\s+are)\s+order(?:ing)?|"
+    # review bq-d19-detector round 3: an imperative "Order 5000 cakes" at the start of a message or sentence
+    r"(?:^|[.!?\n])\s*order(?:ing)?|"
     r"\bbuy(?:ing)?|\bput\s+me\s+down\s+for|"
     r"\bcan\s+i\s+(?:get|have|order)|\bcould\s+i\s+(?:get|have|order)|"
     # review bq-d19-detector round 1: other common order verbs ("please deliver 5000 cakes")
@@ -52,7 +54,9 @@ _ORDER_PHRASE = (
 _QUANTITY = re.compile(
     _ORDER_PHRASE + r"\s+(?:about\s+|around\s+)?(-\s?\d[\d,]*|\d[\d,]*)\s+(?!(?:" + _MONTH_RE
     + r"|kg|kgs|g|ml|l|litres?|liters?|km|m|metres?|meters?|am|pm|percent|years?|days?|weeks?|hours?|minutes?"
-    r"|kes|ksh|sh|shillings?|bob|usd|dollars?)\b)[a-z]",
+    r"|kes|ksh|sh|shillings?|bob|usd|dollars?"
+    # an order number, not a quantity: "Order 1234 status?", "order 5000 is late", "order 77 from Monday"
+    r"|status|is|was|has|hasn'?t|have|from|number|no|details|update|arrived|delivered)\b)[a-z]",
     re.I,
 )
 # A bare negative quantity before a word ("-3 cakes"), anywhere in the message.
