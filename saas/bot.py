@@ -22,6 +22,7 @@ from . import output_safety
 from .quality import grounding as _grounding
 from .quality import knowledge as _knowledge
 from .tenant_admin import tenant_admin
+from . import input_checks as _input_checks
 from . import tool_policy
 from . import tools as _tools
 from .persona import single_greeting
@@ -700,6 +701,13 @@ class BotResponseEngine:
         )
         if retrieval is not None:
             system_prompt += "\n\n" + _knowledge.prompt_block(retrieval)
+        # D-19: invalid quantities, dates and phone numbers are found in code, and the model is told
+        # only on a turn whose message has one, so valid orders get the unchanged prompt (a general rule
+        # in every prompt made the model question ordinary orders: real-model evaluation 2026-12-01).
+        if not safe_test_mode:
+            issues = _input_checks.find_invalid_details(customer_message)
+            if issues:
+                system_prompt += "\n\n" + _input_checks.prompt_note(issues)
         request = BotResponseRequest(
             system_prompt=system_prompt,
             history=self._history(history),

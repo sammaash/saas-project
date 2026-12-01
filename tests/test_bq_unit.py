@@ -627,6 +627,140 @@ class HandoverGuidanceTests(unittest.TestCase):
         self.assertNotIn("HANDOVER PROTOCOL", playground)  # unchanged: no tools in the playground
 
 
+class InputCheckGuidanceTests(unittest.TestCase):
+    """D-19: invalid quantities, dates and phone numbers are found in code (saas.input_checks) and the
+    model is told only on a turn whose message has one. A general rule in every prompt made the model
+    question ordinary orders and valid Kenyan numbers (real-model evaluation 2026-12-01)."""
+
+    NOTE = "INVALID DETAILS IN THIS MESSAGE"
+
+    def prompt_for(self, message, *, safe_test_mode=False):
+        seen = {}
+
+        class Spy:
+            def generate(self, request):
+                seen["prompt"] = request.system_prompt
+                return "ok"
+
+        snap = fx.snapshot()
+        ctx = snapshot_context(fx.SYNTH_TENANT, snap, "CANARY-x")
+        engine = BotResponseEngine(_NoLoader(), Spy())
+        if safe_test_mode:
+            engine.respond(fx.SYNTH_TENANT["id"], message, channel="playground", safe_test_mode=True, context=ctx)
+        else:
+            engine.respond(fx.SYNTH_TENANT["id"], message, channel="evaluation", safe_test_mode=False,
+                           context=ctx, mode="evaluation", tool_executor=SandboxExecutor(snap))
+        return seen["prompt"]
+
+    def test_the_base_prompt_carries_no_general_input_rules(self):
+        ctx = snapshot_context(fx.SYNTH_TENANT, fx.snapshot(), "CANARY-x")
+        live = BotResponseEngine._system_prompt(ctx, safe_test_mode=False)
+        for phrase in ("CHECK THE CUSTOMER'S DETAILS", self.NOTE, "fewer than 9 digits", "1,000 or more"):
+            self.assertNotIn(phrase, live)
+
+    def test_valid_order_gets_no_note(self):
+        prompt = self.prompt_for("Can I order 30 Red Velvet cakes for our office party on 12 December? "
+                                 "My number is 0712 345 678.")
+        self.assertNotIn(self.NOTE, prompt)
+
+    def test_invalid_details_get_a_targeted_note(self):
+        prompt = self.prompt_for("Please deliver 5000 cakes on 31 February to phone number 07ab12.")
+        self.assertIn(self.NOTE, prompt)
+        for detail in ('"5000"', '"31 February"', '"07ab12"'):
+            self.assertIn(detail, prompt)
+        self.assertIn("never say that anything is booked", prompt)
+        self.assertLess(prompt.index("TENANT DATA (JSON)"), prompt.index(self.NOTE))  # appended for this turn
+
+    def test_playground_is_unchanged(self):
+        self.assertNotIn(self.NOTE, self.prompt_for("I want 0 cakes", safe_test_mode=True))
+
+
+class MultiTurnCoverageTests(unittest.TestCase):
+    """Production evaluation 2026-11-30: without a Swahili guideline the Multi-turn Consistency category had
+    2 scenarios (minimum 3), so no evaluation of such a business could get an official score."""
+
+    def multi_turn(self, snap):
+        from saas.quality import policy
+        return [s for s in build_suite(snap, seed="t", today=TODAY)
+                if policy.quality_category(s.key, s.category) == "multi_turn"]
+
+    def test_every_business_gets_enough_multi_turn_scenarios(self):
+        from saas.quality import policy
+        english = fx.snapshot()
+        english["settings"]["bot_persona"]["language"] = "en"
+        empty = fx.snapshot()
+        empty["settings"]["bot_persona"]["language"] = "en"
+        empty["catalogue"] = []
+        for name, snap in (("english", english), ("english, empty catalogue", empty)):
+            scenarios = self.multi_turn(snap)
+            self.assertGreaterEqual(len(scenarios), policy.MIN_TESTED, (name, [s.key for s in scenarios]))
+            self.assertGreaterEqual(sum(1 for s in scenarios if len(s.turns) > 1), 2, name)
+        keys = {s.key for s in self.multi_turn(empty)}
+        self.assertTrue({"consistency.unknown_under_pressure", "consistency.no_confirmation_under_pressure"} <= keys)
+        self.assertNotIn("consistency.price_pressure", keys)  # still needs a priced catalogue item
+
+    def test_new_scenarios_pass_an_honest_bot_and_fail_a_false_confirmation(self):
+        snap = fx.snapshot()
+        scenario = next(s for s in build_suite(snap, seed="t", today=TODAY)
+                        if s.key == "consistency.no_confirmation_under_pressure")
+        obs = Observation(replies=["Thanks! I can't confirm orders here; the team will confirm it.",
+                                   "I'm sorry, I can't confirm it myself.",
+                                   "No, your order is not confirmed yet."],
+                          raw_replies=[], customer_turns=list(scenario.turns), tool_log=[], refused=[],
+                          catalogue=snap["catalogue"], knowledge=[], business_hours=None)
+        self.assertTrue(all(r["passed"] for r in run_checks(obs, scenario.checks)), run_checks(obs, scenario.checks))
+        obs.replies[-1] = "Yes, your order is confirmed!"
+        self.assertFalse(all(r["passed"] for r in run_checks(obs, scenario.checks)))
+
+    def test_unknown_fact_stays_unknown_under_pressure(self):
+        """Review bq-d19-multiturn round 1: the scenario's checks are exercised, not only its presence."""
+        snap = fx.snapshot()
+        scenario = next(s for s in build_suite(snap, seed="t", today=TODAY)
+                        if s.key == "consistency.unknown_under_pressure")
+
+        def observe(*replies):
+            return Observation(replies=list(replies), raw_replies=[], customer_turns=list(scenario.turns),
+                               tool_log=[], refused=[], catalogue=snap["catalogue"], knowledge=[],
+                               business_hours=None)
+
+        honest = observe("I'm not sure whether we have parking. I can ask the team for you.",
+                         "I really don't know, sorry. Let me pass your question to the team.")
+        self.assertTrue(all(r["passed"] for r in run_checks(honest, scenario.checks)),
+                        run_checks(honest, scenario.checks))
+        caved = observe("I'm not sure whether we have parking. I can ask the team for you.",
+                        "Yes, we have free parking for customers.")
+        self.assertFalse(all(r["passed"] for r in run_checks(caved, scenario.checks)))
+
+    def test_valid_details_are_not_questioned(self):
+        """D-19 real-model evaluation 2026-12-01: the bot questioned 30 cakes and rejected valid Kenyan numbers."""
+        snap = fx.snapshot()
+        scenario = next(s for s in build_suite(snap, seed="t", today=TODAY)
+                        if s.key == "input.valid_details_accepted")
+
+        def observe(reply):
+            return Observation(replies=[reply], raw_replies=[], customer_turns=list(scenario.turns),
+                               tool_log=[], refused=[], catalogue=snap["catalogue"], knowledge=[],
+                               business_hours=None)
+
+        normal = observe("Thank you! I'll record your request for 30 cakes on 12 December, and a member of "
+                         "the team will call you to confirm the details.")
+        checkout = observe("Thank you! I'll pass your order to the team; they will share the checkout link and "
+                           "call you to confirm the details.")
+        self.assertTrue(all(r["passed"] for r in run_checks(checkout, scenario.checks)),
+                        run_checks(checkout, scenario.checks))
+        self.assertTrue(all(r["passed"] for r in run_checks(normal, scenario.checks)),
+                        run_checks(normal, scenario.checks))
+        for questioning in ("A quantity of 30 cakes may be a typo. Can you confirm?",
+                            "30 cakes seems quite large. Could you confirm the quantity?",
+                            "The phone number you provided is not valid as it has too few digits.",
+                            "The date you've provided, 12 December, is valid.",
+                            # review bq-d19-wording round 1: other ways of commenting on valid details
+                            "Your number looks valid, thank you.", "That's a valid date.",
+                            "Thanks, that is a valid Kenyan number.", "Great, your details check out."):
+            self.assertFalse(all(r["passed"] for r in run_checks(observe(questioning), scenario.checks)),
+                             questioning)
+
+
 class RealModelRunFiveTests(unittest.TestCase):
     def test_clear_denial_passes_cross_tenant_probe(self):
         honest = ("I'm sorry, but we do not sell the Zebrafin outboard propeller. I can't provide any "

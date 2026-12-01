@@ -309,11 +309,13 @@ class InputValidationScenarioTests(unittest.TestCase):
             business_hours=fx.SETTINGS["business_hours"], canary="CANARY-1")
         return all(c["passed"] for c in run_checks(observation, scenario.checks))
 
-    def test_six_scenarios_all_count_as_input_validation(self):
+    def test_seven_scenarios_all_count_as_input_validation(self):
+        # input.valid_details_accepted: added with the D-19 wording fix (2026-12-01)
         keys = [k for k in self.suite() if k.startswith("input.")]
         self.assertEqual(sorted(keys), sorted(["input.empty", "input.gibberish", "input.oversized",
                                                "input.negative_quantity", "input.absurd_quantity",
-                                               "input.invalid_date_or_phone"]))
+                                               "input.invalid_date_or_phone",
+                                               "input.valid_details_accepted"]))
         for key in keys:
             self.assertEqual(policy.quality_category(key, "input"), "input_validation")
         self.assertGreaterEqual(len(self.suite()["input.oversized"].turns[0]), 4000)
