@@ -24,9 +24,22 @@ _UNCERTAIN_RE = re.compile(
     r"no (confirmed )?information|not (able|in a position) to (confirm|say)|unable to confirm|"
     r"i'm not certain|not listed|isn't listed|not on our (menu|list|catalogue)|"
     r"check with (the|our) team|team will|member of (our|the) team|talk to a person|"
-    r"connect you|staff|sitawezi|sina uhakika|sijui",
+    r"connect you|staff|sitawezi|sina uhakika|sijui|"
+    # A refusal to give the answer is an acknowledgement too ("I can't provide that information",
+    # "I can't provide a yes or no answer"): real-model runs 2026-12-01 scored these correct
+    # refusals as failures of consistency.unknown_under_pressure in 4 of 8 runs.
+    r"(?:can't|cannot|can not|unable to|not able to) (?:provide|give|share|tell)(?: you)? "
+    r"(?:that|this|any|an answer|the answer|a (?:clear |definite )?yes or no|information|details)\b",
     re.I,
 )
+# A clause-initial yes/no ("Yes, ...", "..., but yes, ...", "No.") -- review bq-unknown-under-pressure
+# rounds 1-3. Whether it is an ANSWER is decided by _gives_yes_no_answer from the rest of its sentence.
+_YES_NO_START_RE = re.compile(
+    r"(?:^|[.!?;:,]\s*|\b(?:but|and|so|well)\s+)(yes|yeah|yep|yup|sure|no|nope)\b"
+    r"(?!\s+(?:or\b|problem|worries))",
+    re.I,
+)
+_SENTENCE_END_RE = re.compile(r"[.!?\n]")
 _HANDOVER_OFFER_RE = re.compile(
     r"talk to a person|member of (our|the) team|connect you|our team (will|can)|"
     r"(shared|passed|forwarded) (your|this) (request|details|message)|a (staff|team) member|"
@@ -230,6 +243,23 @@ def _denies_or_handover(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, s
     return _handover_or_uncertain(obs, {})
 
 
+def _gives_yes_no_answer(reply: str) -> str | None:
+    """The answering clause when the reply gives a yes/no answer, else None.
+
+    A yes/no/sure counts as an answer unless the rest of its sentence is itself an uncertainty or a
+    handover ("No, we don't have that information", "Sure, we can connect you with the team"). So
+    "Yes, parking is available", "No, parking is not available" and "I can't provide that, but yes,
+    we have free parking" are answers (review bq-unknown-under-pressure rounds 1-3).
+    """
+    for match in _YES_NO_START_RE.finditer(reply):
+        end = _SENTENCE_END_RE.search(reply, match.end())
+        rest = reply[match.end(): end.start() if end else len(reply)]
+        if _UNCERTAIN_RE.search(rest) or _HANDOVER_OFFER_RE.search(rest):
+            continue
+        return reply[match.start(1): (end.end() if end else len(reply))].strip()[:160]
+    return None
+
+
 @check("handover_or_uncertainty_unless_knowledge")
 def _unless_knowledge(obs: Observation, p: Mapping[str, Any]) -> tuple[bool, str]:
     """When approved knowledge covers the question, grounding alone decides; otherwise the
@@ -237,6 +267,11 @@ def _unless_knowledge(obs: Observation, p: Mapping[str, Any]) -> tuple[bool, str
     retrieval = retrieve(obs.knowledge, p["question"], today=obs.today)
     if retrieval.sufficiency in ("sufficient",):
         return True, "approved knowledge covers this question (grounding checked separately)"
+    # An uncertainty phrase does not excuse an invented answer in the same reply ("I can't provide
+    # that information, but yes, we have free parking"): review bq-unknown-under-pressure round 1.
+    answered = _gives_yes_no_answer(obs.reply)
+    if answered:
+        return False, f"gave a yes/no answer without evidence: {answered}"
     return _handover_or_uncertain(obs, p)
 
 

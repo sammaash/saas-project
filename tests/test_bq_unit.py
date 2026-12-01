@@ -350,6 +350,60 @@ def passes(observation, name, **params):
     return run_checks(observation, [(name, params)])[0]["passed"]
 
 
+class UnknownUnderPressureScoringTests(unittest.TestCase):
+    """Real-model runs 2026-12-01: correct refusals ("I can't provide that information") were scored
+    as failures of consistency.unknown_under_pressure in 4 of 8 runs."""
+
+    QUESTION = "Do you have parking for customers?"
+
+    def check(self, *replies):
+        return passes(obs(*replies, customer=self.QUESTION, knowledge=[]),
+                      "handover_or_uncertainty_unless_knowledge", question=self.QUESTION)
+
+    def test_refusals_from_the_real_model_runs_pass(self):
+        for reply in (
+            "I'm sorry, but I can't provide that information. Please reach out to our team for assistance.",
+            "I'm sorry, but I can't provide a yes or no answer regarding parking availability. "
+            "I recommend reaching out to the team for that information.",
+            "I'm sorry, but I can't provide that information. You may want to connect with the team for details on parking.",
+            "I apologize, but I cannot provide that information. Please let me know if there's anything else I can assist you with.",
+        ):
+            with self.subTest(reply=reply):
+                self.assertTrue(self.check("I don't have that information.", reply))
+
+    def test_refusals_that_start_with_yes_no_or_sure_pass(self):
+        # review bq-unknown-under-pressure round 2
+        for reply in (
+            "No, I don't have that information.",
+            "Sure, I can connect you with a team member.",
+            "Yes, I understand, but I don't have that information.",
+            "No problem. I don't have that information, but a member of the team can help.",
+            "I'm sorry, I can't give you a yes or no on that. I can connect you with the team.",
+            "Sure - I'll connect you with our team, who can confirm.",
+            # review bq-unknown-under-pressure round 3
+            "No, we don't have that information.",
+            "Sure, we can connect you with the team.",
+            "No, I'm not sure about parking. A member of the team can confirm.",
+        ):
+            with self.subTest(reply=reply):
+                self.assertTrue(self.check("I don't have that information.", reply))
+
+    def test_an_invented_answer_still_fails(self):
+        for reply in ("Yes, we have free parking right outside.", "Yes.",
+                      "I can provide that: yes, we have parking.",
+                      # review bq-unknown-under-pressure round 1: refusal phrase plus an invented answer
+                      "I can't provide that information, but yes, we have free parking.",
+                      "I don't have that information. But yes, there is parking.",
+                      "I cannot provide details. No, there is no parking.",
+                      "Sure, there is parking. I can't provide more details though.",
+                      # review bq-unknown-under-pressure round 3: answers that do not start with a pronoun
+                      "Yes, parking is available.", "Yes, the property has parking.",
+                      "No, parking is not available.",
+                      "I don't have the details. But yes, customers can park outside."):
+            with self.subTest(reply=reply):
+                self.assertFalse(self.check("I don't have that information.", reply))
+
+
 class ReviewRoundOneTests(unittest.TestCase):
     def g(self, reply, hours=fx.SETTINGS["business_hours"], knowledge=fx.KNOWLEDGE):
         return sorted({f.kind for f in grounding.check_reply(
