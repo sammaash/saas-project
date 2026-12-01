@@ -26,7 +26,7 @@ def _env(**values):
 class TestDatabaseGuardTests(unittest.TestCase):
     def test_missing_configuration_is_none_and_require_fails(self):
         with _env():
-            self.assertIsNone(support.test_database_url())
+            self.assertIsNone(support.configured_test_database_url())
             self.assertFalse(support.database_available())
             with self.assertRaises(support.TestDatabaseConfigurationError):
                 support.require_test_database_url()
@@ -37,7 +37,7 @@ class TestDatabaseGuardTests(unittest.TestCase):
             SAAS_OPERATOR_DATABASE_URL=SAFE_LOCAL,
             SAAS_REQUIRE_TEST_DATABASE="1",
         ):
-            self.assertIsNone(support.test_database_url())
+            self.assertIsNone(support.configured_test_database_url())
             with self.assertRaises(support.TestDatabaseConfigurationError):
                 support.require_test_database_url()
 
@@ -46,7 +46,7 @@ class TestDatabaseGuardTests(unittest.TestCase):
             with self.assertRaisesRegex(
                 support.TestDatabaseConfigurationError, "Supabase"
             ):
-                support.test_database_url()
+                support.configured_test_database_url()
             with self.assertRaises(support.TestDatabaseConfigurationError):
                 support.database_available()
 
@@ -59,7 +59,7 @@ class TestDatabaseGuardTests(unittest.TestCase):
             with self.assertRaisesRegex(
                 support.TestDatabaseConfigurationError, "production project"
             ):
-                support.test_database_url()
+                support.configured_test_database_url()
 
     def test_non_local_database_needs_an_explicit_remote_opt_in(self):
         remote = "postgresql://postgres:pw@10.0.0.5:5432/saas_test"
@@ -67,24 +67,24 @@ class TestDatabaseGuardTests(unittest.TestCase):
             with self.assertRaisesRegex(
                 support.TestDatabaseConfigurationError, "non-local"
             ):
-                support.test_database_url()
+                support.configured_test_database_url()
         with _env(
             SAAS_TEST_DATABASE_URL=remote, SAAS_TEST_DATABASE_ALLOW_REMOTE="1"
         ):
-            self.assertEqual(support.test_database_url(), remote)
+            self.assertEqual(support.configured_test_database_url(), remote)
 
     def test_shared_database_names_are_refused_unless_confirmed(self):
         with _env(SAAS_TEST_DATABASE_URL="postgresql://postgres:pw@localhost:5432/postgres"):
             with self.assertRaisesRegex(
                 support.TestDatabaseConfigurationError, "shared"
             ):
-                support.test_database_url()
+                support.configured_test_database_url()
         with _env(
             SAAS_TEST_DATABASE_URL="postgresql://postgres:pw@localhost:5432/saas_ci",
             SAAS_TEST_DATABASE_CONFIRM="saas_ci",
         ):
             self.assertEqual(
-                support.test_database_url(),
+                support.configured_test_database_url(),
                 "postgresql://postgres:pw@localhost:5432/saas_ci",
             )
 
@@ -98,7 +98,7 @@ class TestDatabaseGuardTests(unittest.TestCase):
                 with self.assertRaisesRegex(
                     support.TestDatabaseConfigurationError, "redirect"
                 ):
-                    support.test_database_url()
+                    support.configured_test_database_url()
 
     def test_app_backend_url_is_derived_only_for_loopback(self):
         with _env(SAAS_TEST_DATABASE_URL=SAFE_LOCAL):

@@ -25,13 +25,13 @@ try:
     from .saas_test_support import (
         _connect,
         app_backend_test_url,
-        test_database_url as _test_database_url,
+        configured_test_database_url as _test_database_url,
     )
 except ImportError:  # discovery inside the tests directory
     from saas_test_support import (  # type: ignore[no-redef]
         _connect,
         app_backend_test_url,
-        test_database_url as _test_database_url,
+        configured_test_database_url as _test_database_url,
     )
 
 SECRET = "app-secret"

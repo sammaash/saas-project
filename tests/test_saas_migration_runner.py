@@ -20,13 +20,13 @@ try:
     from .saas_test_support import (
         SaasDatabaseTestCase,
         require_test_database_url,
-        test_database_url,
+        configured_test_database_url,
     )
 except ImportError:
     from saas_test_support import (  # type: ignore[no-redef]
         SaasDatabaseTestCase,
         require_test_database_url,
-        test_database_url,
+        configured_test_database_url,
     )
 
 

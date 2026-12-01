@@ -271,7 +271,7 @@ def _validate_test_database_url(url: str) -> str:
     return url
 
 
-def test_database_url() -> str | None:
+def configured_test_database_url() -> str | None:
     """The explicitly configured disposable test database, or None.
 
     There is deliberately **no** fallback to SAAS_DATABASE_URL or
@@ -286,7 +286,7 @@ def test_database_url() -> str | None:
 
 def require_test_database_url() -> str:
     """The test database URL, or a clear failure. Used immediately before connecting."""
-    url = test_database_url()
+    url = configured_test_database_url()
     if not url:
         raise TestDatabaseConfigurationError(
             "SAAS_TEST_DATABASE_URL is required for database tests. Provision a disposable "
@@ -303,7 +303,7 @@ def app_backend_test_url() -> str | None:
     for a loopback database; a remote test database must provide its own credential.
     """
     explicit = os.getenv("SAAS_TEST_APP_DATABASE_URL")
-    base = test_database_url()
+    base = configured_test_database_url()
     if explicit:
         _validate_test_database_url(explicit)
         if base:
@@ -335,7 +335,7 @@ def app_backend_test_url() -> str | None:
 
 
 def database_available() -> bool:
-    return test_database_url() is not None
+    return configured_test_database_url() is not None
 
 
 def _connect(url: str | None = None) -> Any:
@@ -408,7 +408,7 @@ def as_user(user_id: str | None, url: str | None = None) -> Iterator[Any]:
 def platform_admin_test_url() -> str | None:
     """Test DSN for saas_platform_admin, never derived from a production-looking target."""
     explicit = os.getenv("SAAS_TEST_PLATFORM_ADMIN_DATABASE_URL")
-    base = test_database_url()
+    base = configured_test_database_url()
     if explicit:
         _validate_test_database_url(explicit)
         if base:
@@ -494,7 +494,7 @@ class SaasDatabaseTestCase(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        url = test_database_url()
+        url = configured_test_database_url()
         if not url:
             if os.getenv("SAAS_REQUIRE_TEST_DATABASE") == "1":
                 raise AssertionError(
