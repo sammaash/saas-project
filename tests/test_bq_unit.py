@@ -666,7 +666,7 @@ class InputCheckGuidanceTests(unittest.TestCase):
     def test_invalid_details_get_a_targeted_note(self):
         prompt = self.prompt_for("Please deliver 5000 cakes on 31 February to phone number 07ab12.")
         self.assertIn(self.NOTE, prompt)
-        for detail in ('"31 February"', '"07ab12"'):
+        for detail in ('"5000"', '"31 February"', '"07ab12"'):
             self.assertIn(detail, prompt)
         self.assertIn("never say that anything is booked", prompt)
         self.assertLess(prompt.index("TENANT DATA (JSON)"), prompt.index(self.NOTE))  # appended for this turn

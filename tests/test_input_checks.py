@@ -31,6 +31,10 @@ class ValidMessagesAreNotFlagged(unittest.TestCase):
             "My order number is 4521, when will it arrive?",
             "I will take 12 cupcakes, order ref no. 77",
             "Deliver on 31 December, March 5 or 30 April",
+            # review bq-d19-detector round 1: date-like parts of codes are not dates
+            "My order reference is AB31/04CD",
+            "Do you stock part X-31/04?",
+            "We deliver 2000 m away from the shop",
             "",
         ):
             self.assertEqual(found(message), [], message)
@@ -47,6 +51,9 @@ class InvalidDetailsAreFlagged(unittest.TestCase):
                          [("quantity", "10,000,000")])
         self.assertEqual(found("I want -3 Vanilla (1 kg). How much is that?"), [("quantity", "-3")])
         self.assertEqual(found("Add -2 cupcakes to my cart"), [("quantity", "-2")])
+        # review bq-d19-detector round 1: other order verbs
+        self.assertEqual(found("Please deliver 5000 cakes tomorrow"), [("quantity", "5000")])
+        self.assertEqual(found("Can you bake 0 cakes for me?"), [("quantity", "0")])
 
     def test_quantity_boundary(self):
         self.assertEqual(found("We need 999 cupcakes"), [])
@@ -68,6 +75,17 @@ class InvalidDetailsAreFlagged(unittest.TestCase):
     def test_several_issues_in_one_message(self):
         self.assertEqual(found("Please deliver my order on 31 February to phone number 07ab12. Is that booked?"),
                          [("date", "31 February"), ("phone", "07ab12")])
+
+
+class LongInput(unittest.TestCase):
+    def test_long_messages_are_fast(self):
+        import time
+        for message in ("Hello, I have a question about your business. " * 88,
+                        "1/" * 2000, "I want " + "9" * 4000 + " cakes", "number " + "0 " * 2000,
+                        "-" * 4000 + "1 cake", "31 " * 1300 + "February"):
+            started = time.perf_counter()
+            find_invalid_details(message)
+            self.assertLess(time.perf_counter() - started, 0.5, message[:30])
 
 
 class PromptNote(unittest.TestCase):

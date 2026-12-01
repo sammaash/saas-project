@@ -36,17 +36,20 @@ _MONTH_RE = "|".join(sorted(_MONTHS, key=len, reverse=True))
 
 _DAY_MONTH = re.compile(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?(?:\s+of)?\s+({_MONTH_RE})\b\.?", re.I)
 _MONTH_DAY = re.compile(rf"\b({_MONTH_RE})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?\b", re.I)
-_NUMERIC_DATE = re.compile(r"(?<![\d/.\-])(\d{1,2})[/.\-](\d{1,2})(?:[/.\-](\d{2}|\d{4}))?(?![\d/.\-])")
+# Not inside a code such as "AB31/04CD" (review bq-d19-detector round 1): no letters, digits or separators around it.
+_NUMERIC_DATE = re.compile(r"(?<![\w/.\-])(\d{1,2})[/.\-](\d{1,2})(?:[/.\-](\d{2}|\d{4}))?(?![\w/.\-])")
 
 # A quantity is a number right after an ordering phrase, followed by a word (the item).
 _ORDER_PHRASE = (
     r"(?:\b(?:i|we)(?:\s+(?:want|need|would\s+like|will\s+take)|['’]d\s+like|['’]ll\s+take)|"
     r"\bgive\s+me|\bget\s+me|\bsend\s+me|\border(?:ing)?|\bbuy(?:ing)?|\bput\s+me\s+down\s+for|"
-    r"\bcan\s+i\s+(?:get|have|order)|\bcould\s+i\s+(?:get|have|order))"
+    r"\bcan\s+i\s+(?:get|have|order)|\bcould\s+i\s+(?:get|have|order)|"
+    # review bq-d19-detector round 1: other common order verbs ("please deliver 5000 cakes")
+    r"\b(?:deliver|send|add|make|bake|book|reserve|prepare)\b)"
 )
 _QUANTITY = re.compile(
     _ORDER_PHRASE + r"\s+(?:about\s+|around\s+)?(-\s?\d[\d,]*|\d[\d,]*)\s+(?!(?:" + _MONTH_RE
-    + r"|kg|kgs|g|ml|l|litres?|liters?|km|am|pm|percent|years?|days?|weeks?|hours?|minutes?"
+    + r"|kg|kgs|g|ml|l|litres?|liters?|km|m|metres?|meters?|am|pm|percent|years?|days?|weeks?|hours?|minutes?"
     r"|kes|ksh|sh|shillings?|bob|usd|dollars?)\b)[a-z]",
     re.I,
 )
