@@ -36,6 +36,17 @@ MAX_HISTORY_TURNS = 12
 MAX_HISTORY_TURN_LENGTH = 1_000
 MAX_HISTORY_CHARS = 6_000
 MAX_RESPONSE_LENGTH = 8_000
+#: Sent to the model, once per turn, when its reply promises that the request is recorded or
+#: that the team will follow up but no staff handover was recorded.
+HANDOVER_RETRY_NOTE = (
+    "PLATFORM NOTE (not from the customer): your last reply was not sent. It says the request is "
+    "recorded or that the team will follow up, but no staff handover was recorded, so nobody would "
+    "follow up. If the customer's request needs the team (a product, size, flavour, quantity or date "
+    "the catalogue cannot confirm, a custom order, or the customer asked for a person), record it now "
+    'with TOOL_CALL: {"name": "request_staff_handover", "arguments": {...}} as described in the '
+    "HANDOVER PROTOCOL, then reply. Otherwise write your reply again without saying that anything is "
+    "recorded or that anyone will follow up."
+)
 _SENSITIVE_KEY_PARTS = (
     "access_key",
     "api_key",
@@ -787,6 +798,7 @@ class BotResponseEngine:
         quotation_pdf: dict[str, Any] | None = None
         turn_results: list[dict[str, Any]] = []
         raw_text = ""
+        handover_retry_used = False
 
         provider_started = time.perf_counter()
         while tool_call_rounds <= _tools.MAX_TOOL_CALLS:
@@ -805,7 +817,30 @@ class BotResponseEngine:
 
             raw_text = text
             if not calls:
-                final_text = text.strip()[:MAX_RESPONSE_LENGTH]
+                candidate = text.strip()[:MAX_RESPONSE_LENGTH]
+                # The model sometimes says "I've recorded your request, the team will follow up"
+                # without calling request_staff_handover: nothing is recorded, the output gate
+                # blocks the promise and the customer gets the fallback (real-model investigation
+                # 2026-12-01: the main cause of fallback replies to genuine orders). Ask it once to
+                # make the call, or to reply without the promise.
+                if (
+                    not handover_retry_used
+                    and handover is None
+                    and not handover_failed
+                    and not request.safe_test_mode
+                    and registry.get("request_staff_handover") is not None
+                    and output_safety.check_customer_text(candidate).reason == "unbacked_promise"
+                ):
+                    handover_retry_used = True
+                    logger.info(
+                        "Unbacked handover promise; asking the model once to record it tenant=%s channel=%s",
+                        tenant_id_str,
+                        request.channel,
+                    )
+                    messages.append({"role": "assistant", "content": candidate})
+                    messages.append({"role": "user", "content": HANDOVER_RETRY_NOTE})
+                    continue
+                final_text = candidate
                 break
 
             tool_call_rounds += 1
