@@ -59,6 +59,23 @@ Desktop captures are 1440 px wide; mobile captures use DevTools device emulation
 | [tenant_09_bot_studio_report.png](after/tenant_09_bot_studio_report.png) | Owner evaluation report |
 | [tenant_10_settings.png](after/tenant_10_settings.png) | Settings |
 
+## After: business work pages, structural pass (2026-12-01)
+
+Rendered through the Flask test client with **mocked services and invented sample data** (no
+database), then captured with headless Chrome at 1440 px. Mobile captures are 520 px wide (window
+size, not device emulation).
+
+| File | Shows |
+|---|---|
+| [admin_30_work_conversations.png](after/admin_30_work_conversations.png) | Conversations: customer list with search |
+| [admin_31_work_customer.png](after/admin_31_work_customer.png) | Customer: details and conversations |
+| [admin_32_work_conversation.png](after/admin_32_work_conversation.png) | Conversation: status strip and message thread |
+| [admin_33_work_catalogue.png](after/admin_33_work_catalogue.png) | Catalogue: import, add product, product cards |
+| [admin_34_work_quotations.png](after/admin_34_work_quotations.png) | Quotations list |
+| [admin_35_work_quotation.png](after/admin_35_work_quotation.png) | Quotation detail with totals |
+| [admin_36_work_quotation_new.png](after/admin_36_work_quotation_new.png) | Create quotation |
+| [mobile/work_conversation.png](after/mobile/work_conversation.png), [mobile/work_catalogue.png](after/mobile/work_catalogue.png), [mobile/work_quotation.png](after/mobile/work_quotation.png) | The same pages at 520 px |
+
 ## After (mobile, 390 px)
 
 - [admin businesses](after/mobile/admin_businesses.png)

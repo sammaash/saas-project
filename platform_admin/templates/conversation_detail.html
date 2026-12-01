@@ -2,36 +2,44 @@
 {% from "_macros.html" import tenant_tabs %}
 {% block content %}
 {{ tenant_tabs(tenant, tab) }}
-<h2>Conversation {{ conversation.id }}</h2>
-<table>
-  <tr><th>Customer</th><td><a href="{{ url_for('admin.customer_detail', tenant_id=tenant.id, customer_id=conversation.customer_id) }}">{{ conversation.customer_wa_id }} — {{ conversation.customer_name or '-' }}</a></td></tr>
-  <tr><th>Channel</th><td>{{ conversation.channel_id }}</td></tr>
-  <tr><th>Status</th><td><span class="badge {{ conversation.status }}">{{ conversation.status }}</span></td></tr>
-  <tr><th>Created</th><td>{{ conversation.created_at }}</td></tr>
-  <tr><th>Last message</th><td>{{ conversation.last_message_at or '-' }}</td></tr>
-</table>
-<h3>Messages</h3>
-<table>
-  <tr>
-    <th>Time</th>
-    <th>Direction</th>
-    <th>Sender</th>
-    <th>Type</th>
-    <th>Body</th>
-    <th>Status</th>
-  </tr>
-  {% for m in messages %}
-  <tr>
-    <td>{{ m.received_at }}</td>
-    <td>{{ m.direction }}</td>
-    <td>{{ m.sender_type }}</td>
-    <td>{{ m.message_type }}</td>
-    <td>{{ m.body_text or '(media / no text)' }}</td>
-    <td>{{ m.delivery_status or '-' }}</td>
-  </tr>
+<div class="section-head">
+  <div>
+    <div class="crumbs"><a href="{{ url_for('admin.customer_list', tenant_id=tenant.id) }}">Conversations</a> &rsaquo;
+      <a href="{{ url_for('admin.customer_detail', tenant_id=tenant.id, customer_id=conversation.customer_id) }}">{{ conversation.customer_name or conversation.customer_wa_id }}</a></div>
+    <h2>Conversation with {{ conversation.customer_name or conversation.customer_wa_id }}</h2>
+    <p><code>{{ conversation.id }}</code></p>
+  </div>
+  <div class="actions"><a class="button secondary" href="{{ url_for('admin.customer_detail', tenant_id=tenant.id, customer_id=conversation.customer_id) }}">Back to customer</a></div>
+</div>
+
+<div class="status-strip">
+  <div class="item"><span>Customer</span><a href="{{ url_for('admin.customer_detail', tenant_id=tenant.id, customer_id=conversation.customer_id) }}">{{ conversation.customer_wa_id }} — {{ conversation.customer_name or '-' }}</a></div>
+  <div class="item"><span>Status</span><span class="badge {{ conversation.status }}">{{ conversation.status }}</span></div>
+  <div class="item"><span>Created</span><strong>{{ conversation.created_at }}</strong></div>
+  <div class="item"><span>Last message</span><strong>{{ conversation.last_message_at or '-' }}</strong></div>
+  <div class="item"><span>Channel</span><code>{{ conversation.channel_id }}</code></div>
+</div>
+
+<section class="card">
+  <div class="card-head"><h3>Messages</h3><span class="muted">{% if pages > 1 %}Page {{ page }} of {{ pages }}, oldest first{% else %}{{ messages | length }} message{{ 's' if messages | length != 1 else '' }}, oldest first{% endif %}</span></div>
+  {% if messages %}
+  <div class="thread" aria-label="Messages">
+    {% for m in messages %}
+    <div class="bubble {{ 'customer-bubble' if m.direction == 'inbound' else ('staff-bubble business-bubble' if m.sender_type == 'staff' else 'business-bubble') }}">
+      <p>{{ m.body_text or '(media / no text)' }}</p>
+      <span class="message-meta">{{ m.received_at }} · {{ m.direction }} · {{ m.sender_type }}{% if m.message_type and m.message_type != 'text' %} · {{ m.message_type }}{% endif %}{% if m.delivery_status %} · {{ m.delivery_status }}{% endif %}</span>
+    </div>
+    {% endfor %}
+  </div>
   {% else %}
-  <tr><td colspan="6" class="muted">No messages yet.</td></tr>
-  {% endfor %}
-</table>
-<p><a class="button" href="{{ url_for('admin.customer_detail', tenant_id=tenant.id, customer_id=conversation.customer_id) }}">Back to customer</a></p>
+  <p class="muted">No messages yet.</p>
+  {% endif %}
+  {% if pages > 1 %}
+  <nav class="pagination" aria-label="Message pages">
+    {% for p in range(1, pages + 1) %}
+      <a href="{{ url_for('admin.conversation_detail', tenant_id=tenant.id, conversation_id=conversation.id, page=p, page_size=page_size) }}" class="{{ 'active' if p == page else '' }}"{% if p == page %} aria-current="page"{% endif %}>{{ p }}</a>
+    {% endfor %}
+  </nav>
+  {% endif %}
+</section>
 {% endblock %}

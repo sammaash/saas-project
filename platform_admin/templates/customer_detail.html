@@ -2,33 +2,43 @@
 {% from "_macros.html" import tenant_tabs %}
 {% block content %}
 {{ tenant_tabs(tenant, tab) }}
-<h2>Customer: {{ customer.name or customer.wa_id }}</h2>
-<table>
-  <tr><th>WhatsApp identity</th><td><code>{{ customer.wa_id }}</code></td></tr>
-  <tr><th>Name</th><td>{{ customer.name or '-' }}</td></tr>
-  <tr><th>Email</th><td>{{ customer.email or '-' }}</td></tr>
-  <tr><th>Phone</th><td>{{ customer.phone_normalized or '-' }}</td></tr>
-  <tr><th>Created</th><td>{{ customer.created_at }}</td></tr>
-  <tr><th>Last interaction</th><td>{{ customer.last_interaction_at or '-' }}</td></tr>
-</table>
-<h3>Conversations</h3>
-<table>
-  <tr>
-    <th>Channel</th>
-    <th>Status</th>
-    <th>Last message</th>
-    <th>Messages</th>
-  </tr>
-  {% for c in conversations %}
-  <tr>
-    <td>{{ c.channel_id }}</td>
-    <td><span class="badge {{ c.status }}">{{ c.status }}</span></td>
-    <td>{{ c.last_message_at or '-' }}</td>
-    <td><a href="{{ url_for('admin.conversation_detail', tenant_id=tenant.id, conversation_id=c.id) }}">open</a></td>
-  </tr>
-  {% else %}
-  <tr><td colspan="4" class="muted">No conversations yet.</td></tr>
-  {% endfor %}
-</table>
-<p><a class="button" href="{{ url_for('admin.customer_list', tenant_id=tenant.id) }}">Back to customers</a></p>
+<div class="section-head">
+  <div>
+    <div class="crumbs"><a href="{{ url_for('admin.customer_list', tenant_id=tenant.id) }}">Conversations</a> &rsaquo; Customer</div>
+    <h2>Customer: {{ customer.name or customer.wa_id }}</h2>
+  </div>
+  <div class="actions"><a class="button secondary" href="{{ url_for('admin.customer_list', tenant_id=tenant.id) }}">Back to customers</a></div>
+</div>
+
+<div class="grid-2">
+  <section class="card">
+    <h3>Details</h3>
+    <dl class="kv">
+      <dt>WhatsApp identity</dt><dd><code>{{ customer.wa_id }}</code></dd>
+      <dt>Name</dt><dd>{{ customer.name or '-' }}</dd>
+      <dt>Email</dt><dd>{{ customer.email or '-' }}</dd>
+      <dt>Phone</dt><dd>{{ customer.phone_normalized or '-' }}</dd>
+      <dt>Created</dt><dd>{{ customer.created_at }}</dd>
+      <dt>Last interaction</dt><dd>{{ customer.last_interaction_at or '-' }}</dd>
+    </dl>
+  </section>
+
+  <section class="card">
+    <div class="card-head"><h3>Conversations</h3><span class="badge">{{ conversations | length }}</span></div>
+    {% if conversations %}
+    <table>
+      <tr><th>Status</th><th>Last message</th><th></th></tr>
+      {% for c in conversations %}
+      <tr>
+        <td><span class="badge {{ c.status }}">{{ c.status }}</span></td>
+        <td>{{ c.last_message_at or '-' }}</td>
+        <td><a class="button small" href="{{ url_for('admin.conversation_detail', tenant_id=tenant.id, conversation_id=c.id) }}">View</a></td>
+      </tr>
+      {% endfor %}
+    </table>
+    {% else %}
+    <p class="muted">No conversations yet.</p>
+    {% endif %}
+  </section>
+</div>
 {% endblock %}

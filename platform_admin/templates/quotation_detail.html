@@ -2,31 +2,62 @@
 {% block content %}
 {% from "_macros.html" import tenant_tabs %}
 {{ tenant_tabs(tenant, tab) }}
-<h2>Quotation {{ quotation.quotation_number }}</h2>
-<p><a class="button" href="{{ url_for('admin.quotation_download', tenant_id=tenant.id, quotation_id=quotation.id) }}">Download PDF</a></p>
+<div class="section-head">
+  <div>
+    <div class="crumbs"><a href="{{ url_for('admin.tenant_quotations', tenant_id=tenant.id) }}">Quotations</a> &rsaquo; {{ quotation.quotation_number }}</div>
+    <h2>Quotation {{ quotation.quotation_number }} <span class="badge {{ quotation.status }}">{{ quotation.status | title }}</span></h2>
+  </div>
+  <div class="actions">
+    <a class="button secondary" href="{{ url_for('admin.tenant_quotations', tenant_id=tenant.id) }}">All quotations</a>
+    <a class="button" href="{{ url_for('admin.quotation_download', tenant_id=tenant.id, quotation_id=quotation.id) }}">Download PDF</a>
+  </div>
+</div>
+
+<div class="grid-2">
+  <section class="card">
+    <h3>Customer</h3>
+    <dl class="kv">
+      <dt>Name</dt><dd>{{ quotation.customer_name }}</dd>
+      <dt>Contact</dt><dd>{{ quotation.customer_contact or '-' }}</dd>
+      <dt>Business</dt><dd>{{ quotation.business_name }}</dd>
+    </dl>
+  </section>
+  <section class="card">
+    <h3>Validity</h3>
+    <dl class="kv">
+      <dt>Issue date</dt><dd>{{ quotation.issue_date }}</dd>
+      <dt>Expiry</dt><dd>{{ quotation.expiry_date }}</dd>
+      <dt>Status</dt><dd>{{ quotation.status | title }}</dd>
+    </dl>
+  </section>
+</div>
+
 <section class="card">
-  <p><strong>Business:</strong> {{ quotation.business_name }}</p>
-  <p><strong>Customer:</strong> {{ quotation.customer_name }}{% if quotation.customer_contact %} · {{ quotation.customer_contact }}{% endif %}</p>
-  <p><strong>Issue date:</strong> {{ quotation.issue_date }} · <strong>Expiry:</strong> {{ quotation.expiry_date }} · <strong>Status:</strong> {{ quotation.status | title }}</p>
+  <h3>Items</h3>
+  <div class="table-scroll">
+  <table>
+    <tr><th>SKU</th><th>Description</th><th>Availability</th><th>Quantity</th><th>Unit price</th><th>Subtotal</th></tr>
+    {% for line in quotation.lines %}
+    <tr>
+      <td><code>{{ line.sku }}</code></td><td>{{ line.description }}</td>
+      <td>{{ line.availability | replace('_', ' ') | title }}</td>
+      <td>{{ line.quantity }}</td>
+      <td>{{ quotation.currency }} {{ '%.2f' | format(line.unit_price) }}</td>
+      <td>{{ quotation.currency }} {{ '%.2f' | format(line.subtotal) }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  </div>
+  <div class="totals">
+    <span>Subtotal</span><span>{{ quotation.currency }} {{ '%.2f' | format(quotation.subtotal) }}</span>
+    {% if quotation.tax_amount is not none %}<span>Tax</span><span>{{ quotation.currency }} {{ '%.2f' | format(quotation.tax_amount) }}</span>{% endif %}
+    <span class="grand">Total</span><span class="grand">{{ quotation.currency }} {{ '%.2f' | format(quotation.total) }}</span>
+  </div>
+  <p class="muted">{{ quotation.tax_treatment }}</p>
 </section>
-<table>
-  <tr><th>SKU</th><th>Description</th><th>Availability</th><th>Quantity</th><th>Unit price</th><th>Subtotal</th></tr>
-  {% for line in quotation.lines %}
-  <tr>
-    <td>{{ line.sku }}</td><td>{{ line.description }}</td>
-    <td>{{ line.availability | replace('_', ' ') | title }}</td>
-    <td>{{ line.quantity }}</td>
-    <td>{{ quotation.currency }} {{ '%.2f' | format(line.unit_price) }}</td>
-    <td>{{ quotation.currency }} {{ '%.2f' | format(line.subtotal) }}</td>
-  </tr>
-  {% endfor %}
-</table>
-<section class="card">
-  <p>Subtotal: {{ quotation.currency }} {{ '%.2f' | format(quotation.subtotal) }}</p>
-  <p>{{ quotation.tax_treatment }}</p>
-  {% if quotation.tax_amount is not none %}<p>Tax: {{ quotation.currency }} {{ '%.2f' | format(quotation.tax_amount) }}</p>{% endif %}
-  <p><strong>Total: {{ quotation.currency }} {{ '%.2f' | format(quotation.total) }}</strong></p>
-  {% if quotation.terms %}<h3>Terms</h3><p>{{ quotation.terms }}</p>{% endif %}
-</section>
+
+{% if quotation.terms %}
+<section class="card"><h3>Terms</h3><p>{{ quotation.terms }}</p></section>
+{% endif %}
 <p class="muted">This quotation is a snapshot. It does not reserve stock, create an order, charge the customer or send a payment request.</p>
 {% endblock %}

@@ -377,3 +377,31 @@ pre { background: var(--surface-2); border: 1px solid var(--border); border-radi
 .menu-builder-preview strong { display: block; margin: .35rem 0; color: #075e54; }
 .menu-builder-preview ol { margin: .35rem 0 0 1.25rem; padding: 0; }
 .menu-builder-preview li { margin: .2rem 0; }
+
+/* ---- Business work pages (Conversations, Catalogue, Quotations) -------------------- */
+.section-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin: .5rem 0 1rem; }
+.section-head h2 { margin: 0; }
+.section-head p { margin: .2rem 0 0; color: var(--muted); }
+.section-head .actions { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
+.toolbar { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
+.toolbar input[type="search"] { flex: 1; min-width: 220px; margin: 0; }
+.table-scroll { overflow-x: auto; }
+.table-scroll table { min-width: 640px; }
+.card > .table-scroll:last-child, .card > table:last-child { margin-bottom: 0; }
+.kv { display: grid; grid-template-columns: minmax(110px, max-content) 1fr; gap: .45rem 1rem; margin: 0; }
+.kv dt { color: var(--muted); font-size: .82rem; }
+.kv dd { margin: 0; overflow-wrap: anywhere; }
+.thread { background: #efeae2; border-radius: var(--radius-sm); padding: .75rem; max-height: 640px; overflow-y: auto; }
+.thread .bubble { max-width: 75%; }
+.thread .staff-bubble { background: #e8f0fe; }
+.thread .message-meta { display: block; color: var(--muted); font-size: .72rem; }
+.totals { display: grid; grid-template-columns: 1fr auto; gap: .3rem 1.5rem; max-width: 360px; margin-left: auto; }
+.totals .grand { font-weight: 700; font-size: 1.05rem; border-top: 1px solid var(--border); padding-top: .35rem; }
+.product-card .card-head h3 { margin: 0; }
+.product-card .product-actions { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; margin: .5rem 0 .75rem; }
+.product-card.inactive { opacity: .8; }
+@media (max-width: 760px) {
+  .kv { grid-template-columns: 1fr; gap: .1rem; }
+  .kv dd { margin-bottom: .45rem; }
+  .thread .bubble { max-width: 92%; }
+}
