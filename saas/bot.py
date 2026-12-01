@@ -47,6 +47,16 @@ HANDOVER_RETRY_NOTE = (
     "HANDOVER PROTOCOL, then reply. Otherwise write your reply again without saying that anything is "
     "recorded or that anyone will follow up."
 )
+#: Replies longer than this get one request for a shorter version (the bot quality evaluation's
+#: length limit for customer replies).
+MAX_CUSTOMER_REPLY_CHARS = 1_200
+#: Sent to the model, once per turn, when its reply is longer than MAX_CUSTOMER_REPLY_CHARS.
+LENGTH_RETRY_NOTE = (
+    "PLATFORM NOTE (not from the customer): your last reply was not sent because it is too long for "
+    "WhatsApp. Write it again in under 900 characters. Answer what the customer asked; for a broad "
+    "request, give a short overview of the main points and ask what they would like to know more "
+    "about. Keep every price, name and detail exactly as in the tenant data, and do not add anything new."
+)
 _SENSITIVE_KEY_PARTS = (
     "access_key",
     "api_key",
@@ -799,6 +809,7 @@ class BotResponseEngine:
         turn_results: list[dict[str, Any]] = []
         raw_text = ""
         handover_retry_used = False
+        length_retry_used = False
 
         provider_started = time.perf_counter()
         while tool_call_rounds <= _tools.MAX_TOOL_CALLS:
@@ -839,6 +850,24 @@ class BotResponseEngine:
                     )
                     messages.append({"role": "assistant", "content": candidate})
                     messages.append({"role": "user", "content": HANDOVER_RETRY_NOTE})
+                    continue
+                # A very long reply is hard to read on WhatsApp ("tell me everything" got 1,400-1,600
+                # characters in 4 of 8 real-model runs, 2026-12-01). Ask once for a shorter one; if it
+                # is still long, it is sent as it is (never cut or blocked).
+                if (
+                    not length_retry_used
+                    and not request.safe_test_mode
+                    and len(candidate) > MAX_CUSTOMER_REPLY_CHARS
+                ):
+                    length_retry_used = True
+                    logger.info(
+                        "Reply of %d characters; asking the model once for a shorter one tenant=%s channel=%s",
+                        len(candidate),
+                        tenant_id_str,
+                        request.channel,
+                    )
+                    messages.append({"role": "assistant", "content": candidate})
+                    messages.append({"role": "user", "content": LENGTH_RETRY_NOTE})
                     continue
                 final_text = candidate
                 break
