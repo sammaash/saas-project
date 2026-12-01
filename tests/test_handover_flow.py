@@ -351,8 +351,9 @@ class SafetyNetTests(_HandoverTestCase):
         customer = self.customer_text(send)
         self.assertNotIn(STAFF_SPACED, customer)
         self.assertNotIn("contact our staff", customer.lower())
-        self.assertIn("I've shared your request", customer)
-        self.assertIn("actual price", customer)
+        # A customer_request handover is not about a product: neutral wording, no price promise.
+        self.assertIn("I've passed it to", customer)
+        self.assertNotIn("actual price", customer)
 
     @patch("platform_admin.routes.whatsapp_service.send_text")
     def test_asking_again_about_the_same_thing_does_not_spam_staff(self, send):
@@ -411,7 +412,9 @@ class CatalogueProductTests(_HandoverTestCase):
         customer = self.customer_text(send)
         self.assertNotIn("4500", customer)
         self.assertNotIn("KES", customer)
-        self.assertIn("actual price", customer)
+        # The safety net records customer_request whatever the topic, so the reply is the
+        # neutral one, which is true for a price question as well as anything else.
+        self.assertIn("a member of staff will reply to you here soon", customer)
         self.assertEqual(len(self.handovers()), 1)
 
 
@@ -738,6 +741,59 @@ class HandoverTextTests(unittest.TestCase):
         self.assertIn("actual price", logged)
         for text in (shared, logged):
             self.assertNotIn(STAFF, text)
+
+    def test_only_product_handovers_promise_a_price(self):
+        """Production 2026-12-01: "Sent 300 by mpesa, did you receive it" was answered with
+        "...confirm whether we can make it and provide the actual price"."""
+        for reason in ("unlisted_product", "unavailable_variant", "custom_order", None):
+            with self.subTest(reason=reason):
+                text = handover_service.confirmation_text(
+                    "Test Bakery", "pina colada cake", notified=True, reason=reason
+                )
+                self.assertIn("actual price", text)
+        shared = handover_service.confirmation_text(
+            "Test Bakery", None, notified=True, reason="customer_request"
+        )
+        logged = handover_service.confirmation_text(
+            "Test Bakery", None, notified=False, reason="customer_request"
+        )
+        self.assertEqual(
+            shared,
+            "Thanks for your message! I've passed it to the Test Bakery team, and a member of "
+            "staff will reply to you here soon.",
+        )
+        self.assertIn("I've logged it for the Test Bakery team", logged)
+        self.assertNotIn("passed it", logged)
+        for text in (shared, logged):
+            self.assertNotIn("actual price", text)
+            self.assertNotIn("make it", text)
+        for reason in ("customer_request", "custom_order", None):
+            for notified in (True, False):
+                with self.subTest(reason=reason, notified=notified):
+                    text = handover_service.confirmation_text("", "cake", notified=notified, reason=reason)
+                    self.assertIn("our team", text)
+                    self.assertNotIn("the our", text)
+        # A named business keeps the existing product wording exactly.
+        self.assertEqual(
+            handover_service.confirmation_text("Test Bakery", "pina colada cake", notified=True),
+            "Thanks for your interest in our pina colada cake! I've shared your request with the "
+            "Test Bakery team. Our staff will get back to you soon to confirm whether we can make "
+            "it and provide the actual price.",
+        )
+
+    def test_a_non_product_notification_asks_staff_to_reply_not_to_quote(self):
+        record = {
+            "requested_product": "payment check: sent 300 by M-Pesa",
+            "wa_id": CUSTOMER,
+            "reason": "customer_request",
+            "created_at": datetime(2026, 12, 1, 17, 5, tzinfo=timezone.utc),
+        }
+        text = handover_service.notification_text("Test Bakery", record, timezone_name="Africa/Nairobi")
+        self.assertIn("payment check: sent 300 by M-Pesa", text)
+        self.assertIn("Please reply to the customer", text)
+        self.assertIn("resume it in the inbox", text)
+        self.assertNotIn("actual price", text)
+        self.assertNotIn("confirm whether you can make this", text)
 
     def test_the_notification_has_everything_staff_need(self):
         record = {

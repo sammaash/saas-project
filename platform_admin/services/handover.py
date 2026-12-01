@@ -121,24 +121,52 @@ def reply_hands_off_to_staff(text: str, settings_document: dict[str, Any] | None
     return False
 
 
-def confirmation_text(business_name: str, product: str | None, *, notified: bool) -> str:
+# Handover reasons that are about making or pricing a product. Only these get the
+# "confirm whether we can make it and provide the actual price" wording; anything else
+# (``customer_request``: a payment check, a complaint, asking for a manager) gets a
+# neutral reply. Production 2026-12-01: a customer asking whether their M-Pesa payment
+# arrived was told staff would "confirm whether we can make it".
+PRODUCT_REASONS = frozenset({"unlisted_product", "unavailable_variant", "custom_order"})
+
+
+def _is_product_reason(reason: str | None) -> bool:
+    # None keeps the original product wording for callers that do not pass a reason.
+    return reason is None or reason in PRODUCT_REASONS
+
+
+def confirmation_text(
+    business_name: str, product: str | None, *, notified: bool, reason: str | None = None
+) -> str:
     """The customer-facing answer, chosen by what actually happened.
 
     ``notified`` distinguishes "the team has your request" (delivery succeeded) from
     "your request is logged" (delivery failed). The second never claims the team was told.
+    ``reason`` is the handover's recorded reason: only product reasons promise a
+    can-we-make-it answer and a price.
     """
-    business = business_name or "our"
+    # "the <business> team", or "our team" when no name is set (never "the our team").
+    team = f"the {business_name} team" if business_name else "our team"
+    if not _is_product_reason(reason):
+        if notified:
+            return (
+                f"Thanks for your message! I've passed it to {team}, and a member of staff "
+                "will reply to you here soon."
+            )
+        return (
+            f"Thanks for your message! I've logged it for {team}, and a member of staff "
+            "will reply to you here soon."
+        )
     if product:
         opener = f"Thanks for your interest in our {product}!"
     else:
         opener = "Thanks for your message!"
     if notified:
         return (
-            f"{opener} I've shared your request with the {business} team. Our staff will get "
+            f"{opener} I've shared your request with {team}. Our staff will get "
             "back to you soon to confirm whether we can make it and provide the actual price."
         )
     return (
-        f"{opener} I've logged your request for the {business} team. Our staff will get back "
+        f"{opener} I've logged your request for {team}. Our staff will get back "
         "to you soon to confirm whether we can make it and provide the actual price."
     )
 
@@ -188,10 +216,16 @@ def notification_text(
                 lines.append(f"- {turn.get('role') or 'customer'}: {text}")
 
     lines.append("")
-    lines.append(
-        "Please contact the customer, confirm whether you can make this, and send them the "
-        "actual price."
-    )
+    if _is_product_reason(str(record.get("reason") or "") or None):
+        lines.append(
+            "Please contact the customer, confirm whether you can make this, and send them the "
+            "actual price."
+        )
+    else:
+        lines.append(
+            "Please reply to the customer about their message above. The AI assistant is "
+            "paused for this customer until you resume it in the inbox."
+        )
     if reference:
         lines.append(f"Reference: {reference}")
     return "\n".join(lines)[:4096]
@@ -481,14 +515,11 @@ def handle_turn(
 
     if outcome is not None:
         outcome["reason"] = str(record.get("reason") or "")
-    product = (
-        None
-        if str(record.get("reason") or "") == "customer_request"
-        else record.get("requested_product")
-    )
+    reason = str(record.get("reason") or "") or None
+    product = None if reason == "customer_request" else record.get("requested_product")
     if str(record.get("status") or "") in ("notified", "in_progress"):
         # Already delivered earlier: do not re-notify staff, but answer consistently.
-        return confirmation_text(business, product, notified=True)
+        return confirmation_text(business, product, notified=True, reason=reason)
 
     notified = deliver(
         settings,
@@ -499,7 +530,7 @@ def handle_turn(
         settings_document=document,
         business_name=business,
     )
-    return confirmation_text(business, product, notified=notified)
+    return confirmation_text(business, product, notified=notified, reason=reason)
 
 
 
