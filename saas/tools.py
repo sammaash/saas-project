@@ -36,18 +36,28 @@ MAX_TOOL_CALLS = 5
 TOOL_TIMEOUT_SECONDS = 10.0
 
 _TOOL_CALL_PREFIX = "TOOL_CALL:"
+# "TOOL_CALL:", "Tool Call:", "tool_call:", "tool-call:" (real-model investigation 2026-12-01)
+_TOOL_CALL_PREFIX_RE = re.compile(r"tool[ \t_-]*call[ \t]*:", re.I)
+# A bare call object the model wrote without a prefix: {"name": ..., "arguments": {...}}
+_BARE_CALL_RE = re.compile(r"\{\s*\"name\"\s*:")
+_TOOL_NAME_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+# A call object is short; capping the scan keeps parsing linear on pathological model output.
+_MAX_CALL_JSON = 8_000
 
 
-def _extract_balanced_json(text: str, start: int) -> tuple[str, int] | None:
+def _extract_balanced_json(
+    text: str, start: int, max_length: int | None = None
+) -> tuple[str, int] | None:
     """Extract a balanced-brace JSON object starting at ``start`` (the '{').
 
     Returns the JSON text and the index just past the closing '}', or None
-    if the braces are unbalanced.
+    if the braces are unbalanced (within ``max_length`` characters, when given).
     """
     depth = 0
     in_string = False
     escape = False
-    for i in range(start, len(text)):
+    stop = len(text) if max_length is None else min(len(text), start + max_length)
+    for i in range(start, stop):
         ch = text[i]
         if escape:
             escape = False
@@ -1020,52 +1030,76 @@ def default_tool_registry(*, include_quotation_tools: bool = True) -> ToolRegist
     return registry
 
 
+def _call_from_json(json_text: str, *, require_arguments: bool) -> tuple[str, dict[str, Any]] | None:
+    try:
+        data = json.loads(json_text)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    name = data.get("name")
+    if not isinstance(name, str) or not name:
+        return None
+    if require_arguments and not (
+        set(data) == {"name", "arguments"}
+        and _TOOL_NAME_RE.fullmatch(name)
+        and isinstance(data.get("arguments"), dict)
+    ):
+        return None
+    arguments = data.get("arguments") or {}
+    if not isinstance(arguments, dict):
+        arguments = {}
+    return name, arguments
+
+
 def parse_tool_calls(text: str) -> list[tuple[str, dict[str, Any]]]:
-    """Extract ``TOOL_CALL: {...}`` invocations from provider output.
+    """Extract tool calls from provider output.
 
     Returns a list of (name, arguments) tuples in order of appearance.
     Malformed JSON or missing names are skipped (treated as plain text).
     Nested braces inside the JSON are handled correctly.
+
+    The protocol is ``TOOL_CALL: {...}``, but the model sometimes writes the prefix differently
+    ("Tool Call:", "tool_call:") or leaves it out and writes the bare call object. Those calls used
+    to go unparsed, so the reply was replaced by the platform fallback and the customer's handover
+    never happened (real-model investigation 2026-12-01: 3 of 48 genuine orders). Now accepted:
+    - any ``tool call:`` prefix, in any case, with a space, underscore or hyphen;
+    - a bare ``{"name": "<snake_case>", "arguments": {...}}`` object with exactly those two keys that
+      is not nested inside other JSON (review bq-tool-call-variants round 1: an example or nested
+      object such as ``{"wrapper": {"name": ..., "arguments": ...}}`` is not a call).
+    What a call may actually do is still decided by the registry and the tool policy.
     """
-    calls: list[tuple[str, dict[str, Any]]] = []
-    search_from = 0
-    while True:
-        idx = text.find(_TOOL_CALL_PREFIX, search_from)
-        if idx == -1:
-            break
-        json_start = idx + len(_TOOL_CALL_PREFIX)
-        # Skip whitespace after the colon.
+    found: list[tuple[int, int, tuple[str, dict[str, Any]]]] = []
+    for match in _TOOL_CALL_PREFIX_RE.finditer(text):
+        json_start = match.end()
         while json_start < len(text) and text[json_start] in " \t\r\n":
             json_start += 1
         if json_start >= len(text) or text[json_start] != "{":
-            search_from = idx + len(_TOOL_CALL_PREFIX)
             continue
-
-
-
-        extracted = _extract_balanced_json(text, json_start)
+        extracted = _extract_balanced_json(text, json_start, _MAX_CALL_JSON)
         if extracted is None:
-            search_from = json_start + 1
             continue
-        json_text, _next = extracted
-        try:
-            data = json.loads(json_text)
-        except (ValueError, TypeError):
-            search_from = _next
+        json_text, end = extracted
+        call = _call_from_json(json_text, require_arguments=False)
+        if call is not None:
+            found.append((json_start, end, call))
+    for match in _BARE_CALL_RE.finditer(text):
+        start = match.start()
+        if any(s <= start < e for s, e, _ in found):
             continue
-        if not isinstance(data, dict):
-            search_from = _next
+        before = start - 1
+        while before >= 0 and text[before] in " \t\r\n":
+            before -= 1
+        if before >= 0 and text[before] in ":,[{":
+            continue  # a value inside other JSON, not a bare call
+        extracted = _extract_balanced_json(text, start, _MAX_CALL_JSON)
+        if extracted is None:
             continue
-        name = data.get("name")
-        if not isinstance(name, str) or not name:
-            search_from = _next
-            continue
-        arguments = data.get("arguments") or {}
-        if not isinstance(arguments, dict):
-            arguments = {}
-        calls.append((name, arguments))
-        search_from = _next
-    return calls
+        json_text, end = extracted
+        call = _call_from_json(json_text, require_arguments=True)
+        if call is not None:
+            found.append((start, end, call))
+    return [call for _, _, call in sorted(found, key=lambda item: item[0])]
 
 
 def execute_tool_calls(

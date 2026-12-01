@@ -107,6 +107,67 @@ class ParseToolCallsTests(unittest.TestCase):
         self.assertEqual(parse_tool_calls("Just plain text, no tools."), [])
 
 
+class ParseToolCallVariantsTests(unittest.TestCase):
+    """Real-model investigation 2026-12-01: the model wrote handover calls these ways; unparsed,
+    the customer got the fallback reply and no handover happened."""
+
+    HANDOVER = ('{"name": "request_staff_handover", "arguments": {"product": "Red Velvet cake", '
+                '"reason": "unlisted_product", "quantity": "30"}}')
+
+    def test_prefix_variants(self):
+        for prefix in ("Tool Call:", "tool_call:", "Tool_Call :", "TOOL CALL:", "tool-call:", "Tool Call: \n"):
+            with self.subTest(prefix=prefix):
+                calls = parse_tool_calls(f"Recording your request now.\n\n{prefix} {self.HANDOVER}")
+                self.assertEqual([name for name, _ in calls], ["request_staff_handover"])
+                self.assertEqual(calls[0][1]["quantity"], "30")
+
+    def test_bare_call_object(self):
+        text = "I've noted your request for 999 Vanilla cakes.\n\n" + self.HANDOVER
+        self.assertEqual([name for name, _ in parse_tool_calls(text)], ["request_staff_handover"])
+
+    def test_bare_call_with_text_after(self):
+        text = "I will record it. \n" + self.HANDOVER + " \n\nA member of the team will follow up here."
+        self.assertEqual(len(parse_tool_calls(text)), 1)
+
+    def test_prefixed_call_is_not_counted_twice(self):
+        self.assertEqual(len(parse_tool_calls("TOOL_CALL: " + self.HANDOVER)), 1)
+
+    def test_order_of_appearance_is_kept(self):
+        text = ('{"name": "get_catalogue", "arguments": {}} then Tool Call: '
+                '{"name": "get_order_draft", "arguments": {}}')
+        self.assertEqual([n for n, _ in parse_tool_calls(text)], ["get_catalogue", "get_order_draft"])
+
+    def test_bare_objects_that_are_not_calls_are_ignored(self):
+        for text in (
+            'Our cake is called {"name": "Vanilla"}',                     # no arguments
+            '{"name": "Vanilla Cake", "arguments": {}}',                   # not a tool name
+            '{"name": "get_catalogue", "arguments": "all"}',               # arguments not an object
+            '{"product": "cake", "arguments": {}}',                        # no name
+            "{\"name\": \"get_catalogue\", \"arguments\": {}",       # unbalanced
+            "Our toolkit: hammers and nails",
+            "We call: 0712 345 678",
+            # review bq-tool-call-variants round 1: nested or example objects are not calls
+            'Example: {"wrapper": {"name": "request_staff_handover", "arguments": {"reason": "x"}}}',
+            '[{"name": "request_staff_handover", "arguments": {}}]',
+            '{"a": 1, "b": {"name": "get_catalogue", "arguments": {}}}',
+            '{"name": "get_catalogue", "arguments": {}, "note": "extra key"}',
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(parse_tool_calls(text), [])
+
+    def test_long_output_is_fast(self):
+        import time
+
+        from saas.bot import MAX_RESPONSE_LENGTH
+
+        # Provider output is cut to MAX_RESPONSE_LENGTH before it is parsed.
+        for unit in ("{", '{"name":', "tool call: {", 'Tool Call: {"name": "x", "arguments": {'):
+            text = (unit * MAX_RESPONSE_LENGTH)[:MAX_RESPONSE_LENGTH]
+            started = time.perf_counter()
+            parse_tool_calls(text)
+            self.assertLess(time.perf_counter() - started, 2.0, unit)
+
+
 class ExecuteToolCallsTests(unittest.TestCase):
     def setUp(self):
         self.registry = ToolRegistry()
