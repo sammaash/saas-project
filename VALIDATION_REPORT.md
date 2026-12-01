@@ -51,7 +51,12 @@ python -m pytest -q tests/
 | Task | Round | Status | Verdict |
 |---|---|---|---|
 | `ux-shell-design-system` (CSS and layouts) | 1 | submitted | **approve**, no findings |
-| `ux-studio-consolidation` (routes, Studio template, JS, tests) | 1 | **HELD** by the local scanner: three phone-number-shaped strings, which are the existing input placeholders (`+2547…` examples) | not yet reviewed. The owner must run `srg approve 753cf3482c421fde`, then the bundle can be submitted. |
+| `ux-studio-consolidation` (routes, Studio template, JS, tests) | 1 | HELD by the local scanner (existing `+2547…` placeholder examples), then approved by the owner and submitted | **request changes**: one major finding. The knowledge-base form has a file input but was not multipart, so document uploads sent no file. Verified and **accepted** (the old Rules page had the same gap). |
+| `ux-studio-consolidation` | 2 (delta only) | submitted | **approve**, no findings. Fix in `7b73253`: optional `enctype` on `section_form`, multipart only on the knowledge form, plus a rendering test and a database upload test. |
+
+Tests for the round-2 fix (PG17, disposable cluster): `test_tenant_config_partial_updates` +
+`test_bq_studio_routes` **121 passed, 9 subtests passed**; route tests without a database
+(`test_bq_studio_routes`, `test_menu_simulator`, `test_bq_owner_routes`) **65 passed**.
 
 The reviewer received diffs and file copies only. It had no repository access, executed
 nothing, and has no write authority.

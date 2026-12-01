@@ -7,7 +7,7 @@
 | UX audit | Done: `UX_AUDIT.md` |
 | New information architecture | Done: `NEW_INFORMATION_ARCHITECTURE.md` |
 | Design system and sidebar layouts (admin and business portal) | Implemented, reviewed (**approve**) |
-| Rules / AI consolidated into Bot Studio | Implemented; review **HELD**, needs your `srg approve` (see F) |
+| Rules / AI consolidated into Bot Studio | Implemented, reviewed (round 1 request changes, fixed; round 2 **approve**) |
 | Tests | Targeted suites **256 passed / 0 failed** (PG17). The full suite run was **incomplete** (stopped for low memory). See `VALIDATION_REPORT.md`. |
 | Screenshots | 24 before, 37 after (desktop), 7 mobile, 9 before/after pairs: `SCREENSHOT_INDEX.md` |
 | Merged / deployed | **No.** Nothing merged, nothing deployed, production untouched. |
@@ -66,10 +66,9 @@ Start with these, then use `SCREENSHOT_INDEX.md` for the rest:
 
 ## F. Review checklist for you
 
-- [ ] **Approve the held review bundle:** in your own terminal run `srg approve 753cf3482c421fde`.
-      The scanner held it because of the existing placeholder phone examples (`+2547…`) in the
-      form hints. After that I (or you) can submit it to the reviewer (task
-      `ux-studio-consolidation`, round 1).
+- [x] Held review bundle approved by you (`.venv\Scripts\python -m srg.cli approve 753cf3482c421fde`
+      in `srg-lite`) and reviewed: round 1 found knowledge-document uploads were not sent as
+      multipart (a gap the old Rules page also had); fixed in `7b73253`; round 2 approved.
 - [ ] Run the **full** test suite on PG17 and PG18 with nothing else running (it was stopped
       for low memory overnight).
 - [ ] Look through the before/after pairs and the Studio areas.
@@ -89,5 +88,5 @@ Start with these, then use `SCREENSHOT_INDEX.md` for the rest:
 5. A screenshot check in CI, using the local harness approach, so layout regressions are visible.
 
 Unrelated to this branch, from the same night: the D-19 / multi-turn branch
-(`fix/bq-d19-multiturn`) is still waiting for its full regression and review, and needs your
+(`fix/bq-d19-multiturn`) is review-approved (round 2) but still waiting for its full regression, and needs your
 approval before it ships, because it changes live-bot behaviour.
