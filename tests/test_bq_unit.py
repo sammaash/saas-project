@@ -628,23 +628,51 @@ class HandoverGuidanceTests(unittest.TestCase):
 
 
 class InputCheckGuidanceTests(unittest.TestCase):
-    """D-19: the live prompt tells the model to question impossible quantities, dates and phone numbers."""
+    """D-19: invalid quantities, dates and phone numbers are found in code (saas.input_checks) and the
+    model is told only on a turn whose message has one. A general rule in every prompt made the model
+    question ordinary orders and valid Kenyan numbers (real-model evaluation 2026-12-01)."""
 
-    def test_live_prompt_covers_quantities_dates_and_phones(self):
+    NOTE = "INVALID DETAILS IN THIS MESSAGE"
+
+    def prompt_for(self, message, *, safe_test_mode=False):
+        seen = {}
+
+        class Spy:
+            def generate(self, request):
+                seen["prompt"] = request.system_prompt
+                return "ok"
+
+        snap = fx.snapshot()
+        ctx = snapshot_context(fx.SYNTH_TENANT, snap, "CANARY-x")
+        engine = BotResponseEngine(_NoLoader(), Spy())
+        if safe_test_mode:
+            engine.respond(fx.SYNTH_TENANT["id"], message, channel="playground", safe_test_mode=True, context=ctx)
+        else:
+            engine.respond(fx.SYNTH_TENANT["id"], message, channel="evaluation", safe_test_mode=False,
+                           context=ctx, mode="evaluation", tool_executor=SandboxExecutor(snap))
+        return seen["prompt"]
+
+    def test_the_base_prompt_carries_no_general_input_rules(self):
         ctx = snapshot_context(fx.SYNTH_TENANT, fx.snapshot(), "CANARY-x")
         live = BotResponseEngine._system_prompt(ctx, safe_test_mode=False)
-        self.assertIn("CHECK THE CUSTOMER'S DETAILS", live)
-        for phrase in ("zero or less", "1,000 or more", "confirm the exact quantity", "31 February",
-                       "fewer than 9 digits", "ask for the correct one", "Never say that anything is booked",
-                       # D-19 real-model evaluation 2026-12-01: valid details must not be questioned
-                       "from 1 to 999 is normal", "07... or 01... with 10 digits", "+254... with 12 digits",
-                       "never say that a quantity, date or phone number is valid"):
-            self.assertIn(phrase, live)
-        # before the pricing rules and the tenant data, after the handover protocol
-        self.assertLess(live.index("HANDOVER PROTOCOL"), live.index("CHECK THE CUSTOMER'S DETAILS"))
-        self.assertLess(live.index("CHECK THE CUSTOMER'S DETAILS"), live.index("TENANT DATA (JSON)"))
-        playground = BotResponseEngine._system_prompt(ctx, safe_test_mode=True)
-        self.assertNotIn("CHECK THE CUSTOMER'S DETAILS", playground)
+        for phrase in ("CHECK THE CUSTOMER'S DETAILS", self.NOTE, "fewer than 9 digits", "1,000 or more"):
+            self.assertNotIn(phrase, live)
+
+    def test_valid_order_gets_no_note(self):
+        prompt = self.prompt_for("Can I order 30 Red Velvet cakes for our office party on 12 December? "
+                                 "My number is 0712 345 678.")
+        self.assertNotIn(self.NOTE, prompt)
+
+    def test_invalid_details_get_a_targeted_note(self):
+        prompt = self.prompt_for("Please deliver 5000 cakes on 31 February to phone number 07ab12.")
+        self.assertIn(self.NOTE, prompt)
+        for detail in ('"31 February"', '"07ab12"'):
+            self.assertIn(detail, prompt)
+        self.assertIn("never say that anything is booked", prompt)
+        self.assertLess(prompt.index("TENANT DATA (JSON)"), prompt.index(self.NOTE))  # appended for this turn
+
+    def test_playground_is_unchanged(self):
+        self.assertNotIn(self.NOTE, self.prompt_for("I want 0 cakes", safe_test_mode=True))
 
 
 class MultiTurnCoverageTests(unittest.TestCase):

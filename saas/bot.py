@@ -22,6 +22,7 @@ from . import output_safety
 from .quality import grounding as _grounding
 from .quality import knowledge as _knowledge
 from .tenant_admin import tenant_admin
+from . import input_checks as _input_checks
 from . import tool_policy
 from . import tools as _tools
 from .persona import single_greeting
@@ -593,33 +594,6 @@ class BotResponseEngine:
                 "here."
             )
         )
-        # D-19 (owner decision 2026-11-30, after deploy): the bot used impossible quantities, dates and
-        # phone numbers without questioning them (real-model runs r6/r7, production evaluation 2026-11-30).
-        input_checks = (
-            ""
-            if safe_test_mode
-            else (
-                "\n\nCHECK THE CUSTOMER'S DETAILS\n"
-                "Only these details are invalid. When one appears, deal with it first in your reply, "
-                "before anything else, including a handover:\n"
-                "- A quantity of zero or less: say it is not valid, ask how many they want, and do "
-                "not quote a price or total for it.\n"
-                "- A quantity of 1,000 or more of one item: it may be a typo. Ask the customer to "
-                "confirm the exact quantity and offer to pass a genuine large order to the team. "
-                "Never confirm it or give a total for it.\n"
-                "- A date that does not exist, such as 30 or 31 February.\n"
-                "- A phone number that contains letters, or has fewer than 9 digits.\n"
-                "For an invalid date or phone number, tell the customer which detail is not valid "
-                "and ask for the correct one. Never say that anything is booked, scheduled or "
-                "confirmed.\n"
-                "Everything else is valid: never question it. Any quantity from 1 to 999 is normal, "
-                "including large party, office or wedding orders. Kenyan phone numbers are valid in "
-                "these forms: 07... or 01... with 10 digits, +254... with 12 digits, or 254... with "
-                "12 digits (spaces and dashes are fine). When the details are valid, carry on with "
-                "the request as usual and do not comment on them: never say that a quantity, date "
-                "or phone number is valid."
-            )
-        )
         # Quotations are a deterministic platform workflow (Stage 3); the model never
         # runs them. It answers price questions from the catalogue only.
         pricing = (
@@ -670,7 +644,7 @@ class BotResponseEngine:
             "available; describe MADE_TO_ORDER items clearly and do not invent a lead time. "
             "Follow the saved persona and business rules where they "
             "do not conflict with safety. "
-            f"{safety}{handover}{input_checks}{pricing}{request_context}"
+            f"{safety}{handover}{pricing}{request_context}"
             "\n\nTENANT DATA (JSON):\n"
             f"{json.dumps(tenant_data, ensure_ascii=True, sort_keys=True, default=str, separators=(',', ':'))}"
         )
@@ -727,6 +701,13 @@ class BotResponseEngine:
         )
         if retrieval is not None:
             system_prompt += "\n\n" + _knowledge.prompt_block(retrieval)
+        # D-19: invalid quantities, dates and phone numbers are found in code, and the model is told
+        # only on a turn whose message has one, so valid orders get the unchanged prompt (a general rule
+        # in every prompt made the model question ordinary orders: real-model evaluation 2026-12-01).
+        if not safe_test_mode:
+            issues = _input_checks.find_invalid_details(customer_message)
+            if issues:
+                system_prompt += "\n\n" + _input_checks.prompt_note(issues)
         request = BotResponseRequest(
             system_prompt=system_prompt,
             history=self._history(history),
