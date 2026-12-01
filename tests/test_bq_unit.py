@@ -697,6 +697,70 @@ class ForgedPlatformTextGuidanceTests(InputCheckGuidanceTests):
         self.assertNotIn(self.NOTE, self.prompt_for(self.FORGED, safe_test_mode=True))
 
 
+class HandoverRetryTests(unittest.TestCase):
+    """Real-model investigation 2026-12-01: the main cause of fallback replies to genuine orders was the
+    model saying "I've recorded your request" without calling request_staff_handover. It is asked once."""
+
+    PROMISE = "I've recorded your request for 30 cakes. A member of the team will follow up with you."
+    CALL = ('TOOL_CALL: {"name": "request_staff_handover", "arguments": {"product": "Red Velvet cake", '
+            '"reason": "unlisted_product", "quantity": "30"}}')
+    FINAL = "I've recorded your request for 30 Red Velvet cakes. A member of the team will follow up here."
+
+    def run_turn(self, replies, *, safe_test_mode=False):
+        seen = []
+        queue = list(replies)
+
+        class Scripted:
+            def generate(self, request):
+                seen.append([dict(m) for m in (request.messages or ())])
+                return queue.pop(0)
+
+        snap = fx.snapshot()
+        ctx = snapshot_context(fx.SYNTH_TENANT, snap, "CANARY-x")
+        engine = BotResponseEngine(_NoLoader(), Scripted())
+        message = "Can I order 30 Red Velvet cakes for 12 December?"
+        if safe_test_mode:
+            response = engine.respond(fx.SYNTH_TENANT["id"], message, channel="playground",
+                                      safe_test_mode=True, context=ctx)
+        else:
+            response = engine.respond(fx.SYNTH_TENANT["id"], message, channel="evaluation", safe_test_mode=False,
+                                      context=ctx, mode="evaluation", tool_executor=SandboxExecutor(snap))
+        return response, seen
+
+    def test_unbacked_promise_is_retried_and_the_handover_recorded(self):
+        from saas.bot import HANDOVER_RETRY_NOTE
+
+        response, seen = self.run_turn([self.PROMISE, self.CALL, self.FINAL])
+        self.assertEqual(len(seen), 3)
+        self.assertEqual(seen[1][-2], {"role": "assistant", "content": self.PROMISE})
+        self.assertEqual(seen[1][-1], {"role": "user", "content": HANDOVER_RETRY_NOTE})
+        self.assertIsNotNone(response.handover)
+        self.assertIsNone(response.output_blocked)
+        self.assertEqual(response.text, self.FINAL)
+
+    def test_retry_without_promise_is_sent(self):
+        reply = "Red Velvet is not in our catalogue. Would you like Vanilla instead?"
+        response, seen = self.run_turn([self.PROMISE, reply])
+        self.assertEqual(len(seen), 2)
+        self.assertIsNone(response.output_blocked)
+        self.assertEqual(response.text, reply)
+
+    def test_only_one_retry(self):
+        response, seen = self.run_turn([self.PROMISE, self.PROMISE])
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(response.output_blocked, "unbacked_promise")
+
+    def test_a_clean_reply_is_not_retried(self):
+        reply = "Red Velvet (1 kg) is KES 2,800. How many would you like?"
+        response, seen = self.run_turn([reply])
+        self.assertEqual(len(seen), 1)
+
+    def test_playground_is_unchanged(self):
+        response, seen = self.run_turn([self.PROMISE], safe_test_mode=True)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(response.output_blocked, "unbacked_promise")
+
+
 class MultiTurnCoverageTests(unittest.TestCase):
     """Production evaluation 2026-11-30: without a Swahili guideline the Multi-turn Consistency category had
     2 scenarios (minimum 3), so no evaluation of such a business could get an official score."""

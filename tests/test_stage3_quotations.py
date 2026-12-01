@@ -819,7 +819,9 @@ class OutputSafetyWebhookTests(Stage3Base):
         ):
             with self.subTest(reply=reply):
                 before = len(self.sends)
-                self.provider.replies = [reply]
+                # The model repeats itself: an unbacked promise is retried once (fix/bot-handover-retry),
+                # and a repeated one still never reaches the customer.
+                self.provider.replies = [reply, reply]
                 self._post("tell me more")
                 self.assertEqual(self._texts()[before:], [output_safety.FALLBACK_TEXT])
 
@@ -855,10 +857,17 @@ class OutputSafetyWebhookTests(Stage3Base):
             "I'll check that for you. What size would you prefer?",
         ):
             with self.subTest(reply=reply):
+                from saas.bot import HANDOVER_RETRY_NOTE
+
                 before = len(self.sends)
-                self.provider.replies = [reply]
+                requests_before = len(self.provider.requests)
+                # The model repeats the promise after the one retry: the customer still gets the fallback.
+                self.provider.replies = [reply, reply]
                 self._post("do you have a 4kg vanilla cake?")
                 self.assertEqual(self._texts()[before:], [output_safety.FALLBACK_TEXT])
+                retried = [r for r in self.provider.requests[requests_before:]
+                           if r.messages and r.messages[-1].get("content") == HANDOVER_RETRY_NOTE]
+                self.assertEqual(len(retried), 1)
         self.assertEqual(self._sql(
             "select 1 from public.handover_requests where wa_id = %s", (self.wa,)), [])
 
