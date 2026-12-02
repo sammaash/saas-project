@@ -515,6 +515,56 @@ class ConsentWebhookTests(unittest.TestCase):
         self._post_payload(payload)
         self.stubs["record"].assert_not_called()
 
+    def test_a_batched_stop_that_is_not_saved_refuses_the_delivery_for_a_retry(self):
+        self._ai_reply(text="Hello!")
+        self.stubs["record"].side_effect = RuntimeError("insert failed")
+        payload = _text_payload("hello")
+        payload["entry"][0]["changes"][0]["value"]["messages"].insert(0, {
+            "id": "wamid.tap-batched", "from": "+15550001", "type": "button",
+            "button": {"payload": "Stop promotions", "text": "Stop promotions"}})
+        response = self._post_payload(payload)
+        self.assertEqual(response.status_code, 503)
+        claimed = [c.args[3] for c in self.stubs["claim"].call_args_list]
+        self.assertEqual(claimed, ["wamid.tap-batched"])          # main message not accepted
+        self.stubs["engine"].return_value.respond.assert_not_called()
+        marks = [c.args[2:5] for c in self.stubs["update_event"].call_args_list]
+        self.assertEqual(marks[-1], ("wamid.tap-batched", "failed", "batched_opt_out_failed"))
+        # The redelivery: the tap is already claimed, so it is taken back and retried.
+        self.stubs["record"].side_effect = None
+        self.stubs["record"].reset_mock()
+        self.stubs["claim"].side_effect = lambda *a, **k: a[3] != "wamid.tap-batched"
+        with patch("platform_admin.routes.whatsapp_service.reclaim_failed_event",
+                   return_value=True) as reclaim:
+            response = self._post_payload(payload)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(reclaim.call_args.args[2:], ("wamid.tap-batched",
+                                                      "batched_opt_out_failed"))
+        self.assertEqual(self.stubs["record"].call_args.args[3], "opted_out")
+        self.stubs["engine"].return_value.respond.assert_called_once()
+
+    def test_a_batched_stop_already_stored_is_still_recorded_on_retry(self):
+        self._ai_reply(text="Hello!")
+        duplicate = RuntimeError("duplicate")
+        duplicate.sqlstate = "23505"
+        inbound_saves = []
+
+        def save(*args, **kwargs):
+            if kwargs.get("direction") == "inbound" and kwargs.get(
+                    "provider_message_id") == "wamid.tap-batched":
+                inbound_saves.append(1)
+                raise duplicate
+            return {"id": "row-1"}
+
+        self.stubs["save_message"].side_effect = save
+        payload = _text_payload("hello")
+        payload["entry"][0]["changes"][0]["value"]["messages"].insert(0, {
+            "id": "wamid.tap-batched", "from": "+15550001", "type": "button",
+            "button": {"payload": "Stop promotions", "text": "Stop promotions"}})
+        response = self._post_payload(payload)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(inbound_saves, [1])
+        self.assertEqual(self.stubs["record"].call_args.args[3], "opted_out")
+
     def test_other_template_buttons_are_still_ignored(self):
         response = self._post_payload(_template_button_payload("Track my order"))
         self.assertTrue(response.json["ignored"])

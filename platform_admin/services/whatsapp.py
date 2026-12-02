@@ -380,6 +380,26 @@ def claim_event(
         return cursor.rowcount == 1
 
 
+def reclaim_failed_event(
+    settings: Settings, tenant_id: str, message_id: str, error_code: str
+) -> bool:
+    """Take back an inbound event that failed with ``error_code``, for a redelivery to retry.
+
+    Atomic: of two concurrent redeliveries only one gets it back.
+    """
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        cursor.execute(
+            """
+            update public.whatsapp_webhook_events
+            set status = 'processing', error_code = null, processed_at = null
+            where message_id = %s and tenant_id = app.current_tenant_id()
+              and status = 'failed' and error_code = %s
+            """,
+            (message_id, error_code),
+        )
+        return cursor.rowcount == 1
+
+
 def update_event(
     settings: Settings,
     tenant_id: str,

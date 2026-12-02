@@ -1554,7 +1554,7 @@ def _consent_turn(
         whatsapp_service.update_event(
             settings, tenant_id, message_id, "failed", "consent_record_failed"
         )
-        return jsonify(ok=True, consent=action, recorded=False)
+        return jsonify(ok=True, consent=action, recorded=False, consent_saved=False)
     logger.info(
         "Messaging consent %s tenant=%s action=%s",
         "tap ignored (question closed)" if stale else "recorded",
@@ -1684,13 +1684,28 @@ def _consent_turn(
     )
 
 
-def _batched_template_opt_outs(settings, payload, main_event: dict) -> None:
+BATCHED_OPT_OUT_FAILED = "batched_opt_out_failed"
+
+
+def _response_json(result) -> dict:
+    response = result[0] if isinstance(result, tuple) else result
+    try:
+        return response.get_json(silent=True) or {}
+    except AttributeError:
+        return {}
+
+
+def _batched_template_opt_outs(settings, payload, main_event: dict) -> bool:
     """Honour "Stop promotions" taps that arrived in the same delivery as another message.
 
     The webhook handles one event per delivery (text wins over taps), so an opt-out tap
     batched with a text would otherwise be dropped. Each tap is claimed by its own message
     id (so a redelivery is ignored), stored, recorded and confirmed exactly as a lone tap.
-    A failure here is logged and never blocks the main message.
+
+    Fails CLOSED (review broadcast-consent-p1 R3): if a claimed tap's opt-out could not be
+    saved, the tap is marked ``batched_opt_out_failed`` and this returns False; the caller
+    then refuses the whole delivery (503) BEFORE the main message is accepted, so Meta
+    redelivers both and the redelivery takes the failed tap back and retries it.
     """
     for tap in whatsapp_service.parse_template_buttons(payload):
         if tap.get("message_id") == main_event.get("message_id"):
@@ -1705,21 +1720,34 @@ def _batched_template_opt_outs(settings, payload, main_event: dict) -> None:
             channel_id = str(channel["channel_id"])
             if not whatsapp_service.claim_event(
                 settings, tenant_id, channel_id, tap["message_id"], tap["customer_key"]
+            ) and not whatsapp_service.reclaim_failed_event(
+                settings, tenant_id, tap["message_id"], BATCHED_OPT_OUT_FAILED
             ):
                 continue
+        except _DbUnavailable:
+            raise
+        except Exception as error:  # noqa: BLE001 - not claimed: nothing to retry later
+            logger.error("Batched opt-out tap not claimed error=%s", type(error).__name__)
+            db_errors.note(error, "persistence")
+            return False  # refuse the delivery; Meta redelivers it
+        try:
             customer = customer_service.get_or_create_customer(
                 settings, tenant_id, channel_id, tap["customer_key"]
             )
             conversation = customer_service.get_or_create_conversation(
                 settings, tenant_id, customer["id"], channel_id
             )
-            customer_service.save_message(
-                settings, tenant_id, channel_id, str(conversation["id"]),
-                direction="inbound", sender_type="customer",
-                provider_message_id=tap["message_id"], message_type="interactive",
-                body_text=tap.get("action_title") or None, payload=tap,
-            )
-            _consent_turn(
+            try:
+                customer_service.save_message(
+                    settings, tenant_id, channel_id, str(conversation["id"]),
+                    direction="inbound", sender_type="customer",
+                    provider_message_id=tap["message_id"], message_type="interactive",
+                    body_text=tap.get("action_title") or None, payload=tap,
+                )
+            except Exception as error:  # noqa: BLE001
+                if getattr(error, "sqlstate", None) != "23505":
+                    raise  # 23505: stored by an earlier attempt of this same tap
+            result = _consent_turn(
                 settings, tenant_id=tenant_id, channel=channel, channel_id=channel_id,
                 phone_number_id=tap["phone_number_id"], conversation=conversation,
                 customer=customer, customer_key=tap["customer_key"],
@@ -1727,12 +1755,24 @@ def _batched_template_opt_outs(settings, payload, main_event: dict) -> None:
                 label=str(tap.get("action_title") or tap.get("action_id") or "stop"),
                 typed=False,
             )
-        except _DbUnavailable:
-            raise
-        except Exception as error:  # noqa: BLE001 - never blocks the main message
+            if result is None or _response_json(result).get("consent_saved") is False:
+                raise RuntimeError("opt-out not saved")
+        except Exception as error:  # noqa: BLE001 - fail closed, retried on redelivery
             logger.error(
-                "Batched opt-out tap not handled error=%s", type(error).__name__
+                "Batched opt-out tap NOT saved; refusing the delivery for a retry error=%s",
+                type(error).__name__,
             )
+            try:
+                whatsapp_service.update_event(
+                    settings, tenant_id, tap["message_id"], "failed", BATCHED_OPT_OUT_FAILED
+                )
+            except Exception as mark_error:  # noqa: BLE001 - logged; see residual note
+                logger.error(
+                    "Batched opt-out tap could not be marked for retry error=%s",
+                    type(mark_error).__name__,
+                )
+            return False
+    return True
 
 
 def _maybe_ask_consent(
@@ -1815,8 +1855,9 @@ def _whatsapp_webhook_turn(state: dict):
         event = whatsapp_service.parse_event(payload)
     except (TypeError, ValueError):
         event = None
-    if event is not None:
-        _batched_template_opt_outs(settings, payload, event)
+    if event is not None and not _batched_template_opt_outs(settings, payload, event):
+        # Nothing of this delivery was accepted yet: Meta redelivers it all (fail closed).
+        return jsonify(ok=False, error="Temporarily unavailable."), 503
     if event is None:
         # A delivery-status webhook describes a message we sent. It carries no customer
         # message id, so it is never claimed in whatsapp_webhook_events; applying it is
