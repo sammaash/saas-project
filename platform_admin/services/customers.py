@@ -376,7 +376,7 @@ def save_message(
         raise ServiceError("Invalid sender type.", 400)
     if message_type not in (
         "text", "image", "document", "audio", "video", "interactive",
-        "location", "contacts", "other",
+        "location", "contacts", "other", "template",
     ):
         raise ServiceError("Invalid message type.", 400)
     if delivery_status and delivery_status not in ("sent", "delivered", "read", "failed"):

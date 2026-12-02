@@ -145,12 +145,45 @@ def _profile_name(contacts: Any, sender: str) -> str | None:
     return None
 
 
+def parse_template_buttons(payload: Any) -> list[dict[str, str]]:
+    """Every template quick-reply tap in the payload, in order (see ``parse_event``).
+
+    ``parse_event`` returns one event per webhook delivery (text wins). A customer's
+    "Stop promotions" tap batched with a text message must still be honoured, so the
+    webhook asks for the taps separately; each carries its own message id, so the normal
+    per-message claim keeps every one of them single-use.
+    """
+    taps: list[dict[str, str]] = []
+    if not isinstance(payload, dict) or payload.get("object") != "whatsapp_business_account":
+        return taps
+    for entry in payload.get("entry", []):
+        if not isinstance(entry, dict):
+            continue
+        for change in entry.get("changes", []):
+            value = change.get("value") if isinstance(change, dict) else None
+            if not isinstance(value, dict):
+                continue
+            messages = value.get("messages")
+            if not isinstance(messages, list):
+                continue
+            for message in messages:
+                if not isinstance(message, dict) or message.get("type") != "button":
+                    continue
+                single = {**payload, "entry": [{"changes": [{"value": {
+                    **value, "messages": [message]}}]}]}
+                event = parse_event(single)
+                if event and event.get("action_type") == "template_button":
+                    taps.append(event)
+    return taps
+
+
 def parse_event(payload: Any) -> dict[str, str] | None:
     """The first actionable inbound message, typed, or None.
 
     Only two kinds are produced:
       * ``text``        -- ``text`` carries the (truncated) body.
       * ``interactive`` -- ``action_type``/``action_id``/``action_title`` describe the tap.
+        A quick-reply button on a template arrives as ``action_type`` ``template_button``.
 
     Text wins over a tap when both appear in one payload: a batch is delivered in order,
     but dropping a typed message because a button event arrived first would lose a real
@@ -196,10 +229,32 @@ def parse_event(payload: Any) -> dict[str, str] | None:
                 profile_name = _profile_name(value.get("contacts"), sender)
                 if profile_name:
                     base["profile_name"] = profile_name
+                # The wamid of the message a reply or tap answers (e.g. the button message).
+                context = message.get("context")
+                context_id = context.get("id") if isinstance(context, dict) else None
+                if isinstance(context_id, str) and MESSAGE_ID_RE.fullmatch(context_id):
+                    base["context_id"] = context_id
                 text = message.get("text")
                 body = text.get("body") if isinstance(text, dict) else None
                 if isinstance(body, str) and body.strip():
                     return {**base, "kind": "text", "text": body[:4000]}
+                # A quick-reply button on a template we sent (e.g. Meta's "Stop promotions").
+                button = message.get("button") if message.get("type") == "button" else None
+                if isinstance(button, dict) and interactive_event is None:
+                    button_text = button.get("text")
+                    action_id = _valid_action_id(button.get("payload")) or _valid_action_id(
+                        button_text
+                    )
+                    if action_id:
+                        interactive_event = {
+                            **base,
+                            "kind": "interactive",
+                            "action_type": "template_button",
+                            "action_id": action_id,
+                            "action_title": (
+                                button_text[:200] if isinstance(button_text, str) else ""
+                            ),
+                        }
                 interactive = message.get("interactive")
                 if isinstance(interactive, dict):
                     action_type = interactive.get("type")
@@ -321,6 +376,26 @@ def claim_event(
             on conflict (message_id) do nothing
             """,
             (channel_id, message_id, customer_key),
+        )
+        return cursor.rowcount == 1
+
+
+def reclaim_failed_event(
+    settings: Settings, tenant_id: str, message_id: str, error_code: str
+) -> bool:
+    """Take back an inbound event that failed with ``error_code``, for a redelivery to retry.
+
+    Atomic: of two concurrent redeliveries only one gets it back.
+    """
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        cursor.execute(
+            """
+            update public.whatsapp_webhook_events
+            set status = 'processing', error_code = null, processed_at = null
+            where message_id = %s and tenant_id = app.current_tenant_id()
+              and status = 'failed' and error_code = %s
+            """,
+            (message_id, error_code),
         )
         return cursor.rowcount == 1
 

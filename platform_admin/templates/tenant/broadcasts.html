@@ -1,0 +1,34 @@
+{% extends "tenant/base.html" %}
+{% block title %}Broadcasts - Tenant Portal{% endblock %}
+{% block content %}
+<h1>Broadcasts</h1>
+<p class="muted">Send one approved template to every customer who agreed to receive it. Customers
+opt in when your assistant asks them after an order or quotation, and can reply STOP at any
+time. Only customers who opted in are ever included.</p>
+{% if not schema %}
+<div class="card"><p>Broadcasts are not enabled on this server yet.</p></div>
+{% else %}
+<p><a class="button" href="{{ url_for('tenant_dashboard.broadcasts_new', tenant_id=g.tenant_id) }}">New broadcast</a></p>
+<div class="card">
+  {% if broadcasts %}
+  <table>
+    <thead><tr><th>Name</th><th>Category</th><th>Status</th><th>Recipients</th><th>Created</th></tr></thead>
+    <tbody>
+    {% for b in broadcasts %}
+      <tr>
+        <td><a href="{{ url_for('tenant_dashboard.broadcasts_detail', tenant_id=g.tenant_id, broadcast_id=b.id) }}">{{ b.name }}</a></td>
+        <td>{{ b.category|title }}</td>
+        <td><span class="badge bc-{{ b.status }}">{{ labels.get(b.status, b.status) }}</span>
+          {% if b.status == 'scheduled' and b.scheduled_at %}<span class="muted">{{ b.scheduled_at.strftime('%Y-%m-%d %H:%M') }} UTC</span>{% endif %}</td>
+        <td>{{ b.recipient_count if b.status != 'draft' else '-' }}</td>
+        <td>{{ b.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">No broadcasts yet. You need a template that Meta has approved first.</p>
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}

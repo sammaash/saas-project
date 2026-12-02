@@ -815,7 +815,7 @@ def consent_state(settings: Settings, tenant_id: str, customer_id: str) -> dict[
             cursor.execute(
                 "select distinct on (category) category, status from public.customer_messaging_consents "
                 "where customer_id = %s and tenant_id = app.current_tenant_id() "
-                "order by category, recorded_at desc, id", (customer_id,))
+                "order by category, recorded_at desc, (status = 'opted_out') desc, id", (customer_id,))
             for category, status in cursor.fetchall():
                 state[category] = status
     except Exception as error:  # noqa: BLE001

@@ -328,6 +328,16 @@ class Settings:
     whatsapp_app_secret: str | None = None
     whatsapp_graph_api_version: str = "v21.0"
     whatsapp_send_enabled: bool = False
+    #: Broadcast phase 1: ask customers once, after an order or quotation, whether they want
+    #: updates and offers (CONSENT_PROMPT_ENABLED). STOP / START handling is always on.
+    consent_prompt_enabled: bool = False
+    #: Broadcasts (0056): the paced background sender runs in the web process only when
+    #: BROADCAST_SENDER_ENABLED=1 (and WHATSAPP_SEND_ENABLED=1). Pace per number:
+    #: BROADCAST_SEND_PER_MINUTE (1-60, default 20) and BROADCAST_DAILY_LIMIT customers per
+    #: rolling 24 hours (1-100000, default 250 = Meta's lowest messaging tier).
+    broadcast_sender_enabled: bool = False
+    broadcast_send_per_minute: int = 20
+    broadcast_daily_limit: int = 250
     #: Explicit opt-in for the Menu Simulator to use a non-loopback configured database.
     #: Default false keeps the simulator local-only.
     menu_simulator_allow_remote_database: bool = False
@@ -395,6 +405,17 @@ class Settings:
             raise ConfigError("PLATFORM_SESSION_MINUTES must be between 1 and 720.")
         if not 0 <= trusted_proxies <= 5:
             raise ConfigError("PLATFORM_TRUSTED_PROXIES must be between 0 and 5.")
+        try:
+            broadcast_per_minute = int(environ.get("BROADCAST_SEND_PER_MINUTE", "20"))
+            broadcast_daily_limit = int(environ.get("BROADCAST_DAILY_LIMIT", "250"))
+        except ValueError:
+            raise ConfigError(
+                "BROADCAST_SEND_PER_MINUTE and BROADCAST_DAILY_LIMIT must be integers."
+            ) from None
+        if not 1 <= broadcast_per_minute <= 60:
+            raise ConfigError("BROADCAST_SEND_PER_MINUTE must be between 1 and 60.")
+        if not 1 <= broadcast_daily_limit <= 100000:
+            raise ConfigError("BROADCAST_DAILY_LIMIT must be between 1 and 100000.")
 
         service_role_key = (environ.get("SUPABASE_SERVICE_ROLE_KEY") or "").strip() or None
         if service_role_key:
@@ -424,6 +445,10 @@ class Settings:
                 environ.get("WHATSAPP_GRAPH_API_VERSION", "v21.0").strip() or "v21.0"
             ),
             whatsapp_send_enabled=_flag(environ, "WHATSAPP_SEND_ENABLED"),
+            consent_prompt_enabled=_flag(environ, "CONSENT_PROMPT_ENABLED"),
+            broadcast_sender_enabled=_flag(environ, "BROADCAST_SENDER_ENABLED"),
+            broadcast_send_per_minute=broadcast_per_minute,
+            broadcast_daily_limit=broadcast_daily_limit,
             menu_simulator_allow_remote_database=_strict_flag(
                 environ, "MENU_SIMULATOR_ALLOW_REMOTE_DATABASE"
             ),

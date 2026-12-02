@@ -40,6 +40,7 @@ from ..services import human_request as human_request_service
 from ..services import members as members_service
 from ..services import menu as menu_service
 from ..services import message_templates as message_templates_service
+from ..services import messaging_consent
 from ..services import menu_simulator as menu_simulator_service
 from ..services import outbound_dispatch
 from ..services import playground as playground_service
@@ -1252,6 +1253,12 @@ def _quotation_or_delivery_turn(
                 settings, tenant_id=tenant_id, customer_key=customer_key,
                 message_id=message_id, customer_text=text, reply_text=reply, sent=sent,
             )
+            if step.kind == "quotation" and step.quotation and sent.get("state") == "sent":
+                _maybe_ask_consent(
+                    settings, tenant_id=tenant_id, channel=channel, channel_id=channel_id,
+                    phone_number_id=phone_number_id, conversation=conversation,
+                    customer=customer, customer_key=customer_key,
+                )
             return jsonify(
                 ok=True,
                 quotation_step=step.kind,
@@ -1464,6 +1471,377 @@ def whatsapp_webhook():
         raise
 
 
+def _business_name(settings, tenant_id: str) -> str | None:
+    try:
+        return (menu_service.load_document(settings, tenant_id) or {}).get("business_name")
+    except Exception as error:  # noqa: BLE001 - wording falls back to "us"
+        db_errors.note(error, "settings_read")
+        return None
+
+
+def _consent_turn(
+    settings,
+    *,
+    tenant_id: str,
+    channel: dict,
+    channel_id: str,
+    phone_number_id: str,
+    conversation: dict | None,
+    customer: dict | None,
+    customer_key: str,
+    message_id: str,
+    action: str,
+    label: str,
+    typed: bool,
+    context_id: str | None = None,
+):
+    """Record the customer's own messaging choice and confirm it (broadcast phase 1).
+
+    Returns None when the message is not a consent answer after all (a typed YES with no
+    open question, START without an earlier opt-out), so the turn continues as normal.
+    Runs in every conversation mode: a STOP must be honoured even while staff handle the
+    chat. The confirmation is a platform-worded ``notice``, the one automated send allowed
+    while automation is paused.
+    """
+    if not conversation or not customer:
+        return None
+    customer_id = str(customer["id"])
+    conversation_id = str(conversation["id"])
+    verb = "replied" if typed else "tapped"
+    source = f'Customer {verb} "{label[:60]}" on WhatsApp (message {message_id})'
+    stale = False
+    state: dict | None = None
+    try:
+        if action == "opt_out":
+            status: str | None = "opted_out"
+        elif action == "opt_in_again":
+            state = messaging_consent.latest_state(settings, tenant_id, customer_id)
+            if "opted_out" not in state.values():
+                return None
+            status = "opted_in"
+        elif action in ("affirm", "decline"):
+            # Answering closes the question and records the choice atomically. A typed
+            # YES / NO with no open question is an ordinary message; a tap on a question
+            # that is closed (answered, or overtaken by a newer choice) changes nothing and
+            # the customer is told where things stand.
+            status = "opted_in" if action == "affirm" else None
+            answered = messaging_consent.answer_prompt(
+                settings, tenant_id, customer_id, conversation_id,
+                answer="yes" if action == "affirm" else "no", status=status,
+                source=source, context_id=context_id, typed=typed,
+            )
+            if not answered:
+                if typed:
+                    return None
+                stale = True
+                state = messaging_consent.latest_state(settings, tenant_id, customer_id)
+            status = None  # already recorded (or nothing to record)
+        else:
+            return None
+        if status:
+            messaging_consent.record_self_service(
+                settings, tenant_id, customer_id, status, source
+            )
+    except Exception as error:  # noqa: BLE001 - never confirm a choice that was not saved
+        db_errors.note(error, "persistence")
+        _db_gate("persistence")
+        logger.error(
+            "Messaging consent not recorded tenant=%s action=%s error=%s",
+            tenant_id,
+            action,
+            type(error).__name__,
+        )
+        whatsapp_service.update_event(
+            settings, tenant_id, message_id, "failed", "consent_record_failed"
+        )
+        return jsonify(ok=True, consent=action, recorded=False, consent_saved=False)
+    logger.info(
+        "Messaging consent %s tenant=%s action=%s",
+        "tap ignored (question closed)" if stale else "recorded",
+        tenant_id,
+        action,
+    )
+    business = _business_name(settings, tenant_id)
+    if stale:
+        action = "stale"
+        text = messaging_consent.stale_text(business, state or {})
+    elif action == "opt_out":
+        text = messaging_consent.opted_out_text(business)
+    elif action == "decline":
+        text = messaging_consent.DECLINED_TEXT
+    else:
+        text = messaging_consent.opted_in_text(business)
+    kind = f"consent_{action}_ack"
+    payload = {"text": text, "kind": kind}
+    try:
+        outbox_row = customer_service.save_message(
+            settings,
+            tenant_id,
+            channel_id,
+            conversation_id,
+            direction="outbound",
+            sender_type="system",
+            message_type="text",
+            body_text=text,
+            payload=payload,
+            reply_to_provider_message_id=message_id,
+        )
+    except customer_service.DuplicateReplyError:
+        existing = customer_service.find_outbound_reply(
+            settings, tenant_id, channel_id, message_id
+        )
+        already_sent = (existing or {}).get("provider_message_id")
+        if already_sent:
+            whatsapp_service.update_event(
+                settings, tenant_id, message_id, "processed",
+                response_message_id=str(already_sent),
+            )
+        else:
+            whatsapp_service.update_event(
+                settings, tenant_id, message_id, "failed", "ambiguous_send"
+            )
+        return jsonify(ok=True, consent=action, duplicate_reply=True)
+    except Exception as error:  # noqa: BLE001 - the send below is still gated and locked
+        logger.error(
+            "Consent confirmation intent not recorded tenant=%s error=%s",
+            tenant_id,
+            type(error).__name__,
+        )
+        outbox_row = None
+    try:
+        outcome = outbound_dispatch.dispatch_reply(
+            settings,
+            tenant_id=tenant_id,
+            conversation_id=conversation_id,
+            message_row_id=str(outbox_row["id"]) if (outbox_row or {}).get("id") else None,
+            sender_type="system",
+            notice=True,
+            send=lambda: whatsapp_service.send_text(
+                settings,
+                phone_number_id=phone_number_id,
+                tenant_id=tenant_id,
+                credentials_ref=channel.get("credentials_ref"),
+                recipient=customer_key,
+                text=text,
+            ),
+        )
+    except Exception as error:  # noqa: BLE001
+        wamid = getattr(error, "sent_wamid", None)
+        if not wamid:
+            raise
+        whatsapp_service.update_event(
+            settings, tenant_id, message_id, "failed", "ack_sent_unrecorded",
+            response_message_id=wamid,
+        )
+        return jsonify(ok=True, consent=action, delivery="sent", recorded=False)
+    if outcome.kind == "sent":
+        recorded = outbox_row is not None
+        if not recorded:
+            try:
+                customer_service.save_message(
+                    settings,
+                    tenant_id,
+                    channel_id,
+                    conversation_id,
+                    direction="outbound",
+                    sender_type="system",
+                    provider_message_id=outcome.wamid,
+                    message_type="text",
+                    body_text=text,
+                    payload=payload,
+                    delivery_status="sent",
+                )
+                recorded = True
+            except Exception as error:  # noqa: BLE001 - reported below, never hidden
+                logger.error(
+                    "UNRECORDED OUTBOUND: consent confirmation was sent but its message "
+                    "row could not be saved tenant=%s inbound=%s wamid=%s error=%s",
+                    tenant_id,
+                    message_id,
+                    outcome.wamid,
+                    type(error).__name__,
+                )
+        whatsapp_service.update_event(
+            settings,
+            tenant_id,
+            message_id,
+            "processed",
+            None if recorded else "ack_sent_unrecorded",
+            response_message_id=outcome.wamid,
+        )
+        return jsonify(ok=True, consent=action, delivery="sent", recorded=recorded)
+    whatsapp_service.update_event(
+        settings,
+        tenant_id,
+        message_id,
+        "failed",
+        "ambiguous_send" if outcome.kind == "unknown" else (outcome.error_code or "send_failed"),
+    )
+    return jsonify(
+        ok=True,
+        consent=action,
+        delivery="uncertain" if outcome.kind == "unknown" else "failed",
+    )
+
+
+BATCHED_OPT_OUT_FAILED = "batched_opt_out_failed"
+
+
+def _response_json(result) -> dict:
+    response = result[0] if isinstance(result, tuple) else result
+    try:
+        return response.get_json(silent=True) or {}
+    except AttributeError:
+        return {}
+
+
+def _batched_template_opt_outs(settings, payload, main_event: dict) -> bool:
+    """Honour "Stop promotions" taps that arrived in the same delivery as another message.
+
+    The webhook handles one event per delivery (text wins over taps), so an opt-out tap
+    batched with a text would otherwise be dropped. Each tap is claimed by its own message
+    id (so a redelivery is ignored), stored, recorded and confirmed exactly as a lone tap.
+
+    Fails CLOSED (review broadcast-consent-p1 R3): if a claimed tap's opt-out could not be
+    saved, the tap is marked ``batched_opt_out_failed`` and this returns False; the caller
+    then refuses the whole delivery (503) BEFORE the main message is accepted, so Meta
+    redelivers both and the redelivery takes the failed tap back and retries it.
+    """
+    for tap in whatsapp_service.parse_template_buttons(payload):
+        if tap.get("message_id") == main_event.get("message_id"):
+            continue
+        if messaging_consent.button_action(tap) != "opt_out":
+            continue
+        try:
+            channel = whatsapp_service.resolve_channel(settings, tap["phone_number_id"])
+            if channel is None:
+                continue
+            tenant_id = str(channel["tenant_id"])
+            channel_id = str(channel["channel_id"])
+            if not whatsapp_service.claim_event(
+                settings, tenant_id, channel_id, tap["message_id"], tap["customer_key"]
+            ) and not whatsapp_service.reclaim_failed_event(
+                settings, tenant_id, tap["message_id"], BATCHED_OPT_OUT_FAILED
+            ):
+                continue
+        except _DbUnavailable:
+            raise
+        except Exception as error:  # noqa: BLE001 - not claimed: nothing to retry later
+            logger.error("Batched opt-out tap not claimed error=%s", type(error).__name__)
+            db_errors.note(error, "persistence")
+            return False  # refuse the delivery; Meta redelivers it
+        try:
+            customer = customer_service.get_or_create_customer(
+                settings, tenant_id, channel_id, tap["customer_key"]
+            )
+            conversation = customer_service.get_or_create_conversation(
+                settings, tenant_id, customer["id"], channel_id
+            )
+            try:
+                customer_service.save_message(
+                    settings, tenant_id, channel_id, str(conversation["id"]),
+                    direction="inbound", sender_type="customer",
+                    provider_message_id=tap["message_id"], message_type="interactive",
+                    body_text=tap.get("action_title") or None, payload=tap,
+                )
+            except Exception as error:  # noqa: BLE001
+                if getattr(error, "sqlstate", None) != "23505":
+                    raise  # 23505: stored by an earlier attempt of this same tap
+            result = _consent_turn(
+                settings, tenant_id=tenant_id, channel=channel, channel_id=channel_id,
+                phone_number_id=tap["phone_number_id"], conversation=conversation,
+                customer=customer, customer_key=tap["customer_key"],
+                message_id=tap["message_id"], action="opt_out",
+                label=str(tap.get("action_title") or tap.get("action_id") or "stop"),
+                typed=False,
+            )
+            if result is None or _response_json(result).get("consent_saved") is False:
+                raise RuntimeError("opt-out not saved")
+        except Exception as error:  # noqa: BLE001 - fail closed, retried on redelivery
+            logger.error(
+                "Batched opt-out tap NOT saved; refusing the delivery for a retry error=%s",
+                type(error).__name__,
+            )
+            try:
+                whatsapp_service.update_event(
+                    settings, tenant_id, tap["message_id"], "failed", BATCHED_OPT_OUT_FAILED
+                )
+            except Exception as mark_error:  # noqa: BLE001 - logged; see residual note
+                logger.error(
+                    "Batched opt-out tap could not be marked for retry error=%s",
+                    type(mark_error).__name__,
+                )
+            return False
+    return True
+
+
+def _maybe_ask_consent(
+    settings,
+    *,
+    tenant_id: str,
+    channel: dict,
+    channel_id: str,
+    phone_number_id: str,
+    conversation: dict | None,
+    customer: dict | None,
+    customer_key: str,
+) -> str | None:
+    """Ask once, after an order or quotation, whether the customer wants updates and offers.
+
+    Off unless CONSENT_PROMPT_ENABLED. Sent after the turn's own reply, as an ordinary
+    automated message (so a paused conversation suppresses it). Never raises: the turn's
+    reply has already gone out. Returns the dispatch outcome kind, or None if not asked.
+    """
+    if not settings.consent_prompt_enabled or not conversation or not customer:
+        return None
+    try:
+        conversation_id = str(conversation["id"])
+        if not messaging_consent.should_ask(
+            settings, tenant_id, str(customer["id"]), conversation_id
+        ):
+            return None
+        text = messaging_consent.prompt_text(_business_name(settings, tenant_id))
+        buttons = [dict(button) for button in messaging_consent.BUTTONS]
+        row = customer_service.save_message(
+            settings,
+            tenant_id,
+            channel_id,
+            conversation_id,
+            direction="outbound",
+            sender_type="assistant",
+            message_type="interactive",
+            body_text=text,
+            payload={
+                "kind": messaging_consent.PROMPT_KIND,
+                "text": text,
+                "buttons": [button["id"] for button in buttons],
+            },
+        )
+        outcome = outbound_dispatch.dispatch_reply(
+            settings,
+            tenant_id=tenant_id,
+            conversation_id=conversation_id,
+            message_row_id=str(row["id"]) if (row or {}).get("id") else None,
+            sender_type="assistant",
+            send=lambda: whatsapp_service.send_buttons(
+                settings,
+                phone_number_id=phone_number_id,
+                tenant_id=tenant_id,
+                credentials_ref=channel.get("credentials_ref"),
+                recipient=customer_key,
+                body=text,
+                buttons=buttons,
+            ),
+        )
+        logger.info("Consent question %s tenant=%s", outcome.kind, tenant_id)
+        return outcome.kind
+    except Exception as error:  # noqa: BLE001 - optional follow-up, never breaks the turn
+        logger.error(
+            "Consent question not sent tenant=%s error=%s", tenant_id, type(error).__name__
+        )
+        return None
+
+
 def _whatsapp_webhook_turn(state: dict):
     settings = context().settings
     raw_body = request.get_data(cache=True)
@@ -1477,6 +1855,9 @@ def _whatsapp_webhook_turn(state: dict):
         event = whatsapp_service.parse_event(payload)
     except (TypeError, ValueError):
         event = None
+    if event is not None and not _batched_template_opt_outs(settings, payload, event):
+        # Nothing of this delivery was accepted yet: Meta redelivers it all (fail closed).
+        return jsonify(ok=False, error="Temporarily unavailable."), 503
     if event is None:
         # A delivery-status webhook describes a message we sent. It carries no customer
         # message id, so it is never claimed in whatsapp_webhook_events; applying it is
@@ -1497,7 +1878,8 @@ def _whatsapp_webhook_turn(state: dict):
         return jsonify(ok=True, ignored=True)
     if event["kind"] != "text":
         action_id = str(event.get("action_id") or "")
-        if not action_id.startswith(menu_service.ACTION_PREFIX + "."):
+        consent_action = messaging_consent.button_action(event)
+        if consent_action is None and not action_id.startswith(menu_service.ACTION_PREFIX + "."):
             # Not one of our menu ids (or menus are off): acknowledge and ignore, exactly
             # as an unsupported interactive message behaved before menus existed.
             logger.info(
@@ -1511,15 +1893,16 @@ def _whatsapp_webhook_turn(state: dict):
             return jsonify(ok=False, error="Unknown or inactive channel."), 404
         tenant_id = str(channel["tenant_id"])
         channel_id = str(channel["channel_id"])
-        document = menu_service.load_document(settings, tenant_id)
-        parsed = menu_service.parse_action(action_id)
-        if not menu_service.is_enabled(document) or (
-            parsed.selection is None and not parsed.expired
-        ):
-            logger.info(
-                "Interactive menu ignored (disabled or unknown) tenant=%s", tenant_id
-            )
-            return jsonify(ok=True, ignored=True, kind=event["kind"])
+        if consent_action is None:
+            document = menu_service.load_document(settings, tenant_id)
+            parsed = menu_service.parse_action(action_id)
+            if not menu_service.is_enabled(document) or (
+                parsed.selection is None and not parsed.expired
+            ):
+                logger.info(
+                    "Interactive menu ignored (disabled or unknown) tenant=%s", tenant_id
+                )
+                return jsonify(ok=True, ignored=True, kind=event["kind"])
         if not whatsapp_service.claim_event(
             settings, tenant_id, channel_id, event["message_id"], event["customer_key"]
         ):
@@ -1572,6 +1955,29 @@ def _whatsapp_webhook_turn(state: dict):
         mode, _attention = _automation_state(settings, tenant_id, conversation)
         if mode == "unavailable" and db_errors.unavailable_stage():
             raise _DbUnavailable("mode_read")  # human-mode unknown: no reply at all
+        if consent_action is not None:
+            _db_gate("persistence")
+            handled = _consent_turn(
+                settings,
+                tenant_id=tenant_id,
+                channel=channel,
+                channel_id=channel_id,
+                phone_number_id=event["phone_number_id"],
+                conversation=conversation,
+                customer=customer,
+                customer_key=event["customer_key"],
+                message_id=event["message_id"],
+                action=consent_action,
+                label=str(event.get("action_title") or action_id),
+                typed=False,
+                context_id=event.get("context_id"),
+            )
+            if handled is not None:
+                return handled
+            whatsapp_service.update_event(
+                settings, tenant_id, event["message_id"], "failed", "consent_not_recorded"
+            )
+            return jsonify(ok=True, ignored=True, kind=event["kind"])
         if mode != "ai_active":
             return _skip_automation(
                 settings,
@@ -1709,6 +2115,27 @@ def _whatsapp_webhook_turn(state: dict):
     mode, _attention = _automation_state(settings, tenant_id, conversation)
     if mode == "unavailable" and db_errors.unavailable_stage():
         raise _DbUnavailable("mode_read")  # human-mode unknown: no reply at all
+    # The customer's own messaging choice (STOP / START, or YES / NO to the opt-in
+    # question) is honoured in every mode, before any automated work.
+    consent_action = messaging_consent.classify_text(event["text"])
+    if consent_action and conversation and customer:
+        _db_gate("persistence")
+        handled = _consent_turn(
+            settings,
+            tenant_id=tenant_id,
+            channel=channel,
+            channel_id=channel_id,
+            phone_number_id=event["phone_number_id"],
+            conversation=conversation,
+            customer=customer,
+            customer_key=customer_key,
+            message_id=event["message_id"],
+            action=consent_action,
+            label=messaging_consent.normalise(event["text"]),
+            typed=True,
+        )
+        if handled is not None:
+            return handled
     if mode != "ai_active":
         return _skip_automation(
             settings,
@@ -2192,6 +2619,12 @@ def _whatsapp_webhook_turn(state: dict):
             "processed",
             response_message_id=outbound_id,
         )
+        if messaging_consent.turn_completed_purchase(response):
+            _maybe_ask_consent(
+                settings, tenant_id=tenant_id, channel=channel, channel_id=channel_id,
+                phone_number_id=event["phone_number_id"], conversation=conversation,
+                customer=customer, customer_key=customer_key,
+            )
         return jsonify(ok=True, message_id=outbound_id)
     except _DbUnavailable:
         raise

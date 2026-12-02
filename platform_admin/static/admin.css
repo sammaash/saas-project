@@ -476,3 +476,7 @@ pre { background: var(--surface-2); border: 1px solid var(--border); border-radi
 @media (max-width: 640px) {
   .var-row { grid-template-columns: 1fr; }
 }
+.badge.bc-scheduled, .badge.bc-paused { background: var(--warn-50); color: var(--warn); }
+.badge.bc-sending { background: var(--brand-50); color: var(--brand-600); }
+.badge.bc-completed { background: var(--ok-50); color: var(--ok); }
+.badge.bc-cancelled { background: #f2f4f7; color: var(--muted); }

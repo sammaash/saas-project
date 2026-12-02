@@ -1,0 +1,158 @@
+{% extends "tenant/base.html" %}
+{% block title %}{{ broadcast.name }} - Broadcasts{% endblock %}
+{% block content %}
+<p><a href="{{ url_for('tenant_dashboard.broadcasts', tenant_id=g.tenant_id) }}">&larr; Broadcasts</a></p>
+<h1>{{ broadcast.name }} <span class="badge bc-{{ broadcast.status }}">{{ labels.get(broadcast.status, broadcast.status) }}</span></h1>
+
+{% if broadcast.paused_reason and broadcast.status == 'paused' %}
+<div class="card"><p><strong>Paused:</strong> {{ broadcast.paused_reason }}</p></div>
+{% endif %}
+
+<div class="grid-2">
+  <div class="card">
+    <h2>Message</h2>
+    <p>Template <strong>{{ template.name }}</strong> <span class="muted">{{ broadcast.category|title }} · {{ template.language }}</span></p>
+    {% if values %}
+    <table><tbody>
+      {% for v in values %}<tr><th>{{ v.name }}</th><td>{{ v.text }}</td></tr>{% endfor %}
+    </tbody></table>
+    {% endif %}
+    {% if (broadcast.audience or {}).get('ordered_within_days') %}
+    <p class="muted">Only customers with a confirmed order in the last {{ broadcast.audience.ordered_within_days }} days.</p>
+    {% endif %}
+    {% if broadcast.status == 'draft' %}
+    <p><a class="button secondary" href="{{ url_for('tenant_dashboard.broadcasts_edit', tenant_id=g.tenant_id, broadcast_id=broadcast.id) }}">Edit</a></p>
+    {% endif %}
+  </div>
+
+  {% if audience %}
+  <div class="card">
+    <h2>Who would receive it now</h2>
+    <p class="stat-inline"><strong style="font-size:1.6rem">{{ audience.count }}</strong> customers</p>
+    {% set ex = audience.excluded %}
+    <table><tbody>
+      <tr><th>Left out: no opt-in for {{ 'marketing' if broadcast.category == 'MARKETING' else 'updates' }}</th><td>{{ ex.no_opt_in }}</td></tr>
+      <tr><th>Left out: opted out</th><td>{{ ex.opted_out }}</td></tr>
+      {% if (broadcast.audience or {}).get('ordered_within_days') %}<tr><th>Left out: no recent order</th><td>{{ ex.no_order }}</td></tr>{% endif %}
+      {% if ex.no_number %}<tr><th>Left out: no WhatsApp number</th><td>{{ ex.no_number }}</td></tr>{% endif %}
+    </tbody></table>
+    {% if audience.samples %}
+    <h3>What they will see</h3>
+    {% for s in audience.samples %}
+    <div class="wa-preview" style="margin-bottom:.6rem">
+      <small class="muted">To {{ s.to }}</small><br>
+      {% if s.error %}<span class="muted">{{ s.error }}</span>{% else %}<span class="wa-body">{{ s.text }}</span>{% endif %}
+    </div>
+    {% endfor %}
+    {% endif %}
+  </div>
+  {% endif %}
+</div>
+
+{% if broadcast.status == 'draft' %}
+<div class="card">
+  <h2>Send a test to yourself</h2>
+  <p class="muted">Sends the template once to your own WhatsApp number (customer names show as "Test").
+  {{ broadcast.test_send_count }} of {{ max_tests }} test sends used.</p>
+  {% if not send_enabled %}<p class="muted">Sending is disabled in this environment.</p>{% endif %}
+  <form method="post" action="{{ url_for('tenant_dashboard.broadcasts_test', tenant_id=g.tenant_id, broadcast_id=broadcast.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>Your WhatsApp number <input name="phone" placeholder="+2547..." required autocomplete="tel"></label>
+    <button type="submit" class="secondary" {{ 'disabled' if not send_enabled or broadcast.test_send_count >= max_tests }}>Send test</button>
+  </form>
+</div>
+
+<div class="card">
+  <h2>Send to {{ audience.count }} customers</h2>
+  {% if not audience.sendable %}
+  <p>The template is no longer approved by Meta, so this broadcast cannot be sent.</p>
+  {% elif audience.count < 1 %}
+  <p>Nobody is eligible yet. Customers are added when they opt in.</p>
+  {% elif audience.too_many %}
+  <p>A broadcast can go to at most {{ max_recipients }} customers. Narrow the audience by recent orders.</p>
+  {% else %}
+  <p class="muted">Messages go out gradually (at most {{ pace.per_minute }} a minute and {{ pace.daily_limit }} customers a day
+  from this number), and never between 21:00 and 08:00 ({{ zone.key }}). You can pause or cancel at any time.
+  Each customer receives it at most once.</p>
+  {% if not sender_enabled %}<p><strong>Note:</strong> the sender is switched off on this server, so a confirmed broadcast waits until it is switched on.</p>{% endif %}
+  <form method="post" action="{{ url_for('tenant_dashboard.broadcasts_confirm', tenant_id=g.tenant_id, broadcast_id=broadcast.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="count" value="{{ audience.count }}">
+    <input type="hidden" name="digest" value="{{ audience.digest }}">
+    <label>When <span class="muted">(leave empty to start now; {{ zone.key }} time)</span>
+      <input type="datetime-local" name="scheduled_at">
+    </label>
+    <label>Type <strong>SEND {{ audience.count }}</strong> to confirm
+      <input name="typed" required autocomplete="off" pattern="SEND {{ audience.count }}">
+    </label>
+    <button type="submit">Confirm broadcast</button>
+  </form>
+  {% endif %}
+</div>
+{% endif %}
+
+{% if report %}
+<div class="grid" style="margin-bottom:1rem">
+  <div class="stat"><div class="v">{{ report.total }}</div><div class="l">Recipients</div></div>
+  <div class="stat"><div class="v">{{ report.sent }}</div><div class="l">Sent</div></div>
+  <div class="stat"><div class="v">{{ report.delivered }}</div><div class="l">Delivered</div></div>
+  <div class="stat"><div class="v">{{ report.read }}</div><div class="l">Read</div></div>
+  <div class="stat"><div class="v">{{ report.replied }}</div><div class="l">Replied (7 days)</div></div>
+  <div class="stat"><div class="v">{{ report.opted_out_after }}</div><div class="l">Opted out after</div></div>
+  <div class="stat"><div class="v">{{ report.failed }}</div><div class="l">Failed</div></div>
+  <div class="stat"><div class="v">{{ report.queued }}</div><div class="l">Waiting</div></div>
+</div>
+{% if report.unknown or report.skipped %}
+<p class="muted">{% if report.unknown %}{{ report.unknown }} with an unknown outcome (never resent). {% endif %}{% if report.skipped %}{{ report.skipped }} skipped (opted out, cancelled or no longer eligible).{% endif %}</p>
+{% endif %}
+
+<div class="card">
+  <h2>Controls</h2>
+  {% if broadcast.status == 'scheduled' %}<p>Starts {{ fmt_time(broadcast.scheduled_at) }} ({{ zone.key }}).</p>{% endif %}
+  {% if broadcast.status in ('scheduled', 'sending') and not sender_enabled %}<p><strong>Note:</strong> the sender is switched off on this server; nothing is being sent.</p>{% endif %}
+  {% if broadcast.status in ('scheduled', 'sending', 'paused') %}
+  <div style="display:flex; gap:.5rem; flex-wrap:wrap">
+    {% if broadcast.status in ('scheduled', 'sending') %}
+    <form method="post" action="{{ url_for('tenant_dashboard.broadcasts_control', tenant_id=g.tenant_id, broadcast_id=broadcast.id, action='pause') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit" class="secondary">Pause</button></form>
+    {% else %}
+    <form method="post" action="{{ url_for('tenant_dashboard.broadcasts_control', tenant_id=g.tenant_id, broadcast_id=broadcast.id, action='resume') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit">Resume</button></form>
+    {% endif %}
+    <form method="post" action="{{ url_for('tenant_dashboard.broadcasts_control', tenant_id=g.tenant_id, broadcast_id=broadcast.id, action='cancel') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit" class="secondary">Cancel the rest</button></form>
+  </div>
+  {% else %}
+  <p class="muted">{{ labels.get(broadcast.status) }}{% if broadcast.completed_at %} {{ fmt_time(broadcast.completed_at) }}{% elif broadcast.cancelled_at %} {{ fmt_time(broadcast.cancelled_at) }}{% endif %}.</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>Recipients</h2>
+  <table>
+    <thead><tr><th>Customer</th><th>Number</th><th>Status</th><th>Delivery</th><th>Sent</th></tr></thead>
+    <tbody>
+    {% for r in report.rows %}
+      <tr>
+        <td>{{ r.name or '-' }}</td><td>{{ r.to }}</td>
+        <td>{{ r.status|title }}{% if r.skip_reason %} <span class="muted">({{ r.skip_reason }})</span>{% endif %}{% if r.error and r.status in ('failed', 'unknown') %} <span class="muted">({{ r.error }})</span>{% endif %}</td>
+        <td>{{ (r.delivery or '')|title }}</td>
+        <td>{{ fmt_time(r.sent_at) if r.sent_at else '' }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% if report.total > report.rows|length %}<p class="muted">Showing the first {{ report.rows|length }}.</p>{% endif %}
+</div>
+{% endif %}
+
+<div class="card">
+  <h2>History</h2>
+  <table><tbody>
+  {% for h in broadcast.history %}
+    <tr><td>{{ fmt_time(h.created_at) }}</td><td>{{ h.event|replace('_', ' ')|capitalize }}</td>
+      <td class="muted">{% if h.detail.count is defined %}{{ h.detail.count }} customers{% endif %}{% if h.detail.to %} to {{ h.detail.to }}: {{ h.detail.result }}{% endif %}{% if h.detail.reason %}{{ h.detail.reason }}{% endif %}{% if h.detail.not_sent is defined %}{{ h.detail.not_sent }} not sent{% endif %}</td></tr>
+  {% endfor %}
+  </tbody></table>
+</div>
+{% endblock %}
