@@ -1,0 +1,216 @@
+"""Server-to-server calls to Meta's Graph API for Embedded Signup and message templates.
+
+Deliberately a single service module (not a ``platform_admin/meta`` package, which the
+October hardening removed and the guard tests forbid). Every call is made with a
+tenant's own business token taken from the credential vault, or with the app secret for
+the one code exchange; nothing here ever reads another tenant's environment token.
+
+All network I/O goes through :data:`transport`, a single callable, so tests replace it
+with a scripted fake of Meta's responses. Production uses :func:`urllib_transport`.
+
+Endpoints and fields follow Meta's official documentation as read on 2026-12-01
+(Embedded Signup implementation and Tech Provider onboarding guides; Message Templates
+API reference). See SAMMA_META_MISSION_20261201/EMBEDDED_SIGNUP/research_notes_*.md.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from typing import Any, Callable, Mapping
+
+from .validation import ServiceError
+
+GRAPH_HOST = "https://graph.facebook.com"
+TIMEOUT_SECONDS = 10
+_ID_RE = re.compile(r"^[0-9]{1,32}$")
+
+
+class MetaGraphError(ServiceError):
+    """A Graph API failure. ``ambiguous`` means Meta may have acted (never retry blindly)."""
+
+    def __init__(self, message: str, status: int = 502, *, meta_code: int | None = None,
+                 meta_subcode: int | None = None, ambiguous: bool = False) -> None:
+        super().__init__(message, status)
+        self.meta_code = meta_code
+        self.meta_subcode = meta_subcode
+        self.ambiguous = ambiguous
+
+    @property
+    def code_label(self) -> str:
+        if self.meta_code is None:
+            return "network" if self.ambiguous else "unknown"
+        return f"{self.meta_code}" + (f".{self.meta_subcode}" if self.meta_subcode else "")
+
+
+@dataclass(frozen=True)
+class MetaConfig:
+    app_id: str
+    app_secret: str
+    es_config_id: str
+
+    @property
+    def complete(self) -> bool:
+        return bool(self.app_id and self.app_secret and self.es_config_id)
+
+
+def config(environ: Mapping[str, str] | None = None) -> MetaConfig:
+    env = os.environ if environ is None else environ
+    return MetaConfig(
+        app_id=(env.get("META_APP_ID") or "").strip(),
+        app_secret=(env.get("META_APP_SECRET") or "").strip(),
+        es_config_id=(env.get("META_ES_CONFIG_ID") or "").strip(),
+    )
+
+
+Transport = Callable[..., dict[str, Any]]
+
+
+def urllib_transport(method: str, url: str, *, token: str | None = None,
+                     json_body: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Perform one HTTPS call. Raises MetaGraphError with Meta's code when it has one."""
+    headers = {"Accept": "application/json"}
+    data = None
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    if json_body is not None:
+        data = json.dumps(json_body).encode()
+        headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:  # noqa: S310
+            body = response.read()
+    except urllib.error.HTTPError as error:
+        try:
+            payload = json.loads(error.read() or b"{}")
+        except ValueError:
+            payload = {}
+        err = payload.get("error") if isinstance(payload, dict) else None
+        err = err if isinstance(err, dict) else {}
+        raise MetaGraphError(
+            _safe_message(err.get("error_user_msg") or err.get("message")),
+            502 if error.code >= 500 else 400,
+            meta_code=err.get("code") if isinstance(err.get("code"), int) else None,
+            meta_subcode=err.get("error_subcode") if isinstance(err.get("error_subcode"), int) else None,
+            ambiguous=error.code >= 500,
+        ) from None
+    except (urllib.error.URLError, TimeoutError, OSError):
+        # The request may have reached Meta: callers treat this as an unknown outcome.
+        raise MetaGraphError("Meta could not be reached.", 504, ambiguous=True) from None
+    try:
+        parsed = json.loads(body or b"{}")
+    except ValueError:
+        raise MetaGraphError("Meta returned an unreadable response.", 502, ambiguous=True) from None
+    if not isinstance(parsed, dict):
+        raise MetaGraphError("Meta returned an unexpected response.", 502, ambiguous=True)
+    return parsed
+
+
+#: Replaced by tests with a scripted fake. Production never reassigns it.
+transport: Transport = urllib_transport
+
+
+def _safe_message(value: Any) -> str:
+    text = str(value or "Meta rejected the request.")
+    # Never echo anything token-shaped back to a user or a log.
+    text = re.sub(r"EAA[A-Za-z0-9]{10,}", "[redacted]", text)
+    return text[:300]
+
+
+def _url(version: str, path: str, query: Mapping[str, str] | None = None) -> str:
+    url = f"{GRAPH_HOST}/{version}/{path.lstrip('/')}"
+    if query:
+        url += "?" + urllib.parse.urlencode(query)
+    return url
+
+
+def require_id(value: Any, label: str) -> str:
+    text = str(value or "").strip()
+    if not _ID_RE.match(text):
+        raise ServiceError(f"{label} is not a valid Meta id.", 400)
+    return text
+
+
+# --------------------------------------------------------------------------- Embedded Signup
+def exchange_code(version: str, cfg: MetaConfig, code: str) -> dict[str, Any]:
+    """GET /oauth/access_token (Tech Provider guide). Returns {access_token, expires_in?}."""
+    if not cfg.complete:
+        raise ServiceError("WhatsApp signup is not configured on this server.", 503)
+    code = str(code or "").strip()
+    if not code or len(code) > 2048:
+        raise ServiceError("Meta did not return a valid authorisation code.", 400)
+    result = transport("GET", _url(version, "oauth/access_token", {
+        "client_id": cfg.app_id, "client_secret": cfg.app_secret, "code": code,
+    }))
+    token = result.get("access_token")
+    if not isinstance(token, str) or not token:
+        raise MetaGraphError("Meta did not return an access token.", 502)
+    return result
+
+
+def waba_phone_numbers(version: str, token: str, waba_id: str) -> list[dict[str, Any]]:
+    """GET /<WABA_ID>/phone_numbers: the numbers this token can see on that account."""
+    result = transport("GET", _url(version, f"{require_id(waba_id, 'Account')}/phone_numbers", {
+        "fields": "id,display_phone_number,verified_name,code_verification_status,quality_rating",
+    }), token=token)
+    data = result.get("data")
+    return [row for row in data if isinstance(row, dict)] if isinstance(data, list) else []
+
+
+def subscribe_app(version: str, token: str, waba_id: str) -> None:
+    """POST /<WABA_ID>/subscribed_apps: route this account's webhooks to our app."""
+    result = transport("POST", _url(version, f"{require_id(waba_id, 'Account')}/subscribed_apps"),
+                       token=token)
+    if result.get("success") is not True:
+        raise MetaGraphError("Meta did not confirm the webhook subscription.", 502)
+
+
+def register_phone(version: str, token: str, phone_number_id: str, pin: str) -> None:
+    """POST /<PHONE_NUMBER_ID>/register with a 6-digit two-step verification PIN."""
+    if not re.fullmatch(r"[0-9]{6}", pin or ""):
+        raise ServiceError("Invalid registration PIN.", 500)
+    result = transport("POST", _url(version, f"{require_id(phone_number_id, 'Phone number')}/register"),
+                       token=token, json_body={"messaging_product": "whatsapp", "pin": pin})
+    if result.get("success") is not True:
+        raise MetaGraphError("Meta did not confirm the phone number registration.", 502)
+
+
+def phone_number_details(version: str, token: str, phone_number_id: str) -> dict[str, Any]:
+    return transport("GET", _url(version, require_id(phone_number_id, "Phone number"), {
+        "fields": "display_phone_number,verified_name,code_verification_status,quality_rating,platform_type",
+    }), token=token)
+
+
+# --------------------------------------------------------------------------- templates
+TEMPLATE_FIELDS = "id,name,language,status,category,rejected_reason,quality_score"
+
+
+def create_template(version: str, token: str, waba_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    """POST /<WABA_ID>/message_templates -> {id, status, category}."""
+    return transport("POST", _url(version, f"{require_id(waba_id, 'Account')}/message_templates"),
+                     token=token, json_body=body)
+
+
+def edit_template(version: str, token: str, template_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    """POST /<TEMPLATE_ID> (allowed for APPROVED, REJECTED and PAUSED templates)."""
+    return transport("POST", _url(version, require_id(template_id, "Template")),
+                     token=token, json_body=body)
+
+
+def get_template(version: str, token: str, template_id: str) -> dict[str, Any]:
+    return transport("GET", _url(version, require_id(template_id, "Template"),
+                                 {"fields": TEMPLATE_FIELDS}), token=token)
+
+
+def find_templates(version: str, token: str, waba_id: str, name: str) -> list[dict[str, Any]]:
+    """GET /<WABA_ID>/message_templates?name=: resolve an unknown submission outcome."""
+    result = transport("GET", _url(version, f"{require_id(waba_id, 'Account')}/message_templates", {
+        "name": name, "fields": TEMPLATE_FIELDS, "limit": "100",
+    }), token=token)
+    data = result.get("data")
+    return [row for row in data if isinstance(row, dict)] if isinstance(data, list) else []

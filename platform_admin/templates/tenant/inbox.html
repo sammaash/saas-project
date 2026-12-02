@@ -143,6 +143,7 @@
         <button type="submit">Send</button>
       </form>
       <p class="muted">Sending a reply takes over this conversation. The AI stays off for this customer until you resume it.</p>
+      <p><a href="{{ url_for('tenant_dashboard.inbox_template', tenant_id=g.tenant_id, conversation_id=selected.id) }}">Send an approved template</a> <span class="muted">(needed after the 24-hour reply window closes)</span></p>
       {% else %}
       <span class="eyebrow">prototype</span>
       <label class="sr-only" for="composer-input">Message</label>

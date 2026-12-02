@@ -1,0 +1,403 @@
+"""WhatsApp Embedded Signup (v5) for a tenant OWNER, server side.
+
+Flow and security properties: SAMMA_META_MISSION_20261201/EMBEDDED_SIGNUP/DESIGN.md.
+
+* The tenant always comes from the authenticated session (the route's ``owner_required``),
+  never from the browser or from Meta's session-info payload.
+* ``state`` is 32 random bytes, single-use, bound to tenant + user, 30-minute expiry; only
+  its SHA-256 is stored.
+* The ids the browser posts are verified against Meta with the NEW business token before
+  anything is recorded, so a tampered post cannot attach another business's number.
+* The channel is created by ``app.signup_record_channel`` (tenant from context; refuses a
+  number or account of another tenant) and the token stored encrypted by
+  ``app.signup_store_credential``. Tokens never reach HTML, logs or audit rows.
+* Every step after the code exchange is recorded as a stage and is safe to repeat, so an
+  interrupted signup resumes from where it stopped without re-using the one-time code.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import secrets
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from saas.tenant_context import tenant_transaction
+
+from ..config import Settings
+from . import credential_vault, meta_graph
+from .validation import ServiceError
+
+logger = logging.getLogger("platform_admin")
+
+SESSION_MINUTES = 30
+ES_VERSION = "v5"
+FINISH_EVENTS = ("FINISH", "FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING")
+CLOSED = ("ready", "cancelled", "expired")
+RESUMABLE = ("channel_recorded", "webhook_subscribed", "registered", "action_required", "error")
+
+STATUS_LABELS = {
+    "not_connected": "Not connected",
+    "started": "Authorisation started",
+    "authorised": "Authorisation completed",
+    "token_exchanged": "Authorisation completed",
+    "channel_recorded": "Account selected",
+    "webhook_subscribed": "Webhook connected, registration pending",
+    "registered": "Phone number registered",
+    "ready": "Connected and ready",
+    "action_required": "Action required",
+    "cancelled": "Cancelled",
+    "error": "Connection error",
+    "expired": "Expired",
+}
+
+_COLUMNS = ("id", "status", "meta_event", "business_id", "waba_id", "phone_number_id",
+            "display_phone_number", "channel_id", "coexistence", "current_step",
+            "last_error_code", "last_error_message", "expires_at", "completed_at",
+            "created_at", "updated_at", "started_by")
+_SELECT = "select " + ", ".join(_COLUMNS) + " from public.whatsapp_signup_sessions"
+
+
+def _row(values: Any) -> dict[str, Any] | None:
+    return dict(zip(_COLUMNS, values, strict=True)) if values else None
+
+
+def _hash(state: str) -> str:
+    return hashlib.sha256(state.encode()).hexdigest()
+
+
+def availability(settings: Settings) -> tuple[bool, str]:
+    """(enabled, reason). The page explains a missing piece instead of failing later."""
+    cfg = meta_graph.config()
+    if not cfg.complete:
+        return False, "WhatsApp signup is not configured on this server yet (Meta app settings missing)."
+    if not credential_vault.is_configured():
+        return False, "WhatsApp signup is not configured on this server yet (credential key missing)."
+    return True, ""
+
+
+def _schema_missing(error: Exception) -> bool:
+    return getattr(error, "sqlstate", None) in ("42P01", "42883", "42703")
+
+
+# --------------------------------------------------------------------------- reads
+def overview(settings: Settings, tenant_id: str) -> dict[str, Any]:
+    """Latest session + the tenant's channels, for the Connect WhatsApp page."""
+    try:
+        with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+            cursor.execute(_SELECT + " where tenant_id = app.current_tenant_id() "
+                           "order by created_at desc limit 1")
+            latest = _row(cursor.fetchone())
+            cursor.execute(
+                "select id, phone_number_id, waba_id, display_phone_number, status, created_via "
+                "from public.tenant_channels where tenant_id = app.current_tenant_id() "
+                "order by created_at"
+            )
+            channels = [dict(zip(("id", "phone_number_id", "waba_id", "display_phone_number",
+                                  "status", "created_via"), r, strict=True))
+                        for r in cursor.fetchall()]
+    except Exception as error:  # noqa: BLE001
+        if _schema_missing(error):
+            return {"schema": False, "latest": None, "channels": []}
+        raise
+    if latest and latest["status"] not in CLOSED + RESUMABLE and latest["expires_at"] <= _now():
+        latest["status"] = "expired"
+    return {"schema": True, "latest": latest, "channels": channels}
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+# --------------------------------------------------------------------------- start
+def start(settings: Settings, tenant_id: str, user_id: str) -> dict[str, str]:
+    enabled, reason = availability(settings)
+    if not enabled:
+        raise ServiceError(reason, 503)
+    state = secrets.token_urlsafe(32)
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        cursor.execute(
+            "insert into public.whatsapp_signup_sessions (tenant_id, started_by, state_hash, expires_at) "
+            "values (app.current_tenant_id(), %s, %s, now() + make_interval(mins => %s)) returning id",
+            (user_id, _hash(state), SESSION_MINUTES),
+        )
+        session_id = str(cursor.fetchone()[0])
+        _audit(cursor, user_id, "whatsapp_signup.started", session_id, {})
+    cfg = meta_graph.config()
+    return {
+        "session_id": session_id,
+        "state": state,
+        "app_id": cfg.app_id,
+        "config_id": cfg.es_config_id,
+        "graph_version": settings.whatsapp_graph_api_version,
+        "es_version": ES_VERSION,
+    }
+
+
+def _audit(cursor: Any, user_id: str | None, action: str, session_id: str,
+           metadata: dict[str, Any]) -> None:
+    # actor_type 'system' is what the 0024 app_backend audit policy admits; the human
+    # actor is still attributed through actor_user_id.
+    cursor.execute(
+        "insert into public.audit_log (tenant_id, actor_user_id, actor_type, action, entity_type, "
+        "entity_id, metadata) values (app.current_tenant_id(), %s, 'system', %s, "
+        "'whatsapp_signup_session', %s, %s::jsonb)",
+        (user_id, action, session_id, _json(metadata)),
+    )
+
+
+def _json(value: dict[str, Any]) -> str:
+    import json  # noqa: PLC0415
+
+    return json.dumps(value, default=str)
+
+
+# --------------------------------------------------------------------------- complete
+def _claim(settings: Settings, tenant_id: str, user_id: str, state: str,
+           event: str, data: dict[str, Any]) -> dict[str, Any]:
+    """Single-use claim of a started session for this tenant and user."""
+    if not state or len(state) > 200:
+        raise ServiceError("This signup link is not valid. Start again.", 400)
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        cursor.execute(_SELECT + " where state_hash = %s and tenant_id = app.current_tenant_id() "
+                       "for update", (_hash(state),))
+        session = _row(cursor.fetchone())
+        if session is None or str(session["started_by"]) != str(user_id):
+            raise ServiceError("This signup link is not valid. Start again.", 400)
+        if session["status"] != "started":
+            raise ServiceError("This signup was already completed or closed. Start again.", 409)
+        if session["expires_at"] <= _now():
+            # Recorded here and returned; complete() raises the refusal after this
+            # transaction has committed, so the 'expired' status is kept.
+            cursor.execute("update public.whatsapp_signup_sessions set status = 'expired' "
+                           "where id = %s", (session["id"],))
+            session["status"] = "expired"
+            return session
+        if event in ("CANCEL", "ERROR"):
+            cursor.execute(
+                "update public.whatsapp_signup_sessions set status = %s, meta_event = %s, "
+                "current_step = %s, last_error_code = %s, last_error_message = %s, completed_at = now() "
+                "where id = %s",
+                ("cancelled" if event == "CANCEL" else "error", event,
+                 _short(data.get("current_step"), 100), _short(data.get("error_code"), 100),
+                 _short(data.get("error_message"), 500), session["id"]),
+            )
+            _audit(cursor, user_id, f"whatsapp_signup.{event.lower()}", str(session["id"]),
+                   {"current_step": _short(data.get("current_step"), 100),
+                    "error_code": _short(data.get("error_code"), 100)})
+            session["status"] = "cancelled" if event == "CANCEL" else "error"
+            return session
+        waba_id = meta_graph.require_id(data.get("waba_id"), "WhatsApp Business Account")
+        phone_number_id = meta_graph.require_id(data.get("phone_number_id"), "Phone number")
+        business_id = data.get("business_id")
+        business_id = meta_graph.require_id(business_id, "Business") if business_id else None
+        cursor.execute(
+            "update public.whatsapp_signup_sessions set status = 'authorised', meta_event = %s, "
+            "waba_id = %s, phone_number_id = %s, business_id = %s, coexistence = %s "
+            "where id = %s",
+            (event, waba_id, phone_number_id, business_id,
+             event == "FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING", session["id"]),
+        )
+        _audit(cursor, user_id, "whatsapp_signup.authorised", str(session["id"]),
+               {"waba_id": waba_id, "phone_number_id": phone_number_id, "event": event})
+        session.update(status="authorised", meta_event=event, waba_id=waba_id,
+                       phone_number_id=phone_number_id, business_id=business_id,
+                       coexistence=event == "FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING")
+        return session
+
+
+def _short(value: Any, limit: int) -> str | None:
+    text = str(value).strip() if value is not None else ""
+    return text[:limit] or None
+
+
+def _set(settings: Settings, tenant_id: str, session_id: str, **fields: Any) -> None:
+    allowed = {"status", "display_phone_number", "last_error_code", "last_error_message",
+               "completed_at", "current_step"}
+    assert set(fields) <= allowed  # noqa: S101 - programming guard, fixed column list
+    assignments = ", ".join(f"{name} = %s" for name in fields)
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        cursor.execute(f"update public.whatsapp_signup_sessions set {assignments} "  # noqa: S608
+                       "where id = %s and tenant_id = app.current_tenant_id()",
+                       (*fields.values(), session_id))
+
+
+def _fail(settings: Settings, tenant_id: str, session_id: str, code: str, message: str,
+          *, status: str = "error") -> dict[str, Any]:
+    _set(settings, tenant_id, session_id, status=status, last_error_code=code[:100],
+         last_error_message=message[:500])
+    logger.warning("WhatsApp signup step failed tenant=%s session=%s code=%s",
+                   tenant_id, session_id, code)
+    return {"status": status, "error_code": code, "message": message}
+
+
+def complete(settings: Settings, tenant_id: str, user_id: str,
+             form: dict[str, Any]) -> dict[str, Any]:
+    """Handle the browser's report of Meta's session-info event (+ the code on FINISH)."""
+    event = str(form.get("event") or "").strip()
+    if event not in FINISH_EVENTS + ("CANCEL", "ERROR"):
+        raise ServiceError("Unknown signup event.", 400)
+    code = str(form.get("code") or "").strip()
+    if event in FINISH_EVENTS and not 0 < len(code) <= 2048:
+        # Refused BEFORE the claim, so the state is not consumed by a malformed report.
+        raise ServiceError("Meta did not return a valid authorisation code. Start again.", 400)
+    session = _claim(settings, tenant_id, user_id, str(form.get("state") or ""), event, form)
+    session_id = str(session["id"])
+    if session["status"] == "expired":
+        raise ServiceError("This signup took too long and expired. Start again.", 410)
+    if event in ("CANCEL", "ERROR"):
+        return {"status": session["status"], "session_id": session_id}
+    # From here the state and the one-time code are spent: ANY failure is recorded on the
+    # session ('error', never left looking in progress) before it is surfaced.
+    try:
+        return _complete_claimed(settings, tenant_id, user_id, session, code)
+    except Exception as error:
+        detail = error.message if isinstance(error, ServiceError) else "Connecting the number failed."
+        try:
+            _fail(settings, tenant_id, session_id, f"unexpected:{type(error).__name__}"[:100],
+                  f"{detail} Start the signup again."[:500])
+        except Exception:  # noqa: BLE001,S110 - the database may be the thing that failed
+            pass
+        raise
+
+
+def _complete_claimed(settings: Settings, tenant_id: str, user_id: str,
+                      session: dict[str, Any], code: str) -> dict[str, Any]:
+    """Steps after a successful FINISH claim. Handled failures return a result."""
+    session_id = str(session["id"])
+    version = settings.whatsapp_graph_api_version
+    # 1. Code -> business token (5-minute TTL; single use).
+    try:
+        exchanged = meta_graph.exchange_code(version, meta_graph.config(), code)
+    except meta_graph.MetaGraphError as error:
+        return {**_fail(settings, tenant_id, session_id, f"exchange:{error.code_label}",
+                        "Meta did not accept the authorisation. Start the signup again."),
+                "session_id": session_id}
+    token = exchanged["access_token"]
+    expires_at = None
+    if isinstance(exchanged.get("expires_in"), int) and exchanged["expires_in"] > 0:
+        expires_at = _now() + timedelta(seconds=exchanged["expires_in"])
+
+    # 2. The posted ids must be visible to this token (tamper check).
+    try:
+        numbers = meta_graph.waba_phone_numbers(version, token, session["waba_id"])
+    except meta_graph.MetaGraphError as error:
+        return {**_fail(settings, tenant_id, session_id, f"verify:{error.code_label}",
+                        "Meta did not let us read the selected WhatsApp account. Start again."),
+                "session_id": session_id}
+    match = next((n for n in numbers if str(n.get("id")) == session["phone_number_id"]), None)
+    if match is None:
+        return {**_fail(settings, tenant_id, session_id, "verify:ids_mismatch",
+                        "The selected phone number does not belong to the shared WhatsApp account."),
+                "session_id": session_id}
+    display = _e164(match.get("display_phone_number"))
+
+    # 3. Channel + encrypted token (tenant from context; foreign numbers/accounts refused).
+    try:
+        with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+            cursor.execute("update public.whatsapp_signup_sessions set status = 'token_exchanged', "
+                           "display_phone_number = %s where id = %s", (display, session_id))
+            cursor.execute("select app.signup_record_channel(%s, %s, %s, %s)",
+                           (session_id, session["phone_number_id"], session["waba_id"], display))
+            channel_id = str(cursor.fetchone()[0])
+            sealed = credential_vault.encrypt(token, channel_id=channel_id, kind="business_token")
+            cursor.execute(
+                "select app.signup_store_credential(%s, 'business_token', %s, %s, %s, %s, %s, %s)",
+                (session_id, sealed.ciphertext, sealed.nonce, credential_vault.ALGORITHM,
+                 sealed.key_ref, sealed.fingerprint, expires_at),
+            )
+    except Exception as error:  # noqa: BLE001
+        if getattr(error, "sqlstate", None) == "23505":
+            with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+                _audit(cursor, user_id, "whatsapp_signup.refused_foreign_account", session_id,
+                       {"waba_id": session["waba_id"], "phone_number_id": session["phone_number_id"]})
+            return {**_fail(settings, tenant_id, session_id, "channel:already_connected",
+                            "This WhatsApp number or account is already connected to another "
+                            "business on this platform."),
+                    "session_id": session_id}
+        raise  # recorded on the session by complete()
+    return {**_continue(settings, tenant_id, session_id, channel_id, token,
+                        coexistence=bool(session["coexistence"]),
+                        waba_id=session["waba_id"], phone_number_id=session["phone_number_id"]),
+            "session_id": session_id}
+
+
+def _e164(value: Any) -> str | None:
+    digits = "".join(ch for ch in str(value or "") if ch.isdigit())
+    return f"+{digits}" if 7 <= len(digits) <= 15 and digits[0] != "0" else None
+
+
+def _continue(settings: Settings, tenant_id: str, session_id: str, channel_id: str, token: str,
+              *, coexistence: bool, waba_id: str, phone_number_id: str) -> dict[str, Any]:
+    """Steps that are safe to repeat: subscribe, register, readiness."""
+    version = settings.whatsapp_graph_api_version
+    try:
+        meta_graph.subscribe_app(version, token, waba_id)
+    except meta_graph.MetaGraphError as error:
+        return _fail(settings, tenant_id, session_id, f"subscribe:{error.code_label}",
+                     "Connecting WhatsApp messages to this platform failed. Try Resume.")
+    _set(settings, tenant_id, session_id, status="webhook_subscribed",
+         last_error_code=None, last_error_message=None)
+
+    if not coexistence:
+        try:
+            pin = _registration_pin(settings, tenant_id, session_id, channel_id)
+            meta_graph.register_phone(version, token, phone_number_id, pin)
+        except meta_graph.MetaGraphError as error:
+            return _fail(settings, tenant_id, session_id, f"register:{error.code_label}",
+                         "Meta did not register the phone number yet. Try Resume, or finish "
+                         "any verification Meta asks for in WhatsApp Manager.",
+                         status="action_required")
+    _set(settings, tenant_id, session_id, status="registered")
+
+    try:
+        details = meta_graph.phone_number_details(version, token, phone_number_id)
+    except meta_graph.MetaGraphError as error:
+        return _fail(settings, tenant_id, session_id, f"details:{error.code_label}",
+                     "Could not confirm the number's status with Meta. Try Resume.")
+    verified = str(details.get("code_verification_status") or "").upper()
+    if verified not in ("VERIFIED", "EXPIRED") and not coexistence:
+        # EXPIRED means the verification code lapsed after a successful verification.
+        return _fail(settings, tenant_id, session_id, f"verification:{verified or 'unknown'}",
+                     "Meta still needs this phone number verified. Finish verification in "
+                     "WhatsApp Manager, then press Resume.", status="action_required")
+    _set(settings, tenant_id, session_id, status="ready", completed_at=_now(),
+         last_error_code=None, last_error_message=None)
+    return {"status": "ready"}
+
+
+def _registration_pin(settings: Settings, tenant_id: str, session_id: str, channel_id: str) -> str:
+    """Reuse the stored PIN on resume; otherwise create and store one BEFORE registering."""
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        row = credential_vault.read_row(cursor, channel_id, "registration_pin")
+        if row and row["revoked_at"] is None:
+            return credential_vault.decrypt(row, channel_id=channel_id, kind="registration_pin")
+        pin = credential_vault.new_registration_pin()
+        sealed = credential_vault.encrypt(pin, channel_id=channel_id, kind="registration_pin")
+        cursor.execute(
+            "select app.signup_store_credential(%s, 'registration_pin', %s, %s, %s, %s, %s, null)",
+            (session_id, sealed.ciphertext, sealed.nonce, credential_vault.ALGORITHM,
+             sealed.key_ref, sealed.fingerprint),
+        )
+        return pin
+
+
+def resume(settings: Settings, tenant_id: str, session_id: str) -> dict[str, Any]:
+    """Continue an interrupted signup from the stored credential (never re-uses the code)."""
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        cursor.execute(_SELECT + " where id = %s and tenant_id = app.current_tenant_id()",
+                       (session_id,))
+        session = _row(cursor.fetchone())
+        if session is None:
+            raise ServiceError("Signup not found.", 404)
+        if session["status"] not in RESUMABLE or session["channel_id"] is None:
+            raise ServiceError("This signup cannot be resumed. Start a new one.", 409)
+        channel_id = str(session["channel_id"])
+        row = credential_vault.read_row(cursor, channel_id, "business_token")
+    if row is None:
+        raise ServiceError("This signup has no stored credential. Start a new one.", 409)
+    token = credential_vault.decrypt(row, channel_id=channel_id, kind="business_token")
+    return _continue(settings, tenant_id, str(session["id"]), channel_id, token,
+                     coexistence=bool(session["coexistence"]), waba_id=session["waba_id"],
+                     phone_number_id=session["phone_number_id"])

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
-from flask import Flask, render_template, request
+from flask import Flask, g, render_template, request
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 
@@ -114,10 +114,18 @@ def create_app(
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
+        # The Connect WhatsApp page (and only that page) loads Meta's official JS SDK for
+        # Embedded Signup: it needs Meta's script host and Meta frames for the login popup's
+        # cross-window channel. Every other page keeps the strict policy unchanged.
+        meta_sdk = bool(g.get("csp_allow_meta_sdk"))
+        script_src = "'self' https://connect.facebook.net" if meta_sdk else "'self'"
+        frame_src = "; frame-src https://www.facebook.com https://web.facebook.com" if meta_sdk else ""
+        connect_src = ("'self' https://www.facebook.com https://graph.facebook.com"
+                       if meta_sdk else "'self'")
         response.headers["Content-Security-Policy"] = (
             "default-src 'none'; style-src 'self'; img-src 'self' https: data:; "
-            "script-src 'self'; connect-src 'self'; form-action 'self'; "
-            "frame-ancestors 'none'; base-uri 'none'"
+            f"script-src {script_src}; connect-src {connect_src}; form-action 'self'; "
+            f"frame-ancestors 'none'; base-uri 'none'{frame_src}"
         )
         return response
 

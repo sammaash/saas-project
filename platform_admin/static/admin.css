@@ -454,3 +454,25 @@ pre { background: var(--surface-2); border: 1px solid var(--border); border-radi
 .transcript p { margin: .25rem 0; }
 .transcript .c { color: var(--text-2); }
 .transcript .b { color: #1e3a5f; }
+
+/* ---- WhatsApp connect + message templates -------------------------------- */
+.badge.validated, .badge.owner_approved, .badge.submitting, .badge.authorised,
+.badge.token_exchanged, .badge.channel_recorded, .badge.webhook_subscribed, .badge.registered { background: var(--brand-50); color: var(--brand-600); }
+.badge.ready { background: var(--ok-50); color: var(--ok); }
+.badge.submit_unknown, .badge.action_required, .badge.paused { background: var(--warn-50); color: var(--warn); }
+.badge.rejected, .badge.disabled, .badge.error, .badge.cancelled, .badge.expired { background: var(--bad-50); color: var(--bad); }
+.badge.archived_local, .badge.not_connected { background: #f2f4f7; color: var(--muted); }
+.error-list, .warning-list { margin: .25rem 0 .75rem; padding-left: 1.2rem; }
+.error-list li { color: var(--bad); }
+.warning-list li { color: var(--warn); }
+.wa-preview { max-width: 420px; background: #e7f8ee; border: 1px solid #c9ecd6; border-radius: 12px 12px 12px 2px;
+  padding: .75rem .9rem; white-space: normal; overflow-wrap: anywhere; }
+.wa-body { white-space: pre-wrap; overflow-wrap: anywhere; }
+.var-row { display: grid; grid-template-columns: 1fr 1fr 1.4fr; gap: .5rem; margin-bottom: .4rem; }
+.inline-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .75rem; }
+.template-option { border-top: 1px solid var(--border); padding: .5rem 0 .75rem; }
+.template-option:first-of-type { border-top: 0; }
+.card.actions form { display: inline-block; margin: 0 .5rem .5rem 0; }
+@media (max-width: 640px) {
+  .var-row { grid-template-columns: 1fr; }
+}

@@ -127,6 +127,10 @@ def translate_db_error(error: Exception) -> ServiceError | None:
     if isinstance(error, pg.UniqueViolation):
         if "phone_number_id" in constraint:
             return ServiceError("That WhatsApp phone number is already assigned to a channel.", 409)
+        if constraint == "tenant_channels_waba_id_one_tenant":
+            return ServiceError(
+                "That WhatsApp Business Account is already connected to another business.", 409
+            )
         if "slug" in constraint:
             return ServiceError("That slug is already in use.", 409)
         return ServiceError("That value already exists.", 409)

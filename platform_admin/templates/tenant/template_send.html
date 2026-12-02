@@ -1,0 +1,67 @@
+{% extends "tenant/base.html" %}
+{% block title %}Send a template - Inbox{% endblock %}
+{% block content %}
+<h1>Send a template message</h1>
+
+<div class="card">
+  <h2>Reply window</h2>
+  {% if window.open %}
+  <p>The customer wrote in the last 24 hours, so you can reply with a normal message until
+  {{ window.closes_at.strftime('%Y-%m-%d %H:%M') }} UTC. A template is only needed after that.</p>
+  {% elif window.last_inbound_at %}
+  <p>The 24-hour reply window closed at {{ window.closes_at.strftime('%Y-%m-%d %H:%M') }} UTC.
+  Only an approved template can be sent until the customer writes again.</p>
+  {% else %}
+  <p>This customer has not written to you, so only an approved template can be sent.</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>Consent</h2>
+  <table>
+    <tbody>
+      <tr><th>Updates (utility)</th><td>{{ {'opted_in': 'Opted in', 'opted_out': 'Opted out'}.get(consent.UTILITY, 'Nothing recorded (updates not allowed)') }}</td></tr>
+      <tr><th>Marketing</th><td>{{ {'opted_in': 'Opted in', 'opted_out': 'Opted out'}.get(consent.MARKETING, 'Nothing recorded (marketing not allowed)') }}</td></tr>
+    </tbody>
+  </table>
+  <form method="post" action="{{ url_for('tenant_dashboard.inbox_consent', tenant_id=g.tenant_id, conversation_id=conversation.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>Category
+      <select name="category"><option value="MARKETING">Marketing</option><option value="UTILITY">Updates (utility)</option></select>
+    </label>
+    <label>Choice
+      <select name="status"><option value="opted_in">Opted in</option><option value="opted_out">Opted out</option></select>
+    </label>
+    <label>How it was given <span class="muted">(for example: "Customer said yes in chat on 1 Dec")</span>
+      <input name="source" minlength="3" maxlength="300" required>
+    </label>
+    <button type="submit">Record consent</button>
+  </form>
+</div>
+
+<div class="card">
+  <h2>Approved templates</h2>
+  {% if not send_enabled %}<p class="muted">Sending is disabled in this environment.</p>{% endif %}
+  {% for o in options %}
+  <div class="template-option">
+    <h3>{{ o.template.name }} <span class="muted">{{ (o.template.meta_category or o.template.category)|title }} · {{ o.template.language }}</span></h3>
+    <p class="wa-body">{{ o.template.body_text }}</p>
+    {% if o.blocker %}
+    <p class="muted">{{ o.blocker }}</p>
+    {% else %}
+    <form method="post" action="{{ url_for('tenant_dashboard.inbox_template_send', tenant_id=g.tenant_id, conversation_id=conversation.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="template_id" value="{{ o.template.id }}">
+      {% for v in o.variables %}
+      <label>{{ v }} <input name="var_{{ v }}" maxlength="1024" required></label>
+      {% endfor %}
+      <button type="submit" {{ 'disabled' if not send_enabled }}>Send</button>
+    </form>
+    {% endif %}
+  </div>
+  {% else %}
+  <p class="muted">No approved templates yet. <a href="{{ url_for('tenant_dashboard.templates', tenant_id=g.tenant_id) }}">Create one</a>.</p>
+  {% endfor %}
+</div>
+<p><a href="{{ url_for('tenant_dashboard.inbox_conversation', tenant_id=g.tenant_id, conversation_id=conversation.id) }}">Back to the conversation</a></p>
+{% endblock %}

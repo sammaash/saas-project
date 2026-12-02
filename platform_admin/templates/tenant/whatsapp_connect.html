@@ -1,0 +1,75 @@
+{% extends "tenant/base.html" %}
+{% block title %}WhatsApp - Tenant Portal{% endblock %}
+{% block content %}
+<h1>WhatsApp</h1>
+<p class="muted">Connect your own WhatsApp Business Account through Meta. Samma never sees your
+Facebook password, and your access token is stored encrypted on the server, never in this page.</p>
+
+{% set status = latest.status if latest else 'not_connected' %}
+<div class="card">
+  <h2>Connection status</h2>
+  <p><span class="badge {{ status }}">{{ labels.get(status, status) }}</span></p>
+  {% if latest %}
+  <table>
+    <tbody>
+      <tr><th>Started</th><td>{{ latest.created_at.strftime('%Y-%m-%d %H:%M') }} UTC</td></tr>
+      {% if latest.display_phone_number %}<tr><th>Phone number</th><td>{{ latest.display_phone_number }}</td></tr>{% endif %}
+      {% if latest.coexistence %}<tr><th>Number type</th><td>WhatsApp Business app number (shared with the app)</td></tr>{% endif %}
+      {% if latest.last_error_message %}<tr><th>What to do</th><td>{{ latest.last_error_message }}</td></tr>{% endif %}
+      {% if latest.status == 'cancelled' and latest.current_step %}<tr><th>Stopped at</th><td>{{ latest.current_step }}</td></tr>{% endif %}
+    </tbody>
+  </table>
+  {% if latest.status in resumable and latest.channel_id %}
+  <form method="post" action="{{ url_for('tenant_dashboard.whatsapp_connect_resume', tenant_id=g.tenant_id, session_id=latest.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit">Resume setup</button>
+  </form>
+  {% endif %}
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>Connect WhatsApp</h2>
+  {% if enabled %}
+  <ol class="muted">
+    <li>Press <strong>Connect WhatsApp</strong>. Meta's own window opens.</li>
+    <li>Sign in to Facebook, choose or create your business and WhatsApp account, and verify your phone number.</li>
+    <li>When Meta finishes, Samma connects the number, subscribes it to messages and registers it.</li>
+    <li>Add a payment method in WhatsApp Manager if Meta asks for one: Meta bills you directly for messages.</li>
+  </ol>
+  <div id="es-connect"
+       data-start-url="{{ url_for('tenant_dashboard.whatsapp_connect_start', tenant_id=g.tenant_id) }}"
+       data-complete-url="{{ url_for('tenant_dashboard.whatsapp_connect_complete', tenant_id=g.tenant_id) }}"
+       data-csrf="{{ csrf_token() }}">
+    <button type="button" id="es-connect-button">Connect WhatsApp</button>
+    <p id="es-connect-status" class="muted" role="status" aria-live="polite"></p>
+  </div>
+  <script src="{{ url_for('static', filename='embedded_signup.js') }}"></script>
+  {% else %}
+  <p>{{ reason }}</p>
+  <p class="muted">Ask your platform administrator to finish the server setup, or to connect your number manually.</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>Your WhatsApp numbers</h2>
+  {% if channels %}
+  <table>
+    <thead><tr><th>Number</th><th>Status</th><th>Connected by</th></tr></thead>
+    <tbody>
+    {% for c in channels %}
+      <tr>
+        <td>{{ c.display_phone_number or 'Number pending' }}</td>
+        <td><span class="badge {{ c.status }}">{{ c.status }}</span></td>
+        <td>{{ 'You, through Meta' if c.created_via == 'embedded_signup' else 'Platform administrator' }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p class="muted">A newly connected number stays <em>pending</em> until it is activated, so the assistant never
+  starts replying to customers before the setup has been checked.</p>
+  {% else %}
+  <p class="muted">No WhatsApp number is connected yet.</p>
+  {% endif %}
+</div>
+{% endblock %}

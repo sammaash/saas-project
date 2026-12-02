@@ -1,0 +1,32 @@
+{% extends "tenant/base.html" %}
+{% block title %}Message templates - Tenant Portal{% endblock %}
+{% block content %}
+<h1>Message templates</h1>
+<p class="muted">Approved templates let you message a customer after the 24-hour reply window has closed.
+Meta reviews every template before it can be used.</p>
+{% if not schema %}
+<div class="card"><p>Message templates are not enabled on this server yet.</p></div>
+{% else %}
+<p><a class="button" href="{{ url_for('tenant_dashboard.templates_new', tenant_id=g.tenant_id) }}">New template</a></p>
+<div class="card">
+  {% if templates %}
+  <table>
+    <thead><tr><th>Name</th><th>Category</th><th>Language</th><th>Status</th><th>Updated</th></tr></thead>
+    <tbody>
+    {% for t in templates %}
+      <tr>
+        <td><a href="{{ url_for('tenant_dashboard.templates_detail', tenant_id=g.tenant_id, template_id=t.id) }}">{{ t.name }}</a>{% if t.version > 1 %} <span class="muted">v{{ t.version }}</span>{% endif %}</td>
+        <td>{{ (t.meta_category or t.category)|title }}{% if t.meta_category and t.meta_category != t.category %} <span class="muted">(changed by Meta)</span>{% endif %}</td>
+        <td>{{ t.language }}</td>
+        <td><span class="badge {{ t.status }}">{{ labels.get(t.status, t.status) }}</span></td>
+        <td>{{ t.updated_at.strftime('%Y-%m-%d %H:%M') }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">No templates yet. Start from a ready-made draft or describe the message to the AI assistant.</p>
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}
