@@ -328,6 +328,9 @@ class Settings:
     whatsapp_app_secret: str | None = None
     whatsapp_graph_api_version: str = "v21.0"
     whatsapp_send_enabled: bool = False
+    #: Broadcast phase 1: ask customers once, after an order or quotation, whether they want
+    #: updates and offers (CONSENT_PROMPT_ENABLED). STOP / START handling is always on.
+    consent_prompt_enabled: bool = False
     #: Explicit opt-in for the Menu Simulator to use a non-loopback configured database.
     #: Default false keeps the simulator local-only.
     menu_simulator_allow_remote_database: bool = False
@@ -424,6 +427,7 @@ class Settings:
                 environ.get("WHATSAPP_GRAPH_API_VERSION", "v21.0").strip() or "v21.0"
             ),
             whatsapp_send_enabled=_flag(environ, "WHATSAPP_SEND_ENABLED"),
+            consent_prompt_enabled=_flag(environ, "CONSENT_PROMPT_ENABLED"),
             menu_simulator_allow_remote_database=_strict_flag(
                 environ, "MENU_SIMULATOR_ALLOW_REMOTE_DATABASE"
             ),
