@@ -39,6 +39,8 @@ from ..authz import (
 )
 from ..services import (
     bot_quality_owner as quality_service,
+    broadcast_pump,
+    broadcasts as broadcasts_service,
     catalogue as catalogue_service,
     conversation_control,
     customers as customers_service,
@@ -915,3 +917,151 @@ def inbox_template_send(tenant_id, conversation_id):
         flash("Template message outcome unknown - pending reconciliation.", "error")
     return redirect(url_for("tenant_dashboard.inbox_conversation", tenant_id=g.tenant_id,
                             conversation_id=conversation_id))
+
+
+# --------------------------------------------------------------------------- broadcasts
+# Owner-only (0056). See services/broadcasts.py for the lifecycle and the safeguards.
+def _broadcast_redirect(broadcast_id):
+    return redirect(url_for("tenant_dashboard.broadcasts_detail", tenant_id=g.tenant_id,
+                            broadcast_id=broadcast_id))
+
+
+def _broadcast_form_page(settings, broadcast=None):
+    choices = broadcasts_service.sendable_templates(settings, g.tenant_id)
+    chosen_id = request.values.get("template_id") or (broadcast or {}).get("template_id")
+    chosen = next((t for t in choices if str(t["id"]) == str(chosen_id or "")), None)
+    return render_template(
+        "tenant/broadcast_edit.html", broadcast=broadcast or {}, templates=choices,
+        chosen=chosen,
+        variables=broadcasts_service.template_variables(chosen) if chosen else [],
+        preview=templates_service.render_preview(chosen) if chosen else None,
+        form=request.form)
+
+
+@tenant_dashboard_bp.get("/t/<uuid:tenant_id>/broadcasts")
+@owner_required
+def broadcasts(tenant_id):
+    listing = broadcasts_service.list_broadcasts(context().settings, g.tenant_id)
+    return render_template("tenant/broadcasts.html", schema=listing["schema"],
+                           broadcasts=listing["broadcasts"],
+                           labels=broadcasts_service.STATUS_LABELS)
+
+
+@tenant_dashboard_bp.route("/t/<uuid:tenant_id>/broadcasts/new", methods=["GET", "POST"])
+@owner_required
+def broadcasts_new(tenant_id):
+    settings = context().settings
+    if request.method == "POST" and request.form.get("action") == "save":
+        try:
+            new_id = broadcasts_service.save_draft(settings, g.tenant_id,
+                                                   str(g.tenant_user_id), request.form)
+        except ServiceError as error:
+            flash(error.message, "error")
+        else:
+            flash("Draft saved. Check who will receive it, then send a test to yourself.")
+            return _broadcast_redirect(new_id)
+    return _broadcast_form_page(settings)
+
+
+@tenant_dashboard_bp.route("/t/<uuid:tenant_id>/broadcasts/<uuid:broadcast_id>/edit",
+                           methods=["GET", "POST"])
+@owner_required
+def broadcasts_edit(tenant_id, broadcast_id):
+    settings = context().settings
+    broadcast = broadcasts_service.get_broadcast(settings, g.tenant_id, str(broadcast_id))
+    if broadcast["status"] != "draft":
+        raise ServiceError("Only a draft can be edited.", 409)
+    if request.method == "POST" and request.form.get("action") == "save":
+        try:
+            broadcasts_service.save_draft(settings, g.tenant_id, str(g.tenant_user_id),
+                                          request.form, str(broadcast_id))
+        except ServiceError as error:
+            flash(error.message, "error")
+        else:
+            flash("Draft saved.")
+            return _broadcast_redirect(broadcast_id)
+    return _broadcast_form_page(settings, broadcast)
+
+
+@tenant_dashboard_bp.get("/t/<uuid:tenant_id>/broadcasts/<uuid:broadcast_id>")
+@owner_required
+def broadcasts_detail(tenant_id, broadcast_id):
+    settings = context().settings
+    broadcast = broadcasts_service.get_broadcast(settings, g.tenant_id, str(broadcast_id))
+    zone = broadcasts_service.tenant_zone(settings, g.tenant_id)
+    audience = report = None
+    if broadcast["status"] == "draft":
+        audience = broadcasts_service.preview(settings, g.tenant_id, str(broadcast_id))
+    else:
+        report = broadcasts_service.report(settings, g.tenant_id, str(broadcast_id))
+    return render_template(
+        "tenant/broadcast_detail.html", broadcast=broadcast, audience=audience, report=report,
+        labels=broadcasts_service.STATUS_LABELS,
+        values=broadcasts_service.describe_values(broadcast),
+        template=templates_service.get_template(settings, g.tenant_id,
+                                                str(broadcast["template_id"])),
+        zone=zone, fmt_time=_time_formatter(zone), send_enabled=settings.whatsapp_send_enabled,
+        sender_enabled=broadcast_pump.enabled(settings),
+        pace=broadcasts_service.pacing(settings),
+        max_tests=broadcasts_service.MAX_TEST_SENDS,
+        max_recipients=broadcasts_service.MAX_RECIPIENTS)
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/broadcasts/<uuid:broadcast_id>/test")
+@owner_required
+def broadcasts_test(tenant_id, broadcast_id):
+    settings = context().settings
+    try:
+        broadcasts_service.test_send(
+            settings, g.tenant_id, str(g.tenant_user_id), str(broadcast_id),
+            request.form.get("phone") or "",
+            send=lambda **kw: whatsapp_service.send_template(settings, tenant_id=g.tenant_id,
+                                                             **kw))
+    except ServiceError as error:
+        flash(error.message, "error")
+    else:
+        flash("Test message sent. Check your WhatsApp.")
+    return _broadcast_redirect(broadcast_id)
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/broadcasts/<uuid:broadcast_id>/confirm")
+@owner_required
+def broadcasts_confirm(tenant_id, broadcast_id):
+    settings = context().settings
+    try:
+        scheduled_at = broadcasts_service.parse_schedule(
+            request.form.get("scheduled_at"),
+            broadcasts_service.tenant_zone(settings, g.tenant_id))
+        result = broadcasts_service.confirm(
+            settings, g.tenant_id, str(g.tenant_user_id), str(broadcast_id),
+            typed=request.form.get("typed") or "", expected_count=request.form.get("count"),
+            expected_digest=request.form.get("digest") or "", scheduled_at=scheduled_at)
+    except ServiceError as error:
+        flash(error.message, "error")
+    else:
+        flash(f"Scheduled for {result['count']} customers." if result["status"] == "scheduled"
+              else f"Sending to {result['count']} customers has started.")
+    return _broadcast_redirect(broadcast_id)
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/broadcasts/<uuid:broadcast_id>/<action>")
+@owner_required
+def broadcasts_control(tenant_id, broadcast_id, action):
+    settings = context().settings
+    user_id = str(g.tenant_user_id)
+    if action not in ("pause", "resume", "cancel"):
+        abort(404)
+    try:
+        if action == "pause":
+            broadcasts_service.pause(settings, g.tenant_id, user_id, str(broadcast_id))
+            flash("Paused. Nothing more is sent until you resume.")
+        elif action == "resume":
+            broadcasts_service.resume(settings, g.tenant_id, user_id, str(broadcast_id))
+            flash("Resumed.")
+        else:
+            skipped = broadcasts_service.cancel(settings, g.tenant_id, user_id,
+                                                str(broadcast_id))
+            flash(f"Cancelled. {skipped} customers will not receive it.")
+    except ServiceError as error:
+        flash(error.message, "error")
+    return _broadcast_redirect(broadcast_id)

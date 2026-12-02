@@ -1,0 +1,73 @@
+{% extends "tenant/base.html" %}
+{% block title %}{{ 'Edit broadcast' if broadcast.id else 'New broadcast' }} - Tenant Portal{% endblock %}
+{% block content %}
+<h1>{{ 'Edit broadcast' if broadcast.id else 'New broadcast' }}</h1>
+{% if not templates %}
+<div class="card">
+  <p>You have no template that Meta has approved yet. A broadcast can only send an approved
+  template.</p>
+  <p><a class="button" href="{{ url_for('tenant_dashboard.templates', tenant_id=g.tenant_id) }}">Go to message templates</a></p>
+</div>
+{% else %}
+<div class="card">
+  <h2>1. Choose the template</h2>
+  <form method="get">
+    <label>Approved template
+      <select name="template_id" onchange="this.form.submit()">
+        <option value="">Choose...</option>
+        {% for t in templates %}
+        <option value="{{ t.id }}" {{ 'selected' if chosen and t.id|string == chosen.id|string }}>{{ t.name }} ({{ (t.meta_category or t.category)|title }}, {{ t.language }})</option>
+        {% endfor %}
+      </select>
+    </label>
+    <noscript><button type="submit" class="secondary">Choose</button></noscript>
+  </form>
+</div>
+
+{% if chosen %}
+{% set saved = broadcast.get('variable_values') or {} %}
+<form method="post">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="template_id" value="{{ chosen.id }}">
+  <div class="grid-2">
+    <div class="card">
+      <h2>2. Fill it in</h2>
+      <label>Broadcast name <span class="muted">(only you see this)</span>
+        <input name="name" maxlength="120" required value="{{ form.get('name') or broadcast.get('name') or '' }}">
+      </label>
+      {% for v in variables %}
+      {% set spec = saved.get(v) or {} %}
+      {% set source = form.get('source_' ~ v) or spec.get('source') or ('customer_name' if 'name' in v else 'fixed') %}
+      <fieldset>
+        <legend>{{ v }}</legend>
+        <label class="check"><input type="radio" name="source_{{ v }}" value="fixed" {{ 'checked' if source == 'fixed' }}> The same text for everyone</label>
+        <input name="value_{{ v }}" maxlength="1024" value="{{ form.get('value_' ~ v) or spec.get('value') or '' }}">
+        <label class="check"><input type="radio" name="source_{{ v }}" value="customer_name" {{ 'checked' if source == 'customer_name' }}> Each customer's first name, or if unknown:</label>
+        <input name="fallback_{{ v }}" maxlength="60" placeholder="there" value="{{ form.get('fallback_' ~ v) or spec.get('fallback') or '' }}">
+      </fieldset>
+      {% endfor %}
+      <h2>3. Who receives it</h2>
+      <p class="muted">Everyone who opted in to {{ 'marketing' if (chosen.meta_category or chosen.category) == 'MARKETING' else 'updates' }}
+      on this WhatsApp number and has not opted out. You can narrow it down:</p>
+      <label>Only customers with a confirmed order in the last
+        <input name="ordered_within_days" type="number" min="1" max="365" style="width:6rem"
+               value="{{ form.get('ordered_within_days') or (broadcast.get('audience') or {}).get('ordered_within_days') or '' }}"> days
+        <span class="muted">(leave empty for everyone who opted in)</span>
+      </label>
+      <p><button type="submit" name="action" value="save">Save draft</button></p>
+      <p class="muted">Nothing is sent yet. Next you will see exactly who would receive it.</p>
+    </div>
+    <div class="card">
+      <h2>Template</h2>
+      <div class="wa-preview">
+        {% if preview.header %}<strong>{{ preview.header }}</strong><br>{% endif %}
+        <span class="wa-body">{{ preview.body }}</span>
+        {% if preview.footer %}<br><small class="muted">{{ preview.footer }}</small>{% endif %}
+      </div>
+      <p class="muted">Variables show Meta's example values here.</p>
+    </div>
+  </div>
+</form>
+{% endif %}
+{% endif %}
+{% endblock %}
