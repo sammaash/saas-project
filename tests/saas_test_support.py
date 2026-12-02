@@ -129,6 +129,12 @@ TENANT_SCOPED_TABLES: tuple[tuple[str, str], ...] = (
     ("whatsapp_templates", "tenant_id"),
     ("whatsapp_template_events", "tenant_id"),
     ("customer_messaging_consents", "tenant_id"),
+    # Migration 0056: broadcasts, their frozen audience and append-only history
+    # (backend only; no DELETE grant; the provisioner reads broadcasts through one
+    # definer function).
+    ("broadcasts", "tenant_id"),
+    ("broadcast_recipients", "tenant_id"),
+    ("broadcast_events", "tenant_id"),
 )
 
 # Tables that the `authenticated` dashboard role holds no grant on at all, so a dashboard
@@ -183,6 +189,10 @@ AUTHENTICATED_INACCESSIBLE_TABLES = frozenset(
         "whatsapp_templates",
         "whatsapp_template_events",
         "customer_messaging_consents",
+        # 0056: app_backend (and SELECT on broadcasts for the provisioner) only.
+        "broadcasts",
+        "broadcast_recipients",
+        "broadcast_events",
     }
 )
 

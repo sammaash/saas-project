@@ -336,8 +336,22 @@ class PrototypeSafetyTests(_InboxTestCase):
         self.assertIn("send=lambda: whatsapp_service.send_text(", source)
         self.assertIn("outbound_dispatch.dispatch_reply(", source)
         # Template messages follow the same rule.
-        self.assertEqual(source.count("send_template("), 1)
+        self.assertEqual(source.count("send_template("), 2)
         self.assertIn("send=lambda: whatsapp_service.send_template(", source)
+        # The one declared exception (broadcasts, 0056): the owner's TEST send to their own
+        # number, typed in the form. It has no customer and no conversation, so there is no
+        # conversation lock or AI mode to respect; it is owner-only, capped at 5 per broadcast
+        # and recorded with the number masked (tests/test_broadcasts.py). Customer broadcast
+        # messages go through outbound_dispatch.dispatch_reply in the broadcast sender.
+        test_route = source[source.index("def broadcasts_test("):]
+        test_route = test_route[:test_route.index("\n@tenant_dashboard_bp")]
+        self.assertIn("send=lambda **kw: whatsapp_service.send_template(", test_route)
+        self.assertNotIn("send_template(", source.replace(test_route, "").replace(
+            "send=lambda: whatsapp_service.send_template(", "", 1))
+        sender = (REPO / "platform_admin" / "services" / "broadcasts.py").read_text(
+            encoding="utf-8")
+        self.assertIn("outcome = dispatch(", sender)
+        self.assertIn('sender_type="staff"', sender)
 
     def test_whatsapp_sending_stays_disabled_by_default(self):
         self.assertIs(Settings(secret_key="s" * 40).whatsapp_send_enabled, False)
