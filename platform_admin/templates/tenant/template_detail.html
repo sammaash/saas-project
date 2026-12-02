@@ -1,0 +1,99 @@
+{% extends "tenant/base.html" %}
+{% block title %}{{ template.name }} - Message templates{% endblock %}
+{% block content %}
+<h1>{{ template.name }} <span class="muted">v{{ template.version }}</span></h1>
+<p><span class="badge {{ template.status }}">{{ labels.get(template.status, template.status) }}</span></p>
+
+<div class="card">
+  <table>
+    <tbody>
+      <tr><th>WhatsApp number</th><td>{{ (channel.display_phone_number or channel.phone_number_id) if channel else 'No longer connected' }}</td></tr>
+      <tr><th>Language</th><td>{{ template.language }}</td></tr>
+      <tr><th>Category chosen</th><td>{{ template.category|title }}</td></tr>
+      {% if template.meta_category %}<tr><th>Category per Meta</th><td>{{ template.meta_category|title }}{% if template.meta_category != template.category %} <strong>(Meta changed it)</strong>{% endif %}</td></tr>{% endif %}
+      {% if recommended != template.category %}<tr><th>Category advice</th><td>{{ recommended|title }}: {{ category_reason }}</td></tr>{% endif %}
+      {% if template.meta_template_id %}<tr><th>Meta template id</th><td>{{ template.meta_template_id }}</td></tr>{% endif %}
+      {% if template.meta_status %}<tr><th>Meta status</th><td>{{ template.meta_status }}{% if template.last_synced_at %} <span class="muted">(as of {{ template.last_synced_at.strftime('%Y-%m-%d %H:%M') }} UTC)</span>{% endif %}</td></tr>{% endif %}
+      {% if template.rejected_reason %}<tr><th>Rejection reason</th><td>{{ template.rejected_reason }}</td></tr>{% endif %}
+      {% if template.quality_score %}<tr><th>Quality</th><td>{{ template.quality_score }}</td></tr>{% endif %}
+      {% if template.approved_at %}<tr><th>Approved by owner</th><td>{{ template.approved_at.strftime('%Y-%m-%d %H:%M') }} UTC</td></tr>{% endif %}
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h2>Preview</h2>
+  <div class="wa-preview">
+    {% if preview.header %}<strong>{{ preview.header }}</strong><br>{% endif %}
+    <span class="wa-body">{{ preview.body }}</span>
+    {% if preview.footer %}<br><small class="muted">{{ preview.footer }}</small>{% endif %}
+  </div>
+  <p class="muted">Example values are shown in place of the variables.</p>
+</div>
+
+{% if validation.errors or validation.risks %}
+<div class="card">
+  <h2>Checks</h2>
+  {% if validation.errors %}<ul class="error-list">{% for e in validation.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+  {% if validation.risks %}<ul class="warning-list">{% for r in validation.risks %}<li>{{ r }}</li>{% endfor %}</ul>{% endif %}
+</div>
+{% endif %}
+
+<div class="card actions">
+  <h2>Next step</h2>
+  {% set is_owner = g.get('tenant_role') == 'owner' %}
+  {% if editable %}<a class="button" href="{{ url_for('tenant_dashboard.templates_edit', tenant_id=g.tenant_id, template_id=template.id) }}">Edit</a>{% endif %}
+  {% if template.status == 'draft' %}
+  <form method="post" action="{{ url_for('tenant_dashboard.templates_validate', tenant_id=g.tenant_id, template_id=template.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit">Validate</button>
+  </form>
+  {% elif template.status == 'validated' %}
+    {% if is_owner %}
+    <form method="post" action="{{ url_for('tenant_dashboard.templates_approve', tenant_id=g.tenant_id, template_id=template.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit">Approve this wording</button>
+    </form>
+    {% else %}<p class="muted">An owner of this business must approve the wording.</p>{% endif %}
+  {% elif template.status == 'owner_approved' %}
+    {% if is_owner %}
+    <form method="post" action="{{ url_for('tenant_dashboard.templates_submit', tenant_id=g.tenant_id, template_id=template.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit">Submit to Meta</button>
+    </form>
+    <p class="muted">Submitting sends this exact wording to Meta for review under your WhatsApp account.</p>
+    {% else %}<p class="muted">An owner submits approved templates to Meta.</p>{% endif %}
+  {% elif template.status == 'submitting' %}
+    <p>Submission in progress. Reload in a moment. If it stays here, use Check with Meta.</p>
+  {% endif %}
+  {% if template.status in ('submitting', 'submit_unknown', 'pending', 'approved', 'rejected', 'paused', 'disabled') %}
+  <form method="post" action="{{ url_for('tenant_dashboard.templates_refresh', tenant_id=g.tenant_id, template_id=template.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit">Check with Meta</button>
+  </form>
+  {% endif %}
+  {% if revisable %}
+  <form method="post" action="{{ url_for('tenant_dashboard.templates_revise', tenant_id=g.tenant_id, template_id=template.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit">Revise</button>
+  </form>
+  {% endif %}
+  {% if is_owner and template.status not in ('submitting', 'submit_unknown') %}
+  <form method="post" action="{{ url_for('tenant_dashboard.templates_archive', tenant_id=g.tenant_id, template_id=template.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit" class="secondary">Archive</button>
+  </form>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>History</h2>
+  <table>
+    <thead><tr><th>When (UTC)</th><th>What</th><th>Status</th></tr></thead>
+    <tbody>
+    {% for h in template.history %}
+      <tr>
+        <td>{{ h.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
+        <td>{{ h.event|replace('_', ' ') }}{% if h.detail.meta_status %}: Meta says {{ h.detail.meta_status }}{% endif %}{% if h.detail.to %}: {{ h.detail['from'] }} &rarr; {{ h.detail.to }}{% endif %}{% if h.detail.source %} <span class="muted">({{ h.detail.source }})</span>{% endif %}</td>
+        <td>{{ labels.get(h.to_status, h.to_status or '') }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+<p><a href="{{ url_for('tenant_dashboard.templates', tenant_id=g.tenant_id) }}">Back to templates</a></p>
+{% endblock %}

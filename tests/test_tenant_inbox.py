@@ -321,6 +321,10 @@ class PrototypeSafetyTests(_InboxTestCase):
                 "/t/<uuid:tenant_id>/inbox/<uuid:conversation_id>/mode",
                 "/t/<uuid:tenant_id>/inbox/<uuid:conversation_id>/attention",
                 "/t/<uuid:tenant_id>/inbox/<uuid:conversation_id>/reply",
+                # Message templates (0055): record consent; send an approved template
+                # (through the same dispatch boundary as a staff reply).
+                "/t/<uuid:tenant_id>/inbox/<uuid:conversation_id>/consent",
+                "/t/<uuid:tenant_id>/inbox/<uuid:conversation_id>/template",
             },
         )
 
@@ -331,6 +335,9 @@ class PrototypeSafetyTests(_InboxTestCase):
         self.assertEqual(source.count("send_text("), 1)
         self.assertIn("send=lambda: whatsapp_service.send_text(", source)
         self.assertIn("outbound_dispatch.dispatch_reply(", source)
+        # Template messages follow the same rule.
+        self.assertEqual(source.count("send_template("), 1)
+        self.assertIn("send=lambda: whatsapp_service.send_template(", source)
 
     def test_whatsapp_sending_stays_disabled_by_default(self):
         self.assertIs(Settings(secret_key="s" * 40).whatsapp_send_enabled, False)

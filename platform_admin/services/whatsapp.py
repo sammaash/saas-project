@@ -389,10 +389,60 @@ def save_conversation(
         )
 
 
-def access_token(settings: Settings, tenant_id: str, credentials_ref: str | None) -> str:
+class VaultUnreadable(ServiceError):
+    """The database holding the vault could not be read (not: a refused credential)."""
+
+
+def _vault_business_token(
+    settings: Settings, tenant_id: str, phone_number_id: str
+) -> str | None:
+    """The channel's vault ``business_token``, or None when the channel has no vault row.
+
+    The contract from docs/CHANNEL_CREDENTIALS.md (0040), made kind-specific by 0054:
+
+    * live row            -> its decrypted token;
+    * revoked/expired row -> VaultError (refuse; NEVER fall back to the environment);
+    * no row              -> None (the pre-existing environment-variable path).
+
+    A database without migration 0054 has no accessor function; that is the same state
+    as "no row", so channels keep working exactly as before the vault existed.
+    """
+    from . import credential_vault  # noqa: PLC0415 - keep import cost off the hot path
+
+    try:
+        with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+            cursor.execute(
+                "select id from public.tenant_channels "
+                "where phone_number_id = %s and tenant_id = app.current_tenant_id()",
+                (phone_number_id,),
+            )
+            found = cursor.fetchone()
+            if found is None:
+                return None
+            channel_id = str(found[0])
+            row = credential_vault.read_row(cursor, channel_id, "business_token")
+    except Exception as error:  # noqa: BLE001
+        if getattr(error, "sqlstate", None) == "42883":  # 0054 not applied
+            return None
+        raise VaultUnreadable("Sending is unavailable right now.", 503) from error
+    if row is None:
+        return None
+    return credential_vault.decrypt(row, channel_id=channel_id, kind="business_token")
+
+
+def access_token(
+    settings: Settings,
+    tenant_id: str,
+    credentials_ref: str | None,
+    phone_number_id: str | None = None,
+) -> str:
     expected_ref = f"tenants/{tenant_id}/whatsapp"
     if credentials_ref != expected_ref:
         raise ServiceError("WhatsApp credentials are not configured for this tenant.", 503)
+    if phone_number_id:
+        vaulted = _vault_business_token(settings, tenant_id, phone_number_id)
+        if vaulted is not None:
+            return vaulted
     token = os.environ.get(f"WHATSAPP_ACCESS_TOKEN_{tenant_id.replace('-', '_').upper()}", "")
     if not token:
         raise ServiceError("WhatsApp credentials are not configured for this tenant.", 503)
@@ -618,9 +668,19 @@ def _post_message(
     """
     if not settings.whatsapp_send_enabled:
         raise ServiceError("WhatsApp sending is disabled in this environment.", 503)
-    if not _channel_already_verified(verified_channel, tenant_id, phone_number_id):
+    already_verified = _channel_already_verified(verified_channel, tenant_id, phone_number_id)
+    if not already_verified:
         require_sendable_channel(settings, tenant_id, phone_number_id)
-    token = access_token(settings, tenant_id, credentials_ref)
+    try:
+        token = access_token(settings, tenant_id, credentials_ref, phone_number_id)
+    except VaultUnreadable:
+        # Only the database-unavailable fallback (S1, ``verified_channel``) may continue
+        # without the vault, and only because the database itself could not be read: it then
+        # keeps the pre-vault environment path. A revoked or expired vault credential is a
+        # VaultError, never caught here, so it is refused on every path.
+        if not already_verified:
+            raise
+        token = access_token(settings, tenant_id, credentials_ref, None)
     outbound = urllib.request.Request(
         f"https://graph.facebook.com/{settings.whatsapp_graph_api_version}/"
         f"{phone_number_id}/messages",
@@ -684,6 +744,49 @@ def send_text(
         credentials_ref=credentials_ref,
         payload=payload,
         verified_channel=verified_channel,
+    )
+
+
+def build_template_payload(
+    *, recipient: str, name: str, language: str, header_text: str | None, body_text: str,
+    values: dict[str, str],
+) -> dict[str, Any]:
+    """A named-parameter template message (Cloud API ``type: template``)."""
+    placeholder = re.compile(r"\{\{\s*([a-z][a-z0-9_]*)\s*\}\}")
+    components: list[dict[str, Any]] = []
+    for kind, text in (("header", header_text), ("body", body_text)):
+        names = list(dict.fromkeys(placeholder.findall(text or "")))
+        if names:
+            components.append({"type": kind, "parameters": [
+                {"type": "text", "parameter_name": n, "text": values[n]} for n in names]})
+    template: dict[str, Any] = {"name": name, "language": {"code": language}}
+    if components:
+        template["components"] = components
+    return {"messaging_product": "whatsapp", "to": recipient, "type": "template",
+            "template": template}
+
+
+def send_template(
+    settings: Settings,
+    *,
+    phone_number_id: str,
+    tenant_id: str,
+    credentials_ref: str | None,
+    recipient: str,
+    template: dict[str, Any],
+    values: dict[str, str],
+) -> str:
+    """Send one approved template message and return its wamid (same gate as all sends)."""
+    return _post_message(
+        settings,
+        phone_number_id=phone_number_id,
+        tenant_id=tenant_id,
+        credentials_ref=credentials_ref,
+        payload=build_template_payload(
+            recipient=recipient, name=template["name"], language=template["language"],
+            header_text=template.get("header_text"), body_text=template["body_text"],
+            values=values,
+        ),
     )
 
 
@@ -805,7 +908,7 @@ def upload_media(
     if not content:
         raise ServiceError("The document is empty.", 400)
     require_sendable_channel(settings, tenant_id, phone_number_id)
-    token = access_token(settings, tenant_id, credentials_ref)
+    token = access_token(settings, tenant_id, credentials_ref, phone_number_id)
     body, content_type = _multipart(
         {"messaging_product": "whatsapp", "type": mime_type},
         file_field="file",

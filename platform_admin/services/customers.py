@@ -482,8 +482,13 @@ def add_staff_reply(
     conversation_id: str,
     actor_user_id: str,
     body_text: str,
+    message_type: str = "text",
+    payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Record a staff reply and take human ownership in ONE transaction.
+
+    ``message_type``/``payload`` are set only by the template send ('template' plus the
+    template id, name, language and values); every other caller keeps the text defaults.
 
     TXN A' of the dispatch design: flip ``ai_mode`` to ``human`` (with its audit
     event) and insert the outbound ``sender_type='staff'`` row atomically, so any
@@ -542,9 +547,9 @@ def add_staff_reply(
                 conversation_id,
                 direction="outbound",
                 sender_type="staff",
-                message_type="text",
+                message_type=message_type,
                 body_text=text,
-                payload={"text": text},
+                payload=payload if payload is not None else {"text": text},
             )
     except ServiceError:
         raise

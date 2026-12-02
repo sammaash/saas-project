@@ -122,6 +122,13 @@ TENANT_SCOPED_TABLES: tuple[tuple[str, str], ...] = (
     # Migration 0040. The encrypted credential vault is tenant-owned, but it is the one
     # table NO application role may read directly -- see APP_BACKEND_INACCESSIBLE_TABLES.
     ("channel_credentials", "tenant_id"),
+    # Migration 0054: Embedded Signup sessions (backend + provisioner; no DELETE grant).
+    ("whatsapp_signup_sessions", "tenant_id"),
+    # Migration 0055: message templates, their append-only history, and messaging consent
+    # (backend only; no DELETE grant).
+    ("whatsapp_templates", "tenant_id"),
+    ("whatsapp_template_events", "tenant_id"),
+    ("customer_messaging_consents", "tenant_id"),
 )
 
 # Tables that the `authenticated` dashboard role holds no grant on at all, so a dashboard
@@ -171,6 +178,11 @@ AUTHENTICATED_INACCESSIBLE_TABLES = frozenset(
         "bot_evaluations",
         "bot_evaluation_results",
         "bot_quality_tenant_rules",
+        # 0054 / 0055: app_backend (and for signup sessions the provisioner) only.
+        "whatsapp_signup_sessions",
+        "whatsapp_templates",
+        "whatsapp_template_events",
+        "customer_messaging_consents",
     }
 )
 

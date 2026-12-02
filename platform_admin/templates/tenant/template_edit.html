@@ -1,0 +1,111 @@
+{% extends "tenant/base.html" %}
+{% block title %}{{ 'Edit' if editing else 'New' }} template - Tenant Portal{% endblock %}
+{% block content %}
+<h1>{{ 'Edit template' if editing else 'New message template' }}</h1>
+
+{% if not editing %}
+<div class="card">
+  <h2>Start from</h2>
+  <form method="post" class="inline-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="action" value="starter">
+    <label>Ready-made draft
+      <select name="starter">
+        {% for key, s in starters.items() %}<option value="{{ key }}">{{ s.label }}</option>{% endfor %}
+      </select>
+    </label>
+    <button type="submit">Use this draft</button>
+  </form>
+  {% if ai_enabled %}
+  <form method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="action" value="ai">
+    <label>Or describe the message for the AI assistant
+      <textarea name="purpose" rows="3" maxlength="600" placeholder="For example: tell a customer their cake order is ready for collection"></textarea>
+    </label>
+    <label>Intended use
+      <select name="category_hint">
+        <option value="UTILITY">Update about a customer's order, quotation, booking or payment</option>
+        <option value="MARKETING">Promotion, offer or news</option>
+      </select>
+    </label>
+    <button type="submit">Draft with AI</button>
+    <p class="muted">The assistant only proposes wording. You review everything, and nothing is sent to Meta until an owner approves and submits it.</p>
+  </form>
+  {% endif %}
+</div>
+{% endif %}
+
+{% if validation %}
+<div class="card">
+  <h2>Checks</h2>
+  {% if validation.errors %}<ul class="error-list">{% for e in validation.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+  {% if validation.risks %}<ul class="warning-list">{% for r in validation.risks %}<li>{{ r }}</li>{% endfor %}</ul>{% endif %}
+  {% if not validation.errors and not validation.risks %}<p>No problems found.</p>{% endif %}
+  {% if category_reason %}<p class="muted">Category advice: {{ category_reason }}</p>{% endif %}
+</div>
+{% endif %}
+
+<div class="card">
+  <form method="post" action="{{ url_for('tenant_dashboard.templates_edit', tenant_id=g.tenant_id, template_id=template.id) if editing else url_for('tenant_dashboard.templates_new', tenant_id=g.tenant_id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="action" value="save">
+    {% if not editing %}
+    <label>WhatsApp number
+      <select name="channel_id" required>
+        {% for c in channels %}<option value="{{ c.id }}">{{ c.display_phone_number or c.phone_number_id }}</option>{% endfor %}
+      </select>
+    </label>
+    {% if not channels %}<p class="muted">Connect a WhatsApp number first: templates belong to a WhatsApp account.</p>{% endif %}
+    {% endif %}
+    <label>Name <span class="muted">(lowercase letters, numbers and underscores)</span>
+      <input name="name" value="{{ template.name or '' }}" maxlength="512" pattern="[a-z0-9_]+" required{{ ' readonly' if template.meta_template_id }}>
+    </label>
+    <label>Language
+      <select name="language">
+        {% for code, label in languages %}<option value="{{ code }}" {{ 'selected' if template.language == code }}>{{ label }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Category
+      <select name="category">
+        <option value="UTILITY" {{ 'selected' if template.category == 'UTILITY' }}>Utility: about a specific order, quotation, booking or payment</option>
+        <option value="MARKETING" {{ 'selected' if template.category == 'MARKETING' }}>Marketing: promotions, offers, news</option>
+      </select>
+    </label>
+    <label>Header <span class="muted">(optional, up to 60 characters)</span>
+      <input name="header_text" value="{{ template.header_text or '' }}" maxlength="60">
+    </label>
+    <label>Message body <span class="muted">(up to 1,024 characters; variables look like {{ '{{customer_name}}' }})</span>
+      <textarea name="body_text" rows="6" maxlength="1024" required>{{ template.body_text or '' }}</textarea>
+    </label>
+    <label>Footer <span class="muted">(optional, up to 60 characters, no variables)</span>
+      <input name="footer_text" value="{{ template.footer_text or '' }}" maxlength="60">
+    </label>
+    <fieldset>
+      <legend>Variables and example values (Meta needs an example for each)</legend>
+      {% set vars = template.variables or [] %}
+      {% for i in range(6) %}
+      {% set v = vars[i] if i < vars|length else {} %}
+      <div class="var-row">
+        <input name="var_name" value="{{ v.name or '' }}" placeholder="variable_name" maxlength="64" aria-label="Variable {{ i + 1 }} name">
+        <input name="var_example" value="{{ v.example or '' }}" placeholder="Example value" maxlength="200" aria-label="Variable {{ i + 1 }} example">
+        <input name="var_description" value="{{ v.description or '' }}" placeholder="What it is" maxlength="200" aria-label="Variable {{ i + 1 }} description">
+      </div>
+      {% endfor %}
+    </fieldset>
+    <button type="submit">Save draft</button>
+  </form>
+</div>
+
+{% if template.body_text %}
+<div class="card">
+  <h2>Preview</h2>
+  <div class="wa-preview">
+    {% if preview.header %}<strong>{{ preview.header }}</strong><br>{% endif %}
+    <span class="wa-body">{{ preview.body }}</span>
+    {% if preview.footer %}<br><small class="muted">{{ preview.footer }}</small>{% endif %}
+  </div>
+</div>
+{% endif %}
+<p><a href="{{ url_for('tenant_dashboard.templates', tenant_id=g.tenant_id) }}">Back to templates</a></p>
+{% endblock %}

@@ -39,6 +39,7 @@ from ..services import handover as handover_service
 from ..services import human_request as human_request_service
 from ..services import members as members_service
 from ..services import menu as menu_service
+from ..services import message_templates as message_templates_service
 from ..services import menu_simulator as menu_simulator_service
 from ..services import outbound_dispatch
 from ..services import playground as playground_service
@@ -1483,6 +1484,15 @@ def _whatsapp_webhook_turn(state: dict):
         statuses = whatsapp_service.parse_status_events(payload)
         if statuses:
             _apply_delivery_statuses(settings, statuses)
+        # Template review results and category changes (account-level fields). Applied
+        # only to the one tenant that owns the account; duplicates are ignored. Checked even
+        # when the same delivery also carried message statuses, so neither is dropped.
+        if message_templates_service.is_template_webhook(payload):
+            changed = message_templates_service.handle_webhook(settings, payload)
+            if statuses:
+                return jsonify(ok=True, statuses=len(statuses), templates=changed)
+            return jsonify(ok=True, templates=changed)
+        if statuses:
             return jsonify(ok=True, statuses=len(statuses))
         return jsonify(ok=True, ignored=True)
     if event["kind"] != "text":

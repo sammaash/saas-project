@@ -42,7 +42,9 @@ from ..services import (
     catalogue as catalogue_service,
     conversation_control,
     customers as customers_service,
+    embedded_signup,
     handover as handover_service,
+    message_templates as templates_service,
     outbound_dispatch,
     quotations as quotations_service,
     tenants as tenants_service,
@@ -583,3 +585,333 @@ def inbox_reply(tenant_id, conversation_id):
     return redirect(
         url_for("tenant_dashboard.inbox_conversation", tenant_id=g.tenant_id, conversation_id=conversation_id)
     )
+
+
+# -- WhatsApp Embedded Signup (tenant OWNERS only) ----------------------------------------
+@tenant_dashboard_bp.get("/t/<uuid:tenant_id>/whatsapp")
+@owner_required
+def whatsapp_connect(tenant_id):
+    settings = context().settings
+    enabled, reason = embedded_signup.availability(settings)
+    state = embedded_signup.overview(settings, g.tenant_id)
+    g.csp_allow_meta_sdk = enabled and state["schema"]
+    return render_template(
+        "tenant/whatsapp_connect.html",
+        enabled=enabled and state["schema"],
+        reason=reason if state["schema"] else "WhatsApp signup is not enabled on this server yet.",
+        latest=state["latest"],
+        channels=state["channels"],
+        labels=embedded_signup.STATUS_LABELS,
+        resumable=embedded_signup.RESUMABLE,
+    )
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/whatsapp/connect/start")
+@owner_required
+def whatsapp_connect_start(tenant_id):
+    try:
+        started = embedded_signup.start(context().settings, g.tenant_id, str(g.tenant_user_id))
+    except ServiceError as error:
+        return jsonify(ok=False, error=error.message), error.status
+    # The state is returned once, to the owner's own page, over the same session.
+    return jsonify(ok=True, **started)
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/whatsapp/connect/complete")
+@owner_required
+def whatsapp_connect_complete(tenant_id):
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify(ok=False, error="Invalid request."), 400
+    form = {key: payload.get(key) for key in (
+        "state", "event", "code", "waba_id", "phone_number_id", "business_id",
+        "current_step", "error_code", "error_message")}
+    try:
+        result = embedded_signup.complete(
+            context().settings, g.tenant_id, str(g.tenant_user_id), form
+        )
+    except ServiceError as error:
+        return jsonify(ok=False, error=error.message), error.status
+    return jsonify(ok=True, status=result.get("status"), message=result.get("message"))
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/whatsapp/connect/<uuid:session_id>/resume")
+@owner_required
+def whatsapp_connect_resume(tenant_id, session_id):
+    try:
+        result = embedded_signup.resume(context().settings, g.tenant_id, str(session_id))
+    except ServiceError as error:
+        flash(error.message, "error")
+        return redirect(url_for("tenant_dashboard.whatsapp_connect", tenant_id=g.tenant_id))
+    if result.get("status") == "ready":
+        flash("WhatsApp is connected and ready.", "success")
+    else:
+        flash(result.get("message") or "WhatsApp signup still needs attention.", "error")
+    return redirect(url_for("tenant_dashboard.whatsapp_connect", tenant_id=g.tenant_id))
+
+
+# -- WhatsApp message templates ----------------------------------------------------------
+def _template_form() -> dict:
+    form = {key: request.form.get(key) for key in (
+        "channel_id", "name", "language", "category", "header_text", "body_text", "footer_text")}
+    for key in ("var_name", "var_example", "var_description"):
+        form[key] = request.form.getlist(key)
+    return form
+
+
+def _template_redirect(template_id):
+    return redirect(url_for("tenant_dashboard.templates_detail", tenant_id=g.tenant_id,
+                            template_id=template_id))
+
+
+def _business_name(settings) -> str:
+    try:
+        profile = tenants_service.get_profile(settings, g.tenant_id)
+    except Exception:  # noqa: BLE001 - the name only flavours the AI prompt
+        return "the business"
+    return ((profile or {}).get("tenant") or {}).get("name") or "the business"
+
+
+@tenant_dashboard_bp.get("/t/<uuid:tenant_id>/templates")
+@member_required
+def templates(tenant_id):
+    listing = templates_service.list_templates(context().settings, g.tenant_id)
+    return render_template("tenant/templates.html", schema=listing["schema"],
+                           templates=listing["templates"], labels=templates_service.STATUS_LABELS)
+
+
+@tenant_dashboard_bp.route("/t/<uuid:tenant_id>/templates/new", methods=["GET", "POST"])
+@member_required
+def templates_new(tenant_id):
+    settings = context().settings
+    own_channels = templates_service.channels(settings, g.tenant_id)
+    draft: dict = {"language": "en", "category": "UTILITY", "variables": []}
+    category_reason = None
+    if request.method == "POST":
+        action = request.form.get("action")
+        if action == "save":
+            new_id = templates_service.save_draft(settings, g.tenant_id, str(g.tenant_user_id),
+                                                  _template_form())
+            flash("Draft saved. Validate it next.")
+            return _template_redirect(new_id)
+        if action == "starter":
+            starter = templates_service.STARTERS.get(request.form.get("starter") or "")
+            if starter:
+                draft = {**draft, **{k: v for k, v in starter.items() if k != "label"}}
+        elif action == "ai":
+            try:
+                proposal = templates_service.draft_with_ai(
+                    context().bot_provider, request.form.get("purpose") or "",
+                    _business_name(settings), request.form.get("category_hint") or "UTILITY")
+                category_reason = proposal.pop("category_reason", None)
+                draft = {**draft, **proposal}
+            except ServiceError as error:
+                flash(error.message, "error")
+    if draft.get("body_text") and category_reason is None:
+        _, category_reason = templates_service.recommend_category(
+            draft.get("header_text"), draft.get("body_text"), draft.get("footer_text"))
+    return render_template(
+        "tenant/template_edit.html", template=draft, channels=own_channels,
+        languages=templates_service.LANGUAGES, starters=templates_service.STARTERS,
+        category_reason=category_reason, editing=False,
+        validation=templates_service.validate(draft) if draft.get("body_text") else None,
+        preview=templates_service.render_preview(draft),
+        ai_enabled=context().bot_provider is not None)
+
+
+@tenant_dashboard_bp.get("/t/<uuid:tenant_id>/templates/<uuid:template_id>")
+@member_required
+def templates_detail(tenant_id, template_id):
+    settings = context().settings
+    template = templates_service.get_template(settings, g.tenant_id, str(template_id))
+    recommended, why = templates_service.recommend_category(
+        template["header_text"], template["body_text"], template["footer_text"])
+    return render_template(
+        "tenant/template_detail.html", template=template, labels=templates_service.STATUS_LABELS,
+        validation=templates_service.validate(template),
+        preview=templates_service.render_preview(template),
+        recommended=recommended, category_reason=why,
+        editable=template["status"] in templates_service.EDITABLE,
+        revisable=template["status"] in templates_service.REVISABLE,
+        channel=next((c for c in templates_service.channels(settings, g.tenant_id)
+                      if str(c["id"]) == str(template["channel_id"])), None),
+    )
+
+
+@tenant_dashboard_bp.route("/t/<uuid:tenant_id>/templates/<uuid:template_id>/edit",
+                           methods=["GET", "POST"])
+@member_required
+def templates_edit(tenant_id, template_id):
+    settings = context().settings
+    if request.method == "POST":
+        templates_service.save_draft(settings, g.tenant_id, str(g.tenant_user_id),
+                                     _template_form(), str(template_id))
+        flash("Draft saved. Validate it again before approval.")
+        return _template_redirect(template_id)
+    template = templates_service.get_template(settings, g.tenant_id, str(template_id))
+    if template["status"] not in templates_service.EDITABLE:
+        raise ServiceError("This template was already submitted to Meta. Use Revise to change it.", 409)
+    _, why = templates_service.recommend_category(
+        template["header_text"], template["body_text"], template["footer_text"])
+    return render_template(
+        "tenant/template_edit.html", template=template,
+        channels=templates_service.channels(settings, g.tenant_id),
+        languages=templates_service.LANGUAGES, starters={}, category_reason=why, editing=True,
+        validation=templates_service.validate(template),
+        preview=templates_service.render_preview(template), ai_enabled=False)
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/templates/<uuid:template_id>/validate")
+@member_required
+def templates_validate(tenant_id, template_id):
+    result = templates_service.validate_template(context().settings, g.tenant_id,
+                                                 str(g.tenant_user_id), str(template_id))
+    if result.ok:
+        flash("The template passes validation." + (" Check the warnings." if result.risks else ""))
+    else:
+        flash("Fix the problems listed before approval.", "error")
+    return _template_redirect(template_id)
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/templates/<uuid:template_id>/approve")
+@owner_required
+def templates_approve(tenant_id, template_id):
+    templates_service.owner_approve(context().settings, g.tenant_id, str(g.tenant_user_id),
+                                    str(template_id))
+    flash("Approved. It has not been sent to Meta yet: press Submit to Meta when you are ready.")
+    return _template_redirect(template_id)
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/templates/<uuid:template_id>/submit")
+@owner_required
+def templates_submit(tenant_id, template_id):
+    result = templates_service.submit(context().settings, g.tenant_id, str(g.tenant_user_id),
+                                      str(template_id))
+    if result.get("message"):
+        flash(result["message"], "error")
+    else:
+        flash("Submitted to Meta. Meta reviews it, usually within minutes to a day.")
+    return _template_redirect(template_id)
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/templates/<uuid:template_id>/refresh")
+@member_required
+def templates_refresh(tenant_id, template_id):
+    result = templates_service.refresh_status(context().settings, g.tenant_id,
+                                              str(g.tenant_user_id), str(template_id))
+    flash(result.get("message") or "Status updated from Meta.")
+    return _template_redirect(template_id)
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/templates/<uuid:template_id>/revise")
+@member_required
+def templates_revise(tenant_id, template_id):
+    templates_service.revise(context().settings, g.tenant_id, str(g.tenant_user_id),
+                             str(template_id))
+    flash("A new draft version was created. Edit, validate and approve it again.")
+    return _template_redirect(template_id)
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/templates/<uuid:template_id>/archive")
+@owner_required
+def templates_archive(tenant_id, template_id):
+    templates_service.archive(context().settings, g.tenant_id, str(g.tenant_user_id),
+                              str(template_id))
+    flash("Template archived here. It is not deleted from Meta.")
+    return redirect(url_for("tenant_dashboard.templates", tenant_id=g.tenant_id))
+
+
+# -- Sending an approved template from a conversation ------------------------------------
+def _conversation_parts(settings, conversation_id):
+    conversation = customers_service.get_conversation(settings, g.tenant_id, str(conversation_id))
+    if conversation is None:
+        abort(404)
+    customer = customers_service.get_customer(
+        settings, g.tenant_id, str(conversation["customer_id"]))
+    channel = whatsapp_service.get_channel(settings, g.tenant_id, str(conversation["channel_id"]))
+    if customer is None or channel is None:
+        abort(404)
+    return conversation, customer, channel
+
+
+@tenant_dashboard_bp.get("/t/<uuid:tenant_id>/inbox/<uuid:conversation_id>/template")
+@member_required
+def inbox_template(tenant_id, conversation_id):
+    settings = context().settings
+    conversation, customer, _ = _conversation_parts(settings, conversation_id)
+    consent = templates_service.consent_state(settings, g.tenant_id, str(customer["id"]))
+    options = []
+    for template in templates_service.list_templates(settings, g.tenant_id)["templates"]:
+        if template["status"] != "approved":
+            continue
+        options.append({
+            "template": template,
+            "blocker": templates_service.send_blocker(
+                template, conversation_channel_id=str(conversation["channel_id"]), consent=consent),
+            "variables": list(dict.fromkeys(
+                templates_service.placeholders(template["header_text"])
+                + templates_service.placeholders(template["body_text"]))),
+        })
+    return render_template(
+        "tenant/template_send.html", conversation=conversation, customer=customer,
+        options=options, consent=consent, send_enabled=settings.whatsapp_send_enabled,
+        window=templates_service.window_state(settings, g.tenant_id, str(conversation_id)))
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/inbox/<uuid:conversation_id>/consent")
+@member_required
+def inbox_consent(tenant_id, conversation_id):
+    settings = context().settings
+    _, customer, _ = _conversation_parts(settings, conversation_id)
+    templates_service.record_consent(
+        settings, g.tenant_id, str(g.tenant_user_id), str(customer["id"]),
+        request.form.get("category") or "", request.form.get("status") or "",
+        request.form.get("source") or "")
+    flash("Consent recorded.")
+    return redirect(url_for("tenant_dashboard.inbox_template", tenant_id=g.tenant_id,
+                            conversation_id=conversation_id))
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/inbox/<uuid:conversation_id>/template")
+@member_required
+def inbox_template_send(tenant_id, conversation_id):
+    settings = context().settings
+    # As for a staff reply: refuse BEFORE any write while sending is disabled.
+    if not settings.whatsapp_send_enabled:
+        raise ServiceError("Sending is disabled in this environment.", 503)
+    try:
+        template_id = str(uuid.UUID(request.form.get("template_id") or ""))
+    except ValueError:
+        raise ServiceError("Choose a template.", 400) from None
+    conversation, customer, channel = _conversation_parts(settings, conversation_id)
+    template = templates_service.get_template(settings, g.tenant_id, template_id)
+    consent = templates_service.consent_state(settings, g.tenant_id, str(customer["id"]))
+    blocker = templates_service.send_blocker(
+        template, conversation_channel_id=str(conversation["channel_id"]), consent=consent)
+    if blocker:
+        raise ServiceError(blocker, 409)
+    values = templates_service.send_values(template, request.form)
+    recipient = str(customer.get("wa_id") or "")
+    phone_number_id = str(channel.get("phone_number_id") or "")
+    if not recipient or not phone_number_id:
+        raise ServiceError("This conversation is not connected to a WhatsApp channel.", 409)
+    row = templates_service.record_template_send(
+        settings, tenant_id=g.tenant_id, channel_id=str(conversation["channel_id"]),
+        conversation_id=str(conversation_id), actor_user_id=g.tenant_user_id,
+        template=template, values=values)
+    outcome = outbound_dispatch.dispatch_reply(
+        settings, tenant_id=g.tenant_id, conversation_id=str(conversation_id),
+        message_row_id=str(row["id"]), sender_type="staff",
+        send=lambda: whatsapp_service.send_template(
+            settings, phone_number_id=phone_number_id, tenant_id=g.tenant_id,
+            credentials_ref=channel.get("credentials_ref"), recipient=recipient,
+            template=template, values=values),
+    )
+    if outcome.kind == "sent":
+        flash("Template message sent.")
+    elif outcome.kind == "failed":
+        flash("Template message failed to send.", "error")
+    else:
+        flash("Template message outcome unknown - pending reconciliation.", "error")
+    return redirect(url_for("tenant_dashboard.inbox_conversation", tenant_id=g.tenant_id,
+                            conversation_id=conversation_id))
