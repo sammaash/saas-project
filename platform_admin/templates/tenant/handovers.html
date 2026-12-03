@@ -22,7 +22,7 @@
         <td>{{ row.requested_product or '—' }}</td>
         <td>{{ row.reason }}</td>
         <td><span class="badge">{{ row.status }}</span></td>
-        <td>{{ row.created_at }}</td>
+        <td>{{ fmt_time(row.created_at) }}</td>
       </tr>
       {% else %}
       <tr><td colspan="5" class="muted">No handover requests yet.</td></tr>

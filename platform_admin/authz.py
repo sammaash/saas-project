@@ -17,6 +17,19 @@ def context() -> PlatformContext:
     return current_app.extensions["platform"]
 
 
+#: Every session key the admin console owns. The admin console and the tenant
+#: portal share one signed cookie, so admin sign-in, sign-out and a failed admin
+#: check remove only these keys: a business user's portal session (``t_*``)
+#: survives an admin visit, exactly as an admin session survives the portal.
+ADMIN_SESSION_KEYS = ("user_id", "email", "exp", "playground_histories", "playground_carts")
+
+
+def clear_admin_session() -> None:
+    """Discard only the admin-namespace keys; the tenant namespace is untouched."""
+    for key in ADMIN_SESSION_KEYS:
+        session.pop(key, None)
+
+
 def admin_required(view):
     """Allow only an active platform administrator, re-checked in the database each request."""
 
@@ -24,7 +37,7 @@ def admin_required(view):
     def wrapped(*args, **kwargs):
         user_id = session.get("user_id")
         if not user_id or session.get("exp", 0) < time.time():
-            session.clear()
+            clear_admin_session()
             return redirect(url_for("auth.login"))
         try:
             allowed = platform_db.is_platform_admin(
@@ -33,7 +46,7 @@ def admin_required(view):
         except Exception:  # noqa: BLE001 - fail closed when the database is unreachable
             abort(503)
         if not allowed:
-            session.clear()
+            clear_admin_session()
             abort(403)
         g.admin_id = user_id
         return view(*args, **kwargs)
@@ -46,10 +59,9 @@ def admin_required(view):
 # ---------------------------------------------------------------------------
 #
 # The admin console and the tenant portal share one signed cookie but use
-# disjoint key namespaces: ``user_id``/``email``/``exp`` for platform admins and
-# ``t_*`` for tenant users. Tenant code never calls ``session.clear()``: a
-# tenant sign-in or sign-out touches only tenant keys, so a concurrent admin
-# session survives. The admin flow keeps its historical semantics unchanged.
+# disjoint key namespaces: ``ADMIN_SESSION_KEYS`` for platform admins and
+# ``t_*`` for tenant users. Neither side calls ``session.clear()``: a sign-in,
+# sign-out or failed check touches only its own keys, so the other session survives.
 
 #: Includes the short-lived password-setup keys (``t_pw_*``), so signing in or out of the
 #: portal also ends any half-finished invitation or reset.

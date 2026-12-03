@@ -480,3 +480,9 @@ pre { background: var(--surface-2); border: 1px solid var(--border); border-radi
 .badge.bc-sending { background: var(--brand-50); color: var(--brand-600); }
 .badge.bc-completed { background: var(--ok-50); color: var(--ok); }
 .badge.bc-cancelled { background: #f2f4f7; color: var(--muted); }
+
+/* Business overview (audit F-004): whole tiles are links. */
+a.stat { display: block; text-decoration: none; color: inherit; }
+a.stat:hover, a.stat:focus-visible { border-color: var(--brand); }
+.overview-panels { margin-top: 1rem; }
+.badge.off { background: #f2f4f7; color: var(--muted); }

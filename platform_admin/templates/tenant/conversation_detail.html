@@ -2,7 +2,7 @@
 {% block title %}Conversation - Tenant Portal{% endblock %}
 {% block content %}
 <h1>Conversation</h1>
-<p class="muted">Status: {{ conversation.status }} · Started {{ conversation.created_at }}</p>
+<p class="muted">Status: {{ conversation.status }} · Started {{ fmt_time(conversation.created_at) }}</p>
 <div class="card">
   <h2>Messages</h2>
   <table>
@@ -10,7 +10,7 @@
     <tbody>
       {% for message in messages %}
       <tr>
-        <td>{{ message.created_at }}</td>
+        <td>{{ fmt_time(message.created_at) }}</td>
         <td>{{ message.direction }}</td>
         <td>{{ message.body_text or '—' }}</td>
         <td>{{ message.delivery_status or '—' }}</td>

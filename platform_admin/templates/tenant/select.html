@@ -1,22 +1,25 @@
 {% extends "tenant/base.html" %}
-{% block title %}Choose a tenant - Tenant Portal{% endblock %}
+{% block title %}Choose a business - Tenant Portal{% endblock %}
 {% block content %}
 {% from "_macros.html" import csrf_field %}
-<h1>Choose a tenant</h1>
-<p class="muted">You have access to {{ memberships|length }} tenants.</p>
+<h1>Choose a business</h1>
+<p class="muted">You have access to {{ memberships|length }} {{ 'business' if memberships|length == 1 else 'businesses' }}.</p>
 <div class="card">
   <table>
-    <thead><tr><th>Tenant</th><th>Role</th><th></th></tr></thead>
+    <thead><tr><th>Business</th><th>Your role</th><th></th></tr></thead>
     <tbody>
       {% for membership in memberships %}
       <tr>
-        <td>{{ membership.tenant_id }}</td>
+        <td>
+          <strong>{{ membership.name }}</strong>
+          {% if membership.status and membership.status != 'active' %}<span class="badge {{ membership.status }}">{{ membership.status }}</span>{% endif %}
+        </td>
         <td><span class="badge active">{{ membership.role }}</span></td>
         <td>
           <form method="post" action="{{ url_for('tenant_auth.select_tenant_submit') }}" class="inline">
             {{ csrf_field() }}
             <input type="hidden" name="tenant_id" value="{{ membership.tenant_id }}">
-            <button type="submit">Open</button>
+            <button type="submit" aria-label="Open {{ membership.name }}">Open</button>
           </form>
         </td>
       </tr>

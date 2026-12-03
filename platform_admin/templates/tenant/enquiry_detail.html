@@ -10,9 +10,9 @@
     <tbody>
       {% for conversation in conversations %}
       <tr>
-        <td><a href="{{ url_for('tenant_dashboard.conversation_detail', tenant_id=g.tenant_id, customer_id=customer.id, conversation_id=conversation.id) }}">{{ conversation.created_at }}</a></td>
+        <td><a href="{{ url_for('tenant_dashboard.conversation_detail', tenant_id=g.tenant_id, customer_id=customer.id, conversation_id=conversation.id) }}">{{ fmt_time(conversation.created_at) }}</a></td>
         <td><span class="badge">{{ conversation.status }}</span></td>
-        <td>{{ conversation.last_message_at or '—' }}</td>
+        <td>{{ fmt_time(conversation.last_message_at) or '—' }}</td>
       </tr>
       {% else %}
       <tr><td colspan="3" class="muted">No conversations yet.</td></tr>
