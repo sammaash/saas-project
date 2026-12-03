@@ -1,0 +1,47 @@
+{% extends "tenant/base.html" %}
+{% block title %}Use template for {{ p.use_label }} - Tenant Portal{% endblock %}
+{% block content %}
+<h1>Use "{{ p.template.name }}" for {{ p.use_label }}?</h1>
+<p class="muted">{{ p.label }} will use this template when the customer's 24-hour reply window has
+closed. Choosing a template does <strong>not</strong> switch the automation on; you do that on the
+Automations page.</p>
+
+<div class="card">
+  <h2>The message</h2>
+  {% if p.preview.header %}<p><strong>{{ p.preview.header }}</strong></p>{% endif %}
+  <p style="white-space: pre-wrap">{{ p.preview.body }}</p>
+  {% if p.preview.footer %}<p class="muted">{{ p.preview.footer }}</p>{% endif %}
+  <table>
+    <tbody>
+      <tr><th>Meta status</th><td><span class="badge {{ p.template.status }}">{{ labels.get(p.template.status, p.template.status) }}</span></td></tr>
+      <tr><th>Category</th><td>{{ (p.template.meta_category or p.template.category)|title }}</td></tr>
+      <tr><th>Language</th><td>{{ p.template.language }}</td></tr>
+      <tr><th>Last updated</th><td>{{ p.template.updated_at.strftime('%Y-%m-%d %H:%M') }} UTC</td></tr>
+      <tr><th>Automation</th><td>{{ 'On' if p.enabled else 'Off' }}</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h2>What Samma fills in</h2>
+  {% if p.fills %}
+  <ul>{% for name, meaning in p.fills %}<li><code>{{ '{{' }}{{ name }}{{ '}}' }}</code>: {{ meaning }}</li>{% endfor %}</ul>
+  {% else %}<p class="muted">This template has no placeholders.</p>{% endif %}
+</div>
+
+{% if p.problems %}
+<div class="card">
+  <h2>This template cannot be used</h2>
+  <ul>{% for problem in p.problems %}<li>{{ problem }}</li>{% endfor %}</ul>
+  <p><a class="button secondary" href="{{ url_for('tenant_dashboard.templates', tenant_id=g.tenant_id) }}">Back to templates</a></p>
+</div>
+{% else %}
+<form method="post" action="{{ url_for('tenant_dashboard.automations_assign', tenant_id=g.tenant_id, kind=p.kind) }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="template_id" value="{{ p.template.id }}">
+  {% if p.replaces %}<p class="muted">This replaces the template currently used for {{ p.use_label }}.</p>{% endif %}
+  <button type="submit">Use for {{ p.use_label }}</button>
+  <a class="button secondary" href="{{ url_for('tenant_dashboard.templates', tenant_id=g.tenant_id) }}">Cancel</a>
+</form>
+{% endif %}
+{% endblock %}

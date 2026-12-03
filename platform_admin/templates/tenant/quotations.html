@@ -2,6 +2,7 @@
 {% block title %}Quotations - Tenant Portal{% endblock %}
 {% block content %}
 <h1>Quotations</h1>
+<p class="muted"><a href="{{ url_for('tenant_dashboard.automations', tenant_id=g.tenant_id) }}">Automations</a>: follow up on quotations automatically.</p>
 <p class="muted">Quotations requested on WhatsApp appear here automatically. Prices are copied from the catalogue when each quotation is issued and never change afterwards.</p>
 <div class="card">
   <table>

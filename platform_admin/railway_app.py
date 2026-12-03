@@ -12,3 +12,9 @@ app = create_app(settings)
 from platform_admin.services import broadcast_pump  # noqa: E402
 
 broadcast_pump.start(settings)
+
+# Messaging automations (0057): quotation follow-ups and restock notifications, only when
+# MESSAGING_AUTOMATIONS_ENABLED=1 (default off).
+from platform_admin.services import automation_pump  # noqa: E402
+
+automation_pump.start(settings)

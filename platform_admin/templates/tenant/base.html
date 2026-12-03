@@ -31,6 +31,7 @@
     {% if g.get('tenant_role') == 'owner' %}<a class="nav-link {{ 'active' if ep.startswith('tenant_dashboard.whatsapp_connect') }}" href="{{ url_for('tenant_dashboard.whatsapp_connect', tenant_id=g.tenant_id) }}"><span class="ico">&#9742;</span>WhatsApp</a>{% endif %}
     {% if g.get('tenant_role') == 'owner' %}<a class="nav-link {{ 'active' if ep.startswith('tenant_dashboard.broadcasts') }}" href="{{ url_for('tenant_dashboard.broadcasts', tenant_id=g.tenant_id) }}"><span class="ico">&#9741;</span>Broadcasts</a>{% endif %}
     <a class="nav-link {{ 'active' if ep.startswith('tenant_dashboard.templates') }}" href="{{ url_for('tenant_dashboard.templates', tenant_id=g.tenant_id) }}"><span class="ico">&#9998;</span>Message templates</a>
+    <a class="nav-link {{ 'active' if ep.startswith('tenant_dashboard.automations') }}" href="{{ url_for('tenant_dashboard.automations', tenant_id=g.tenant_id) }}"><span class="ico">&#8635;</span>Automations</a>
     <a class="nav-link {{ 'active' if ep == 'tenant_dashboard.settings' }}" href="{{ url_for('tenant_dashboard.settings', tenant_id=g.tenant_id) }}"><span class="ico">&#9881;</span>Settings</a>
     {% else %}
     <a class="nav-link active" href="{{ url_for('tenant_dashboard.home') }}"><span class="ico">&#9638;</span>My businesses</a>

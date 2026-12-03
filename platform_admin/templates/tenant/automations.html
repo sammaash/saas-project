@@ -1,0 +1,115 @@
+{% extends "tenant/base.html" %}
+{% block title %}Automations - Tenant Portal{% endblock %}
+{% block content %}
+<h1>Automations</h1>
+<p class="muted">Samma follows up on quotations and tells customers when a product they asked for is
+available again, so nobody has to remember. Every message respects the customer's choices: anyone
+who replied STOP is never messaged, and nothing is sent while staff are handling the chat.</p>
+
+{% if not data.schema %}
+<div class="card"><p>Automations are not enabled on this server yet.</p></div>
+{% else %}
+{% if not sender_enabled %}
+<div class="card"><p><strong>Sending is switched off on this server.</strong> Your settings are saved,
+but no automated message goes out until the platform operator switches the automation sender on.</p></div>
+{% endif %}
+
+{% set q = data.quotation_followup %}
+{% set r = data.restock %}
+
+<div class="card">
+  <h2>Quotation follow-ups <span class="badge {{ 'ok' if q.enabled else 'draft' }}">{{ 'On' if q.enabled else 'Off' }}</span></h2>
+  <p class="muted">After a quotation is delivered on WhatsApp, Samma checks in once while the
+  customer can still be messaged freely (within 24 hours of their last message). Optionally, a
+  second reminder goes out later using an approved template, only to customers who opted in to
+  updates. Follow-ups stop as soon as the customer replies, orders, opts out, the quotation is
+  cancelled or expires, or staff take over the chat.</p>
+  {% if q.attention %}<p class="flash error">{{ q.attention }}</p>{% endif %}
+  {% if is_owner %}
+  <form method="post" action="{{ url_for('tenant_dashboard.automations_settings', tenant_id=g.tenant_id, kind='quotation_followup') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label class="check"><input type="checkbox" name="enabled" value="1" {{ 'checked' if q.enabled }}> Follow up on quotations automatically</label>
+    <label>First follow-up, hours after the quotation (1-20)
+      <input type="number" name="first_delay_hours" min="1" max="20" step="1" value="{{ (q.first_delay_minutes / 60)|round|int }}"></label>
+    <label class="check"><input type="checkbox" name="second_enabled" value="1" {{ 'checked' if q.second_enabled }}> Send a second reminder with an approved template</label>
+    <label>Second reminder, hours after the quotation (25-336)
+      <input type="number" name="second_delay_hours" min="25" max="336" step="1" value="{{ (q.second_delay_minutes / 60)|round|int }}"></label>
+    <button type="submit">Save</button>
+  </form>
+  {% else %}
+  <p>First follow-up after {{ (q.first_delay_minutes / 60)|round|int }} hours.
+  Second reminder: {{ 'after %d hours'|format((q.second_delay_minutes / 60)|round|int) if q.second_enabled else 'off' }}.</p>
+  {% endif %}
+  <h3>Template for the second reminder</h3>
+  {% with item=q, kind='quotation_followup' %}{% include "tenant/_automation_template.html" %}{% endwith %}
+  <h3>Activity</h3>
+  {% set counts = {} %}
+  <p>
+  {% for c in data.followup_counts %}{% if counts.update({c.status: counts.get(c.status, 0) + c.n}) %}{% endif %}{% endfor %}
+  Scheduled: {{ counts.get('scheduled', 0) + counts.get('sending', 0) }} &middot;
+  Sent: {{ counts.get('sent', 0) }} &middot;
+  Skipped or stopped: {{ counts.get('skipped', 0) + counts.get('stopped', 0) }} &middot;
+  Failed: {{ counts.get('failed', 0) + counts.get('unknown', 0) }}</p>
+  {% if data.followups %}
+  <table>
+    <thead><tr><th>Quotation</th><th>Customer</th><th>Step</th><th>Status</th><th>Reason</th><th>When</th></tr></thead>
+    <tbody>
+    {% for f in data.followups %}
+      <tr>
+        <td>{{ f.quotation_number }}</td>
+        <td>{{ f.customer_name or 'Customer' }} <span class="muted">{{ f.wa_id[:4] ~ '****' ~ f.wa_id[-3:] if f.wa_id else '' }}</span></td>
+        <td>{{ 'First (free message)' if f.step == 1 else 'Second (template)' }}</td>
+        <td>{{ followup_labels.get(f.status, f.status) }}</td>
+        <td>{{ reasons.get(f.reason, f.reason or '') }}</td>
+        <td>{{ fmt_time(f.settled_at or f.due_at) }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p class="muted">No follow-ups yet.</p>{% endif %}
+</div>
+
+<div class="card">
+  <h2>Restock notifications <span class="badge {{ 'ok' if r.state == 'Ready' else ('draft' if r.state != 'Paused due to an issue' else 'bad') }}">{{ r.state }}</span></h2>
+  <p class="muted">When a customer asks for a product that is out of stock, Samma asks whether they
+  want a message when it is available again. Customers who tap "Yes, notify me" get one message
+  when the product is back. That agreement covers only that product; it is not permission for
+  other promotions. If the customer's 24-hour window has closed, an approved template is needed.</p>
+  {% if r.attention %}<p class="flash error">{{ r.attention }}</p>{% endif %}
+  {% if is_owner %}
+  <form method="post" action="{{ url_for('tenant_dashboard.automations_settings', tenant_id=g.tenant_id, kind='restock') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label class="check"><input type="checkbox" name="enabled" value="1" {{ 'checked' if r.enabled }}> Offer and send restock notifications</label>
+    <button type="submit">Save</button>
+  </form>
+  {% endif %}
+  <h3>Template (used when the 24-hour window has closed)</h3>
+  {% with item=r, kind='restock' %}{% include "tenant/_automation_template.html" %}{% endwith %}
+  <h3>Customers waiting</h3>
+  {% set rc = data.restock_counts %}
+  <p>Active alerts: {{ rc.get('subscribed', 0) + rc.get('sending', 0) }} &middot;
+  Sent: {{ rc.get('notified', 0) }} &middot; Failed: {{ rc.get('failed', 0) + rc.get('unknown', 0) }}</p>
+  {% if data.subscriptions %}
+  <table>
+    <thead><tr><th>Product</th><th>Customer</th><th>Status</th><th>Note</th><th>Since</th><th></th></tr></thead>
+    <tbody>
+    {% for s in data.subscriptions %}
+      <tr>
+        <td>{{ s.product_name }}</td>
+        <td>{{ s.customer_name or 'Customer' }} <span class="muted">{{ s.wa_id[:4] ~ '****' ~ s.wa_id[-3:] if s.wa_id else '' }}</span></td>
+        <td>{{ restock_labels.get(s.status, s.status) }}</td>
+        <td>{% if s.status == 'subscribed' %}{{ reasons.get(s.blocked_reason, s.blocked_reason) if s.blocked_reason and s.available else ('Product still unavailable' if not s.available else 'Will be sent shortly') }}{% else %}{{ reasons.get(s.reason, s.reason or '') }}{% endif %}</td>
+        <td>{{ fmt_time(s.consented_at or s.created_at) }}</td>
+        <td>{% if s.status == 'subscribed' %}
+          <form method="post" action="{{ url_for('tenant_dashboard.automations_cancel_subscription', tenant_id=g.tenant_id, subscription_id=s.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button type="submit" class="secondary small">Cancel alert</button>
+          </form>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p class="muted">No customers are waiting for a product.</p>{% endif %}
+</div>
+{% endif %}
+{% endblock %}

@@ -7,11 +7,12 @@ Meta reviews every template before it can be used.</p>
 {% if not schema %}
 <div class="card"><p>Message templates are not enabled on this server yet.</p></div>
 {% else %}
-<p><a class="button" href="{{ url_for('tenant_dashboard.templates_new', tenant_id=g.tenant_id) }}">New template</a></p>
+<p><a class="button" href="{{ url_for('tenant_dashboard.templates_new', tenant_id=g.tenant_id) }}">New template</a>
+{% if assigned is not none %} <a class="button secondary" href="{{ url_for('tenant_dashboard.automations', tenant_id=g.tenant_id) }}">Automations</a>{% endif %}</p>
 <div class="card">
   {% if templates %}
   <table>
-    <thead><tr><th>Name</th><th>Category</th><th>Language</th><th>Status</th><th>Updated</th></tr></thead>
+    <thead><tr><th>Name</th><th>Category</th><th>Language</th><th>Status</th><th>Updated</th>{% if assigned is not none %}<th>Automations</th>{% endif %}</tr></thead>
     <tbody>
     {% for t in templates %}
       <tr>
@@ -20,6 +21,16 @@ Meta reviews every template before it can be used.</p>
         <td>{{ t.language }}</td>
         <td><span class="badge {{ t.status }}">{{ labels.get(t.status, t.status) }}</span></td>
         <td>{{ t.updated_at.strftime('%Y-%m-%d %H:%M') }}</td>
+        {% if assigned is not none %}
+        <td>
+          {% for kind in assigned.get(t.id|string, []) %}<span class="badge approved">Used for {{ automation_labels[kind] }}</span> {% endfor %}
+          {% if is_owner and t.status == 'approved' %}
+            {% for kind, label in automation_labels.items() if kind not in assigned.get(t.id|string, []) %}
+            <a class="button secondary small" href="{{ url_for('tenant_dashboard.automations_assign_confirm', tenant_id=g.tenant_id, kind=kind, template_id=t.id) }}">Use for {{ label }}</a>
+            {% endfor %}
+          {% endif %}
+        </td>
+        {% endif %}
       </tr>
     {% endfor %}
     </tbody>

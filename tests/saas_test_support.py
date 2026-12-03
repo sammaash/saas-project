@@ -135,6 +135,12 @@ TENANT_SCOPED_TABLES: tuple[tuple[str, str], ...] = (
     ("broadcasts", "tenant_id"),
     ("broadcast_recipients", "tenant_id"),
     ("broadcast_events", "tenant_id"),
+    # Migration 0057: messaging automations (backend only; no DELETE grant; the provisioner
+    # reads due work only through app.automation_due_tenants()).
+    ("messaging_automations", "tenant_id"),
+    ("quotation_followups", "tenant_id"),
+    ("restock_subscriptions", "tenant_id"),
+    ("automation_events", "tenant_id"),
 )
 
 # Tables that the `authenticated` dashboard role holds no grant on at all, so a dashboard
@@ -193,6 +199,11 @@ AUTHENTICATED_INACCESSIBLE_TABLES = frozenset(
         "broadcasts",
         "broadcast_recipients",
         "broadcast_events",
+        # 0057: app_backend only.
+        "messaging_automations",
+        "quotation_followups",
+        "restock_subscriptions",
+        "automation_events",
     }
 )
 
