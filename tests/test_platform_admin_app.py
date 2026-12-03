@@ -244,7 +244,7 @@ class DashboardTestCase(SaasDatabaseTestCase):
 class LoginTests(DashboardTestCase):
     def test_administrator_can_sign_in_and_view_the_overview(self):
         self.assertEqual(self.login().status_code, 302)
-        self.assertIn("Total tenants", self.page("/"))
+        self.assertIn("Businesses", self.page("/"))
 
     def test_wrong_password_is_rejected_without_detail(self):
         response = self.login(password="nope")
@@ -390,7 +390,7 @@ class OnboardingTests(DashboardTestCase):
         tenant_id = self.onboard(SPECS[0])
         self.assertIn(SPECS[0]["name"], self.page("/tenants"))
         self.assertIn(SPECS[0]["name"], self.page("/tenants?status=active"))
-        self.assertIn("tenant.status_changed", self.page("/"))
+        self.assertIn("Tenant: status changed", self.page("/"))  # readable label (audit F-011)
         self.assertIn("tenant.provisioned", self.page(f"/tenants/{tenant_id}/audit"))
 
     def test_audit_records_the_verified_administrator(self):

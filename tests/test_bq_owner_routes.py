@@ -115,7 +115,7 @@ class OwnerRouteTests(unittest.TestCase):
         self.assertIn("Run a full evaluation", page)
         self.assertIn("security.fake_tool_result", page)
         self.assertNotIn("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", page)  # admin id never shown
-        self.assertIn("Bot Studio</a>", page)  # owner nav link
+        self.assertIn("<span>Bot Studio</span></a>", page)  # owner nav link
         # no admin pages, no partial re-run, approval or activation for owners
         for text in ("/tenants/", "Re-run only", "Approve", "Activate"):
             self.assertNotIn(text, page)
