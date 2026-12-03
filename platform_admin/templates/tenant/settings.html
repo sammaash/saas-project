@@ -1,17 +1,33 @@
 {% extends "tenant/base.html" %}
-{% block title %}Settings - Tenant Portal{% endblock %}
+{% from "_nav.html" import icon %}
+{% block title %}Settings{% endblock %}
 {% block content %}
-<h1>{{ profile.tenant.name }} — settings</h1>
-<p class="muted">Owner view · read-only</p>
-<div class="card">
-  <table>
-    <tbody>
-      <tr><th>Slug</th><td>{{ profile.tenant.slug }}</td></tr>
-      <tr><th>Status</th><td><span class="badge {{ profile.tenant.status }}">{{ profile.tenant.status }}</span></td></tr>
-      <tr><th>Timezone</th><td>{{ profile.settings.timezone or '—' }}</td></tr>
-      <tr><th>Currency</th><td>{{ profile.settings.currency or '—' }}</td></tr>
-    </tbody>
-  </table>
+<div class="page-head">
+  <div><h1>Settings</h1><p>Your business details as Samma uses them.</p></div>
 </div>
-<p><a href="{{ url_for('tenant_dashboard.tenant_home', tenant_id=g.tenant_id) }}">Back to overview</a></p>
+<div class="card">
+  <h2>Business details</h2>
+  <dl class="kv">
+    <dt>Business name</dt><dd>{{ profile.tenant.name }}</dd>
+    <dt>Status</dt><dd><span class="badge {{ profile.tenant.status }}">{{ profile.tenant.status|capitalize }}</span></dd>
+    <dt>Timezone</dt><dd>{{ profile.settings.timezone or '—' }}</dd>
+    <dt>Currency</dt><dd>{{ profile.settings.currency or '—' }}</dd>
+  </dl>
+</div>
+{#- Audit F-007: these details are set up by the Samma team during onboarding (they change prices,
+    quotation dates and message timing), so they are shown read-only here with who to ask. -#}
+<div class="callout">
+  {{ icon('info') }}
+  <div>
+    <p><strong>Need to change something?</strong> Your business details, timezone and currency are managed by the Samma team so that prices, quotations and message times stay correct. Message your Samma contact and we'll update them for you.</p>
+  </div>
+</div>
+<div class="card">
+  <h2>Related settings</h2>
+  <ul class="list-plain">
+    <li><span>WhatsApp number and connection</span><a href="{{ url_for('tenant_dashboard.whatsapp_connect', tenant_id=g.tenant_id) }}">WhatsApp</a></li>
+    <li><span>What your assistant knows and how it behaves</span><a href="{{ url_for('tenant_dashboard.bot_quality', tenant_id=g.tenant_id) }}">Bot Studio</a></li>
+    <li><span>Automatic quotation follow-ups and restock messages</span><a href="{{ url_for('tenant_dashboard.automations', tenant_id=g.tenant_id) }}">Automations</a></li>
+  </ul>
+</div>
 {% endblock %}

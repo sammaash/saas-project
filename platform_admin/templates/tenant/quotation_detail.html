@@ -1,6 +1,6 @@
 {% extends "tenant/base.html" %}
 {% from "_macros.html" import csrf_field %}
-{% block title %}{{ quotation.quotation_number }} - Tenant Portal{% endblock %}
+{% block title %}{{ quotation.quotation_number }}{% endblock %}
 {% block content %}
 <h1>{{ quotation.quotation_number }} <span class="badge quote-{{ lifecycle }}">{{ lifecycle_label }}</span></h1>
 <p class="muted">

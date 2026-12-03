@@ -1,16 +1,66 @@
 {% extends "tenant/base.html" %}
 {% block title %}Bot Studio{% endblock %}
 {% block content %}
+{% from "_nav.html" import icon %}
 <div class="page-head">
   <div>
     <h1>Bot Studio</h1>
-    <p>How well your WhatsApp assistant performs. Each evaluation tests a version of your assistant against the
-    platform's standard scenarios and scores it (AI Quality policy). Results are for your business only.</p>
+    <p>Your WhatsApp assistant at a glance: what it knows, what it can do, when it hands over to your team,
+    and how well it scores.</p>
   </div>
 </div>
-<div class="card notice">Changes to what the assistant knows and how it behaves, and approving or activating a version,
-  are done by the Samma team. Tell us what to change and we will prepare and evaluate a new version.</div>
+<div class="callout">{{ icon('info') }}<p>The Samma team sets up and changes your assistant, then tests every new
+  version before it goes live. Tell your Samma contact what to change and we will prepare and evaluate a new version.</p></div>
 
+{% if assistant %}
+<section class="assistant-grid" aria-label="Your assistant">
+  <div class="card">
+    <h2>{{ icon('catalogue') }} What it knows</h2>
+    <ul class="checklist">
+      <li class="{{ 'yes' if assistant.knows.products else 'no' }}">{{ assistant.knows.products }} product{{ '' if assistant.knows.products == 1 else 's' }} ({{ assistant.knows.variants }} option{{ '' if assistant.knows.variants == 1 else 's' }} with prices)</li>
+      <li class="{{ 'yes' if assistant.knows.faqs else 'no' }}">{{ assistant.knows.faqs }} common question{{ '' if assistant.knows.faqs == 1 else 's' }} and answers</li>
+      <li class="{{ 'yes' if assistant.knows.documents else 'no' }}">{{ assistant.knows.documents }} document{{ '' if assistant.knows.documents == 1 else 's' }}</li>
+      <li class="{{ 'yes' if assistant.knows.website else 'no' }}">{{ 'Your website' if assistant.knows.website else 'No website added' }}</li>
+    </ul>
+    {% if assistant.knows.description %}<p class="muted small">{{ assistant.knows.description }}</p>{% endif %}
+    <p><a href="{{ url_for('tenant_dashboard.catalogue', tenant_id=g.tenant_id) }}">Open catalogue</a></p>
+  </div>
+  <div class="card">
+    <h2>{{ icon('whatsapp') }} What customers can do</h2>
+    <ul class="checklist">
+      <li class="{{ 'yes' if assistant.does.menu_enabled else 'no' }}">WhatsApp menu {{ 'on' if assistant.does.menu_enabled else 'off' }}</li>
+      {% if assistant.does.menu_enabled %}{% for label in assistant.does.menu_options %}<li class="yes">{{ label }}</li>{% endfor %}{% endif %}
+      <li class="{{ 'yes' if assistant.does.quotations else 'no' }}">Quotations {{ 'on' if assistant.does.quotations else 'off' }}</li>
+      {% if assistant.does.payment_methods %}<li class="yes">Pay by {{ assistant.does.payment_methods|join(', ') }}</li>{% endif %}
+    </ul>
+    {% if assistant.does.delivery %}<p class="muted small">Delivery: {{ assistant.does.delivery }}</p>{% endif %}
+  </div>
+  <div class="card">
+    <h2>{{ icon('studio') }} How it talks</h2>
+    <dl class="kv">
+      <dt>Name</dt><dd>{{ assistant.behaves.name or 'Not set' }}</dd>
+      <dt>Tone</dt><dd>{{ assistant.behaves.tone or 'Not set' }}</dd>
+      <dt>First message</dt><dd>{{ assistant.behaves.greeting or 'Not set' }}</dd>
+    </dl>
+  </div>
+  <div class="card">
+    <h2>{{ icon('handover') }} When it hands over</h2>
+    <ul class="checklist">
+      <li class="{{ 'yes' if assistant.handover.staff_contact else 'no' }}">{{ 'Your team is notified on WhatsApp' if assistant.handover.staff_contact else 'No staff contact set up yet' }}</li>
+      {% if assistant.handover.after_tries %}<li class="yes">After {{ assistant.handover.after_tries }} unanswered tr{{ 'y' if assistant.handover.after_tries == 1 else 'ies' }}</li>{% endif %}
+      <li class="yes">Whenever a customer asks for a person</li>
+    </ul>
+    {% if assistant.handover.offline_message %}<p class="muted small">Outside staff hours: {{ assistant.handover.offline_message }}</p>{% endif %}
+    <p><a href="{{ url_for('tenant_dashboard.handovers', tenant_id=g.tenant_id) }}">Open handovers</a></p>
+  </div>
+</section>
+{% else %}
+<div class="card"><p class="muted">Your assistant's summary is unavailable right now. Refresh the page in a minute.</p></div>
+{% endif %}
+
+<h2>How well it performs</h2>
+<p class="muted">Each evaluation tests a version of your assistant against the platform's standard scenarios and
+  scores it out of 100. Results are for your business only.</p>
 <section class="card">
   <h3>Request an evaluation</h3>
   <p>Today: {{ data.usage.used }} of {{ data.usage.cap }} evaluations used

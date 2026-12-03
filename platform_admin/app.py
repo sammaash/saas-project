@@ -53,6 +53,20 @@ class PlatformContext:
     auth_admin: AuthAdmin | None = None
 
 
+#: Plain-language texts for HTTP errors that carry Werkzeug's stock description.
+FRIENDLY_HTTP_ERRORS = {
+    400: "Something in that request wasn't valid. Go back and try again.",
+    401: "Please sign in to continue.",
+    403: "You don't have access to this page.",
+    404: "We couldn't find that page.",
+    405: "That action isn't available here.",
+    413: "That file is too large.",
+    429: "Too many attempts. Please wait a moment and try again.",
+    500: "Something went wrong. Please try again in a moment.",
+    503: "This service is temporarily unavailable. Please try again in a moment.",
+}
+
+
 def create_app(
     settings: Settings | None = None,
     *,
@@ -108,9 +122,32 @@ def create_app(
     app.before_request(csrf.protect)
     app.jinja_env.globals["csrf_token"] = csrf.token
 
+    from .routes.pwa import asset_version, pwa_bp  # noqa: PLC0415
+
+    @app.url_defaults
+    def fingerprint_static(endpoint, values):
+        # Every url_for('static', ...) gets ?v=<content hash>, so a changed file has a new URL
+        # and fingerprinted files can be cached for a year (and by the service worker).
+        if endpoint == "static" and "filename" in values and "v" not in values:
+            version = asset_version(values["filename"])
+            if version:
+                values["v"] = version
+
     @app.after_request
     def security_headers(response):
-        response.headers["Cache-Control"] = "no-store"
+        if request.endpoint == "static":
+            filename = (request.view_args or {}).get("filename") or ""
+            fingerprinted = bool(request.args.get("v")) and (
+                request.args.get("v") == asset_version(filename))
+            response.headers["Cache-Control"] = (
+                "public, max-age=31536000, immutable" if fingerprinted else "no-cache")
+        elif request.endpoint in ("pwa.service_worker", "pwa.manifest"):
+            response.headers["Cache-Control"] = "no-cache"
+        else:
+            response.headers["Cache-Control"] = "no-store"
+        if settings.cookie_secure:
+            # Production is HTTPS-only (Railway); tell browsers never to try plain HTTP.
+            response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
@@ -125,24 +162,33 @@ def create_app(
         response.headers["Content-Security-Policy"] = (
             "default-src 'none'; style-src 'self'; img-src 'self' https: data:; "
             f"script-src {script_src}; connect-src {connect_src}; form-action 'self'; "
-            f"frame-ancestors 'none'; base-uri 'none'{frame_src}"
+            f"frame-ancestors 'none'; base-uri 'none'; manifest-src 'self'; worker-src 'self'"
+            f"{frame_src}"
         )
         return response
 
     @app.errorhandler(ServiceError)
     def service_error(error: ServiceError):
-        return render_template("error.html", message=error.message), error.status
+        return render_template("error.html", message=error.message, code=error.status), error.status
 
     @app.errorhandler(Exception)
     def unexpected_error(error: Exception):
         if isinstance(error, HTTPException):
-            message = error.description or "Error"
-            return render_template("error.html", message=message), error.code
+            code = error.code or 500
+            default = type(error).description
+            # Werkzeug's stock texts ("The requested URL was not found on the server...") are
+            # replaced by plain words; a description written by our own code is kept.
+            message = (FRIENDLY_HTTP_ERRORS.get(code, error.description or "Error")
+                       if not error.description or error.description == default
+                       else error.description)
+            return render_template("error.html", message=message, code=code), code
         friendly = translate_db_error(error)
         if friendly is not None:
-            return render_template("error.html", message=friendly.message), friendly.status
+            return render_template("error.html", message=friendly.message,
+                                   code=friendly.status), friendly.status
         _log_unexpected_error(error)
-        return render_template("error.html", message="Something went wrong."), 500
+        return render_template("error.html", message="Something went wrong. "
+                               "Please try again in a moment.", code=500), 500
 
     from .routes import register_routes  # noqa: PLC0415  (avoids an import cycle)
 
@@ -153,4 +199,5 @@ def create_app(
 
     app.register_blueprint(tenant_auth_bp)
     app.register_blueprint(tenant_dashboard_bp)
+    app.register_blueprint(pwa_bp)
     return app

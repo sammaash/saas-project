@@ -1,0 +1,64 @@
+{#- Navigation for each workspace. Hiding an item here is cosmetic only: the routes enforce
+    owner/staff/admin permissions on the server. -#}
+{% macro icon(name) %}<svg class="ico" aria-hidden="true" focusable="false"><use href="#i-{{ name }}"></use></svg>{% endmacro %}
+
+{% macro link(href, name, label, active, extra='') %}
+<a class="nav-link{{ ' active' if active }}{{ ' ' ~ extra if extra }}" href="{{ href }}"{% if active %} aria-current="page"{% endif %}>{{ icon(name) }}<span>{{ label }}</span></a>
+{% endmacro %}
+
+{% macro admin_nav() %}
+{% set ep = request.endpoint or '' %}
+{% set in_studio = ep.startswith('admin.studio') or ep in ('admin.tenant_studio', 'admin.tenant_rules', 'admin.tenant_bot_playground', 'admin.bot_playground', 'admin.bot_playground_api', 'admin.menu_simulator') %}
+{% set in_business = (ep.startswith('admin.tenant') or ep.startswith('admin.customer') or ep.startswith('admin.conversation') or ep.startswith('admin.quotation')) and not in_studio %}
+{{ link(url_for('admin.overview'), 'overview', 'Overview', ep == 'admin.overview') }}
+{{ link(url_for('admin.tenants'), 'business', 'Businesses', ep == 'admin.tenants' or in_business) }}
+{{ link(url_for('admin.studio_hub'), 'studio', 'Bot Studio', in_studio or ep == 'admin.studio_hub') }}
+{{ link(url_for('admin.bot_quality_leaderboard'), 'evaluation', 'Evaluations', ep.startswith('admin.bot_quality')) }}
+<div class="nav-section">Operations</div>
+{{ link(url_for('admin.operational_alerts'), 'alert', 'Alerts', ep.startswith('admin.operational_alert') or ep.startswith('admin.alert')) }}
+<div class="nav-section">Platform</div>
+{{ link(url_for('admin.members'), 'people', 'People & access', ep.startswith('admin.member')) }}
+{% endmacro %}
+
+{% macro business_nav() %}
+{% set ep = request.endpoint or '' %}
+{% set t = g.get('tenant_id') %}
+{% set owner = g.get('tenant_role') == 'owner' %}
+{% if t %}
+{{ link(url_for('tenant_dashboard.inbox', tenant_id=t), 'inbox', 'Inbox', ep.startswith('tenant_dashboard.inbox')) }}
+{{ link(url_for('tenant_dashboard.tenant_home', tenant_id=t), 'overview', 'Overview', ep == 'tenant_dashboard.tenant_home') }}
+{{ link(url_for('tenant_dashboard.catalogue', tenant_id=t), 'catalogue', 'Catalogue', ep.startswith('tenant_dashboard.catalogue')) }}
+{{ link(url_for('tenant_dashboard.quotations', tenant_id=t), 'quotation', 'Quotations', ep.startswith('tenant_dashboard.quotation')) }}
+<div class="nav-section">Customers</div>
+{{ link(url_for('tenant_dashboard.handovers', tenant_id=t), 'handover', 'Handovers', ep.startswith('tenant_dashboard.handover')) }}
+{{ link(url_for('tenant_dashboard.enquiries', tenant_id=t), 'customers', 'Customers', ep.startswith('tenant_dashboard.enquir') or ep in ('tenant_dashboard.customer_detail', 'tenant_dashboard.conversation_detail')) }}
+<div class="nav-section">Messaging</div>
+{% if owner %}{{ link(url_for('tenant_dashboard.broadcasts', tenant_id=t), 'broadcast', 'Broadcasts', ep.startswith('tenant_dashboard.broadcast')) }}{% endif %}
+{{ link(url_for('tenant_dashboard.templates', tenant_id=t), 'template', 'Message templates', ep.startswith('tenant_dashboard.template')) }}
+{{ link(url_for('tenant_dashboard.automations', tenant_id=t), 'automation', 'Automations', ep.startswith('tenant_dashboard.automation')) }}
+{% if owner %}
+<div class="nav-section">Your business</div>
+{{ link(url_for('tenant_dashboard.bot_quality', tenant_id=t), 'studio', 'Bot Studio', ep.startswith('tenant_dashboard.bot_quality')) }}
+{{ link(url_for('tenant_dashboard.whatsapp_connect', tenant_id=t), 'whatsapp', 'WhatsApp', ep.startswith('tenant_dashboard.whatsapp')) }}
+{{ link(url_for('tenant_dashboard.settings', tenant_id=t), 'settings', 'Settings', ep == 'tenant_dashboard.settings') }}
+{% endif %}
+{% else %}
+{{ link(url_for('tenant_dashboard.home'), 'business', 'My businesses', true) }}
+{% endif %}
+{% endmacro %}
+
+{#- Phone only (CSS): the four everyday areas plus "More", which opens the full menu. -#}
+{% macro business_tabs() %}
+{% set ep = request.endpoint or '' %}
+{% set t = g.get('tenant_id') %}
+<nav class="tabbar" aria-label="Quick navigation">
+  {% for endpoint, name, label, active in [
+      ('tenant_dashboard.inbox', 'inbox', 'Inbox', ep.startswith('tenant_dashboard.inbox')),
+      ('tenant_dashboard.tenant_home', 'overview', 'Overview', ep == 'tenant_dashboard.tenant_home'),
+      ('tenant_dashboard.catalogue', 'catalogue', 'Catalogue', ep.startswith('tenant_dashboard.catalogue')),
+      ('tenant_dashboard.quotations', 'quotation', 'Quotes', ep.startswith('tenant_dashboard.quotation'))] %}
+  <a class="tab{{ ' active' if active }}" href="{{ url_for(endpoint, tenant_id=t) }}"{% if active %} aria-current="page"{% endif %}>{{ icon(name) }}<span>{{ label }}</span></a>
+  {% endfor %}
+  <button type="button" class="tab" data-nav-open aria-controls="sidebar" aria-expanded="false">{{ icon('more') }}<span>More</span></button>
+</nav>
+{% endmacro %}

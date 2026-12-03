@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#312e81">
+  <title>Offline &middot; Samma</title>
+  <link rel="icon" href="{{ url_for('static', filename='icons/favicon-32.png') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+</head>
+<body class="plain">
+{#- Generic on purpose: the service worker stores this page, so it must never contain a
+    name, a business or any customer data. -#}
+<main class="center-panel">
+  <div class="brand-lockup"><span class="brand-mark" aria-hidden="true">S</span><span>Samma</span></div>
+  <h1>You're offline</h1>
+  <p class="muted">Samma needs an internet connection to show your inbox, catalogue and quotations.
+    Check your connection, then try again.</p>
+  <p><a class="button" href="/start">Try again</a></p>
+</main>
+</body>
+</html>

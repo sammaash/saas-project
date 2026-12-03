@@ -1,14 +1,21 @@
 {% extends "base.html" %}
+{% block title %}Audit log{% endblock %}
 {% block content %}
 {% from "_macros.html" import tenant_tabs %}
 {{ tenant_tabs(tenant, tab) }}
 <h2>Audit log</h2>
+<p class="muted">The latest 100 changes to this business. Times are in {{ zone_name }}.</p>
 <table>
-  <tr><th>When</th><th>Action</th><th>Actor</th><th>Entity</th><th>Details</th></tr>
+  <thead><tr><th>When</th><th>What happened</th><th>Who</th><th>Details</th></tr></thead>
+  <tbody>
   {% for r in rows %}
-  <tr><td>{{ r.created_at.strftime('%Y-%m-%d %H:%M:%S') }}</td><td>{{ r.action }}</td>
-      <td>{{ r.actor_type }}{% if r.actor_user_id %} {{ r.actor_user_id }}{% endif %}</td>
-      <td>{{ r.entity_type or '' }} {{ r.entity_id or '' }}</td><td><code>{{ r.metadata | tojson }}</code></td></tr>
-  {% else %}<tr><td colspan="5" class="muted">No activity yet.</td></tr>{% endfor %}
+  <tr>
+    <td>{{ r.when }}</td>
+    <td>{{ r.action_label }}{% if r.entity_type %}<br><span class="muted small">{{ r.entity_type|replace('_', ' ') }}</span>{% endif %}</td>
+    <td>{{ r.actor_label }}</td>
+    <td>{% if r.metadata %}<details><summary>Show</summary><code>{{ r.metadata | tojson }}</code><br><span class="muted small">{{ r.action }}{% if r.entity_id %} · {{ r.entity_id }}{% endif %}</span></details>{% else %}<span class="muted">—</span>{% endif %}</td>
+  </tr>
+  {% else %}<tr><td colspan="4" class="muted">No activity yet.</td></tr>{% endfor %}
+  </tbody>
 </table>
 {% endblock %}

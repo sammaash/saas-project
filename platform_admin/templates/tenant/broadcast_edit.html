@@ -1,5 +1,5 @@
 {% extends "tenant/base.html" %}
-{% block title %}{{ 'Edit broadcast' if broadcast.id else 'New broadcast' }} - Tenant Portal{% endblock %}
+{% block title %}{{ 'Edit broadcast' if broadcast.id else 'New broadcast' }}{% endblock %}
 {% block content %}
 <h1>{{ 'Edit broadcast' if broadcast.id else 'New broadcast' }}</h1>
 {% if not templates %}

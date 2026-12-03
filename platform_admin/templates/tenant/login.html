@@ -1,8 +1,9 @@
 {% extends "tenant/base.html" %}
-{% block title %}Sign in - Tenant Portal{% endblock %}
+{% block title %}Sign in{% endblock %}
 {% block content %}
 {% from "_macros.html" import csrf_field %}
-<h1>Tenant sign in</h1>
+<h1>Sign in to your business</h1>
+<p class="muted">Use the email address your business account was set up with.</p>
 {% if notice %}<p class="flash ok">{{ notice }}</p>{% endif %}
 {% if error %}<p class="flash error">{{ error }}</p>{% endif %}
 <form method="post" class="card narrow">

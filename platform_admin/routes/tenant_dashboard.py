@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import io
 import logging
+import time
 import uuid
 from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -39,6 +40,7 @@ from ..authz import (
     tenant_session_required,
 )
 from ..services import (
+    assistant_summary,
     bot_quality_owner as quality_service,
     automation_pump,
     automations as automations_service,
@@ -61,6 +63,33 @@ from ..services import (
 from ..services.validation import ServiceError
 
 tenant_dashboard_bp = Blueprint("tenant_dashboard", __name__)
+
+#: Business names for the app bar and sidebar: {tenant_id: (name, fetched_at)}. Read only after the
+#: membership check has put the tenant in ``g``; a short TTL keeps a renamed business current.
+_NAME_CACHE: dict[str, tuple[str, float]] = {}
+_NAME_TTL_SECONDS = 300
+
+
+@tenant_dashboard_bp.app_context_processor
+def _workspace_name() -> dict:
+    tenant_id = g.get("tenant_id")
+    if not tenant_id:
+        return {}
+    now = time.monotonic()
+    cached = _NAME_CACHE.get(tenant_id)
+    if cached and now - cached[1] < _NAME_TTL_SECONDS:
+        return {"workspace_name": cached[0]}
+    try:
+        tenant = tenants_service.get_profile(context().settings, tenant_id).get("tenant") or {}
+        name = str(tenant.get("name") or "").strip() or "Your business"
+    except Exception:  # noqa: BLE001 - the page must render without the name
+        logging.getLogger("platform_admin.tenant_dashboard").warning(
+            "business name lookup for the app shell failed")
+        return {"workspace_name": "Your business"}
+    if len(_NAME_CACHE) > 500:
+        _NAME_CACHE.clear()
+    _NAME_CACHE[tenant_id] = (name, now)
+    return {"workspace_name": name}
 
 
 MESSAGE_PAGE = 50
@@ -128,7 +157,7 @@ def home():
 def tenant_home(tenant_id):
     settings = context().settings
     profile = tenants_service.get_profile(settings, g.tenant_id)
-    summary = handover_service.status_summary(settings, g.tenant_id)
+    summary = handover_service.status_summary(settings, g.tenant_id, hide_simulator=True)
     # The figures are a convenience: if one lookup fails the page still opens,
     # with that section saying it is unavailable rather than showing wrong zeros.
     try:
@@ -160,7 +189,8 @@ def catalogue(tenant_id):
 def enquiries(tenant_id):
     page = _page_arg()
     settings = context().settings
-    rows, total = customers_service.list_customers(settings, g.tenant_id, page=page)
+    rows, total = customers_service.list_customers(
+        settings, g.tenant_id, page=page, hide_simulator=True)
     return render_template(
         "tenant/enquiries.html", rows=rows, total=total, page=page, page_size=20,
         fmt_time=_time_formatter(_tenant_zone(settings)),
@@ -346,8 +376,8 @@ def quotation_resend(tenant_id, quotation_id):
 @member_required
 def handovers(tenant_id):
     settings = context().settings
-    rows = handover_service.tenant_requests(settings, g.tenant_id)
-    summary = handover_service.status_summary(settings, g.tenant_id)
+    rows = handover_service.tenant_requests(settings, g.tenant_id, hide_simulator=True)
+    summary = handover_service.status_summary(settings, g.tenant_id, hide_simulator=True)
     return render_template(
         "tenant/handovers.html", rows=rows, summary=summary,
         fmt_time=_time_formatter(_tenant_zone(settings)),
@@ -367,7 +397,12 @@ def settings(tenant_id):
 # this tenant (another tenant's evaluation id is simply not found).
 def _quality_overview(status: int = 200):
     data = quality_service.overview(context().settings, g.tenant_id, g.tenant_role)
-    return render_template("tenant/bot_quality.html", data=data), status
+    try:
+        assistant = assistant_summary.summary(context().settings, g.tenant_id)
+    except Exception:  # noqa: BLE001 - the evaluations below must still render
+        logging.getLogger("platform_admin.tenant_dashboard").warning("assistant summary failed")
+        assistant = None
+    return render_template("tenant/bot_quality.html", data=data, assistant=assistant), status
 
 
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bot-quality")
@@ -438,6 +473,7 @@ def _render_inbox(selected_id: str | None):
         status=status,
         view=view,
         page=page,
+        hide_simulator=True,
     )
     for thread in threads:
         thread["indicator"] = conversation_control.indicator(
