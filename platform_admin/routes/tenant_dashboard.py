@@ -39,8 +39,12 @@ from ..authz import (
 )
 from ..services import (
     bot_quality_owner as quality_service,
+    automation_pump,
+    automations as automations_service,
     broadcast_pump,
     broadcasts as broadcasts_service,
+    quotation_followups as followups_service,
+    restock as restock_service,
     catalogue as catalogue_service,
     conversation_control,
     customers as customers_service,
@@ -677,9 +681,13 @@ def _business_name(settings) -> str:
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/templates")
 @member_required
 def templates(tenant_id):
-    listing = templates_service.list_templates(context().settings, g.tenant_id)
+    settings = context().settings
+    listing = templates_service.list_templates(settings, g.tenant_id)
     return render_template("tenant/templates.html", schema=listing["schema"],
-                           templates=listing["templates"], labels=templates_service.STATUS_LABELS)
+                           templates=listing["templates"], labels=templates_service.STATUS_LABELS,
+                           assigned=automations_service.assignments(settings, g.tenant_id),
+                           automation_labels=automations_service.USE_LABELS,
+                           is_owner=g.get("tenant_role") == "owner")
 
 
 @tenant_dashboard_bp.route("/t/<uuid:tenant_id>/templates/new", methods=["GET", "POST"])
@@ -1065,3 +1073,99 @@ def broadcasts_control(tenant_id, broadcast_id, action):
     except ServiceError as error:
         flash(error.message, "error")
     return _broadcast_redirect(broadcast_id)
+
+
+# --------------------------------------------------------------------------- automations
+# Quotation follow-ups and restock notifications (0057). Members see the page; only the owner
+# changes settings or assigns templates. See services/automations.py.
+def _automations_redirect():
+    return redirect(url_for("tenant_dashboard.automations", tenant_id=g.tenant_id))
+
+
+def _kind(kind: str) -> str:
+    if kind not in automations_service.KINDS:
+        abort(404)
+    return kind
+
+
+@tenant_dashboard_bp.get("/t/<uuid:tenant_id>/automations")
+@member_required
+def automations(tenant_id):
+    settings = context().settings
+    data = automations_service.overview(settings, g.tenant_id)
+    zone = _tenant_zone(settings)
+    return render_template(
+        "tenant/automations.html", data=data, fmt_time=_time_formatter(zone),
+        reasons=automations_service.REASON_LABELS,
+        followup_labels=followups_service.STATUS_LABELS,
+        restock_labels=restock_service.STATUS_LABELS,
+        variables=automations_service.VARIABLES,
+        sender_enabled=automation_pump.enabled(settings),
+        templates_labels=templates_service.STATUS_LABELS,
+        is_owner=g.get("tenant_role") == "owner")
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/automations/<kind>/settings")
+@owner_required
+def automations_settings(tenant_id, kind):
+    try:
+        automations_service.save_settings(context().settings, g.tenant_id, str(g.tenant_user_id),
+                                          _kind(kind), request.form)
+    except ServiceError as error:
+        flash(error.message, "error")
+    else:
+        flash("Saved.")
+    return _automations_redirect()
+
+
+@tenant_dashboard_bp.get("/t/<uuid:tenant_id>/automations/<kind>/assign")
+@owner_required
+def automations_assign_confirm(tenant_id, kind):
+    try:
+        template_id = str(uuid.UUID(request.args.get("template_id") or ""))
+    except ValueError:
+        raise ServiceError("Choose a template.", 400) from None
+    preview = automations_service.assignment_preview(context().settings, g.tenant_id,
+                                                     _kind(kind), template_id)
+    return render_template("tenant/automation_assign.html", p=preview,
+                           labels=templates_service.STATUS_LABELS)
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/automations/<kind>/assign")
+@owner_required
+def automations_assign(tenant_id, kind):
+    try:
+        template_id = str(uuid.UUID(request.form.get("template_id") or ""))
+    except ValueError:
+        raise ServiceError("Choose a template.", 400) from None
+    try:
+        automations_service.assign_template(context().settings, g.tenant_id,
+                                            str(g.tenant_user_id), _kind(kind), template_id)
+    except ServiceError as error:
+        flash(error.message, "error")
+    else:
+        flash(f"Template will be used for {automations_service.USE_LABELS[kind]}. "
+              "This does not switch the automation on.")
+    return _automations_redirect()
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/automations/<kind>/clear")
+@owner_required
+def automations_clear(tenant_id, kind):
+    automations_service.clear_template(context().settings, g.tenant_id, str(g.tenant_user_id),
+                                       _kind(kind))
+    flash("Template removed from this automation.")
+    return _automations_redirect()
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/automations/subscriptions/<uuid:subscription_id>/cancel")
+@member_required
+def automations_cancel_subscription(tenant_id, subscription_id):
+    try:
+        restock_service.cancel_by_staff(context().settings, g.tenant_id, str(g.tenant_user_id),
+                                        str(subscription_id))
+    except ServiceError as error:
+        flash(error.message, "error")
+    else:
+        flash("Alert cancelled. The customer will not be notified.")
+    return _automations_redirect()

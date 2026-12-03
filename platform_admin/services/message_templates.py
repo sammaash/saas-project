@@ -938,6 +938,21 @@ STARTERS: dict[str, dict[str, Any]] = {
                       {"name": "appointment_date", "example": "12 December", "description": "Date"},
                       {"name": "appointment_time", "example": "10:00", "description": "Time"}],
     },
+    "restock_notification": {
+        "label": "Back in stock (marketing)",
+        "name": "back_in_stock",
+        # Meta treats alerts about items a customer asked to track as MARKETING "even if
+        # requested by users" (template categorization guidelines). Sent only to customers who
+        # tapped "Yes, notify me" for that product (automations: restock).
+        "category": "MARKETING",
+        "header_text": None,
+        "body_text": ("Hello {{customer_name}}, good news: {{product_name}} is available again at "
+                      "{{business_name}}. Reply to this message if you would like to order."),
+        "footer_text": "Reply STOP to opt out",
+        "variables": [{"name": "customer_name", "example": "Amina", "description": "Customer's first name"},
+                      {"name": "product_name", "example": "Chocolate Fudge Cake", "description": "Product"},
+                      {"name": "business_name", "example": "Amani Crafts", "description": "Your business name"}],
+    },
     "seasonal_offer": {
         "label": "Seasonal offer (marketing)",
         "name": "seasonal_offer",

@@ -336,6 +336,10 @@ class Settings:
     #: BROADCAST_SEND_PER_MINUTE (1-60, default 20) and BROADCAST_DAILY_LIMIT customers per
     #: rolling 24 hours (1-100000, default 250 = Meta's lowest messaging tier).
     broadcast_sender_enabled: bool = False
+    #: Messaging automations (0057): quotation follow-ups and restock notifications are sent
+    #: by a background loop in the web process only when MESSAGING_AUTOMATIONS_ENABLED=1 (and
+    #: WHATSAPP_SEND_ENABLED=1). Each tenant still switches each automation on itself.
+    messaging_automations_enabled: bool = False
     broadcast_send_per_minute: int = 20
     broadcast_daily_limit: int = 250
     #: Explicit opt-in for the Menu Simulator to use a non-loopback configured database.
@@ -447,6 +451,7 @@ class Settings:
             whatsapp_send_enabled=_flag(environ, "WHATSAPP_SEND_ENABLED"),
             consent_prompt_enabled=_flag(environ, "CONSENT_PROMPT_ENABLED"),
             broadcast_sender_enabled=_flag(environ, "BROADCAST_SENDER_ENABLED"),
+            messaging_automations_enabled=_flag(environ, "MESSAGING_AUTOMATIONS_ENABLED"),
             broadcast_send_per_minute=broadcast_per_minute,
             broadcast_daily_limit=broadcast_daily_limit,
             menu_simulator_allow_remote_database=_strict_flag(

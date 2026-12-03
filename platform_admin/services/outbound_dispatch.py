@@ -48,6 +48,8 @@ LOCK_TIMEOUT_SQL = f"{db_errors.lock_timeout_ms()}ms"
 #: Unified disposition token (message error_code + system audit event type).
 SUPPRESSED_CODE = "ai_reply_suppressed"
 UNSENT_CODE = "ai_reply_unsent"
+#: Message error_code when an automation's ``guard`` refused the send under the lock.
+BLOCKED_CODE = "automation_blocked"
 
 
 class SendFailed(Exception):
@@ -74,7 +76,7 @@ class SendFailed(Exception):
 class DispatchOutcome:
     """What actually happened at the dispatch boundary."""
 
-    kind: str  # "sent" | "suppressed" | "failed" | "unknown"
+    kind: str  # "sent" | "suppressed" | "failed" | "unknown" | "blocked" (guard refused)
     wamid: str | None = None
     error_code: str | None = None
     error_message: str | None = None
@@ -116,6 +118,7 @@ def dispatch_reply(
     sender_type: str,
     send: Callable[[], str],
     notice: bool = False,
+    guard: Callable[[Any], str | None] | None = None,
 ) -> DispatchOutcome:
     """Run the dispatch critical section for one recorded outbound intent.
 
@@ -127,6 +130,13 @@ def dispatch_reply(
     ``message_row_id`` may be None when no correlated row was
     recorded: the send is still gated and locked, only the row finalisation is
     skipped.
+
+    ``guard`` (automations only; 0057): called with the dispatch cursor after the
+    conversation row lock and the mode recheck, immediately before the provider call. It
+    re-reads the automation's own stop conditions (opt-out, customer reply, quotation or
+    product state) in this transaction. A non-None return is the reason not to send: the
+    row is marked ``automation_blocked`` and the outcome is ``blocked``. Callers that pass
+    no guard are unaffected.
     """
 
     # Set once the provider accepted the message, so a later finalisation or commit
@@ -155,6 +165,18 @@ def dispatch_reply(
                 error_code=SUPPRESSED_CODE,
                 error_message=f"Suppressed: conversation mode is {mode}",
             )
+        if guard is not None:
+            reason = guard(cursor)
+            if reason:
+                if message_row_id:
+                    cursor.execute(
+                        "update public.messages set error_code = %s, error_message = %s "
+                        "where id = %s and tenant_id = app.current_tenant_id() "
+                        "and provider_message_id is null",
+                        (BLOCKED_CODE, f"Not sent: {reason}"[:500], message_row_id),
+                    )
+                return DispatchOutcome("blocked", error_code=BLOCKED_CODE,
+                                       error_message=str(reason)[:500])
         try:
             wamid = send()
             accepted["wamid"] = wamid

@@ -34,6 +34,8 @@ from ..services import bot_config as bot_config_service
 from ..services import channels as channel_service
 from ..services import customers as customer_service
 from ..services import conversation_control
+from ..services import quotation_followups
+from ..services import restock as restock_service
 from ..services import degraded as degraded_service
 from ..services import handover as handover_service
 from ..services import human_request as human_request_service
@@ -1254,10 +1256,21 @@ def _quotation_or_delivery_turn(
                 message_id=message_id, customer_text=text, reply_text=reply, sent=sent,
             )
             if step.kind == "quotation" and step.quotation and sent.get("state") == "sent":
+                _schedule_followups(settings, tenant_id, quotation=step.quotation,
+                                    delivery=delivery, conversation=conversation,
+                                    customer=customer, channel_id=channel_id)
                 _maybe_ask_consent(
                     settings, tenant_id=tenant_id, channel=channel, channel_id=channel_id,
                     phone_number_id=phone_number_id, conversation=conversation,
                     customer=customer, customer_key=customer_key,
+                )
+            elif step.kind == "staff" and sent.get("state") == "sent":
+                restock_service.maybe_offer(
+                    settings, tenant_id, conversation=conversation, customer=customer,
+                    channel=channel, channel_id=channel_id, phone_number_id=phone_number_id,
+                    customer_key=customer_key, text=text,
+                    dispatch=outbound_dispatch.dispatch_reply,
+                    send_buttons=whatsapp_service.send_buttons,
                 )
             return jsonify(
                 ok=True,
@@ -1842,6 +1855,109 @@ def _maybe_ask_consent(
         return None
 
 
+def _schedule_followups(settings, tenant_id: str, *, quotation: dict | None,
+                        delivery: dict | None, conversation: dict | None,
+                        customer: dict | None, channel_id: str) -> None:
+    """0057: schedule quotation follow-ups once the customer has the document.
+
+    Only a delivery that went out now (``sent``) counts; ``already`` (a replay), a failed
+    or an uncertain delivery schedules nothing. ``schedule`` is idempotent per quotation and
+    never raises.
+    """
+    if not (quotation and quotation.get("id") and conversation and customer):
+        return
+    if (delivery or {}).get("outcome") != "sent":
+        return
+    quotation_followups.schedule(
+        settings, tenant_id, quotation_id=str(quotation["id"]),
+        conversation_id=str(conversation["id"]), customer_id=str(customer["id"]),
+        channel_id=channel_id)
+
+
+def _restock_turn(
+    settings,
+    *,
+    tenant_id: str,
+    channel: dict,
+    channel_id: str,
+    phone_number_id: str,
+    conversation: dict | None,
+    customer: dict | None,
+    customer_key: str,
+    message_id: str,
+    tap: tuple[str, str],
+):
+    """Apply a restock-notification button tap (0057) and confirm it.
+
+    Like a consent tap it runs in every conversation mode: it is the customer's own choice,
+    and the confirmation is a platform-worded ``notice``. The subscription must belong to
+    this customer (``restock.handle_tap``); anything else changes nothing.
+    """
+    if not conversation or not customer:
+        whatsapp_service.update_event(settings, tenant_id, message_id, "failed",
+                                      "restock_no_customer")
+        return jsonify(ok=True, ignored=True, kind="restock")
+    action, subscription_id = tap
+    try:
+        text = restock_service.handle_tap(
+            settings, tenant_id, customer_id=str(customer["id"]), action=action,
+            subscription_id=subscription_id, evidence_message_id=message_id)
+    except Exception as error:  # noqa: BLE001 - never confirm a choice that was not saved
+        db_errors.note(error, "persistence")
+        _db_gate("persistence")
+        logger.error("Restock choice not recorded tenant=%s action=%s error=%s", tenant_id,
+                     action, type(error).__name__)
+        whatsapp_service.update_event(settings, tenant_id, message_id, "failed",
+                                      "restock_record_failed")
+        return jsonify(ok=True, restock=action, recorded=False)
+    subscribed = action == "yes" and text.startswith("Done.")
+    buttons = restock_service.cancel_button(subscription_id) if subscribed else None
+    conversation_id = str(conversation["id"])
+    try:
+        outbox_row = customer_service.save_message(
+            settings, tenant_id, channel_id, conversation_id, direction="outbound",
+            sender_type="system", message_type="interactive" if buttons else "text",
+            body_text=text, payload={"text": text, "kind": f"restock_{action}_ack",
+                                     **({"buttons": [b["id"] for b in buttons]} if buttons else {})},
+            reply_to_provider_message_id=message_id,
+        )
+    except customer_service.DuplicateReplyError:
+        whatsapp_service.update_event(settings, tenant_id, message_id, "processed")
+        return jsonify(ok=True, restock=action, duplicate_reply=True)
+    except Exception as error:  # noqa: BLE001 - the send below is still gated and locked
+        logger.error("Restock confirmation intent not recorded tenant=%s error=%s", tenant_id,
+                     type(error).__name__)
+        outbox_row = None
+
+    def send() -> str:
+        if buttons:
+            return whatsapp_service.send_buttons(
+                settings, phone_number_id=phone_number_id, tenant_id=tenant_id,
+                credentials_ref=channel.get("credentials_ref"), recipient=customer_key,
+                body=text, buttons=buttons)
+        return whatsapp_service.send_text(
+            settings, phone_number_id=phone_number_id, tenant_id=tenant_id,
+            credentials_ref=channel.get("credentials_ref"), recipient=customer_key, text=text)
+
+    try:
+        outcome = outbound_dispatch.dispatch_reply(
+            settings, tenant_id=tenant_id, conversation_id=conversation_id,
+            message_row_id=str(outbox_row["id"]) if (outbox_row or {}).get("id") else None,
+            sender_type="system", notice=True, send=send,
+        )
+    except Exception as error:  # noqa: BLE001
+        wamid = getattr(error, "sent_wamid", None)
+        whatsapp_service.update_event(settings, tenant_id, message_id, "failed",
+                                      "ack_sent_unrecorded" if wamid else "ack_unknown",
+                                      response_message_id=wamid)
+        return jsonify(ok=True, restock=action, delivery="sent" if wamid else "unknown")
+    whatsapp_service.update_event(
+        settings, tenant_id, message_id, "processed" if outcome.kind == "sent" else "failed",
+        None if outcome.kind == "sent" else f"restock_ack_{outcome.kind}",
+        response_message_id=outcome.wamid)
+    return jsonify(ok=True, restock=action, delivery=outcome.kind)
+
+
 def _whatsapp_webhook_turn(state: dict):
     settings = context().settings
     raw_body = request.get_data(cache=True)
@@ -1879,7 +1995,9 @@ def _whatsapp_webhook_turn(state: dict):
     if event["kind"] != "text":
         action_id = str(event.get("action_id") or "")
         consent_action = messaging_consent.button_action(event)
-        if consent_action is None and not action_id.startswith(menu_service.ACTION_PREFIX + "."):
+        restock_tap = restock_service.parse_button(action_id)
+        if (consent_action is None and restock_tap is None
+                and not action_id.startswith(menu_service.ACTION_PREFIX + ".")):
             # Not one of our menu ids (or menus are off): acknowledge and ignore, exactly
             # as an unsupported interactive message behaved before menus existed.
             logger.info(
@@ -1893,7 +2011,7 @@ def _whatsapp_webhook_turn(state: dict):
             return jsonify(ok=False, error="Unknown or inactive channel."), 404
         tenant_id = str(channel["tenant_id"])
         channel_id = str(channel["channel_id"])
-        if consent_action is None:
+        if consent_action is None and restock_tap is None:
             document = menu_service.load_document(settings, tenant_id)
             parsed = menu_service.parse_action(action_id)
             if not menu_service.is_enabled(document) or (
@@ -1978,6 +2096,14 @@ def _whatsapp_webhook_turn(state: dict):
                 settings, tenant_id, event["message_id"], "failed", "consent_not_recorded"
             )
             return jsonify(ok=True, ignored=True, kind=event["kind"])
+        if restock_tap is not None:
+            _db_gate("persistence")
+            return _restock_turn(
+                settings, tenant_id=tenant_id, channel=channel, channel_id=channel_id,
+                phone_number_id=event["phone_number_id"], conversation=conversation,
+                customer=customer, customer_key=event["customer_key"],
+                message_id=event["message_id"], tap=restock_tap,
+            )
         if mode != "ai_active":
             return _skip_automation(
                 settings,
@@ -2284,6 +2410,9 @@ def _whatsapp_webhook_turn(state: dict):
                     inbound_message_id=event["message_id"],
                     phone_number_id=event["phone_number_id"],
                 )
+                _schedule_followups(settings, tenant_id, quotation=quotation,
+                                    delivery=delivery, conversation=conversation,
+                                    customer=customer, channel_id=channel_id)
                 if delivery["outcome"] in {"sent", "already"}:
                     whatsapp_service.update_event(
                         settings,
@@ -2575,7 +2704,7 @@ def _whatsapp_webhook_turn(state: dict):
         # It is sent after the text reply, and the delivery ledger prevents a replay.
         if isinstance(response.quotation_pdf, dict):
             try:
-                _deliver_quotation_pdf(
+                pdf_delivery = _deliver_quotation_pdf(
                     settings,
                     tenant_id=tenant_id,
                     channel=channel,
@@ -2586,6 +2715,9 @@ def _whatsapp_webhook_turn(state: dict):
                     inbound_message_id=event["message_id"],
                     phone_number_id=event["phone_number_id"],
                 )
+                _schedule_followups(settings, tenant_id, quotation=response.quotation_pdf,
+                                    delivery=pdf_delivery, conversation=conversation,
+                                    customer=customer, channel_id=channel_id)
             except Exception as error:  # noqa: BLE001 - the text reply already went out
                 logger.error(
                     "Quotation document delivery failed tenant=%s error=%s",
@@ -2624,6 +2756,14 @@ def _whatsapp_webhook_turn(state: dict):
                 settings, tenant_id=tenant_id, channel=channel, channel_id=channel_id,
                 phone_number_id=event["phone_number_id"], conversation=conversation,
                 customer=customer, customer_key=customer_key,
+            )
+        else:
+            restock_service.maybe_offer(
+                settings, tenant_id, conversation=conversation, customer=customer,
+                channel=channel, channel_id=channel_id,
+                phone_number_id=event["phone_number_id"], customer_key=customer_key,
+                text=event["text"], dispatch=outbound_dispatch.dispatch_reply,
+                send_buttons=whatsapp_service.send_buttons,
             )
         return jsonify(ok=True, message_id=outbound_id)
     except _DbUnavailable:

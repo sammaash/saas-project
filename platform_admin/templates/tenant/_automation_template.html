@@ -1,0 +1,23 @@
+{% if item.template %}
+<table>
+  <tbody>
+    <tr><th>Template</th><td><a href="{{ url_for('tenant_dashboard.templates_detail', tenant_id=g.tenant_id, template_id=item.template.id) }}">{{ item.template.name }}</a></td></tr>
+    <tr><th>Meta status</th><td><span class="badge {{ item.template.status }}">{{ templates_labels.get(item.template.status, item.template.status) }}</span></td></tr>
+    <tr><th>Category</th><td>{{ (item.template.meta_category or item.template.category)|title }}</td></tr>
+    <tr><th>Language</th><td>{{ item.template.language }}</td></tr>
+    <tr><th>Last updated</th><td>{{ fmt_time(item.template.updated_at) }}</td></tr>
+    <tr><th>Usable</th><td>{% if item.template_problems %}No: {{ item.template_problems|join(' ') }}{% else %}Yes{% endif %}</td></tr>
+  </tbody>
+</table>
+{% if is_owner %}
+<form method="post" action="{{ url_for('tenant_dashboard.automations_clear', tenant_id=g.tenant_id, kind=kind) }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <a class="button secondary small" href="{{ url_for('tenant_dashboard.templates', tenant_id=g.tenant_id) }}">Replace</a>
+  <button type="submit" class="secondary small">Remove</button>
+</form>
+{% endif %}
+{% else %}
+<p class="muted">No template chosen. Open <a href="{{ url_for('tenant_dashboard.templates', tenant_id=g.tenant_id) }}">Message templates</a>
+and click "Use for {{ 'quotation reminders' if kind == 'quotation_followup' else 'restock notifications' }}" on a template Meta has approved.
+It may use: {% for name in variables[kind] %}<code>{{ '{{' }}{{ name }}{{ '}}' }}</code>{{ ', ' if not loop.last }}{% endfor %}.</p>
+{% endif %}
