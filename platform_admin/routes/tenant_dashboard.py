@@ -10,6 +10,7 @@ adds no writes, no invitations, no member management and no messaging.
 from __future__ import annotations
 
 import io
+import logging
 import uuid
 from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -53,6 +54,7 @@ from ..services import (
     message_templates as templates_service,
     outbound_dispatch,
     quotations as quotations_service,
+    tenant_overview,
     tenants as tenants_service,
     whatsapp as whatsapp_service,
 )
@@ -71,6 +73,11 @@ def _tenant_zone(settings) -> ZoneInfo:
         )
         return ZoneInfo(str(name or "Africa/Nairobi"))
     except (ZoneInfoNotFoundError, ValueError, TypeError, ServiceError):
+        return ZoneInfo("UTC")
+    except Exception:  # noqa: BLE001 - a display timezone must never break the page
+        logging.getLogger("platform_admin.tenant_dashboard").warning(
+            "timezone lookup failed; showing UTC"
+        )
         return ZoneInfo("UTC")
 
 
@@ -122,8 +129,22 @@ def tenant_home(tenant_id):
     settings = context().settings
     profile = tenants_service.get_profile(settings, g.tenant_id)
     summary = handover_service.status_summary(settings, g.tenant_id)
+    # The figures are a convenience: if one lookup fails the page still opens,
+    # with that section saying it is unavailable rather than showing wrong zeros.
+    try:
+        stats = tenant_overview.snapshot(settings, g.tenant_id)
+    except Exception:  # noqa: BLE001
+        logging.getLogger("platform_admin.tenant_dashboard").warning("overview figures failed")
+        stats = None
+    try:
+        automations = tenant_overview.automation_states(settings, g.tenant_id)
+    except Exception:  # noqa: BLE001
+        logging.getLogger("platform_admin.tenant_dashboard").warning("overview automations failed")
+        automations = None
     return render_template(
-        "tenant/overview.html", profile=profile, summary=summary
+        "tenant/overview.html", profile=profile, stats=stats, automations=automations,
+        handovers=tenant_overview.handover_groups(summary),
+        handover_labels=tenant_overview.HANDOVER_LABELS,
     )
 
 
@@ -138,11 +159,11 @@ def catalogue(tenant_id):
 @member_required
 def enquiries(tenant_id):
     page = _page_arg()
-    rows, total = customers_service.list_customers(
-        context().settings, g.tenant_id, page=page
-    )
+    settings = context().settings
+    rows, total = customers_service.list_customers(settings, g.tenant_id, page=page)
     return render_template(
-        "tenant/enquiries.html", rows=rows, total=total, page=page, page_size=20
+        "tenant/enquiries.html", rows=rows, total=total, page=page, page_size=20,
+        fmt_time=_time_formatter(_tenant_zone(settings)),
     )
 
 
@@ -159,7 +180,8 @@ def customer_detail(tenant_id, customer_id):
         context().settings, g.tenant_id, customer_id=customer_id
     )
     return render_template(
-        "tenant/enquiry_detail.html", customer=customer, conversations=conversations
+        "tenant/enquiry_detail.html", customer=customer, conversations=conversations,
+        fmt_time=_time_formatter(_tenant_zone(context().settings)),
     )
 
 
@@ -181,7 +203,8 @@ def conversation_detail(tenant_id, customer_id, conversation_id):
         context().settings, g.tenant_id, conversation_id, limit=MESSAGE_PAGE
     )
     return render_template(
-        "tenant/conversation_detail.html", conversation=conversation, messages=messages
+        "tenant/conversation_detail.html", conversation=conversation, messages=messages,
+        fmt_time=_time_formatter(_tenant_zone(context().settings)),
     )
 
 
@@ -325,7 +348,10 @@ def handovers(tenant_id):
     settings = context().settings
     rows = handover_service.tenant_requests(settings, g.tenant_id)
     summary = handover_service.status_summary(settings, g.tenant_id)
-    return render_template("tenant/handovers.html", rows=rows, summary=summary)
+    return render_template(
+        "tenant/handovers.html", rows=rows, summary=summary,
+        fmt_time=_time_formatter(_tenant_zone(settings)),
+    )
 
 
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/settings")

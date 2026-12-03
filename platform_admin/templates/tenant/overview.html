@@ -1,29 +1,83 @@
 {% extends "tenant/base.html" %}
 {% block title %}{{ profile.tenant.name }} - Tenant Portal{% endblock %}
 {% block content %}
-<h1>{{ profile.tenant.name }} <span class="badge {{ profile.tenant.status }}">{{ profile.tenant.status }}</span></h1>
-<p class="muted">{{ profile.tenant.slug }}</p>
+{% set t = g.tenant_id %}
+{% set is_owner = g.tenant_role == 'owner' %}
+<h1>{{ profile.tenant.name }}{% if profile.tenant.status != 'active' %} <span class="badge {{ profile.tenant.status }}">{{ profile.tenant.status }}</span>{% endif %}</h1>
 <p class="muted">Signed in as {{ g.tenant_email }} ({{ g.tenant_role }})</p>
+
+{% if stats is none %}
+<div class="card"><p class="muted">Today's figures are unavailable right now. Refresh the page in a minute.</p></div>
+{% else %}
+<section aria-label="At a glance" class="grid">
+  <a class="stat" href="{{ url_for('tenant_dashboard.inbox', tenant_id=t, view='attention') }}">
+    <div class="v">{{ stats.attention }}{% if stats.attention %} <span class="badge pending">Needs you</span>{% endif %}</div>
+    <div class="l">Chats asking for a person</div>
+  </a>
+  <a class="stat" href="{{ url_for('tenant_dashboard.inbox', tenant_id=t, view='human') }}">
+    <div class="v">{{ stats.human }}</div>
+    <div class="l">Chats your staff are handling</div>
+  </a>
+  <a class="stat" href="{{ url_for('tenant_dashboard.inbox', tenant_id=t) }}">
+    <div class="v">{{ stats.active_week }}</div>
+    <div class="l">Chats active in the last 7 days</div>
+  </a>
+  <a class="stat" href="{{ url_for('tenant_dashboard.quotations', tenant_id=t) }}">
+    <div class="v">{{ stats.quotations_week }}</div>
+    <div class="l">Quotations in the last 7 days{% for row in stats.quotation_totals %}<br>{{ row.currency }} {{ '{:,.2f}'.format(row.total) }}{% endfor %}</div>
+  </a>
+</section>
+{% if stats.conversations == 0 %}
 <div class="card">
-  <h2>Handover requests</h2>
-  <table>
-    <thead><tr><th>Status</th><th>Count</th></tr></thead>
-    <tbody>
-      {% for status, count in summary.items() %}
-      <tr><td>{{ status }}</td><td>{{ count }}</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <h2>Getting started</h2>
+  <p>No customer has messaged this business yet. Once your WhatsApp number is connected, every chat appears in the
+    <a href="{{ url_for('tenant_dashboard.inbox', tenant_id=t) }}">Inbox</a> and the assistant starts answering from your
+    <a href="{{ url_for('tenant_dashboard.catalogue', tenant_id=t) }}">catalogue</a>.</p>
+  {% if is_owner %}<p><a href="{{ url_for('tenant_dashboard.whatsapp_connect', tenant_id=t) }}">Check the WhatsApp connection</a></p>{% endif %}
 </div>
+{% endif %}
+{% endif %}
+
+<div class="grid-2 overview-panels">
+  <div class="card">
+    <h2>Handover requests</h2>
+    <p class="muted">Questions the assistant passed to your staff.</p>
+    <table>
+      <tbody>
+        {% for key, label in handover_labels.items() %}
+        <tr><td>{{ label }}</td><td>{% if key == 'waiting' and handovers[key] %}<span class="badge pending">{{ handovers[key] }}</span>{% else %}{{ handovers[key] }}{% endif %}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <p><a href="{{ url_for('tenant_dashboard.handovers', tenant_id=t) }}">Open handover requests</a></p>
+  </div>
+  <div class="card">
+    <h2>Automations</h2>
+    {% if automations is none %}
+    <p class="muted">Not available yet.</p>
+    {% else %}
+    <table>
+      <tbody>
+        <tr><td>Quotation follow-ups</td><td><span class="badge {{ 'active' if automations.quotation_followup else 'off' }}">{{ 'On' if automations.quotation_followup else 'Off' }}</span></td></tr>
+        <tr><td>Restock notifications</td><td><span class="badge {{ 'active' if automations.restock else 'off' }}">{{ 'On' if automations.restock else 'Off' }}</span></td></tr>
+      </tbody>
+    </table>
+    {% endif %}
+    <p><a href="{{ url_for('tenant_dashboard.automations', tenant_id=t) }}">Open automations</a></p>
+  </div>
+</div>
+
 <div class="card">
-  <h2>Views</h2>
-  <nav class="tabs">
-    <a href="{{ url_for('tenant_dashboard.catalogue', tenant_id=g.tenant_id) }}">Catalogue</a>
-    <a href="{{ url_for('tenant_dashboard.enquiries', tenant_id=g.tenant_id) }}">Enquiries</a>
-    <a href="{{ url_for('tenant_dashboard.quotations', tenant_id=g.tenant_id) }}">Quotations</a>
-    <a href="{{ url_for('tenant_dashboard.handovers', tenant_id=g.tenant_id) }}">Handovers</a>
-    {% if g.tenant_role == 'owner' %}
-    <a href="{{ url_for('tenant_dashboard.settings', tenant_id=g.tenant_id) }}">Settings</a>
+  <h2>Go to</h2>
+  <nav class="tabs" aria-label="Shortcuts">
+    <a href="{{ url_for('tenant_dashboard.inbox', tenant_id=t) }}">Inbox</a>
+    <a href="{{ url_for('tenant_dashboard.quotations', tenant_id=t) }}">Quotations</a>
+    <a href="{{ url_for('tenant_dashboard.catalogue', tenant_id=t) }}">Catalogue</a>
+    <a href="{{ url_for('tenant_dashboard.enquiries', tenant_id=t) }}">Enquiries</a>
+    <a href="{{ url_for('tenant_dashboard.templates', tenant_id=t) }}">Message templates</a>
+    {% if is_owner %}
+    <a href="{{ url_for('tenant_dashboard.broadcasts', tenant_id=t) }}">Broadcasts</a>
+    <a href="{{ url_for('tenant_dashboard.settings', tenant_id=t) }}">Settings</a>
     {% endif %}
   </nav>
 </div>

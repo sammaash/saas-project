@@ -12,7 +12,7 @@
         <td><a href="{{ url_for('tenant_dashboard.customer_detail', tenant_id=g.tenant_id, customer_id=row.id) }}">{{ row.name or '—' }}</a></td>
         <td>{{ row.wa_id }}</td>
         <td>{{ row.email or '—' }}</td>
-        <td>{{ row.last_interaction_at or '—' }}</td>
+        <td>{{ fmt_time(row.last_interaction_at) or '—' }}</td>
       </tr>
       {% else %}
       <tr><td colspan="4" class="muted">No customers yet.</td></tr>

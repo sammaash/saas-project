@@ -162,9 +162,11 @@ class SessionNamespaceTests(_TenantAppTestCase):
             for value in session.values():
                 self.assertNotIn("eyJ", str(value))  # no JWT payload shape
 
-    def test_admin_login_flow_is_unchanged_and_still_works(self):
-        """Regression: the admin flow keeps its historical ``session.clear``."""
-        self._seed_tenant_session()
+    def test_admin_login_keeps_a_business_sign_in(self):
+        """Audit F-001: signing in to the admin console must not sign a business user out."""
+        self._seed_tenant_session(user_id="member-1")
+        with self.client.session_transaction() as session:
+            session["playground_carts"] = {"stale": []}  # left over from an earlier admin
         token = self._csrf("/login")
         with patch("saas.platform.is_platform_admin", return_value=True):
             response = self.client.post(
@@ -178,14 +180,59 @@ class SessionNamespaceTests(_TenantAppTestCase):
         self.assertEqual(response.status_code, 302)
         with self.client.session_transaction() as session:
             self.assertIsNotNone(session.get("user_id"))
-            self.assertIsNone(session.get("t_user_id"))  # unchanged admin semantics
+            self.assertEqual(session.get("t_user_id"), "member-1")
+            self.assertNotIn("playground_carts", session)  # the old admin's state is gone
+            self.assertNotEqual(session.get("csrf_token"), token)  # still rotated
+
+    def test_admin_logout_keeps_a_business_sign_in(self):
+        self._seed_tenant_session(user_id="member-1")
+        self._seed_admin_session()
+        with self.client.session_transaction() as session:
+            session["playground_histories"] = {"x": []}
+        self.client.post("/logout", data={"csrf_token": self._csrf("/login")})
+        with self.client.session_transaction() as session:
+            for key in ("user_id", "email", "exp", "playground_histories"):
+                self.assertNotIn(key, session)
+            self.assertEqual(session.get("t_user_id"), "member-1")
+
+    def test_opening_an_admin_page_without_admin_sign_in_keeps_a_business_sign_in(self):
+        """Audit F-001: the admin check used to wipe the whole shared session."""
+        self._seed_tenant_session(user_id="member-1")
+        response = self.client.get("/alerts")
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("/login", response.headers["Location"])
+        with self.client.session_transaction() as session:
+            self.assertEqual(session.get("t_user_id"), "member-1")
+
+    def test_an_expired_admin_session_is_dropped_but_the_business_sign_in_stays(self):
+        self._seed_tenant_session(user_id="member-1")
+        self._seed_admin_session()
+        with self.client.session_transaction() as session:
+            session["exp"] = 1
+        response = self.client.get("/alerts")
+        self.assertEqual(response.status_code, 302)
+        with self.client.session_transaction() as session:
+            self.assertNotIn("user_id", session)
+            self.assertEqual(session.get("t_user_id"), "member-1")
+
+    def test_a_revoked_admin_is_refused_and_signed_out_of_admin_only(self):
+        self._seed_tenant_session(user_id="member-1")
+        self._seed_admin_session()
+        with patch("saas.platform.is_platform_admin", return_value=False):
+            response = self.client.get("/alerts")
+        self.assertEqual(response.status_code, 403)
+        with self.client.session_transaction() as session:
+            self.assertNotIn("user_id", session)
+            self.assertEqual(session.get("t_user_id"), "member-1")
 
     def test_tenant_code_never_calls_session_clear(self):
-        for name in ("tenant_auth.py", "tenant_dashboard.py"):
+        for name in ("tenant_auth.py", "tenant_dashboard.py", "__init__.py"):
             source = (REPO / "platform_admin" / "routes" / name).read_text(
                 encoding="utf-8"
             )
             self.assertNotIn("session.clear()", source, name)
+        authz = (REPO / "platform_admin" / "authz.py").read_text(encoding="utf-8")
+        self.assertNotIn("    session.clear()", authz)
 
 
 class LoginSemanticsTests(_TenantAppTestCase):
@@ -446,6 +493,50 @@ class TenantSelectionTests(_TenantAppTestCase):
         self.assertTrue(response.headers["Location"].endswith(f"/t/{TENANT_A}/"))
 
 
+    def _select_page(self, profiles):
+        memberships = [{"tenant_id": tid, "role": role} for tid, role, _ in profiles]
+
+        def profile(_settings, tenant_id):
+            for tid, _role, value in profiles:
+                if tid == tenant_id:
+                    if isinstance(value, Exception):
+                        raise value
+                    return {"tenant": value, "settings": {}}
+            raise AssertionError("looked up a business the user is not a member of")
+
+        with patch("saas.tenant_membership.list_my_active_tenants", return_value=memberships),                 patch("platform_admin.services.tenants.get_profile", side_effect=profile) as lookup:
+            response = self.client.get("/t/select")
+        return response, lookup
+
+    def test_selection_page_shows_business_names_not_ids(self):
+        """Audit F-002: owners could not tell their businesses apart."""
+        response, lookup = self._select_page([
+            (TENANT_A, "owner", {"name": "Zuri Bakes", "status": "active"}),
+            (TENANT_B, "staff", {"name": "Amani Crafts", "status": "draft"}),
+        ])
+        self.assertEqual(response.status_code, 200)
+        page = response.get_data(as_text=True)
+        self.assertIn("Choose a business", page)
+        self.assertIn("2 businesses", page)
+        self.assertLess(page.index("Amani Crafts"), page.index("Zuri Bakes"))  # sorted by name
+        self.assertIn('class="badge draft"', page)
+        visible = re.sub(r"<[^>]+>", " ", page)
+        self.assertNotIn(TENANT_A, visible)  # ids stay in the form, not on screen
+        self.assertIn(f'value="{TENANT_A}"', page)
+        self.assertEqual(lookup.call_count, 2)  # only the user's own businesses
+
+    def test_selection_page_still_lists_a_business_whose_name_cannot_be_read(self):
+        response, _ = self._select_page([
+            (TENANT_A, "owner", {"name": "Zuri Bakes", "status": "active"}),
+            (TENANT_B, "owner", RuntimeError("db down")),
+        ])
+        self.assertEqual(response.status_code, 200)
+        page = response.get_data(as_text=True)
+        self.assertIn("Unnamed business", page)
+        self.assertIn(f'value="{TENANT_B}"', page)
+        self.assertNotIn("db down", page)
+
+
 class DashboardReadTests(_TenantAppTestCase):
     PROFILE = {
         "tenant": {"id": TENANT_A, "name": "Parts Co", "slug": "parts", "status": "active"},
@@ -470,6 +561,72 @@ class DashboardReadTests(_TenantAppTestCase):
             response = self.client.get(f"/t/{TENANT_A}/")
         self.assertEqual(response.status_code, 200)
         self.assertIn("Parts Co", response.get_data(as_text=True))
+
+    def _overview(self, *, role="owner", stats=None, automations=None, summary=None,
+                  stats_error=None):
+        snapshot = (patch("platform_admin.services.tenant_overview.snapshot",
+                          side_effect=stats_error) if stats_error else
+                    patch("platform_admin.services.tenant_overview.snapshot", return_value=stats))
+        with self._member(role), snapshot, patch(
+            "platform_admin.routes.tenant_dashboard.tenants_service.get_profile",
+            return_value=self.PROFILE,
+        ), patch(
+            "platform_admin.routes.tenant_dashboard.handover_service.status_summary",
+            return_value=summary or {"pending": 0, "notified": 0, "in_progress": 0,
+                                     "resolved": 0, "failed": 0},
+        ), patch(
+            "platform_admin.services.tenant_overview.automation_states",
+            return_value=automations,
+        ):
+            response = self.client.get(f"/t/{TENANT_A}/")
+        self.assertEqual(response.status_code, 200)
+        return response.get_data(as_text=True)
+
+    STATS = {"conversations": 12, "attention": 2, "human": 1, "active_week": 7,
+             "quotations_week": 3,
+             "quotation_totals": [{"currency": "KES", "count": 3, "total": 15600}]}
+
+    def test_overview_shows_figures_an_owner_can_act_on(self):
+        """Audit F-004: the home page showed only the slug and raw handover codes."""
+        page = self._overview(
+            stats=self.STATS,
+            automations={"quotation_followup": True, "restock": False},
+            summary={"pending": 1, "notified": 4, "in_progress": 2, "resolved": 9, "failed": 0},
+        )
+        for text in ("Chats asking for a person", "Chats your staff are handling",
+                     "Chats active in the last 7 days", "Quotations in the last 7 days",
+                     "KES 15,600.00", "Waiting for staff", "Being handled",
+                     "Quotation follow-ups", "Restock notifications"):
+            self.assertIn(text, page)
+        self.assertIn(f"/t/{TENANT_A}/inbox?view=attention", page)
+        self.assertIn(f"/t/{TENANT_A}/inbox?view=human", page)
+        self.assertRegex(page, r"Waiting for staff</td><td><span class=\"badge pending\">5<")
+        self.assertRegex(page, r"Being handled</td><td>2<")
+        visible = re.sub(r"<[^>]+>", " ", page)
+        for raw in ("in_progress", "notified", "parts"):  # raw codes and the slug are gone
+            self.assertNotRegex(visible, rf"\b{raw}\b")
+
+    def test_overview_shortcuts_follow_the_role(self):
+        owner = self._overview(stats=self.STATS)
+        staff = self._overview(role="staff", stats=self.STATS)
+        self.assertIn(f"/t/{TENANT_A}/broadcasts", owner)
+        self.assertIn(f"/t/{TENANT_A}/settings", owner)
+        main = staff.split("<h1", 1)[1]  # ignore the sidebar
+        self.assertNotIn(f"/t/{TENANT_A}/broadcasts", main)
+        self.assertNotIn(f"/t/{TENANT_A}/settings", main)
+
+    def test_overview_guides_a_business_with_no_chats_yet(self):
+        empty = dict(self.STATS, conversations=0, attention=0, human=0, active_week=0,
+                     quotations_week=0, quotation_totals=[])
+        page = self._overview(stats=empty)
+        self.assertIn("Getting started", page)
+        self.assertIn(f"/t/{TENANT_A}/whatsapp", page)
+
+    def test_overview_still_opens_when_the_figures_fail(self):
+        page = self._overview(stats_error=RuntimeError("db down"))
+        self.assertIn("figures are unavailable", page)
+        self.assertNotIn("db down", page)
+        self.assertIn("Handover requests", page)
 
     def test_catalogue_renders(self):
         products = [
@@ -539,6 +696,62 @@ class DashboardReadTests(_TenantAppTestCase):
             )
         self.assertEqual(thread.status_code, 200)
         self.assertIn("hello", thread.get_data(as_text=True))
+
+    def test_times_are_shown_in_the_business_timezone_not_raw_utc(self):
+        """Audit F-003: Enquiries printed '2026-12-03 18:19:13.896635+00:00'."""
+        from datetime import datetime, timezone as tz  # noqa: PLC0415
+
+        instant = datetime(2026, 12, 3, 18, 19, 13, 896635, tzinfo=tz.utc)
+        nairobi = {"tenant": self.PROFILE["tenant"],
+                   "settings": {"timezone": "Africa/Nairobi", "currency": "KES"}}
+        customer_id, conversation_id = str(uuid.uuid4()), str(uuid.uuid4())
+        conversation = {"id": conversation_id, "customer_id": customer_id, "status": "open",
+                        "created_at": instant, "last_message_at": instant}
+        pages = {}
+        with self._member(), patch(
+            "platform_admin.routes.tenant_dashboard.tenants_service.get_profile",
+            return_value=nairobi,
+        ), patch(
+            "platform_admin.routes.tenant_dashboard.customers_service.list_customers",
+            return_value=([{"id": customer_id, "name": "C", "wa_id": "1", "email": None,
+                            "last_interaction_at": instant}], 1),
+        ), patch(
+            "platform_admin.routes.tenant_dashboard.customers_service.get_customer",
+            return_value={"id": customer_id, "name": "C", "wa_id": "1", "email": None},
+        ), patch(
+            "platform_admin.routes.tenant_dashboard.customers_service.list_conversations",
+            return_value=([conversation], 1),
+        ), patch(
+            "platform_admin.routes.tenant_dashboard.customers_service.get_conversation",
+            return_value=conversation,
+        ), patch(
+            "platform_admin.routes.tenant_dashboard.customers_service.latest_messages",
+            return_value=([{"created_at": instant, "direction": "inbound", "sender_type": "customer",
+                            "body_text": "hello", "delivery_status": "received"}], None),
+        ), patch(
+            "platform_admin.routes.tenant_dashboard.handover_service.tenant_requests",
+            return_value=[{"customer_name": "C", "requested_product": "Widget",
+                           "reason": "custom_order", "status": "pending", "created_at": instant}],
+        ), patch(
+            "platform_admin.routes.tenant_dashboard.handover_service.status_summary",
+            return_value={"pending": 1},
+        ):
+            for name, path in (
+                ("enquiries", f"/t/{TENANT_A}/enquiries"),
+                ("customer", f"/t/{TENANT_A}/enquiries/{customer_id}"),
+                ("conversation",
+                 f"/t/{TENANT_A}/enquiries/{customer_id}/conversations/{conversation_id}"),
+                ("handovers", f"/t/{TENANT_A}/handovers"),
+            ):
+                pages[name] = self.client.get(path)
+        for name, response in pages.items():
+            with self.subTest(page=name):
+                self.assertEqual(response.status_code, 200)
+                page = response.get_data(as_text=True)
+                self.assertIn("21:19", page)  # 18:19 UTC is 21:19 in Nairobi
+                self.assertNotIn("+00:00", page)
+                self.assertNotIn("896635", page)
+                self.assertNotIn("18:19", page)
 
     def test_unknown_customer_is_404(self):
         with self._member(), patch(

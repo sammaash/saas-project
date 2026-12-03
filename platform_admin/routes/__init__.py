@@ -26,7 +26,7 @@ from flask import (
 
 from .. import csrf
 from ..auth import AuthError
-from ..authz import admin_required, context
+from ..authz import admin_required, clear_admin_session, context
 from ..services import catalogue as catalogue_service
 from ..services import operational_alerts as operational_alerts_service
 from ..services import catalogue_import as catalogue_import_service
@@ -2934,7 +2934,7 @@ def login():
         return render_template("login.html"), 401
 
     ctx.limiter.reset(ip, email)
-    session.clear()
+    clear_admin_session()
     session.permanent = True
     session["user_id"] = identity.user_id
     session["email"] = identity.email
@@ -2945,7 +2945,7 @@ def login():
 
 @auth_bp.post("/logout")
 def logout():
-    session.clear()
+    clear_admin_session()
     return redirect(url_for("auth.login"))
 
 

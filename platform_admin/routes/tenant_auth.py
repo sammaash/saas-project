@@ -153,7 +153,31 @@ def select_tenant():
         # Membership revoked mid-session: drop the tenant session entirely.
         clear_tenant_session()
         return redirect(url_for("tenant_auth.login"))
-    return render_template("tenant/select.html", memberships=memberships)
+    return render_template("tenant/select.html", memberships=_with_business_names(memberships))
+
+
+def _with_business_names(memberships: list[dict]) -> list[dict]:
+    """Add each business's name and status so owners can tell their businesses apart.
+
+    Only the caller's own verified memberships are looked up. A business whose
+    profile cannot be read still appears, under a neutral label, so a lookup
+    failure never hides access the user has.
+    """
+    from ..services import tenants as tenants_service  # noqa: PLC0415
+
+    settings = context().settings
+    rows = []
+    for membership in memberships:
+        row = dict(membership)
+        try:
+            tenant = tenants_service.get_profile(settings, row["tenant_id"]).get("tenant") or {}
+        except Exception:  # noqa: BLE001 - the list must still render
+            logger.warning("business name lookup failed on the selection page")
+            tenant = {}
+        row["name"] = str(tenant.get("name") or "").strip() or "Unnamed business"
+        row["status"] = str(tenant.get("status") or "")
+        rows.append(row)
+    return sorted(rows, key=lambda row: (row["name"].casefold(), row["tenant_id"]))
 
 
 @tenant_auth_bp.post("/t/select")

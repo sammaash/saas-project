@@ -768,8 +768,10 @@ class QuotationFollowupTests(AutomationDatabaseCase):
         self.assertNotIn(TENANT_TWO_ID, automation_pump.due_tenants(self.settings))
         self._due(1)
         self.assertIn(TENANT_TWO_ID, automation_pump.due_tenants(self.settings))
-        with patch.object(qf, "datetime") as fake_dt:
-            fake_dt.now.return_value = DAYTIME
+        # Quiet hours are judged on the DATABASE clock (patching Python's datetime has no
+        # effect there), so this test failed when run in the Nairobi evening. State the
+        # premise directly: the pass runs outside quiet hours.
+        with patch("platform_admin.services.broadcasts.in_quiet_hours", return_value=False):
             results = automation_pump.run_once(self.settings)
         self.assertIn("sent", {r.outcome for r in results})
         self.assertEqual(len(self.sent), 1)
