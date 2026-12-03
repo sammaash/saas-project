@@ -8,6 +8,7 @@ import re
 import time
 import uuid
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from flask import (
     Blueprint,
@@ -3974,8 +3975,54 @@ def tenant_subscription(tenant_id):
 @admin_required
 def tenant_audit(tenant_id):
     tenant = _tenant(tenant_id)
-    rows = tenant_service.tenant_audit(context().settings, tenant["id"])
-    return render_template("tenant_audit.html", tenant=tenant, rows=rows, tab="audit")
+    settings = context().settings
+    rows = tenant_service.tenant_audit(settings, tenant["id"])
+    # Audit F-011: readable action names, who acted, and times in the business's timezone.
+    people: dict[str, str] = {}
+    try:
+        for member in members_service.list_members(settings, g.admin_id, {"tenant_id": tenant["id"]}):
+            label = member.get("email") or member.get("full_name")
+            if label:
+                people[str(member["user_id"])] = f"{label} ({member.get('role') or 'member'})"
+    except Exception:  # noqa: BLE001 - names are a convenience; the log must still render
+        logger.warning("audit log: member names unavailable")
+    people[str(g.admin_id)] = f"You ({session.get('email') or 'platform admin'})"
+    zone_name = "UTC"
+    try:
+        zone_name = (tenant_service.get_profile(settings, tenant["id"]).get("settings") or {}).get(
+            "timezone") or "UTC"
+        zone = ZoneInfo(zone_name)
+    except Exception:  # noqa: BLE001 - unknown zone: show UTC, labelled
+        zone_name, zone = "UTC", ZoneInfo("UTC")
+    for row in rows:
+        row["action_label"] = audit_action_label(row.get("action"))
+        row["actor_label"] = audit_actor_label(row, people)
+        created = row.get("created_at")
+        row["when"] = (created.astimezone(zone).strftime("%d %b %Y, %H:%M %Z")
+                       if isinstance(created, datetime) else "")
+    return render_template("tenant_audit.html", tenant=tenant, rows=rows, tab="audit",
+                           zone_name=zone_name)
+
+
+def audit_action_label(code) -> str:
+    """``bot.version_activated`` -> ``Bot: version activated``."""
+    code = str(code or "").strip()
+    if not code:
+        return "Activity"
+    area, _, rest = code.partition(".")
+    area = area.replace("_", " ").capitalize()
+    rest = rest.replace("_", " ").replace(".", " ")
+    return f"{area}: {rest}" if rest else area
+
+
+def audit_actor_label(row: dict, people: dict[str, str]) -> str:
+    user_id = str(row.get("actor_user_id") or "")
+    if user_id and user_id in people:
+        return people[user_id]
+    kind = str(row.get("actor_type") or "")
+    base = {"platform": "Platform admin", "tenant": "Business user", "system": "Samma (automatic)",
+            "bot": "Assistant", "webhook": "WhatsApp"}.get(kind, kind.replace("_", " ").capitalize() or "Unknown")
+    return f"{base} ({user_id[:8]}…)" if user_id else base
 
 
 @admin_bp.route("/playground", methods=["GET", "POST"])
@@ -4287,6 +4334,7 @@ def menu_simulator():
 
 
 def register_routes(app: Flask) -> None:
+    app.jinja_env.filters["audit_label"] = audit_action_label
     app.register_blueprint(auth_bp)
     app.register_blueprint(admin_bp)
     app.register_blueprint(whatsapp_bp)

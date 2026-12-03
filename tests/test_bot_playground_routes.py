@@ -157,7 +157,7 @@ class BotPlaygroundRouteTests(unittest.TestCase):
         self.assertIn(f'<option value="{TENANT_A}" selected>'.encode(), response.data)
         self.assertIn(b"WhatsApp Conversation Simulator", response.data)
         self.assertIn(b'data-api-url="/playground/api"', response.data)
-        self.assertIn(b'src="/static/playground.js"', response.data)
+        self.assertRegex(response.data, rb'src="/static/playground\.js\?v=[0-9a-f]{12}"')
         self.load_context.assert_called_with(unittest.mock.ANY, TENANT_A)
         self.assertEqual(self.list_tenants.call_count, 1)
 

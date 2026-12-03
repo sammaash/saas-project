@@ -9,18 +9,23 @@
   </div>
 </div>
 <section class="grid">
-  <div class="stat"><a href="{{ url_for('admin.tenants') }}"><div class="v">{{ data.tenants_total }}</div><div class="l">Total tenants (businesses)</div></a></div>
-  <div class="stat"><a href="{{ url_for('admin.tenants', status='active') }}"><div class="v">{{ data.tenants_by_status.get('active', 0) }}</div><div class="l">Active tenants</div></a></div>
-  <div class="stat"><a href="{{ url_for('admin.tenants', status='draft') }}"><div class="v">{{ data.tenants_by_status.get('draft', 0) }}</div><div class="l">Draft tenants</div></a></div>
+  <div class="stat"><a href="{{ url_for('admin.tenants') }}"><div class="v">{{ data.tenants_total }}</div><div class="l">Businesses</div></a></div>
+  <div class="stat"><a href="{{ url_for('admin.tenants', status='active') }}"><div class="v">{{ data.tenants_by_status.get('active', 0) }}</div><div class="l">Active businesses</div></a></div>
+  <div class="stat"><a href="{{ url_for('admin.tenants', status='draft') }}"><div class="v">{{ data.tenants_by_status.get('draft', 0) }}</div><div class="l">Draft businesses</div></a></div>
   <div class="stat"><div class="v">{{ data.products_active }} / {{ data.products_total }}</div><div class="l">Active / total products</div></div>
   <div class="stat"><div class="v">{{ data.variants_active }} / {{ data.variants_total }}</div><div class="l">Active / total variants</div></div>
 </section>
 <div class="grid-2 mt-1">
   <section class="card">
     <h2>Subscriptions</h2>
-    {% if data.subscriptions_by_status %}
-    <ul class="list-plain">{% for status, count in data.subscriptions_by_status.items() %}<li><span>{{ status }}</span><strong>{{ count }}</strong></li>{% endfor %}</ul>
-    {% else %}<p class="empty">No subscriptions yet.</p>{% endif %}
+    {#- Audit F-012: every business is counted; those without a subscription show as "No plan". -#}
+    {% set with_plan = data.subscriptions_by_status.values() | sum if data.subscriptions_by_status else 0 %}
+    {% set no_plan = (data.tenants_total or 0) - with_plan %}
+    <ul class="list-plain">
+      {% for status, count in (data.subscriptions_by_status or {}).items() %}<li><span>{{ status|replace('_', ' ')|capitalize }}</span><strong>{{ count }}</strong></li>{% endfor %}
+      {% if no_plan > 0 %}<li><span>No plan</span><strong>{{ no_plan }}</strong></li>{% endif %}
+    </ul>
+    <p class="muted small">{{ data.tenants_total }} business{{ '' if data.tenants_total == 1 else 'es' }} in total.</p>
   </section>
   <section class="card">
     <h2>Quick links</h2>
@@ -34,10 +39,12 @@
 </div>
 <h2>Recent audit activity</h2>
 <table>
-  <tr><th>When</th><th>Tenant</th><th>Action</th><th>Actor</th></tr>
+  <thead><tr><th>When</th><th>Business</th><th>What happened</th><th>Who</th></tr></thead>
+  <tbody>
   {% for row in data.recent_audit %}
-  <tr><td>{{ row.created_at.strftime('%Y-%m-%d %H:%M') }}</td><td>{{ row.tenant_name or 'platform' }}</td>
-      <td>{{ row.action }}</td><td>{{ row.actor_type }}</td></tr>
+  <tr><td>{{ row.created_at.strftime('%d %b %Y, %H:%M %Z') }}</td><td>{{ row.tenant_name or 'Platform' }}</td>
+      <td>{{ row.action | audit_label }}</td><td>{{ {'platform': 'Platform admin', 'tenant': 'Business user', 'system': 'Samma (automatic)'}.get(row.actor_type, row.actor_type) }}</td></tr>
   {% else %}<tr><td colspan="4" class="muted">No activity yet.</td></tr>{% endfor %}
+  </tbody>
 </table>
 {% endblock %}

@@ -13,7 +13,7 @@ from typing import Any
 from saas.tenant_context import tenant_transaction
 
 from ..config import Settings
-from .customers import INBOX_VIEWS
+from .customers import INBOX_VIEWS, SIMULATOR_CUSTOMER_FILTER
 
 #: Readable labels for handover statuses (the old page showed raw codes).
 HANDOVER_LABELS = {
@@ -47,7 +47,9 @@ def snapshot(settings: Settings, tenant_id: str) -> dict[str, Any]:
                    count(*) filter (where true {INBOX_VIEWS["human"]}),
                    count(*) filter (where c.last_message_at >= now() - interval '7 days')
             from public.conversations c
+            join public.customers cu on cu.id = c.customer_id
             where c.tenant_id = app.current_tenant_id()
+              {SIMULATOR_CUSTOMER_FILTER.format(alias="cu.")}
             """
         )
         total, attention, human, active_week = cursor.fetchone()

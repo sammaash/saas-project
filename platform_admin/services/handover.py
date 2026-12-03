@@ -536,19 +536,26 @@ def handle_turn(
 
 # --------------------------------------------------------------------- dashboard
 def tenant_requests(
-    settings: Settings, tenant_id: str, *, status: str | None = None, limit: int = 200
+    settings: Settings, tenant_id: str, *, status: str | None = None, limit: int = 200,
+    hide_simulator: bool = False,
 ) -> list[dict[str, Any]]:
-    """The tenant's handover requests for the dashboard view."""
-    return handover_store.list_requests(
+    """The tenant's handover requests for the dashboard view.
+
+    ``hide_simulator`` drops requests raised from the operator's menu simulator, which the
+    business portal must not show as real customers."""
+    rows = handover_store.list_requests(
         tenant_id, status=status, limit=limit, database_url=settings.app_database_url
     )
+    if hide_simulator:
+        rows = [row for row in rows if not str(row.get("wa_id") or "").startswith("simulator-")]
+    return rows
 
 
-def status_summary(settings: Settings, tenant_id: str) -> dict[str, int]:
+def status_summary(
+    settings: Settings, tenant_id: str, *, hide_simulator: bool = False
+) -> dict[str, int]:
     """Counts per status, so the dashboard can show at a glance what needs attention."""
-    rows = handover_store.list_requests(
-        tenant_id, limit=500, database_url=settings.app_database_url
-    )
+    rows = tenant_requests(settings, tenant_id, limit=500, hide_simulator=hide_simulator)
     summary = {name: 0 for name in handover_store.STATUSES}
     for row in rows:
         key = str(row.get("status") or "")

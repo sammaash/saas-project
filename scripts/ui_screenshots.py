@@ -1,14 +1,19 @@
-"""Screenshot check for the platform admin dashboard.
+"""Screenshot check for both workspaces: the platform admin console and the business portal.
 
 Signs in to a locally running dashboard (``local_dev_server.py`` against a disposable,
-seeded database), opens each main page at desktop and phone width, saves a full-page
-screenshot of each, and fails when a page is broken:
+seeded database), opens each main page at desktop, tablet, Android and iPhone widths, saves a
+full-page screenshot of each, and fails when a page is broken:
 
 - the page answers with an HTTP error, or lands somewhere other than expected
   (for example the sign-in page, or a redirect that went to the wrong place);
 - the browser reports a JavaScript error, a console error, or a failed same-origin
   request (stylesheet, script, image);
-- at phone width the page is wider than the screen (horizontal scrolling).
+- below desktop width the page is wider than the screen (horizontal scrolling);
+- the phone navigation drawer does not open and close.
+
+Business portal pages need the local identity to be a member of the seeded businesses:
+owner of Test Bakery (22222222-...) and staff of the seeded Cindy fixture (11111111-...).
+CI inserts both rows; staff pages also check that an owner-only page answers 403.
 
 It does not compare pixels against stored images: the screenshots are uploaded by CI
 so a reviewer can see each pull request's pages. ``report.md`` in the output folder
@@ -49,6 +54,8 @@ class Page:
     path: str
     # Path (without query) the browser must end on; defaults to ``path`` without its query.
     expect_path: str | None = None
+    # HTTP status the page itself must answer with (403/404 checks).
+    expect_status: int = 200
 
 
 PAGES: tuple[Page, ...] = (
@@ -86,9 +93,39 @@ PAGES: tuple[Page, ...] = (
     Page("second_business_studio", f"/tenants/{TEST_BAKERY}/studio"),
 )
 
+OWNER_T = f"/t/{TEST_BAKERY}"
+STAFF_T = f"/t/{CINDY}"
+ADMIN_EXTRA: tuple[Page, ...] = (
+    Page("admin_not_found", "/no-such-page", expect_status=404),
+)
+BUSINESS_PAGES: tuple[Page, ...] = (
+    Page("biz_select", "/t/select"),
+    Page("biz_inbox", f"{OWNER_T}/inbox"),
+    Page("biz_overview", f"{OWNER_T}/"),
+    Page("biz_catalogue", f"{OWNER_T}/catalogue"),
+    Page("biz_quotations", f"{OWNER_T}/quotations"),
+    Page("biz_handovers", f"{OWNER_T}/handovers"),
+    Page("biz_customers", f"{OWNER_T}/enquiries"),
+    Page("biz_broadcasts", f"{OWNER_T}/broadcasts"),
+    Page("biz_templates", f"{OWNER_T}/templates"),
+    Page("biz_automations", f"{OWNER_T}/automations"),
+    Page("biz_bot_studio", f"{OWNER_T}/bot-quality"),
+    Page("biz_whatsapp", f"{OWNER_T}/whatsapp"),
+    Page("biz_settings", f"{OWNER_T}/settings"),
+    Page("staff_inbox", f"{STAFF_T}/inbox"),
+    Page("staff_catalogue", f"{STAFF_T}/catalogue"),
+    Page("staff_settings_denied", f"{STAFF_T}/settings", expect_status=403),
+    Page("biz_not_found", f"{OWNER_T}/no-such-page", expect_status=404),
+)
+PUBLIC_PAGES: tuple[Page, ...] = (
+    Page("offline", "/offline"),
+)
+
 VIEWPORTS = {
     "desktop": {"width": 1440, "height": 900},
-    "mobile": {"width": 390, "height": 844},
+    "tablet": {"width": 768, "height": 1024},
+    "android": {"width": 412, "height": 915},
+    "iphone": {"width": 390, "height": 844},
 }
 
 
@@ -107,8 +144,8 @@ def _require_loopback(base_url: str) -> str:
     return base_url.rstrip("/")
 
 
-def _sign_in(page, base_url: str, email: str, password: str) -> None:
-    page.goto(f"{base_url}/login", wait_until="networkidle")
+def _sign_in(page, base_url: str, email: str, password: str, path: str = "/login") -> None:
+    page.goto(f"{base_url}{path}", wait_until="networkidle")
     page.fill("input[name=email]", email)
     page.fill("input[name=password]", password)
     with page.expect_navigation(wait_until="networkidle"):
@@ -123,13 +160,20 @@ def _check(page, base_url: str, target: Page, viewport: str, out_dir: Path) -> R
     events: list[str] = []
 
     def on_console(msg):
+        # The browser logs the page's own intended 403/404 as a "failed resource".
+        if target.expect_status != 200 and f"status of {target.expect_status}" in msg.text:
+            return
         if msg.type == "error":
             events.append(f"console error: {msg.text[:300]}")
 
     def on_page_error(error):
         events.append(f"JavaScript error: {str(error)[:300]}")
 
+    target_url = f"{base_url}{target.path}"
+
     def on_response(response):
+        if response.url == target_url and response.status == target.expect_status:
+            return
         if urlsplit(response.url).netloc == origin and response.status >= 400:
             events.append(f"HTTP {response.status} for {urlsplit(response.url).path}")
 
@@ -148,19 +192,24 @@ def _check(page, base_url: str, target: Page, viewport: str, out_dir: Path) -> R
             result.problems.append(f"could not load: {str(error).splitlines()[0]}")
             return result
 
-        if response is None or response.status >= 400:
-            result.problems.append(f"page answered HTTP {response.status if response else 'none'}")
+        status = response.status if response else None
+        if status != target.expect_status:
+            result.problems.append(f"page answered HTTP {status}, expected {target.expect_status}")
         expected = target.expect_path or target.path.split("?", 1)[0]
         landed = urlsplit(page.url).path
         if landed.rstrip("/") != expected.rstrip("/"):
             result.problems.append(f"ended on {landed}, expected {expected}")
 
-        if viewport == "mobile":
+        if viewport != "desktop":
             overflow = page.evaluate(
                 "() => document.documentElement.scrollWidth - window.innerWidth"
             )
             if overflow > 1:
                 result.problems.append(f"wider than the phone screen by {overflow}px")
+
+        title = page.title()
+        if "tenant" in title.lower():
+            result.problems.append(f"page title says 'tenant': {title}")
 
         file_name = f"{viewport}/{target.name}.png"
         (out_dir / viewport).mkdir(parents=True, exist_ok=True)
@@ -183,7 +232,7 @@ def _write_report(results: list[Result], out_dir: Path) -> None:
     lines = [
         "# UI screenshot check",
         "",
-        f"{len(results)} captures ({len(PAGES)} pages x {len(VIEWPORTS)} widths), "
+        f"{len(results)} checks ({len(VIEWPORTS)} widths), "
         f"**{len(failed)} with problems**.",
         "",
         "| Page | Width | Screenshot | Problems |",
@@ -207,6 +256,25 @@ def _write_report(results: list[Result], out_dir: Path) -> None:
     )
 
 
+def _check_drawer(page, base_url: str, viewport: str) -> Result:
+    """Phone/tablet: the menu button opens the navigation drawer and Escape closes it."""
+    result = Result(Page(f"drawer", f"/t/{TEST_BAKERY}/inbox"), viewport)
+    page.goto(f"{base_url}{result.page.path}", wait_until="networkidle")
+    sidebar = page.locator("#sidebar")
+    page.click(".appbar [data-nav-open]")
+    page.wait_for_timeout(350)
+    box = sidebar.bounding_box()
+    if not box or box["x"] < -1 or not sidebar.is_visible():
+        result.problems.append("menu button did not open the navigation drawer")
+    if page.get_attribute(".appbar [data-nav-open]", "aria-expanded") != "true":
+        result.problems.append("menu button aria-expanded is not true while open")
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(350)
+    if page.evaluate("() => document.documentElement.classList.contains('nav-open')"):
+        result.problems.append("Escape did not close the navigation drawer")
+    return result
+
+
 def main() -> int:
     base_url = _require_loopback(os.environ.get("UI_BASE_URL", "http://127.0.0.1:5055"))
     email = os.environ.get("LOCAL_DEV_EMAIL", "")
@@ -223,12 +291,26 @@ def main() -> int:
             for viewport, size in VIEWPORTS.items():
                 context = browser.new_context(viewport=size, device_scale_factor=1)
                 page = context.new_page()
-                _sign_in(page, base_url, email, password)
-                for target in PAGES:
+
+                def run(target: Page) -> None:
                     result = _check(page, base_url, target, viewport, out_dir)
                     results.append(result)
                     status = "ok" if not result.problems else "; ".join(result.problems)
                     print(f"{viewport:7} {target.name:28} {status}", flush=True)
+
+                for target in PUBLIC_PAGES:
+                    run(target)
+                _sign_in(page, base_url, email, password)
+                for target in PAGES + ADMIN_EXTRA:
+                    run(target)
+                # Business portal: the same local identity signs in there separately.
+                _sign_in(page, base_url, email, password, path="/t/login")
+                for target in BUSINESS_PAGES:
+                    run(target)
+                if viewport != "desktop":
+                    drawer = _check_drawer(page, base_url, viewport)
+                    results.append(drawer)
+                    print(f"{viewport:7} {'drawer':28} {'; '.join(drawer.problems) or 'ok'}", flush=True)
                 context.close()
         finally:
             browser.close()

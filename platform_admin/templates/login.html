@@ -1,8 +1,9 @@
 {% extends "base.html" %}
-{% block title %}Sign in - Platform Admin{% endblock %}
+{% block title %}Sign in{% endblock %}
 {% block content %}
 {% from "_macros.html" import csrf_field %}
-<h1>Sign in</h1>
+<h1>Platform admin sign in</h1>
+<p class="muted">For Samma operators. Business owners and staff <a href="{{ url_for('tenant_auth.login') }}">sign in here</a>.</p>
 <form method="post" class="card narrow">
   {{ csrf_field() }}
   <label>Email <input type="email" name="email" autocomplete="username" required></label>

@@ -146,8 +146,12 @@ def list_customers(
     search: str | None = None,
     page: int = 1,
     page_size: int = 20,
+    hide_simulator: bool = False,
 ) -> tuple[list[dict[str, Any]], int]:
     """List a tenant's customers, optionally filtered by a name/wa_id/email search.
+
+    ``hide_simulator`` leaves out the operator's WhatsApp-menu-simulator test customer
+    (``wa_id`` ``simulator-…``): the business portal never shows it as a real customer.
 
     Returns ``(rows, total_count)``. Rows are ordered by most recent interaction.
     """
@@ -157,6 +161,8 @@ def list_customers(
 
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
         where = "where tenant_id = app.current_tenant_id()"
+        if hide_simulator:
+            where += SIMULATOR_CUSTOMER_FILTER.format(alias="")
         params: list[Any] = []
         if search:
             like = f"%{search.lower()}%"
@@ -176,7 +182,8 @@ def list_customers(
 
         cursor.execute(
             f"""
-            select id, tenant_id, wa_id, name, phone_normalized, email,
+            select id, tenant_id, wa_id, {display_name_sql("public.customers.")} as name,
+                   phone_normalized, email,
                    metadata, created_at, updated_at, last_interaction_at
             from public.customers
             {where}
@@ -825,6 +832,27 @@ def inbox_signature(
     return hashlib.sha256("|".join(parts).encode()).hexdigest()[:16]
 
 
+#: Display name: the WhatsApp profile name, else the name given on the customer's latest
+#: quotation (audit F-008: the list showed "—" although Quotations knew the name).
+def display_name_sql(alias: str) -> str:
+    return (
+        f"coalesce(nullif(btrim({alias}name), ''), ("
+        "select q.customer_name from public.quotations q "
+        "where q.tenant_id = app.current_tenant_id() "
+        f"and q.customer_wa_id = {alias}wa_id "
+        "order by q.created_at desc limit 1))"
+    )
+
+
+#: SQL condition leaving out the WhatsApp-menu-simulator test customer (``simulator-<uuid>``).
+#: ``{alias}`` is the customers table alias with its dot, or empty. No ``%``: safe in any query.
+SIMULATOR_CUSTOMER_FILTER = " and not starts_with({alias}wa_id, 'simulator-')"
+
+
+def is_simulator_wa_id(wa_id: Any) -> bool:
+    return str(wa_id or "").startswith("simulator-")
+
+
 #: Inbox filters: all, orange (customer asked for a person), red (staff handling or
 #: paused), green (AI replying).
 INBOX_VIEWS = {
@@ -848,6 +876,7 @@ def inbox_threads(
     view: str | None = None,
     page: int = 1,
     page_size: int = 20,
+    hide_simulator: bool = False,
 ) -> tuple[list[dict[str, Any]], int]:
     """Conversations with customer details and last-message preview for the inbox.
 
@@ -867,6 +896,8 @@ def inbox_threads(
 
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
         where = "where c.tenant_id = app.current_tenant_id()"
+        if hide_simulator:
+            where += SIMULATOR_CUSTOMER_FILTER.format(alias="cu.")
         params: list[Any] = []
         if status:
             where += " and c.status = %s"
@@ -904,7 +935,7 @@ def inbox_threads(
             f"""
             select c.id, c.status, c.assigned_to, c.last_message_at, c.closed_at,
                    c.created_at, c.ai_mode, c.needs_attention,
-                   cu.id as customer_id, cu.name as customer_name, cu.wa_id,
+                   cu.id as customer_id, {display_name_sql("cu.")} as customer_name, cu.wa_id,
                    cu.phone_normalized, cu.email, cu.last_interaction_at,
                    preview.body_text as preview_text,
                    preview.sender_type as preview_sender,

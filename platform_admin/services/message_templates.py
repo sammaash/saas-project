@@ -61,7 +61,7 @@ REVISABLE = ("rejected", "paused", "approved")
 STATUS_LABELS = {
     "draft": "Draft",
     "validated": "Validated",
-    "owner_approved": "Approved by owner (not yet submitted)",
+    "owner_approved": "Ready to submit to Meta",
     "submitting": "Submitting to Meta",
     "submit_unknown": "Submission outcome unknown: check with Meta",
     "pending": "Pending Meta review",
