@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#312e81">
+  <title>{{ title }} &middot; Samma</title>
+  <link rel="icon" href="{{ url_for('static', filename='icons/favicon-32.png') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+</head>
+<body class="plain legal">
+<main class="legal-page">
+  <div class="brand-lockup"><span class="brand-mark" aria-hidden="true">S</span><span>Samma</span></div>
+  <nav class="legal-nav" aria-label="Legal">
+    <a href="{{ url_for('legal.privacy') }}"{% if request.endpoint == 'legal.privacy' %} aria-current="page"{% endif %}>Privacy Policy</a>
+    <a href="{{ url_for('legal.terms') }}"{% if request.endpoint == 'legal.terms' %} aria-current="page"{% endif %}>Terms of Service</a>
+    <a href="{{ url_for('legal.data_deletion') }}"{% if request.endpoint == 'legal.data_deletion' %} aria-current="page"{% endif %}>Data deletion</a>
+  </nav>
+  <h1>{{ title }}</h1>
+  <p class="muted">Effective {{ effective }}</p>
+  {% block body %}{% endblock %}
+  <section class="legal-contact" aria-labelledby="legal-contact-title">
+    <h2 id="legal-contact-title">Contact us</h2>
+    <p><strong>{{ op.legal_name }}</strong> (operator of {{ op.product }})<br>
+      {% for line in op.address %}{{ line }}<br>{% endfor %}
+      Email: <a href="mailto:{{ op.email }}">{{ op.email }}</a><br>
+      Phone: <a href="tel:{{ op.phone_href }}">{{ op.phone }}</a></p>
+  </section>
+</main>
+</body>
+</html>

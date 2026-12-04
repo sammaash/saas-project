@@ -1,0 +1,71 @@
+{% extends "legal/_layout.html" %}
+{% block body %}
+<p>These terms apply when a business ("you") uses {{ op.product }}. {{ op.product }} is operated
+  by <strong>{{ op.legal_name }}</strong>, Nairobi, Kenya ("we", "us"). By creating an account or
+  using {{ op.product }}, you agree to these terms.</p>
+
+<h2>1. The service</h2>
+<p>{{ op.product }} helps your business answer customers on WhatsApp. It provides an automated
+  assistant, a catalogue, quotations, broadcasts, follow-ups and a shared inbox for your staff. It
+  works through Meta's WhatsApp Business Platform, so it also depends on Meta's services and
+  policies.</p>
+
+<h2>2. Your account</h2>
+<ul>
+  <li>Give accurate business details. Keep sign-in details secret.</li>
+  <li>Only invite people who work for your business, and remove them when they leave.</li>
+  <li>You are responsible for what happens under your account.</li>
+</ul>
+
+<h2>3. Your responsibilities on WhatsApp</h2>
+<ul>
+  <li>Follow the WhatsApp Business Messaging Policy, the WhatsApp Commerce Policy and Meta's
+    terms.</li>
+  <li>Message customers only when they contacted you, or when they agreed to hear from you. Keep
+    their agreement, and stop when they ask.</li>
+  <li>Do not send spam or misleading messages. Do not sell or advertise anything illegal or
+    restricted.</li>
+  <li>Keep your catalogue, prices and business information correct. The assistant answers from
+    them.</li>
+</ul>
+
+<h2>4. Your customers' data</h2>
+<p>You decide how your customers' data is used, and you are its controller. We process it for you
+  as described in our <a href="{{ url_for('legal.privacy') }}">Privacy Policy</a>, only to provide
+  {{ op.product }}. You confirm that you have a lawful basis to share it with us, and that you will
+  tell your customers you use {{ op.product }} to manage your WhatsApp conversations.</p>
+
+<h2>5. Automated replies</h2>
+<p>The assistant uses AI and can make mistakes. Prices and totals in quotations come from your
+  catalogue. Check important answers, orders and quotations before relying on them. Your staff can
+  take over any conversation.</p>
+
+<h2>6. Fees</h2>
+<p>Fees for {{ op.product }} are the ones agreed with you, for example your subscription plan.
+  Meta charges for some WhatsApp conversations and template messages. Those charges are billed by
+  Meta to the payment method on your WhatsApp account, unless we agree otherwise in writing.</p>
+
+<h2>7. Availability and changes</h2>
+<p>We work to keep {{ op.product }} available and secure, but we do not promise it will be
+  uninterrupted or error-free. Meta's services can also be unavailable. We may improve or change
+  features. If a change significantly reduces what you pay for, we will tell you in advance.</p>
+
+<h2>8. Suspension and ending</h2>
+<p>You can stop using {{ op.product }} at any time. We may suspend or close an account that breaks
+  these terms, breaks Meta's policies, or puts others at risk. When possible, we tell you first.
+  When an account closes, we delete its data as described in the Privacy Policy.</p>
+
+<h2>9. Liability</h2>
+<p>As far as the law allows, we are not liable for indirect losses, such as lost profits or lost
+  business. We are also not liable for problems caused by Meta, by your content or settings, or by
+  messages your staff send. Our total liability to you is limited to the fees you paid us in the
+  three months before the claim. Nothing in these terms limits liability that cannot be limited by
+  law.</p>
+
+<h2>10. Law</h2>
+<p>These terms are governed by the laws of Kenya. The courts of Kenya have jurisdiction.</p>
+
+<h2>11. Changes to these terms</h2>
+<p>We may update these terms. The effective date at the top shows the latest version. If you keep
+  using {{ op.product }} after a change, you accept the updated terms.</p>
+{% endblock %}
