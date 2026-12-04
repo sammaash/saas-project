@@ -305,6 +305,153 @@ class TenantAdmin:
         )
         return self._cursor.rowcount == 1
 
+    # -- catalogue: delete, restore and snapshots ------------------------------
+    #: Every stored column a restore needs (``name_normalized`` is generated).
+    PRODUCT_SNAPSHOT_COLUMNS = (
+        "id", "tenant_id", "name", "description", "category", "is_active", "sort_order",
+        "attributes", "created_at",
+    )
+    VARIANT_SNAPSHOT_COLUMNS = (
+        "id", "tenant_id", "product_id", "code", "name", "price", "attributes", "is_active",
+        "sort_order", "created_at", "sku", "availability", "stock_quantity", "reorder_level",
+    )
+
+    def lock_product(self, product_id: str) -> dict[str, Any] | None:
+        """The product row, locked for this transaction (delete/restore)."""
+        return self._one(
+            f"select {', '.join(self.PRODUCT_SNAPSHOT_COLUMNS)} from public.products "
+            "where id = %s and tenant_id = app.current_tenant_id() for update",
+            (product_id,),
+        )
+
+    def lock_variants(self, product_id: str) -> list[dict[str, Any]]:
+        return self._all(
+            f"select {', '.join(self.VARIANT_SNAPSHOT_COLUMNS)} from public.product_variants "
+            "where product_id = %s and tenant_id = app.current_tenant_id() "
+            "order by sort_order, name for update",
+            (product_id,),
+        )
+
+    def lock_variant(self, variant_id: str) -> dict[str, Any] | None:
+        return self._one(
+            f"select {', '.join(self.VARIANT_SNAPSHOT_COLUMNS)} from public.product_variants "
+            "where id = %s and tenant_id = app.current_tenant_id() for update",
+            (variant_id,),
+        )
+
+    def lock_restock_statuses(self, product_id: str) -> list[str]:
+        """Statuses of the product's restock subscriptions, row-locked.
+
+        The restock sender claims rows with ``for update ... skip locked``, so while this
+        transaction holds them no send can start, and a send already holding one makes
+        this wait and then see ``sending``.
+        """
+        self._cursor.execute(
+            "select status from public.restock_subscriptions "
+            "where tenant_id = app.current_tenant_id() and product_id = %s for update",
+            (product_id,),
+        )
+        return [row[0] for row in self._cursor.fetchall()]
+
+    def restock_waiting_counts(self) -> dict[str, int]:
+        """Customers waiting for a back-in-stock message, per product id."""
+        self._cursor.execute(
+            "select product_id, count(*) from public.restock_subscriptions "
+            "where tenant_id = app.current_tenant_id() "
+            "and status in ('offered', 'subscribed', 'sending') group by product_id"
+        )
+        return {str(row[0]): int(row[1]) for row in self._cursor.fetchall()}
+
+    def delete_product(self, product_id: str) -> bool:
+        self._cursor.execute(
+            "delete from public.products where id = %s and tenant_id = app.current_tenant_id()",
+            (product_id,),
+        )
+        return self._cursor.rowcount == 1
+
+    def delete_variant(self, variant_id: str) -> bool:
+        self._cursor.execute(
+            "delete from public.product_variants "
+            "where id = %s and tenant_id = app.current_tenant_id()",
+            (variant_id,),
+        )
+        return self._cursor.rowcount == 1
+
+    def existing_ids(self, table: str, ids: list[str]) -> set[str]:
+        if table not in ("products", "product_variants") or not ids:
+            return set()
+        self._cursor.execute(
+            f"select id::text from public.{table} "
+            "where tenant_id = app.current_tenant_id() and id = any(%s::uuid[])",
+            (ids,),
+        )
+        return {row[0] for row in self._cursor.fetchall()}
+
+    def insert_product_snapshot(self, row: dict[str, Any]) -> None:
+        self._cursor.execute(
+            "insert into public.products "
+            "(id, tenant_id, name, description, category, is_active, sort_order, attributes, "
+            "created_at) values (%s, app.current_tenant_id(), %s, %s, %s, %s, %s, %s, %s)",
+            (row["id"], row["name"], row.get("description"), row.get("category"),
+             bool(row.get("is_active")), int(row.get("sort_order") or 0),
+             _jsonb(row.get("attributes") or {}), row.get("created_at")),
+        )
+
+    def insert_variant_snapshot(self, row: dict[str, Any]) -> None:
+        self._cursor.execute(
+            "insert into public.product_variants "
+            "(id, tenant_id, product_id, code, name, price, attributes, is_active, sort_order, "
+            "created_at, sku, availability, stock_quantity, reorder_level) "
+            "values (%s, app.current_tenant_id(), %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (row["id"], row["product_id"], row["code"], row["name"], row["price"],
+             _jsonb(row.get("attributes") or {}), bool(row.get("is_active")),
+             int(row.get("sort_order") or 0), row.get("created_at"), row.get("sku"),
+             row.get("availability") or "IN_STOCK", row.get("stock_quantity"),
+             row.get("reorder_level")),
+        )
+
+    def get_product_variant_codes(self, product_id: str) -> list[str]:
+        self._cursor.execute(
+            "select lower(btrim(code)) from public.product_variants "
+            "where tenant_id = app.current_tenant_id() and product_id = %s",
+            (product_id,),
+        )
+        return [row[0] for row in self._cursor.fetchall()]
+
+    def existing_skus(self) -> set[str]:
+        self._cursor.execute(
+            "select lower(btrim(sku)) from public.product_variants "
+            "where tenant_id = app.current_tenant_id() and sku is not null"
+        )
+        return {row[0] for row in self._cursor.fetchall()}
+
+    def catalogue_audit(self, actions: tuple[str, ...], days: int = 30,
+                        limit: int = 200) -> list[dict[str, Any]]:
+        """This tenant's recent catalogue audit events of the given kinds, newest first."""
+        return self._all(
+            "select id, action, entity_type, entity_id, metadata, created_at "
+            "from public.audit_log where tenant_id = app.current_tenant_id() "
+            "and action = any(%s) and created_at > now() - make_interval(days => %s) "
+            "order by id desc limit %s",
+            (list(actions), int(days), int(limit)),
+        )
+
+    def audit_event(self, audit_id: int) -> dict[str, Any] | None:
+        return self._one(
+            "select id, tenant_id, action, entity_type, entity_id, metadata, created_at "
+            "from public.audit_log where id = %s and tenant_id = app.current_tenant_id()",
+            (audit_id,),
+        )
+
+    def savepoint(self, name: str) -> None:
+        self._cursor.execute(f"savepoint {name}")
+
+    def rollback_to(self, name: str) -> None:
+        self._cursor.execute(f"rollback to savepoint {name}")
+
+    def release(self, name: str) -> None:
+        self._cursor.execute(f"release savepoint {name}")
+
     # -- members -------------------------------------------------------------
     def list_members(self) -> list[dict[str, Any]]:
         return self._all(

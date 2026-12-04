@@ -57,6 +57,7 @@ STEPS = frozenset(
         "browse",
         "cat",
         "prod",
+        "opt",
         "order",
         "my_order",
         "quote",
@@ -809,6 +810,8 @@ def _render_step(ctx: MenuContext, selection: Selection, *, now: float | None) -
         return _category(ctx, selection.arg, now=now)
     if step == "prod":
         return _product(ctx, selection.arg, now=now)
+    if step == "opt":
+        return _option(ctx, selection.arg, now=now)
     if step == "order":
         return _place_order(now=now)
     if step == "my_order":
@@ -1094,19 +1097,63 @@ def _more(
         return _category(ctx, None if context == "-" else context, page=offset, now=now)
     if kind == "faq":
         return _faqs(ctx, page=offset, now=now)
+    if kind == "opt":
+        return _product(ctx, context, page=offset, now=now)
     return _text("That option is no longer available. Reply MENU to start again.")
 
 
-def _product(ctx: MenuContext, product_id: str | None, *, now: float | None = None) -> MenuReply:
+#: Option rows per page in a product's list. Two more rows (Talk to staff, Main menu)
+#: share the ten-row limit, and one is kept for "More options" on long lists.
+OPTION_PAGE_SIZE = 7
+MAX_ROW_TITLE = 24
+#: The plain-text fallback lists every option up to this many (well inside 4096 characters).
+MAX_FALLBACK_OPTIONS = 40
+MAX_ROW_DESCRIPTION = 72
+
+
+def _short(text: str, limit: int) -> str:
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def _active_variants(product: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        variant for variant in (product.get("variants") or [])
+        if variant.get("is_active") is not False
+    ]
+
+
+def _option_price(ctx: MenuContext, variant: dict[str, Any]) -> str:
+    price = variant.get("price")
+    if price is None:
+        return "price on request"
+    try:
+        amount = Decimal(str(price))
+    except (InvalidOperation, TypeError, ValueError):
+        return "price on request"
+    currency = _currency(ctx)
+    return f"{currency + ' ' if currency else ''}{amount:,.2f}"
+
+
+def _option_line(ctx: MenuContext, variant: dict[str, Any]) -> str:
+    availability = AVAILABILITY_LABELS.get(str(variant.get("availability") or ""), "")
+    suffix = f" ({availability})" if availability else ""
+    return f"{_option_price(ctx, variant)}{suffix}"
+
+
+def _find_product(
+    ctx: MenuContext, product_id: str | None
+) -> tuple[dict[str, Any] | None, MenuReply | None]:
+    """The active product, or the polite reply to send instead."""
     if not product_id or not UUID_RE.fullmatch(product_id):
-        return _buttons(
+        return None, _buttons(
             "That product is no longer available.",
             _bottom_buttons(include_browse=True),
             header="Browse Products",
         )
     products = _catalogue(ctx)
     if products is None:
-        return _buttons(
+        return None, _buttons(
             "I can't load the catalogue right now. Please try again shortly.",
             _bottom_buttons(include_browse=True),
         )
@@ -1115,47 +1162,173 @@ def _product(ctx: MenuContext, product_id: str | None, *, now: float | None = No
         None,
     )
     if product is None:
-        return _buttons(
+        return None, _buttons(
             "That product is no longer listed.",
             _bottom_buttons(include_browse=True),
             header="Browse Products",
         )
+    return product, None
+
+
+def _product(
+    ctx: MenuContext, product_id: str | None, *, page: int = 0, now: float | None = None
+) -> MenuReply:
+    """A product and its options. Each option is a row the customer can tap."""
+    product, refusal = _find_product(ctx, product_id)
+    if product is None:
+        return refusal  # type: ignore[return-value]
     name = str(product.get("name") or "Product")
-    lines = [name]
-    description = str(product.get("description") or "").strip()
-    if description:
-        lines.append(description[:500])
-    variants = [
-        variant for variant in (product.get("variants") or [])
-        if variant.get("is_active") is not False
-    ]
-    if variants:
-        lines.append("Options:")
-        for variant in variants[:MAX_LIST_ROWS]:
-            label = str(variant.get("name") or "Option")
-            availability = AVAILABILITY_LABELS.get(
-                str(variant.get("availability") or ""), ""
-            )
-            suffix = f" ({availability})" if availability else ""
-            price = variant.get("price")
-            if price is None:
-                lines.append(f"- {label}{suffix}")
-                continue
-            try:
-                amount = Decimal(str(price))
-                currency = _currency(ctx)
-                money = f"{currency + ' ' if currency else ''}{amount:,.2f}"
-            except (InvalidOperation, TypeError, ValueError):
-                money = "price on request"
-            lines.append(f"- {label}: {money}{suffix}")
+    description = str(product.get("description") or "").strip()[:500]
+    variants = _active_variants(product)
+    if not variants:
+        lines = [name] + ([description] if description else [])
+        lines += ["No options are listed for this product right now.", "",
+                  "Reply MENU for the main menu."]
+        return _buttons(
+            "\n".join(lines),
+            _bottom_buttons(include_browse=True),
+            header=name[:60],
+        )
+
+    offset = max(0, page) * OPTION_PAGE_SIZE
+    remaining = variants[offset:]
+    if not remaining:
+        return _buttons(
+            f"There are no more options for {name}.",
+            _bottom_buttons(include_browse=True),
+            header=name[:60],
+        )
+    if len(remaining) <= OPTION_PAGE_SIZE + 1:
+        visible, next_page = remaining, None
     else:
-        lines.append("No options are listed for this product right now.")
-    lines.append("")
-    lines.append("Reply MENU for the main menu.")
-    return _buttons(
-        "\n".join(lines),
-        _bottom_buttons(include_browse=True),
+        visible, next_page = remaining[:OPTION_PAGE_SIZE], page + 1
+
+    rows = []
+    for variant in visible:
+        label = str(variant.get("name") or "Option")
+        price_text = _option_line(ctx, variant)
+        title = _short(label, MAX_ROW_TITLE)
+        detail = price_text if title == label else f"{label} · {price_text}"
+        rows.append({
+            "id": make_action("opt", str(variant["id"]), now=now),
+            "title": title,
+            "description": _short(detail, MAX_ROW_DESCRIPTION),
+        })
+    if next_page is not None:
+        rows.append(_more_row("opt", str(product["id"]), next_page,
+                              title="More options", now=now))
+    other_rows = [
+        {"id": make_action("staff", now=now), "title": "Talk to staff",
+         "description": "A person from our team will reply"},
+        {"id": make_action("main", now=now), "title": "Main menu", "description": ""},
+    ]
+
+    body_lines = [description] if description else []
+    body_lines.append("Tap Choose an option to pick the one you want.")
+    body = "\n".join(body_lines)
+    # The plain-text version (used if the interactive message cannot be sent) still
+    # lists every option with its price.
+    text_lines = [name] + ([description] if description else []) + ["Options:"]
+    text_lines += [f"- {v.get('name') or 'Option'}: {_option_line(ctx, v)}"
+                   for v in variants[:MAX_FALLBACK_OPTIONS]]
+    if len(variants) > MAX_FALLBACK_OPTIONS:
+        text_lines.append(f"…and {len(variants) - MAX_FALLBACK_OPTIONS} more. Reply STAFF for help.")
+    text_lines += ["", "Reply MENU for the main menu."]
+    return _list(
+        "\n".join(text_lines),
+        [{"title": "Options", "rows": rows}, {"title": "Other", "rows": other_rows}],
         header=name[:60],
+        body=body,
+        footer="Reply MENU for the main menu",
+        button_text="Choose an option",
+    )
+
+
+def _find_option(
+    ctx: MenuContext, variant_id: str | None
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, MenuReply | None]:
+    gone = _buttons(
+        "That option is no longer available. Please choose again.",
+        _bottom_buttons(include_browse=True),
+        header="Browse Products",
+    )
+    if not variant_id or not UUID_RE.fullmatch(variant_id):
+        return None, None, gone
+    products = _catalogue(ctx)
+    if products is None:
+        return None, None, _buttons(
+            "I can't load the catalogue right now. Please try again shortly.",
+            _bottom_buttons(include_browse=True),
+        )
+    for product in _active_products(products):
+        for variant in _active_variants(product):
+            if str(variant.get("id")) == variant_id:
+                return product, variant, None
+    return None, None, gone
+
+
+def _option(ctx: MenuContext, variant_id: str | None, *, now: float | None = None) -> MenuReply:
+    """The customer tapped one exact option.
+
+    With quotations on, the exact option is put on the customer's quotation request and
+    we ask how many; their next message goes through the normal quotation flow, which
+    prices it from the catalogue and issues the quotation. Nothing else is sent here.
+    """
+    product, variant, refusal = _find_option(ctx, variant_id)
+    if product is None or variant is None:
+        return refusal  # type: ignore[return-value]
+    product_name = str(product.get("name") or "Product")
+    option_name = str(variant.get("name") or "Option")
+    chosen = f"{product_name} – {option_name}\n{_option_line(ctx, variant)}"
+    header = product_name[:60]
+    escape = [
+        {"id": make_action("prod", str(product["id"]), now=now), "title": "Other options"},
+        {"id": make_action("staff", now=now), "title": "Talk to staff"},
+        {"id": make_action("main", now=now), "title": "Main menu"},
+    ]
+    if str(variant.get("availability") or "") == "OUT_OF_STOCK":
+        return _buttons(
+            f"{chosen}\n\nSorry, this option is out of stock right now. Please choose "
+            "another option, or talk to our team.",
+            escape,
+            header=header,
+        )
+    can_quote = (
+        quotations_offered(ctx)
+        and getattr(ctx.settings, "whatsapp_send_enabled", False)
+        and bool(ctx.conversation)
+        and bool(ctx.wa_id)
+    )
+    if not can_quote:
+        return _buttons(
+            f"{chosen}\n\nTo order this, reply with how many you need and when, or tap "
+            "Talk to staff.",
+            escape,
+            header=header,
+        )
+    try:
+        conversation_id = str(ctx.conversation["id"])  # type: ignore[index]
+        quotation_service.start_brief(ctx.settings, ctx.tenant_id, conversation_id, ctx.wa_id)
+        # The exact option name only (no size): the resolver matches it exactly, so an
+        # option such as "1.5 kg" is never rounded to another size.
+        quotation_service.update_brief(
+            ctx.settings, ctx.tenant_id, conversation_id, ctx.wa_id,
+            {"items": [{"product_name": product_name[:200], "variant": option_name[:100]}]},
+        )
+    except Exception:  # noqa: BLE001 - a storage failure must not look like success
+        logger.exception("Menu option could not be added to the request for tenant %s",
+                         ctx.tenant_id)
+        return _buttons(
+            f"{chosen}\n\nI couldn't note your choice just now. Please reply with what "
+            "you'd like, or tap Talk to staff.",
+            escape,
+            header=header,
+        )
+    return _buttons(
+        f"You chose:\n{chosen}\n\nHow many would you like? Reply with a number, for "
+        "example 1.",
+        escape,
+        header=header,
     )
 
 

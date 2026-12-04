@@ -3547,8 +3547,169 @@ def tenant_handover_notify(tenant_id, handover_id):
 @admin_required
 def tenant_catalogue(tenant_id):
     tenant = _tenant(tenant_id)
-    products = catalogue_service.list_catalogue(context().settings, tenant["id"])
-    return render_template("tenant_catalogue.html", tenant=tenant, products=products, tab="catalogue")
+    data = catalogue_service.workspace(context().settings, tenant["id"])
+    # The same filters the page applies in the browser, so they also work without JS.
+    query = (request.args.get("q") or "").strip()[:100]
+    status = request.args.get("status") if request.args.get("status") in ("shown", "hidden") else ""
+    category = (request.args.get("category") or "").strip()[:100]
+    return render_template(
+        "tenant_catalogue.html", tenant=tenant, tab="catalogue", query=query,
+        status=status, category=category, open_product=request.args.get("open") or "",
+        **data,
+    )
+
+
+def _back_to_catalogue(tenant_id: str, product_id: str | None = None):
+    target = url_for("admin.tenant_catalogue", tenant_id=tenant_id,
+                     **({"open": product_id} if product_id else {}))
+    return redirect(target + (f"#product-{product_id}" if product_id else ""))
+
+
+def _catalogue_step(tenant_id: str, success, action, product_id: str | None = None):
+    """Run one workspace action, flash the outcome, and return to the same product."""
+    try:
+        result = action()
+        flash(success(result) if callable(success) else success, "ok")
+    except ServiceError as error:
+        flash(error.message, "error")
+    return _back_to_catalogue(tenant_id, product_id)
+
+
+@admin_bp.post("/tenants/<tenant_id>/catalogue/workspace/products")
+@admin_required
+def catalogue_add_product(tenant_id):
+    tenant = _tenant(tenant_id)
+    try:
+        product_id = catalogue_service.create_product_with_options(
+            context().settings, g.admin_id, tenant["id"], _form())
+    except ServiceError as error:
+        flash(error.message, "error")
+        return _back_to_catalogue(tenant["id"])
+    flash("Product added.", "ok")
+    return _back_to_catalogue(tenant["id"], product_id)
+
+
+@admin_bp.post("/tenants/<tenant_id>/catalogue/products/<product_id>/save")
+@admin_required
+def catalogue_save_product(tenant_id, product_id):
+    tenant = _tenant(tenant_id)
+    return _catalogue_step(
+        tenant["id"], "Changes saved.",
+        lambda: catalogue_service.save_product(
+            context().settings, g.admin_id, tenant["id"], product_id, _form()),
+        product_id)
+
+
+@admin_bp.post("/tenants/<tenant_id>/catalogue/products/<product_id>/advanced")
+@admin_required
+def catalogue_save_advanced(tenant_id, product_id):
+    tenant = _tenant(tenant_id)
+    return _catalogue_step(
+        tenant["id"], "Advanced settings saved.",
+        lambda: catalogue_service.save_advanced(
+            context().settings, g.admin_id, tenant["id"], product_id, _form()),
+        product_id)
+
+
+def _deleted_message(names: list[str]) -> str:
+    if len(names) == 1:
+        return f"Deleted \u201c{names[0]}\u201d. You can restore it under Recently deleted."
+    return f"Deleted {len(names)} products. You can restore them under Recently deleted."
+
+
+def _confirm_delete_page(tenant, items, *, action_url, product_ids=None, kind="product"):
+    return render_template(
+        "catalogue_confirm_delete.html", tenant=tenant, tab="catalogue", items=items,
+        action_url=action_url, product_ids=product_ids or [], kind=kind,
+    )
+
+
+@admin_bp.post("/tenants/<tenant_id>/catalogue/products/<product_id>/delete")
+@admin_required
+def catalogue_delete_product(tenant_id, product_id):
+    tenant = _tenant(tenant_id)
+    settings = context().settings
+    if request.form.get("confirm") != "yes":
+        try:
+            items = catalogue_service.delete_preview(settings, tenant["id"], [product_id])
+        except ServiceError as error:
+            flash(error.message, "error")
+            return _back_to_catalogue(tenant["id"])
+        return _confirm_delete_page(
+            tenant, items, action_url=url_for("admin.catalogue_delete_product",
+                                              tenant_id=tenant["id"], product_id=product_id))
+    return _catalogue_step(
+        tenant["id"], _deleted_message,
+        lambda: catalogue_service.delete_products(settings, g.admin_id, tenant["id"],
+                                                  [product_id]))
+
+
+@admin_bp.post("/tenants/<tenant_id>/catalogue/variants/<variant_id>/delete")
+@admin_required
+def catalogue_delete_variant(tenant_id, variant_id):
+    tenant = _tenant(tenant_id)
+    product_id = request.form.get("product_id") or None
+    if product_id is not None:
+        try:
+            product_id = str(uuid.UUID(product_id))
+        except ValueError:
+            product_id = None
+    if request.form.get("confirm") != "yes":
+        name = (request.form.get("option_name") or "this option")[:200]
+        return _confirm_delete_page(
+            tenant, [{"name": name}], kind="option",
+            action_url=url_for("admin.catalogue_delete_variant", tenant_id=tenant["id"],
+                               variant_id=variant_id),
+            product_ids=[product_id] if product_id else [])
+    return _catalogue_step(
+        tenant["id"],
+        lambda name: f"Deleted option \u201c{name}\u201d. You can restore it under Recently deleted.",
+        lambda: catalogue_service.delete_variant(context().settings, g.admin_id, tenant["id"],
+                                                 variant_id),
+        product_id)
+
+
+@admin_bp.post("/tenants/<tenant_id>/catalogue/bulk")
+@admin_required
+def catalogue_bulk(tenant_id):
+    tenant = _tenant(tenant_id)
+    settings = context().settings
+    action = request.form.get("action")
+    product_ids = request.form.getlist("product_id")
+    if action in ("show", "hide"):
+        shown = action == "show"
+        return _catalogue_step(
+            tenant["id"],
+            lambda n: f"{n} product{'s' if n != 1 else ''} "
+                      f"{'shown to customers' if shown else 'hidden from customers'}.",
+            lambda: catalogue_service.set_products_shown(settings, g.admin_id, tenant["id"],
+                                                         product_ids, shown))
+    if action == "delete":
+        if request.form.get("confirm") != "yes":
+            try:
+                items = catalogue_service.delete_preview(settings, tenant["id"], product_ids)
+            except ServiceError as error:
+                flash(error.message, "error")
+                return _back_to_catalogue(tenant["id"])
+            return _confirm_delete_page(
+                tenant, items, action_url=url_for("admin.catalogue_bulk", tenant_id=tenant["id"]),
+                product_ids=[item["id"] for item in items], kind="bulk")
+        return _catalogue_step(
+            tenant["id"], _deleted_message,
+            lambda: catalogue_service.delete_products(settings, g.admin_id, tenant["id"],
+                                                      product_ids))
+    flash("Choose Show, Hide or Delete.", "error")
+    return _back_to_catalogue(tenant["id"])
+
+
+@admin_bp.post("/tenants/<tenant_id>/catalogue/restore/<audit_id>")
+@admin_required
+def catalogue_restore(tenant_id, audit_id):
+    tenant = _tenant(tenant_id)
+    return _catalogue_step(
+        tenant["id"], lambda label: f"Restored \u201c{label}\u201d.",
+        lambda: catalogue_service.restore_deleted(context().settings, g.admin_id, tenant["id"],
+                                                  audit_id))
 
 
 @admin_bp.post("/tenants/<tenant_id>/catalogue/products")

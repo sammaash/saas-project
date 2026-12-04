@@ -80,6 +80,18 @@ def _variants_text(product: Mapping[str, Any]) -> str:
     return ", ".join(options[:-1]) + " or " + options[-1]
 
 
+def _join_or(options: Sequence[str]) -> str:
+    if len(options) <= 1:
+        return "".join(options)
+    return ", ".join(options[:-1]) + " or " + options[-1]
+
+
+def _numbered(options: Sequence[str]) -> str:
+    """Options one per line ("1) 1 kg – Fondant"); the customer may answer with the number."""
+    lines = [f"{n}) {option}" for n, option in enumerate(options, start=1)]
+    return "\n" + "\n".join(lines) + "\nReply with the number or the name."
+
+
 #: Room for the product list in the first question (Audit fix D10). WhatsApp allows 4096
 #: characters per text; the list stops well short of that and says how many it left out.
 _LISTING_BUDGET = 1500
@@ -118,10 +130,13 @@ def _question(evaluation: Mapping[str, Any], items: Sequence[Mapping[str, Any]],
                .get("product_name") or "this item")
     if first.endswith(".product"):
         return str(evaluation.get("message") or f"Which product did you mean by {name}?")
+    offered = list((resolved or {}).get("options") or [])
     if first.endswith(".weight_kg"):
-        return f"What size would you like for the {name}: {_variants_text(product or {})}?"
+        sizes = _join_or([f"{o} kg" if str(o).isdigit() else str(o) for o in offered])             if offered else _variants_text(product or {})
+        return f"What size would you like for the {name}: {sizes}?"
     if first.endswith(".variant"):
-        return f"Which option of {name} would you like: {_variants_text(product or {})}?"
+        choices = _numbered(offered) if offered else _variants_text(product or {})
+        return f"Which option of {name} would you like? {choices}" if offered             else f"Which option of {name} would you like: {choices}?"
     if first.endswith(".quantity"):
         return f"How many {name} would you like?"
     return str(evaluation.get("message") or "Could you tell me a little more?")
@@ -174,32 +189,83 @@ def _pending(evaluation: Mapping[str, Any] | None) -> tuple[int, str] | None:
 
 
 def _answer_pending_option(items: list[dict[str, Any]], evaluation: Mapping[str, Any] | None,
-                           number: int | None) -> bool:
-    """Audit fix D3: a bare number answers a pending size/option question.
+                           number: int | None, text: str | None = None) -> bool:
+    """Audit fix D3: a bare number (or an option name) answers a pending size/option question.
 
-    After "Which option of Black Forest would you like: 1 kg, 2 kg or 3 kg?", the reply
-    "1" means that size (or the first option), not "change the quantity to 1". A number
-    that equals one of the offered sizes selects it; otherwise a number within the list
-    selects that position. Anything else is left to the quantity reading as before.
+    After "What size would you like for the Black Forest: 1 kg, 2 kg or 3 kg?", the reply
+    "1" means that size, not "change the quantity to 1". A number that equals one of the
+    offered sizes selects it; otherwise a number within the list selects that position.
+
+    After "Which option of Carrot Cake would you like? 1) 1 kg – Fondant 2) 1 kg – Whipping
+    Cream", a number picks that position in the OFFERED list (never a size, which would ask
+    the same question again), and a name that matches exactly one offered option picks it.
     """
     pending = _pending(evaluation)
-    if number is None or pending is None:
+    if pending is None:
         return False
     index, field_name = pending
     if field_name not in ("weight_kg", "variant") or not 0 <= index < len(items):
         return False
     resolved = list((evaluation or {}).get("items") or [])
-    product = (resolved[index] or {}).get("product") if index < len(resolved) else None
+    entry = (resolved[index] or {}) if index < len(resolved) else {}
+    product = entry.get("product")
     variants = [v for v in (product or {}).get("variants") or [] if isinstance(v, dict)]
     if not variants:
         return False
-    sizes = [saas_quotations._weight_of(v) for v in variants]  # noqa: SLF001
+    offered = [str(o) for o in entry.get("options") or []]
     item = items[index]
+
+    if field_name == "variant" and offered:
+        choice: str | None = None
+        if number is not None and 1 <= number <= len(offered):
+            choice = offered[number - 1]
+        elif number is None and text:
+            wanted = saas_quotations._normalize_name(text)  # noqa: SLF001
+            words = set(wanted.split())
+            hits = [o for o in offered
+                    if wanted == saas_quotations._normalize_name(o)  # noqa: SLF001
+                    or (words and words <= set(saas_quotations._normalize_name(o).split()))]  # noqa: SLF001
+            if len(hits) == 1:
+                choice = hits[0]
+        if choice is None:
+            return False
+        item["variant"] = choice[:100]
+        return True
+
+    if number is None:
+        return False
+    if field_name == "weight_kg" and offered:
+        # Only the sizes just offered count (review catalogue-impl-backend r3): after
+        # "Fondant: 1 kg or 3 kg?", "2" means the 2nd choice (3 kg), never the product-wide
+        # 2 kg that exists only as another option. The offered sizes already fit any chosen
+        # option name, so that name is kept.
+        if str(number) in offered:
+            picked = str(number)
+        elif 1 <= number <= len(offered):
+            picked = offered[number - 1]
+        else:
+            return False
+        if not picked.isdigit():
+            return False
+        item["weight_kg"] = int(picked)
+        return True
+    sizes = [saas_quotations._weight_of(v) for v in variants]  # noqa: SLF001
     if str(number) in sizes:
         item["weight_kg"] = number
-        item["variant"] = None
+        # Keep a chosen option name ("fondant") only if it still names an option of that size.
+        if item.get("variant"):
+            same_size = [v for v in variants
+                         if saas_quotations._weight_of(v) == str(number)]  # noqa: SLF001
+            if not saas_quotations._label_matches(  # noqa: SLF001
+                    same_size, saas_quotations._normalize_name(item["variant"])):  # noqa: SLF001
+                item["variant"] = None
         return True
-    if 1 <= number <= len(variants):
+    if 1 <= number <= len(offered or variants):
+        if offered and field_name == "weight_kg":
+            picked = offered[number - 1]
+            if picked.isdigit():
+                item["weight_kg"] = int(picked)
+                return True
         size = sizes[number - 1]
         if size is not None and size.isdigit():
             item["weight_kg"] = int(size)
@@ -399,7 +465,8 @@ def run(
 
     # Audit fix D3: a bare number answers the pending size/option question.
     if (not match.items and match.loose_weight_kg is None
-            and _answer_pending_option(items, previous, interpretation.bare_number(text))):
+            and _answer_pending_option(items, previous, interpretation.bare_number(text),
+                                       text)):
         match.loose_quantity = None
         progressed = True
 
