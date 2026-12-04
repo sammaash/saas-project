@@ -280,7 +280,9 @@ def _check_catalogue_workspace(page, base_url: str, viewport: str) -> Result:
 
     Add a product with options (including "Add another option" up to its limit), live
     search with its empty state, bulk selection and Hide, the delete dialog (cancel keeps
-    the product, confirm deletes it), Restore, and finally removing the test product again.
+    the product, confirm deletes it), Restore, then deleting every product at once (the
+    dialog must ask for the count typed) and "Restore all", and finally removing the test
+    products again.
     """
     base = f"/tenants/{TEST_BAKERY}/catalogue"
     result = Result(Page("catalogue_workspace", base), viewport)
@@ -298,14 +300,27 @@ def _check_catalogue_workspace(page, base_url: str, viewport: str) -> Result:
             else:
                 target.click()
 
-    def card():
-        return page.locator("[data-cw-product]", has=page.locator("h3", has_text=name))
+    def card(title: str | None = None):
+        return page.locator("[data-cw-product]", has=page.locator("h3", has_text=title or name))
+
+    def confirm_dialog() -> None:
+        """Confirm the open delete dialog, typing the count when it asks for one."""
+        box = page.locator("[data-cw-count-box]")
+        if box.is_visible():
+            page.fill("[data-cw-count-input]", page.locator("[data-cw-count-target]").inner_text())
+        submit("[data-cw-dialog-ok]")
+
+    def delete_one(title: str) -> None:
+        card(title).first.locator("summary", has_text="Edit").click()
+        card(title).first.locator("button[data-confirm=product]").click()
+        confirm_dialog()
+
+    pie = f"UI Check Pie {viewport}"
 
     page.goto(f"{base_url}{base}", wait_until="networkidle")
-    while card().count():  # leftovers from an earlier run
-        card().first.locator("summary", has_text="Edit").click()
-        card().first.locator("button[data-confirm=product]").click()
-        submit("[data-cw-dialog-ok]")
+    for title in (name, pie):  # leftovers from an earlier run
+        while card(title).count():
+            delete_one(title)
 
     page.click("[data-cw-open-add]")
     add = page.locator("#add-product")
@@ -350,7 +365,7 @@ def _check_catalogue_workspace(page, base_url: str, viewport: str) -> Result:
 
     card().locator("summary", has_text="Edit").click()
     card().locator("button[data-confirm=product]").click()
-    submit("[data-cw-dialog-ok]")
+    confirm_dialog()
     if "Deleted" not in flash() or card().count():
         problems.append(f"confirming the dialog did not delete the product: {flash()!r}")
     restore = page.locator(".cw-deleted-list li", has_text=name).locator("button", has_text="Restore")
@@ -360,14 +375,49 @@ def _check_catalogue_workspace(page, base_url: str, viewport: str) -> Result:
         submit(restore.first)
         if "Restored" not in flash() or card().count() != 1:
             problems.append(f"Restore failed: {flash()!r}")
+    # Delete everything at once: the dialog must ask for the count, then Restore all.
+    page.click("[data-cw-open-add]")
+    add.locator("input[name=name]").fill(pie)
+    add.locator("input[name='new.0.name']").fill("Slice")
+    add.locator("input[name='new.0.price']").fill("300")
+    submit(add.locator("button[type=submit]"))
+    total = page.locator("[data-cw-product]").count()
+    page.check("[data-cw-select-all]")
+    page.click("[data-cw-bulk] button[value=delete]")
+    target = page.locator("[data-cw-count-target]")
+    ok = page.locator("[data-cw-dialog-ok]")
+    if not page.locator("[data-cw-count-box]").is_visible() or target.inner_text() != str(total):
+        problems.append("deleting every product did not ask for the count to be typed")
+    else:
+        if not ok.is_disabled():
+            problems.append("Delete was enabled before the count was typed")
+        page.fill("[data-cw-count-input]", str(total + 1))
+        if not ok.is_disabled():
+            problems.append("Delete was enabled with the wrong count typed")
+        page.fill("[data-cw-count-input]", str(total))
+        if ok.is_disabled():
+            problems.append("Delete stayed disabled with the right count typed")
+    if ok.is_disabled():
+        page.keyboard.press("Escape")
+    else:
+        submit(ok)
+        if f"Deleted {total} products" not in flash() or page.locator("[data-cw-product]").count():
+            problems.append(f"deleting every product failed: {flash()!r}")
+        restore_all = page.locator(".cw-deleted-group button", has_text=f"Restore all {total}")
+        if restore_all.count() == 0:
+            problems.append("the bulk delete is not offered as one Restore all entry")
+        else:
+            submit(restore_all.first)
+            if (f"Restored {total} products" not in flash()
+                    or page.locator("[data-cw-product]").count() != total):
+                problems.append(f"Restore all failed: {flash()!r}")
     if page.evaluate("document.documentElement.scrollWidth > innerWidth + 1"):
         problems.append("catalogue workspace scrolls sideways")
 
     # Leave the disposable database as it was.
-    if card().count():
-        card().locator("summary", has_text="Edit").click()
-        card().locator("button[data-confirm=product]").click()
-        submit("[data-cw-dialog-ok]")
+    for title in (name, pie):
+        while card(title).count():
+            delete_one(title)
     return result
 
 

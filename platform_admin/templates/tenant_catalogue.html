@@ -39,6 +39,32 @@
   <p class="muted small-print">Deleted in the last 30 days. Restoring brings back the same product or option with its prices. Links on old orders and back-in-stock requests are not restored.</p>
   <ul class="cw-deleted-list">
     {% for item in recently_deleted %}
+    {% if item.kind == 'batch' %}
+    <li class="cw-deleted-group">
+      <span>
+        <strong>{{ item['items'] | length }} products deleted together</strong>
+        <span class="muted">· {{ item.options }} option{{ 's' if item.options != 1 else '' }} · {{ item.when.strftime('%d %b %Y, %H:%M UTC') if item.when else '' }}</span>
+      </span>
+      <form method="post" action="{{ url_for('admin.catalogue_restore_batch', tenant_id=tenant.id, batch=item.batch) }}">
+        {{ csrf_field() }}
+        <button type="submit" class="small">Restore all {{ item['items'] | length }}</button>
+      </form>
+      <details class="cw-deleted-members">
+        <summary>Show products</summary>
+        <ul class="cw-deleted-list">
+          {% for member in item['items'] %}
+          <li>
+            <span><strong>{{ member.name }}</strong>{% if member.options %} <span class="muted">· {{ member.options }} option{{ 's' if member.options != 1 else '' }}</span>{% endif %}</span>
+            <form method="post" action="{{ url_for('admin.catalogue_restore', tenant_id=tenant.id, audit_id=member.audit_id) }}">
+              {{ csrf_field() }}
+              <button type="submit" class="small secondary">Restore</button>
+            </form>
+          </li>
+          {% endfor %}
+        </ul>
+      </details>
+    </li>
+    {% else %}
     <li>
       <span>
         <strong>{{ item.name }}</strong>
@@ -51,8 +77,10 @@
         <button type="submit" class="small secondary">Restore</button>
       </form>
     </li>
+    {% endif %}
     {% endfor %}
   </ul>
+  {% if recently_deleted_more %}<p class="muted small-print">{{ recently_deleted_more }} older deleted item{{ 's' if recently_deleted_more != 1 else '' }} not shown. Restore the newest first to see them.</p>{% endif %}
 </section>
 {% endif %}
 
@@ -100,7 +128,7 @@
   <button type="submit" class="secondary" data-cw-nojs>Filter</button>
 </form>
 
-<form id="cw-bulk" class="cw-bulkbar" method="post" action="{{ url_for('admin.catalogue_bulk', tenant_id=tenant.id) }}" data-cw-bulk>
+<form id="cw-bulk" class="cw-bulkbar" method="post" action="{{ url_for('admin.catalogue_bulk', tenant_id=tenant.id) }}" data-cw-bulk data-shown-total="{{ shown_total }}" data-large="{{ large_delete }}">
   {{ csrf_field() }}
   <label class="checkbox"><input type="checkbox" data-cw-select-all> Select all shown below</label>
   <span class="cw-selected" data-cw-selected aria-live="polite">0 selected</span>
@@ -128,7 +156,8 @@
     <div class="cw-head">
       <input type="checkbox" form="cw-bulk" name="product_id" value="{{ product.id }}"
              aria-label="Select {{ product.name }}" data-cw-pick
-             data-name="{{ product.name }}" data-options="{{ product.variants | length }}" data-waiting="{{ product.waiting }}">
+             data-name="{{ product.name }}" data-options="{{ product.variants | length }}" data-waiting="{{ product.waiting }}"
+             data-shown="{{ 1 if product.is_active else 0 }}">
       <div class="cw-title">
         <h3>{{ product.name }}</h3>
         <span class="muted">
@@ -227,7 +256,8 @@
       <form method="post" class="cw-danger-zone" action="{{ url_for('admin.catalogue_delete_product', tenant_id=tenant.id, product_id=product.id) }}">
         {{ csrf_field() }}
         <button type="submit" class="danger-outline" data-confirm="product" data-name="{{ product.name }}"
-                data-options="{{ product.variants | length }}" data-waiting="{{ product.waiting }}">Delete product</button>
+                data-options="{{ product.variants | length }}" data-waiting="{{ product.waiting }}"
+                data-shown="{{ 1 if product.is_active else 0 }}">Delete product</button>
       </form>
     </details>
   </section>
@@ -255,7 +285,12 @@
   <form method="dialog">
     <h3 id="cw-confirm-title" data-cw-dialog-title>Delete?</h3>
     <p data-cw-dialog-body></p>
-    <p class="muted small-print">You can restore it from “Recently deleted” for 30 days.</p>
+    <div class="cw-type-confirm" data-cw-count-box hidden>
+      <p class="cw-warning" data-cw-count-warning></p>
+      <label>Type <strong data-cw-count-target></strong> to confirm
+        <input type="text" inputmode="numeric" autocomplete="off" data-cw-count-input></label>
+    </div>
+    <p class="muted small-print">You can restore from “Recently deleted” for 30 days.</p>
     <div class="cw-form-actions">
       <button value="cancel" class="secondary">Cancel</button>
       <button value="ok" class="danger" data-cw-dialog-ok>Delete</button>

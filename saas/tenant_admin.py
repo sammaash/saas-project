@@ -436,6 +436,28 @@ class TenantAdmin:
             (list(actions), int(days), int(limit)),
         )
 
+    def catalogue_batch_events(self, action: str, batch: str) -> list[dict[str, Any]]:
+        """Deletion events written by one bulk delete (same ``metadata.batch``), oldest first."""
+        return self._all(
+            "select id, tenant_id, action, entity_type, entity_id, metadata, created_at "
+            "from public.audit_log where tenant_id = app.current_tenant_id() "
+            "and action = %s and metadata->>'batch' = %s order by id",
+            (action, batch),
+        )
+
+    def latest_delete_ids(self, actions: tuple[str, ...],
+                          entity_ids: list[str]) -> dict[str, int]:
+        """The newest deletion event id for each entity (restore only ever uses that one)."""
+        if not entity_ids:
+            return {}
+        rows = self._all(
+            "select distinct on (entity_id) entity_id, id from public.audit_log "
+            "where tenant_id = app.current_tenant_id() and action = any(%s) "
+            "and entity_id = any(%s) order by entity_id, id desc",
+            (list(actions), [str(e) for e in entity_ids]),
+        )
+        return {str(row["entity_id"]): int(row["id"]) for row in rows}
+
     def audit_event(self, audit_id: int) -> dict[str, Any] | None:
         return self._one(
             "select id, tenant_id, action, entity_type, entity_id, metadata, created_at "
