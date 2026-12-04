@@ -45,7 +45,11 @@
     var body = { state: session.state, event: info.event };
     if (finished) {
       body.code = code;
-      body.waba_id = data.waba_id;
+      // Meta's newer session info names the account in messaging_account_ids (the same id
+      // the API calls the WhatsApp Business Account) instead of waba_id. Use it only when
+      // exactly one account was shared, so the choice is never ambiguous.
+      var accounts = Array.isArray(data.messaging_account_ids) ? data.messaging_account_ids : [];
+      body.waba_id = data.waba_id || (accounts.length === 1 ? accounts[0] : undefined);
       body.phone_number_id = data.phone_number_id;
       body.business_id = data.business_id;
     } else if (info.event === "CANCEL") {

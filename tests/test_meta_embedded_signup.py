@@ -487,6 +487,36 @@ window.FB = {init: function (o) { window.__init = o; },
                                             "waba_id": "11", "phone_number_id": "22", "business_id": "33"})
         self.assertEqual(posts[0]["csrf"], "tok")
 
+    def _finish_with(self, data):
+        self.message("https://www.facebook.com", {"type": "WA_EMBEDDED_SIGNUP", "event": "FINISH",
+                                                   "data": data})
+        self.page.evaluate("window.__loginCb({authResponse: {code: 'c'}})")
+        posts = self.completes()
+        self.assertEqual(len(posts), 1)
+        return posts[0]["body"]
+
+    def test_newer_session_info_uses_the_single_messaging_account_id(self):
+        # Shape captured from Meta on 2026-12-04: no waba_id, the account in messaging_account_ids.
+        body = self._finish_with({
+            "phone_number_id": "22", "page_ids": [], "catalog_ids": [], "dataset_ids": [],
+            "business_id": "33", "instagram_account_ids": [], "messaging_account_ids": ["11"],
+            "primary_waac_ids": [], "is_on_biz_app": False})
+        self.assertEqual(body["waba_id"], "11")
+        self.assertEqual(body["phone_number_id"], "22")
+        self.assertEqual(body["business_id"], "33")
+
+    def test_an_explicit_waba_id_wins_over_messaging_account_ids(self):
+        body = self._finish_with({"waba_id": "11", "messaging_account_ids": ["99"],
+                                  "phone_number_id": "22"})
+        self.assertEqual(body["waba_id"], "11")
+
+    def test_ambiguous_or_missing_accounts_send_no_account_id(self):
+        for accounts in ([], ["11", "12"], "11", None):
+            with self.subTest(accounts=accounts):
+                self.setUp()
+                body = self._finish_with({"messaging_account_ids": accounts, "phone_number_id": "22"})
+                self.assertNotIn("waba_id", body)  # the server then refuses it as not valid
+
     def test_cancel_is_reported_with_the_step(self):
         self.message("https://www.facebook.com", {"type": "WA_EMBEDDED_SIGNUP", "event": "CANCEL",
                                                    "data": {"current_step": "PHONE_NUMBER_SETUP"}})
