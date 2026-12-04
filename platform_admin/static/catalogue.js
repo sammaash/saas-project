@@ -109,6 +109,22 @@
   /* ---- Delete confirmation ------------------------------------------------------------ */
   function plural(n, word) { return n + " " + word + (n === 1 ? "" : "s"); }
 
+  /* Mirrors the server rule: deleting many products at once, or every product customers can
+   * see, needs the count typed. The server checks this again and asks itself if needed. */
+  function guardFor(count, shownChosen) {
+    var bar = $("[data-cw-bulk]");
+    var shownTotal = parseInt((bar && bar.getAttribute("data-shown-total")) || "0", 10);
+    var large = parseInt((bar && bar.getAttribute("data-large")) || "10", 10);
+    var empties = shownTotal > 0 && shownChosen >= shownTotal;
+    if (!empties && count < large) { return null; }
+    return {
+      count: count,
+      warning: empties
+        ? "This removes every product customers can see. They will see no products on WhatsApp until you add or restore some."
+        : "This removes " + count + " products at once."
+    };
+  }
+
   function describe(button) {
     var kind = button.getAttribute("data-confirm");
     if (kind === "option") {
@@ -120,20 +136,40 @@
       var waiting = parseInt(button.getAttribute("data-waiting") || "0", 10);
       var body = "“" + button.getAttribute("data-name") + "” and its " + plural(options, "option") + " will be removed.";
       if (waiting) { body += " " + plural(waiting, "customer") + " waiting for a back-in-stock message will not get it, even if you restore the product."; }
-      return { title: "Delete this product?", body: body };
+      return { title: "Delete this product?", body: body,
+               guard: guardFor(1, button.getAttribute("data-shown") === "1" ? 1 : 0) };
     }
     var chosen = picks().filter(function (box) { return box.checked; });
     var names = chosen.slice(0, 5).map(function (box) { return box.getAttribute("data-name"); });
     var waitingTotal = chosen.reduce(function (sum, box) { return sum + parseInt(box.getAttribute("data-waiting") || "0", 10); }, 0);
     var text = names.join(", ") + (chosen.length > 5 ? " and " + (chosen.length - 5) + " more" : "") + " will be removed with all their options.";
     if (waitingTotal) { text += " " + plural(waitingTotal, "customer") + " waiting for back-in-stock messages will not get them, even if you restore the products."; }
-    return { title: "Delete " + plural(chosen.length, "product") + "?", body: text };
+    var shownChosen = chosen.filter(function (box) { return box.getAttribute("data-shown") === "1"; }).length;
+    return { title: "Delete " + plural(chosen.length, "product") + "?", body: text,
+             guard: guardFor(chosen.length, shownChosen) };
   }
 
   function initConfirm() {
     var dialog = $("#cw-confirm");
     if (!dialog || typeof dialog.showModal !== "function") { return; } // server page fallback
     var pending = null;
+    var box = $("[data-cw-count-box]", dialog), input = $("[data-cw-count-input]", dialog);
+    var okButton = $("[data-cw-dialog-ok]", dialog);
+    function checkCount() {
+      if (pending && pending.guard && okButton) {
+        okButton.disabled = (input.value || "").trim() !== String(pending.guard.count);
+      }
+    }
+    if (input) {
+      input.addEventListener("input", checkCount);
+      // Enter would otherwise "click" the first button (Cancel): confirm only on a match.
+      input.addEventListener("keydown", function (event) {
+        if (event.key !== "Enter") { return; }
+        event.preventDefault();
+        checkCount();
+        if (okButton && !okButton.disabled) { dialog.close("ok"); }
+      });
+    }
 
     // Capture phase: runs before the shell's busy-button handler, which skips prevented submits.
     document.addEventListener("submit", function (event) {
@@ -143,11 +179,20 @@
       var text = describe(button);
       $("[data-cw-dialog-title]", dialog).textContent = text.title;
       $("[data-cw-dialog-body]", dialog).textContent = text.body;
-      pending = { form: event.target, button: button };
+      pending = { form: event.target, button: button, guard: text.guard || null };
       dialog.returnValue = "";
+      if (box && input) {
+        box.hidden = !pending.guard;
+        input.value = "";
+        if (pending.guard) {
+          $("[data-cw-count-warning]", dialog).textContent = pending.guard.warning;
+          $("[data-cw-count-target]", dialog).textContent = String(pending.guard.count);
+        }
+      }
+      if (okButton) { okButton.disabled = false; }
+      checkCount();
       dialog.showModal();
-      var ok = $("[data-cw-dialog-ok]", dialog);
-      if (ok) { ok.focus(); }
+      if (pending.guard && input) { input.focus(); } else if (okButton) { okButton.focus(); }
     }, true);
 
     dialog.addEventListener("close", function () {
@@ -159,6 +204,11 @@
       var confirm = document.createElement("input");
       confirm.type = "hidden"; confirm.name = "confirm"; confirm.value = "yes";
       form.appendChild(confirm);
+      if (job.guard) {
+        var typed = document.createElement("input");
+        typed.type = "hidden"; typed.name = "confirm_count"; typed.value = (input.value || "").trim();
+        form.appendChild(typed);
+      }
       if (job.button.name) {
         var chosen = document.createElement("input");
         chosen.type = "hidden"; chosen.name = job.button.name; chosen.value = job.button.value;

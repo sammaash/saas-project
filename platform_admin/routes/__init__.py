@@ -3617,31 +3617,50 @@ def _deleted_message(names: list[str]) -> str:
     return f"Deleted {len(names)} products. You can restore them under Recently deleted."
 
 
-def _confirm_delete_page(tenant, items, *, action_url, product_ids=None, kind="product"):
+def _confirm_delete_page(tenant, items, *, action_url, product_ids=None, kind="product",
+                         guard=None):
     return render_template(
         "catalogue_confirm_delete.html", tenant=tenant, tab="catalogue", items=items,
-        action_url=action_url, product_ids=product_ids or [], kind=kind,
+        action_url=action_url, product_ids=product_ids or [], kind=kind, guard=guard or {},
     )
+
+
+def _delete_products_or_confirm(tenant, product_ids, *, action_url, kind):
+    """Delete after confirmation; otherwise (or when the count must be typed) ask first."""
+    settings = context().settings
+    if request.form.get("confirm") == "yes":
+        try:
+            names = catalogue_service.delete_products(
+                settings, g.admin_id, tenant["id"], product_ids,
+                confirm_count=request.form.get("confirm_count"))
+        except catalogue_service.CountRequired as error:
+            flash(error.message, "error")  # fall through to the confirmation page
+        except ServiceError as error:
+            flash(error.message, "error")
+            return _back_to_catalogue(tenant["id"])
+        else:
+            flash(_deleted_message(names), "ok")
+            return _back_to_catalogue(tenant["id"])
+    try:
+        items = catalogue_service.delete_preview(settings, tenant["id"], product_ids)
+        guard = catalogue_service.delete_guard(settings, tenant["id"],
+                                               [item["id"] for item in items])
+    except ServiceError as error:
+        flash(error.message, "error")
+        return _back_to_catalogue(tenant["id"])
+    return _confirm_delete_page(tenant, items, action_url=action_url,
+                                product_ids=[item["id"] for item in items], kind=kind,
+                                guard=guard)
 
 
 @admin_bp.post("/tenants/<tenant_id>/catalogue/products/<product_id>/delete")
 @admin_required
 def catalogue_delete_product(tenant_id, product_id):
     tenant = _tenant(tenant_id)
-    settings = context().settings
-    if request.form.get("confirm") != "yes":
-        try:
-            items = catalogue_service.delete_preview(settings, tenant["id"], [product_id])
-        except ServiceError as error:
-            flash(error.message, "error")
-            return _back_to_catalogue(tenant["id"])
-        return _confirm_delete_page(
-            tenant, items, action_url=url_for("admin.catalogue_delete_product",
-                                              tenant_id=tenant["id"], product_id=product_id))
-    return _catalogue_step(
-        tenant["id"], _deleted_message,
-        lambda: catalogue_service.delete_products(settings, g.admin_id, tenant["id"],
-                                                  [product_id]))
+    return _delete_products_or_confirm(
+        tenant, [product_id], kind="product",
+        action_url=url_for("admin.catalogue_delete_product", tenant_id=tenant["id"],
+                           product_id=product_id))
 
 
 @admin_bp.post("/tenants/<tenant_id>/catalogue/variants/<variant_id>/delete")
@@ -3685,19 +3704,9 @@ def catalogue_bulk(tenant_id):
             lambda: catalogue_service.set_products_shown(settings, g.admin_id, tenant["id"],
                                                          product_ids, shown))
     if action == "delete":
-        if request.form.get("confirm") != "yes":
-            try:
-                items = catalogue_service.delete_preview(settings, tenant["id"], product_ids)
-            except ServiceError as error:
-                flash(error.message, "error")
-                return _back_to_catalogue(tenant["id"])
-            return _confirm_delete_page(
-                tenant, items, action_url=url_for("admin.catalogue_bulk", tenant_id=tenant["id"]),
-                product_ids=[item["id"] for item in items], kind="bulk")
-        return _catalogue_step(
-            tenant["id"], _deleted_message,
-            lambda: catalogue_service.delete_products(settings, g.admin_id, tenant["id"],
-                                                      product_ids))
+        return _delete_products_or_confirm(
+            tenant, product_ids, kind="bulk",
+            action_url=url_for("admin.catalogue_bulk", tenant_id=tenant["id"]))
     flash("Choose Show, Hide or Delete.", "error")
     return _back_to_catalogue(tenant["id"])
 
@@ -3710,6 +3719,18 @@ def catalogue_restore(tenant_id, audit_id):
         tenant["id"], lambda label: f"Restored \u201c{label}\u201d.",
         lambda: catalogue_service.restore_deleted(context().settings, g.admin_id, tenant["id"],
                                                   audit_id))
+
+
+@admin_bp.post("/tenants/<tenant_id>/catalogue/restore-group/<batch>")
+@admin_required
+def catalogue_restore_batch(tenant_id, batch):
+    tenant = _tenant(tenant_id)
+    return _catalogue_step(
+        tenant["id"],
+        lambda labels: (f"Restored {len(labels)} products." if len(labels) != 1
+                        else f"Restored “{labels[0]}”."),
+        lambda: catalogue_service.restore_batch(context().settings, g.admin_id, tenant["id"],
+                                                batch))
 
 
 @admin_bp.post("/tenants/<tenant_id>/catalogue/products")

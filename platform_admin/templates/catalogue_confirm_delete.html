@@ -16,6 +16,13 @@
   <form method="post" action="{{ action_url }}" class="cw-form-actions">
     {{ csrf_field() }}
     <input type="hidden" name="confirm" value="yes">
+    {% if guard.needs_count %}
+    <div class="cw-type-confirm">
+      <p class="cw-warning">{% if guard.empties %}This removes every product customers can see. They will see no products on WhatsApp until you add or restore some.{% else %}This removes {{ guard.count }} products at once.{% endif %}</p>
+      <label>Type <strong>{{ guard.count }}</strong> to confirm
+        <input type="text" name="confirm_count" inputmode="numeric" autocomplete="off" required></label>
+    </div>
+    {% endif %}
     {% if kind == 'bulk' %}<input type="hidden" name="action" value="delete">{% for id in product_ids %}<input type="hidden" name="product_id" value="{{ id }}">{% endfor %}
     {% elif kind == 'option' and product_ids %}<input type="hidden" name="product_id" value="{{ product_ids[0] }}">{% endif %}
     <a class="button secondary" href="{{ url_for('admin.tenant_catalogue', tenant_id=tenant.id) }}">Cancel</a>

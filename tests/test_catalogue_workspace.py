@@ -14,13 +14,18 @@ from saas_test_support import PLATFORM_ADMIN_USER_ID, _connect
 from test_platform_admin_app import SPECS, DashboardTestCase, _settings
 
 
-class CatalogueWorkspaceTests(DashboardTestCase):
+class _WorkspaceBase(DashboardTestCase):
+    """Shared setup and helpers (no tests of its own)."""
+
     def setUp(self):
         super().setUp()
         self.login()
         self.tenant_a = self.create_tenant(SPECS[0])
         self.tenant_b = self.create_tenant(SPECS[1])
         self.base = f"/tenants/{self.tenant_a}/catalogue"
+        # A second shown product, so deleting one test product never empties what
+        # customers see (that case needs the count typed; see the guard tests below).
+        self.add(name="Keeper Bread", options=(("Loaf", "100"),))
 
     # -- helpers ---------------------------------------------------------------
     def add(self, name="Carrot Cake", options=(("1 kg – Fondant", "4000"),
@@ -61,6 +66,8 @@ class CatalogueWorkspaceTests(DashboardTestCase):
                            "where tenant_id = %s and action = %s order by id", (self.tenant_a, action))
             return cursor.fetchall()
 
+
+class CatalogueWorkspaceTests(_WorkspaceBase):
     # -- add -------------------------------------------------------------------
     def test_add_creates_product_and_all_options_in_one_save(self):
         response = self.add()
@@ -73,7 +80,7 @@ class CatalogueWorkspaceTests(DashboardTestCase):
         self.assertEqual({str(r[2]) for r in rows}, {"4000.00", "2500.00"})
         skus = [r[5] for r in rows]
         self.assertEqual(skus, ["carrot-cake-1-kg-fondant", "carrot-cake-1-kg-whipping-cream"])
-        self.assertEqual(len(self.audit_rows("catalogue.variant_created")), 2)
+        self.assertEqual(len(self.audit_rows("catalogue.variant_created")), 3)  # + keeper loaf
 
     def test_add_requires_an_option_and_reports_row_errors(self):
         response = self.add(options=())
@@ -351,5 +358,128 @@ class CatalogueWorkspaceTests(DashboardTestCase):
         self.assertNotIn("onclick", page)
         hidden_only = self.page(f"{self.base}?status=hidden")
         self.assertRegex(hidden_only, r'id="product-[^"]+"[^>]*data-shown="1"[^>]*hidden')
-        self.assertIn("Showing 1 of 2 products", hidden_only)
-        self.assertIn("Showing 1 of 2 products", self.page(f"{self.base}?q=vanil"))
+        self.assertIn("Showing 1 of 3 products", hidden_only)  # Carrot, Vanilla, keeper
+        self.assertIn("Showing 1 of 3 products", self.page(f"{self.base}?q=vanil"))
+
+
+class BulkRestoreAndDeleteGuardTests(_WorkspaceBase):
+    """Follow-ups after release: one bulk delete restores in one go, and big deletes need
+    the count typed (server-enforced; the dialog mirrors it)."""
+
+    def bulk_delete(self, ids, **extra):
+        return self.client.post(f"{self.base}/bulk", data={
+            "action": "delete", "confirm": "yes", "product_id": ids,
+            "csrf_token": self.token(self.client), **extra})
+
+    def make(self, names):
+        for name in names:
+            self.add(name=name, options=(("1 kg", "1000"), ("2 kg", "1800")))
+        return [self.product(name)[0] for name in names]
+
+    def group_form(self, page):
+        match = re.search(r'action="([^"]*/catalogue/restore-group/([0-9a-f]{32}))"', page)
+        self.assertIsNotNone(match, "no Restore all form on the page")
+        return match.group(1), match.group(2)
+
+    def test_bulk_delete_is_one_group_and_restore_all_brings_back_same_ids(self):
+        ids = self.make(["Alpha Cake", "Beta Cake"])
+        before = {i: [r[0] for r in self.variants(i)] for i in ids}
+        self.assertIn("Deleted 2 products", self.message_after(self.bulk_delete(ids)))
+        batches = {row[2].get("batch") for row in self.audit_rows("catalogue.product_deleted")}
+        self.assertEqual(len(batches), 1)
+        page = self.page(self.base)
+        self.assertIn("2 products deleted together", page)
+        self.assertIn("Restore all 2", page)
+        url, batch = self.group_form(page)
+        self.assertEqual({batch}, batches)
+        response = self.post(url)
+        self.assertIn("Restored 2 products", self.message_after(response))
+        for product_id in ids:
+            self.assertEqual([r[0] for r in self.variants(product_id)], before[product_id])
+        restored = self.audit_rows("catalogue.product_restored")
+        self.assertEqual({row[2].get("batch") for row in restored}, {batch})
+        self.assertNotIn("deleted together", self.page(self.base))
+        self.assertIn("already back", self.message_after(self.post(url)))
+
+    def test_restore_all_skips_products_already_restored_one_by_one(self):
+        ids = self.make(["Alpha Cake", "Beta Cake", "Gamma Cake"])
+        self.bulk_delete(ids)
+        page = self.page(self.base)
+        url, _ = self.group_form(page)
+        first = re.search(r'action="([^"]*/catalogue/restore/\d+)"', page).group(1)
+        self.post(first)
+        self.assertIn("2 products deleted together", self.page(self.base))
+        self.assertIn("Restored 2 products", self.message_after(self.post(url)))
+        self.assertTrue(all(self.product(n) for n in ("Alpha Cake", "Beta Cake", "Gamma Cake")))
+
+    def test_restore_all_is_all_or_nothing(self):
+        ids = self.make(["Alpha Cake", "Beta Cake"])
+        self.bulk_delete(ids)
+        url, _ = self.group_form(self.page(self.base))
+        self.add(name="Beta Cake", options=(("New", "1"),))  # name clash for one member
+        self.assertIn("exists now", self.message_after(self.post(url)))
+        self.assertIsNone(self.product("Alpha Cake"))  # rolled back with the clash
+
+    def test_restore_all_rejects_bad_and_other_businesses_groups(self):
+        self.assertIn("not found", self.message_after(
+            self.post(f"{self.base}/restore-group/not-a-batch")))
+        self.add(tenant=self.tenant_b, name="Keeper B", options=(("x", "1"),))
+        for name in ("B One", "B Two"):
+            self.add(tenant=self.tenant_b, name=name, options=(("x", "1"),))
+        ids_b = [self.product(n, tenant=self.tenant_b)[0] for n in ("B One", "B Two")]
+        base_b = f"/tenants/{self.tenant_b}/catalogue"
+        self.client.post(f"{base_b}/bulk", data={
+            "action": "delete", "confirm": "yes", "product_id": ids_b,
+            "csrf_token": self.token(self.client)})
+        _, batch_b = self.group_form(self.page(base_b))
+        self.assertIn("not found", self.message_after(
+            self.post(f"{self.base}/restore-group/{batch_b}")))
+        self.assertIsNone(self.product("B One", tenant=self.tenant_b))
+
+    def test_more_than_twenty_products_need_the_count_and_all_come_back(self):
+        names = [f"Bulk {n:02d}" for n in range(22)]
+        ids = self.make(names)
+        page = self.bulk_delete(ids).get_data(as_text=True)  # no count typed
+        self.assertIn("Type <strong>22</strong> to confirm", page)
+        self.assertIn('name="confirm_count"', page)
+        self.assertTrue(self.product("Bulk 00"))
+        page = self.bulk_delete(ids, confirm_count="21").get_data(as_text=True)
+        self.assertIn("type 22 to confirm", page)
+        self.assertTrue(self.product("Bulk 21"))
+        self.assertIn("Deleted 22 products",
+                      self.message_after(self.bulk_delete(ids, confirm_count=" 22 ")))
+        page = self.page(self.base)
+        self.assertIn("22 products deleted together", page)
+        self.assertEqual(len(re.findall(r"/catalogue/restore/\d+", page)), 22)
+        url, _ = self.group_form(page)
+        self.assertIn("Restored 22 products", self.message_after(self.post(url)))
+        self.assertTrue(all(self.product(n) for n in names))
+
+    def test_deleting_every_shown_product_needs_the_count(self):
+        ids = self.make(["Alpha Cake"]) + [self.product("Keeper Bread")[0]]
+        page = self.bulk_delete(ids).get_data(as_text=True)
+        self.assertIn("every product customers can see", page)
+        self.assertTrue(self.product("Alpha Cake"))
+        self.assertIn("Deleted 2 products",
+                      self.message_after(self.bulk_delete(ids, confirm_count="2")))
+        # The single "Delete product" button follows the same rule for the last shown one.
+        last = self.make(["Last Cake"])[0]
+        page = self.post(f"{self.base}/products/{last}/delete", {"confirm": "yes"}
+                         ).get_data(as_text=True)
+        self.assertIn("Type <strong>1</strong> to confirm", page)
+        self.assertTrue(self.product("Last Cake"))
+        self.assertIn("Deleted", self.message_after(self.post(
+            f"{self.base}/products/{last}/delete", {"confirm": "yes", "confirm_count": "1"})))
+
+    def test_hidden_products_do_not_count_as_shown_and_small_deletes_need_no_count(self):
+        ids = self.make(["Alpha Cake"])
+        self.add(name="Hidden Cake", options=(("x", "1"),), shown="")
+        self.assertIn("Deleted", self.message_after(self.bulk_delete(
+            ids + [self.product("Hidden Cake")[0]])))  # keeper still shown
+
+    def test_page_carries_the_guard_data_for_the_dialog(self):
+        page = self.page(self.base)
+        self.assertIn('data-shown-total="1"', page)
+        self.assertIn('data-large="10"', page)
+        self.assertIn("data-cw-count-input", page)
+        self.assertIn('data-shown="1"', page)

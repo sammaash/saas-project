@@ -717,3 +717,10 @@ button.danger:hover, .button.danger:hover { background: #912018; }
   .cw-form-actions button[type=submit]:last-child { margin-left: 0; width: 100%; }
 }
 table.cards.cw-options .cw-sku { display: none; }
+.cw-deleted-members { flex-basis: 100%; }
+.cw-deleted-members summary { cursor: pointer; font-size: .9rem; }
+.cw-deleted-members .cw-deleted-list { margin-top: .4rem; padding-left: 1rem; }
+.cw-type-confirm { flex-basis: 100%; margin: .5rem 0; }
+.cw-type-confirm .cw-warning { color: var(--bad); font-weight: 600; margin: 0 0 .4rem; }
+.cw-type-confirm input { max-width: 8rem; }
+.cw-dialog button:disabled { opacity: .45; cursor: not-allowed; }

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+import uuid
 from typing import Any
 
 from saas.tenant_admin import tenant_admin
@@ -180,6 +182,10 @@ DELETE_ACTIONS = (PRODUCT_DELETED, VARIANT_DELETED)
 MAX_NEW_OPTIONS = 30
 MAX_BULK = 200
 RECENT_DAYS = 30
+#: Deleting this many products at once needs the count typed to confirm.
+LARGE_DELETE = 10
+#: Entries shown under "Recently deleted" (a bulk delete is one entry).
+RECENT_SHOWN = 30
 
 
 def _jsonable(value: Any) -> Any:
@@ -534,8 +540,36 @@ def delete_preview(settings: Settings, tenant_id: str, product_ids: list[str]) -
     return out
 
 
+class CountRequired(v.ServiceError):
+    """A large delete, or one that empties what customers see, needs the count typed."""
+
+
+def _delete_guard(ta, ids: list[str]) -> dict[str, Any]:
+    shown = {str(p["id"]) for p in ta.list_catalogue() if p.get("is_active")}
+    empties = bool(shown) and shown <= set(ids)
+    return {"count": len(ids), "empties": empties,
+            "needs_count": len(ids) >= LARGE_DELETE or empties}
+
+
+def delete_guard(settings: Settings, tenant_id: str, product_ids: list[str]) -> dict[str, Any]:
+    """Whether deleting these products needs the count typed (for the confirmation page)."""
+    ids = _product_ids(product_ids)
+    with v.translated(), tenant_admin(tenant_id, settings.app_database_url) as ta:
+        return _delete_guard(ta, ids)
+
+
+def _check_count(guard: dict[str, Any], confirm_count: Any) -> None:
+    if not guard["needs_count"] or str(confirm_count or "").strip() == str(guard["count"]):
+        return
+    n = guard["count"]
+    if guard["empties"]:
+        raise CountRequired(f"This would leave customers with no products. Type {n} to "
+                            "confirm.", 409)
+    raise CountRequired(f"To delete {n} products at once, type {n} to confirm.", 409)
+
+
 def delete_products(settings: Settings, admin_id: str, tenant_id: str,
-                    product_ids: list[str]) -> list[str]:
+                    product_ids: list[str], confirm_count: Any = None) -> list[str]:
     """Delete products for good, after writing a restorable snapshot of each.
 
     Snapshot first: every row is locked and copied into an append-only audit event
@@ -545,7 +579,10 @@ def delete_products(settings: Settings, admin_id: str, tenant_id: str,
     """
     ids = _product_ids(product_ids)
     names: list[str] = []
+    # One bulk delete is one group under "Recently deleted", restorable in one go.
+    batch = {"batch": uuid.uuid4().hex, "batch_size": len(ids)} if len(ids) > 1 else {}
     with v.translated(), tenant_admin(tenant_id, settings.app_database_url) as ta:
+        _check_count(_delete_guard(ta, ids), confirm_count)
         locked: list[tuple[dict[str, Any], list[dict[str, Any]], list[str]]] = []
         for product_id in ids:
             product = ta.lock_product(product_id)
@@ -564,7 +601,7 @@ def delete_products(settings: Settings, admin_id: str, tenant_id: str,
                          {"name": product["name"], "options": len(variants),
                           "restock_removed": sum(s in ("offered", "subscribed")
                                                  for s in statuses),
-                          "snapshot": snapshot})
+                          "snapshot": snapshot, **batch})
             if not ta.delete_product(str(product["id"])):
                 raise v.ServiceError("Product not found. Refresh the page.", 404)
             names.append(str(product["name"]))
@@ -617,6 +654,54 @@ def _snapshot_rows(event: dict[str, Any], tenant_id: str) -> tuple[dict | None, 
     return None, [variant]
 
 
+def _restore_rows(ta, event: dict[str, Any], tenant_id: str) -> tuple[str, int]:
+    """Re-insert one deletion event's snapshot (same ids). Returns (label, options)."""
+    product, variants = _snapshot_rows(event, tenant_id)
+    if product is not None:
+        if ta.existing_ids("products", [str(product["id"])]):
+            raise v.ServiceError(f"\u201c{product.get('name')}\u201d already exists.", 409)
+        ta.savepoint("cw_restore")
+        try:
+            ta.insert_product_snapshot(product)
+        except Exception as error:  # noqa: BLE001
+            ta.rollback_to("cw_restore")
+            if _is_unique_violation(error):
+                raise v.ServiceError(
+                    f"A product called \"{product.get('name')}\" exists now. Rename or "
+                    "delete it first.", 409) from None
+            raise
+        label = str(product.get("name"))
+    else:
+        parent = ta.lock_product(str(variants[0]["product_id"]))
+        if parent is None:
+            raise v.ServiceError("Its product was deleted too. Restore the product first.", 409)
+        if ta.existing_ids("product_variants", [str(variants[0]["id"])]):
+            raise v.ServiceError("This option already exists.", 409)
+        label = f"{variants[0].get('name')} ({parent['name']})"
+    for row in variants:
+        ta.savepoint("cw_restore_v")
+        try:
+            ta.insert_variant_snapshot(row)
+        except Exception as error:  # noqa: BLE001
+            ta.rollback_to("cw_restore_v")
+            if _is_unique_violation(error):
+                raise v.ServiceError(
+                    f"Option \"{row.get('name')}\" clashes with an option added since "
+                    "(same SKU or code). Change that option first.", 409) from None
+            raise
+    return label, len(variants)
+
+
+def _record_restore(settings: Settings, admin_id: str, tenant_id: str, event: dict[str, Any],
+                    options: int, extra: dict[str, Any] | None = None) -> None:
+    is_product = event["action"] == PRODUCT_DELETED
+    audit.record(settings, admin_id, tenant_id,
+                 "catalogue.product_restored" if is_product else "catalogue.variant_restored",
+                 "product" if is_product else "product_variant",
+                 str(event["entity_id"]),
+                 {"source_audit_id": event["id"], "options": options, **(extra or {})})
+
+
 def restore_deleted(settings: Settings, admin_id: str, tenant_id: str, audit_id: Any) -> str:
     """Put a deleted product (with its options) or a deleted option back, same ids."""
     try:
@@ -628,52 +713,38 @@ def restore_deleted(settings: Settings, admin_id: str, tenant_id: str, audit_id:
         if (event is None or str(event.get("tenant_id")) != str(tenant_id)
                 or event.get("action") not in DELETE_ACTIONS):
             raise v.ServiceError("That deleted item was not found.", 404)
-        product, variants = _snapshot_rows(event, tenant_id)
-        newest = ta.catalogue_audit(DELETE_ACTIONS, days=3650, limit=1000)
-        latest = next((e["id"] for e in newest
-                       if str(e.get("entity_id")) == str(event.get("entity_id"))), None)
-        if latest != event["id"]:
+        _snapshot_rows(event, tenant_id)
+        latest = ta.latest_delete_ids(DELETE_ACTIONS, [str(event.get("entity_id"))])
+        if latest.get(str(event.get("entity_id"))) != event["id"]:
             raise v.ServiceError("A newer deletion of this item exists; restore that one.", 409)
-        if product is not None:
-            if ta.existing_ids("products", [str(product["id"])]):
-                raise v.ServiceError("This product already exists.", 409)
-            ta.savepoint("cw_restore")
-            try:
-                ta.insert_product_snapshot(product)
-            except Exception as error:  # noqa: BLE001
-                ta.rollback_to("cw_restore")
-                if _is_unique_violation(error):
-                    raise v.ServiceError(
-                        f"A product called \"{product.get('name')}\" exists now. Rename or "
-                        "delete it first.", 409) from None
-                raise
-            label = str(product.get("name"))
-        else:
-            parent = ta.lock_product(str(variants[0]["product_id"]))
-            if parent is None:
-                raise v.ServiceError("Its product was deleted too. Restore the product first.",
-                                     409)
-            if ta.existing_ids("product_variants", [str(variants[0]["id"])]):
-                raise v.ServiceError("This option already exists.", 409)
-            label = f"{variants[0].get('name')} ({parent['name']})"
-        for row in variants:
-            ta.savepoint("cw_restore_v")
-            try:
-                ta.insert_variant_snapshot(row)
-            except Exception as error:  # noqa: BLE001
-                ta.rollback_to("cw_restore_v")
-                if _is_unique_violation(error):
-                    raise v.ServiceError(
-                        f"Option \"{row.get('name')}\" clashes with an option added since "
-                        "(same SKU or code). Change that option first.", 409) from None
-                raise
-        audit.record(settings, admin_id, tenant_id,
-                     "catalogue.product_restored" if product is not None
-                     else "catalogue.variant_restored",
-                     "product" if product is not None else "product_variant",
-                     str(event["entity_id"]),
-                     {"source_audit_id": event["id"], "options": len(variants)})
+        label, options = _restore_rows(ta, event, tenant_id)
+        _record_restore(settings, admin_id, tenant_id, event, options)
     return label
+
+
+def restore_batch(settings: Settings, admin_id: str, tenant_id: str, batch: Any) -> list[str]:
+    """Restore every product of one bulk delete that is still deleted, all or nothing."""
+    batch = str(batch or "")
+    if not re.fullmatch(r"[0-9a-f]{32}", batch):
+        raise v.ServiceError("That deleted group was not found.", 404)
+    with v.translated(), tenant_admin(tenant_id, settings.app_database_url) as ta:
+        events = [e for e in ta.catalogue_batch_events(PRODUCT_DELETED, batch)
+                  if str(e.get("tenant_id")) == str(tenant_id)]
+        if not events:
+            raise v.ServiceError("That deleted group was not found.", 404)
+        for event in events:
+            _snapshot_rows(event, tenant_id)
+        entity_ids = [str(e["entity_id"]) for e in events]
+        latest = ta.latest_delete_ids(DELETE_ACTIONS, entity_ids)
+        alive = ta.existing_ids("products", entity_ids)
+        todo = [e for e in events if latest.get(str(e["entity_id"])) == e["id"]
+                and str(e["entity_id"]) not in alive]
+        if not todo:
+            raise v.ServiceError("Everything in that group is already back.", 409)
+        restored = [(event, *_restore_rows(ta, event, tenant_id)) for event in todo]
+        for event, _label, options in restored:
+            _record_restore(settings, admin_id, tenant_id, event, options, {"batch": batch})
+    return [label for _event, label, _options in restored]
 
 
 def workspace(settings: Settings, tenant_id: str) -> dict[str, Any]:
@@ -682,7 +753,7 @@ def workspace(settings: Settings, tenant_id: str) -> dict[str, Any]:
         products = ta.list_catalogue()
         currency = str((ta.get_settings() or {}).get("currency") or "")
         waiting = ta.restock_waiting_counts()
-        events = ta.catalogue_audit(DELETE_ACTIONS, days=RECENT_DAYS, limit=200)
+        events = ta.catalogue_audit(DELETE_ACTIONS, days=RECENT_DAYS, limit=2000)
         newest: dict[str, dict[str, Any]] = {}
         for event in events:
             newest.setdefault(str(event.get("entity_id")), event)
@@ -700,23 +771,44 @@ def workspace(settings: Settings, tenant_id: str) -> dict[str, Any]:
         category = (product.get("category") or "").strip()
         if category and category not in categories:
             categories.append(category)
-    recently_deleted = []
-    for entity_id, event in newest.items():
+    entries: list[dict[str, Any]] = []
+    groups: dict[str, dict[str, Any]] = {}
+    for entity_id, event in newest.items():  # newest first
         if entity_id in alive:
             continue
         metadata = event.get("metadata") or {}
-        recently_deleted.append({
+        item = {
             "audit_id": event["id"],
             "kind": "product" if event["action"] == PRODUCT_DELETED else "option",
             "name": metadata.get("name") or "Item",
             "product_name": metadata.get("product_name"),
             "options": metadata.get("options"),
             "when": event["created_at"],
-        })
+        }
+        batch = metadata.get("batch") if event["action"] == PRODUCT_DELETED else None
+        if isinstance(batch, str) and re.fullmatch(r"[0-9a-f]{32}", batch):
+            group = groups.get(batch)
+            if group is None:
+                group = {"kind": "batch", "batch": batch, "items": [], "options": 0,
+                         "when": event["created_at"]}
+                groups[batch] = group
+                entries.append(group)
+            group["items"].append(item)
+            group["options"] += int(metadata.get("options") or 0)
+        else:
+            entries.append(item)
+    entries = [e["items"][0] if e["kind"] == "batch" and len(e["items"]) == 1 else e
+               for e in entries]
+    for entry in entries:
+        if entry["kind"] == "batch":
+            entry["items"].sort(key=lambda i: str(i["name"]).lower())
     return {
         "products": products,
         "categories": sorted(categories, key=str.lower),
-        "recently_deleted": recently_deleted[:20],
+        "recently_deleted": entries[:RECENT_SHOWN],
+        "recently_deleted_more": max(0, len(entries) - RECENT_SHOWN),
+        "shown_total": sum(1 for p in products if p.get("is_active")),
+        "large_delete": LARGE_DELETE,
         "availability_text": AVAILABILITY_TEXT,
         "currency": currency,
     }
