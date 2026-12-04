@@ -275,6 +275,102 @@ def _check_drawer(page, base_url: str, viewport: str) -> Result:
     return result
 
 
+def _check_catalogue_workspace(page, base_url: str, viewport: str) -> Result:
+    """The catalogue workspace's JavaScript, end to end on the disposable database.
+
+    Add a product with options (including "Add another option" up to its limit), live
+    search with its empty state, bulk selection and Hide, the delete dialog (cancel keeps
+    the product, confirm deletes it), Restore, and finally removing the test product again.
+    """
+    base = f"/tenants/{TEST_BAKERY}/catalogue"
+    result = Result(Page("catalogue_workspace", base), viewport)
+    problems = result.problems
+    name = f"UI Check Cake {viewport}"
+
+    def flash() -> str:
+        return " ".join(page.locator(".flash").all_inner_texts())
+
+    def submit(target) -> None:
+        """Click something that submits a form and wait for the next page."""
+        with page.expect_navigation(wait_until="networkidle"):
+            if isinstance(target, str):
+                page.click(target)
+            else:
+                target.click()
+
+    def card():
+        return page.locator("[data-cw-product]", has=page.locator("h3", has_text=name))
+
+    page.goto(f"{base_url}{base}", wait_until="networkidle")
+    while card().count():  # leftovers from an earlier run
+        card().first.locator("summary", has_text="Edit").click()
+        card().first.locator("button[data-confirm=product]").click()
+        submit("[data-cw-dialog-ok]")
+
+    page.click("[data-cw-open-add]")
+    add = page.locator("#add-product")
+    button = add.locator("[data-cw-add-row]")
+    while not button.is_disabled() and add.locator("[data-cw-new-row]").count() < 40:
+        button.click()
+    if add.locator("[data-cw-new-row]").count() != 30:
+        problems.append("Add another option did not stop at 30 rows")
+    add.locator("input[name=name]").fill(name)
+    for n, (option, price) in enumerate((("1 kg – Fondant", "4000"), ("1 kg – Whipping Cream", "2500"))):
+        add.locator(f"input[name='new.{n}.name']").fill(option)
+        add.locator(f"input[name='new.{n}.price']").fill(price)
+    submit(add.locator("button[type=submit]"))
+    if "Product added" not in flash() or card().count() != 1:
+        problems.append(f"adding a product failed: {flash()!r}")
+        return result
+
+    page.fill("[data-cw-q]", name.lower())
+    if page.locator("[data-cw-product]:visible").count() != 1:
+        problems.append("search did not narrow the list to the new product")
+    page.fill("[data-cw-q]", "zz-no-such-product")
+    if page.locator("[data-cw-product]:visible").count() or not page.locator("[data-cw-empty]").is_visible():
+        problems.append("search with no match did not show the empty state")
+    page.fill("[data-cw-q]", name.lower())
+
+    card().locator("[data-cw-pick]").check()
+    if page.locator("[data-cw-selected]").inner_text().strip() != "1 selected":
+        problems.append("bulk selection count is wrong")
+    submit("[data-cw-bulk] button[value=hide]")
+    if "hidden from customers" not in flash():
+        problems.append(f"bulk Hide failed: {flash()!r}")
+
+    card().locator("summary", has_text="Edit").click()
+    card().locator("button[data-confirm=product]").click()
+    if not page.locator("#cw-confirm").evaluate("d => d.open"):
+        problems.append("delete did not open the confirmation dialog")
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(300)
+    page.reload(wait_until="networkidle")
+    if card().count() != 1:
+        problems.append("cancelling the dialog still deleted the product")
+
+    card().locator("summary", has_text="Edit").click()
+    card().locator("button[data-confirm=product]").click()
+    submit("[data-cw-dialog-ok]")
+    if "Deleted" not in flash() or card().count():
+        problems.append(f"confirming the dialog did not delete the product: {flash()!r}")
+    restore = page.locator(".cw-deleted-list li", has_text=name).locator("button", has_text="Restore")
+    if restore.count() == 0:  # newest first; earlier runs may have left older entries
+        problems.append("the deleted product is not offered under Recently deleted")
+    else:
+        submit(restore.first)
+        if "Restored" not in flash() or card().count() != 1:
+            problems.append(f"Restore failed: {flash()!r}")
+    if page.evaluate("document.documentElement.scrollWidth > innerWidth + 1"):
+        problems.append("catalogue workspace scrolls sideways")
+
+    # Leave the disposable database as it was.
+    if card().count():
+        card().locator("summary", has_text="Edit").click()
+        card().locator("button[data-confirm=product]").click()
+        submit("[data-cw-dialog-ok]")
+    return result
+
+
 def main() -> int:
     base_url = _require_loopback(os.environ.get("UI_BASE_URL", "http://127.0.0.1:5055"))
     email = os.environ.get("LOCAL_DEV_EMAIL", "")
@@ -303,6 +399,11 @@ def main() -> int:
                 _sign_in(page, base_url, email, password)
                 for target in PAGES + ADMIN_EXTRA:
                     run(target)
+                if viewport in ("desktop", "iphone"):
+                    workspace = _check_catalogue_workspace(page, base_url, viewport)
+                    results.append(workspace)
+                    print(f"{viewport:7} {'catalogue_workspace':28} "
+                          f"{'; '.join(workspace.problems) or 'ok'}", flush=True)
                 # Business portal: the same local identity signs in there separately.
                 _sign_in(page, base_url, email, password, path="/t/login")
                 for target in BUSINESS_PAGES:

@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Confirm delete &middot; {{ tenant.name }}{% endblock %}
+{% block content %}
+{% from "_macros.html" import csrf_field, tenant_tabs %}
+{{ tenant_tabs(tenant, tab) }}
+<section class="card cw-confirm-page">
+  <h2>{% if kind == 'option' %}Delete this option?{% elif items | length == 1 %}Delete this product?{% else %}Delete {{ items | length }} products?{% endif %}</h2>
+  <ul>
+    {% for item in items %}
+    <li><strong>{{ item.name }}</strong>
+      {% if item.options is defined %}<span class="muted">— {{ item.options }} option{{ 's' if item.options != 1 else '' }}{% if item.waiting %}; {{ item.waiting }} customer{{ 's' if item.waiting != 1 else '' }} waiting for a back-in-stock message will not get it, even if you restore the product{% endif %}</span>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  <p class="muted">Customers stop seeing {{ 'it' if items | length == 1 else 'them' }} straight away. Existing quotations and orders keep their own copy of the name and price. You can restore from “Recently deleted” on the catalogue page for 30 days.</p>
+  <form method="post" action="{{ action_url }}" class="cw-form-actions">
+    {{ csrf_field() }}
+    <input type="hidden" name="confirm" value="yes">
+    {% if kind == 'bulk' %}<input type="hidden" name="action" value="delete">{% for id in product_ids %}<input type="hidden" name="product_id" value="{{ id }}">{% endfor %}
+    {% elif kind == 'option' and product_ids %}<input type="hidden" name="product_id" value="{{ product_ids[0] }}">{% endif %}
+    <a class="button secondary" href="{{ url_for('admin.tenant_catalogue', tenant_id=tenant.id) }}">Cancel</a>
+    <button type="submit" class="danger">Delete</button>
+  </form>
+</section>
+{% endblock %}

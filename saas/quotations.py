@@ -587,49 +587,89 @@ def _weight_of(variant: Mapping[str, Any]) -> str | None:
     return variant_resolver.size_label(variant_resolver.variant_size_kg(variant))
 
 
-def _match_variant(
+def _distinct(values: Iterable[Any]) -> list[str]:
+    seen: list[str] = []
+    for value in values:
+        text = str(value)
+        if value is not None and text not in seen:
+            seen.append(text)
+    return seen
+
+
+def _label_matches(
+    variants: Sequence[Mapping[str, Any]], label: str
+) -> list[Mapping[str, Any]]:
+    """Options named by ``label``: an exact name/code/SKU first, else every word of it.
+
+    "1 kg whipping cream" matches the option "1 kg – Whipping Cream" exactly;
+    "whipping cream" matches every option whose name contains both words.
+    """
+    exact = [
+        v for v in variants
+        if label in {
+            _normalize_name(v.get("name")),
+            _normalize_name(v.get("code")),
+            _normalize_name(v.get("sku")),
+        }
+    ]
+    if exact:
+        return exact
+    words = set(label.split())
+    return [v for v in variants if words <= set(_normalize_name(v.get("name")).split())]
+
+
+def _resolve_variant(
     item: Mapping[str, Any], product: Mapping[str, Any]
-) -> tuple[Mapping[str, Any] | None, list[str]]:
-    """Resolve exactly one priced variant for a matched product."""
+) -> tuple[Mapping[str, Any] | None, list[str], str | None]:
+    """Resolve exactly one priced variant, or say what is still needed.
+
+    Returns ``(variant, options, field)``. ``field`` is ``"weight_kg"`` when the size
+    decides it, ``"variant"`` when several options share the chosen size (for example
+    "1 kg – Fondant" and "1 kg – Whipping Cream"), and ``options`` lists the choices
+    still open, each once.
+    """
     variants = [v for v in product.get("variants") or [] if isinstance(v, dict)]
     if not variants:
-        return None, []
+        return None, [], None
+    candidates: list[Mapping[str, Any]] = variants
     weight = item.get("weight_kg")
     if weight is not None:
         try:
-            wanted = str(int(Decimal(str(weight))))
+            # Same canonical text as ``_weight_of`` ("2", "1.5"): never truncate 1.5 to 1.
+            wanted = variant_resolver.size_label(Decimal(str(weight)))
         except (InvalidOperation, TypeError, ValueError):
-            return None, []
-        matches = [v for v in variants if _weight_of(v) == wanted]
-        if len(matches) == 1:
-            return matches[0], []
-        return None, [_weight_of(v) or str(v.get("name")) for v in variants]
-
-    # No weight supplied. A weight-priced product still needs one; a product with a
-    # single priced option does not.
-    weights = [_weight_of(v) for v in variants]
-    if any(weight_value is not None for weight_value in weights):
-        if len(variants) == 1:
-            return variants[0], []
-        return None, [w for w in weights if w is not None]
+            return None, [], None
+        by_weight = [v for v in variants if _weight_of(v) == wanted]
+        if not by_weight:
+            return None, _distinct(_weight_of(v) or v.get("name") for v in variants), "weight_kg"
+        candidates = by_weight
 
     label = _normalize_name(item.get("variant") or item.get("variant_name"))
     if label:
-        matches = [
-            v
-            for v in variants
-            if label
-            in {
-                _normalize_name(v.get("name")),
-                _normalize_name(v.get("code")),
-                _normalize_name(v.get("sku")),
-            }
-        ]
-        if len(matches) == 1:
-            return matches[0], []
-    if len(variants) == 1:
-        return variants[0], []
-    return None, [str(v.get("name")) for v in variants]
+        narrowed = _label_matches(candidates, label)
+        if narrowed:
+            candidates = narrowed
+        elif _label_matches(variants, label):
+            # The label names a real option of this product, just not at the chosen size
+            # ("2 kg" + "Fondant" when only "2 kg – Whipping Cream" exists): never quote a
+            # different option silently; ask which one. A label that names no option at all
+            # is ignored as before.
+            return None, [str(v.get("name")) for v in candidates], "variant"
+    if len(candidates) == 1:
+        return candidates[0], [], None
+
+    sizes = _distinct(_weight_of(v) for v in candidates)
+    if weight is None and len(sizes) > 1:
+        return None, sizes, "weight_kg"
+    return None, [str(v.get("name")) for v in candidates], "variant"
+
+
+def _match_variant(
+    item: Mapping[str, Any], product: Mapping[str, Any]
+) -> tuple[Mapping[str, Any] | None, list[str]]:
+    """Resolve exactly one priced variant for a matched product (see ``_resolve_variant``)."""
+    variant, options, _field = _resolve_variant(item, product)
+    return variant, options
 
 
 
@@ -690,14 +730,14 @@ def evaluate_brief(
             resolved.append({"product": None, "variant": None, "quantity": None})
             continue
 
-        variant, options = _match_variant(item, product)
+        variant, options, wanted_field = _resolve_variant(item, product)
         if variant is None:
             if options:
-                if any(_weight_of(v) for v in product.get("variants") or []):
+                if wanted_field == "weight_kg":
                     missing.append(f"{field}.weight_kg")
                     message = (
                         f"What size would you like for {product.get('name')}: "
-                        + ", ".join(options)
+                        + ", ".join(f"{o} kg" if o.isdigit() else o for o in options)
                         + "?"
                     )
                 else:
@@ -718,7 +758,8 @@ def evaluate_brief(
                 quantity_value = None
             if quantity_value is None or quantity_value < 1:
                 missing.append(f"{field}.quantity")
-            resolved.append({"product": product, "variant": None, "quantity": None})
+            resolved.append({"product": product, "variant": None, "quantity": None,
+                             "options": options, "field": wanted_field})
             continue
 
         quantity = item.get("quantity")
