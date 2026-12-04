@@ -234,6 +234,21 @@ def _answer_pending_option(items: list[dict[str, Any]], evaluation: Mapping[str,
 
     if number is None:
         return False
+    if field_name == "weight_kg" and offered:
+        # Only the sizes just offered count (review catalogue-impl-backend r3): after
+        # "Fondant: 1 kg or 3 kg?", "2" means the 2nd choice (3 kg), never the product-wide
+        # 2 kg that exists only as another option. The offered sizes already fit any chosen
+        # option name, so that name is kept.
+        if str(number) in offered:
+            picked = str(number)
+        elif 1 <= number <= len(offered):
+            picked = offered[number - 1]
+        else:
+            return False
+        if not picked.isdigit():
+            return False
+        item["weight_kg"] = int(picked)
+        return True
     sizes = [saas_quotations._weight_of(v) for v in variants]  # noqa: SLF001
     if str(number) in sizes:
         item["weight_kg"] = number

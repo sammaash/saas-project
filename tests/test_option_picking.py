@@ -312,3 +312,39 @@ class ConflictingSizeAndOption(unittest.TestCase):
         variant, _, _ = saas_quotations._resolve_variant(
             {"weight_kg": 1, "variant": "Fondant"}, self._product())
         self.assertEqual(variant["id"], "a")
+
+
+class PendingSizeUsesOfferedSizes(unittest.TestCase):
+    """Review catalogue-impl-backend r3: a size answer only counts against the offered sizes."""
+
+    def _setup(self):
+        product = {"variants": [
+            {"id": "f1", "name": "1 kg – Fondant", "attributes": {}},
+            {"id": "f3", "name": "3 kg – Fondant", "attributes": {}},
+            {"id": "w2", "name": "2 kg – Whipping Cream", "attributes": {}}]}
+        variant, options, field = saas_quotations._resolve_variant({"variant": "Fondant"}, product)
+        self.assertIsNone(variant)
+        self.assertEqual((field, options), ("weight_kg", ["1", "3"]))
+        evaluation = {"missing": ["items[1].weight_kg"],
+                      "items": [{"product": product, "options": options, "field": field}]}
+        return product, evaluation
+
+    def test_two_means_second_offered_size_and_keeps_fondant(self):
+        product, evaluation = self._setup()
+        items = [{"product_name": "Carrot Cake", "variant": "Fondant", "quantity": 1}]
+        self.assertTrue(quotation_flow._answer_pending_option(items, evaluation, 2, "2"))
+        self.assertEqual((items[0]["weight_kg"], items[0]["variant"]), (3, "Fondant"))
+        variant, _, _ = saas_quotations._resolve_variant(items[0], product)
+        self.assertEqual(variant["id"], "f3")
+
+    def test_exact_offered_size_is_taken(self):
+        _, evaluation = self._setup()
+        items = [{"product_name": "Carrot Cake", "variant": "Fondant"}]
+        self.assertTrue(quotation_flow._answer_pending_option(items, evaluation, 3, "3"))
+        self.assertEqual(items[0]["weight_kg"], 3)
+
+    def test_number_outside_the_offered_list_is_not_taken(self):
+        _, evaluation = self._setup()
+        items = [{"product_name": "Carrot Cake", "variant": "Fondant"}]
+        self.assertFalse(quotation_flow._answer_pending_option(items, evaluation, 5, "5"))
+        self.assertNotIn("weight_kg", items[0])
