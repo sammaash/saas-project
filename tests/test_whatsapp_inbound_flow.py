@@ -209,6 +209,50 @@ class _InboundFlowTestCase(SaasDatabaseTestCase):
         self.assertEqual(response.status_code, 200)
         send.assert_called_once()
 
+    def test_a_username_customer_without_a_phone_is_stored_and_answered_by_bsuid(self):
+        """2026-12-04: Meta withheld the phone of a username customer (BSUID only) and the
+        message was silently ignored. It must be stored under the BSUID and answered through
+        Meta's ``recipient`` field, end to end through the real send path."""
+        bsuid = "KE.84512093377120394851"
+        payload = {
+            "object": "whatsapp_business_account",
+            "entry": [{"changes": [{"value": {
+                "metadata": {"phone_number_id": CHANNEL_PHONE_ID},
+                "contacts": [{"profile": {"name": "Wanjiku", "username": "wanjiku.k"},
+                              "user_id": bsuid}],
+                "messages": [{"from_user_id": bsuid, "id": "wamid.bsuid-1",
+                              "timestamp": "1792210000", "type": "text",
+                              "text": {"body": "hello"}}],
+            }}]}],
+        }
+        sent: list[dict] = []
+
+        def fake_open(request):
+            sent.append(json.loads(request.data))
+            return {"messages": [{"id": "wamid.reply-bsuid"}]}
+
+        before = self._counts()
+        with patch("platform_admin.services.whatsapp.require_sendable_channel"), \
+                patch("platform_admin.services.whatsapp.access_token", return_value="tok"), \
+                patch("platform_admin.services.whatsapp._open_json", side_effect=fake_open):
+            response = self._post(payload)
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        self.assertNotIn("ignored", response.json)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0]["recipient"], bsuid)
+        self.assertNotIn("to", sent[0])
+        after = self._counts()
+        self.assertEqual(after["customers"], before["customers"] + 1)
+        self.assertEqual(after["messages"], before["messages"] + 2)
+        conn = _connect()
+        with conn.cursor() as cursor:
+            cursor.execute("select set_config('app.tenant_id', %s, true)", (TENANT_ONE_ID,))
+            cursor.execute("select wa_id from public.customers")
+            self.assertEqual(cursor.fetchone()[0], bsuid)
+            cursor.execute("select customer_key from public.whatsapp_webhook_events")
+            self.assertEqual(cursor.fetchone()[0], bsuid)
+        conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()
