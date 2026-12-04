@@ -196,7 +196,11 @@ def notification_text(
         joined = " · ".join(f"{key}: {value}" for key, value in details.items())
         lines.append(f"Details: {joined}")
     wa_id = str(record.get("wa_id") or "").strip()
-    lines.append(f"Customer WhatsApp: {wa_id or 'unknown'}")
+    if whatsapp_service.is_bsuid(wa_id):
+        # A username customer: Meta did not share a phone number, only a WhatsApp user id.
+        lines.append("Customer WhatsApp: phone number not shared (reply in the Samma inbox)")
+    else:
+        lines.append(f"Customer WhatsApp: {wa_id or 'unknown'}")
     if record.get("customer_name"):
         lines.append(f"Customer name: {record['customer_name']}")
     lines.append(f"Received: {_format_timestamp(record.get('created_at'), timezone_name)}")

@@ -51,6 +51,40 @@ PHONE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{3,64}$")
 # their fixtures used a simplified id.
 MESSAGE_ID_RE = re.compile(r"^[A-Za-z0-9_.:+/=-]{1,200}$")
 CUSTOMER_KEY_RE = re.compile(r"^\+?[1-9][0-9]{6,30}$")
+#: Business-scoped user id (BSUID), Meta 2026: "<ISO 3166 alpha-2>.<up to 128 alphanumerics>",
+#: e.g. "US.13491208655302741918". A customer who has a WhatsApp username arrives with this in
+#: ``from_user_id`` and NO phone number in ``from`` until the business has an earlier chat
+#: with them, so it becomes their customer key. Parent BSUIDs ("US.ENT.…") are not used.
+BSUID_RE = re.compile(r"^[A-Z]{2}\.[A-Za-z0-9]{1,128}$")
+
+
+def is_bsuid(value: Any) -> bool:
+    """True when ``value`` is a business-scoped user id rather than a phone number."""
+    return isinstance(value, str) and BSUID_RE.fullmatch(value) is not None
+
+
+def _sender_key(message: dict[str, Any]) -> str | None:
+    """The customer key for one inbound message: the phone number, else the BSUID.
+
+    The phone number wins whenever Meta includes it, so existing customers keep the key they
+    already have; the BSUID is used only when Meta withholds the number.
+    """
+    sender = message.get("from")
+    if isinstance(sender, str) and CUSTOMER_KEY_RE.fullmatch(sender):
+        return sender
+    user_id = message.get("from_user_id")
+    return user_id if is_bsuid(user_id) else None
+
+
+def _addressed(payload: dict[str, Any]) -> dict[str, Any]:
+    """Address a send to a BSUID through Meta's ``recipient`` field (``to`` is phones only)."""
+    recipient = payload.get("to")
+    if not is_bsuid(recipient):
+        return payload
+    addressed = {key: value for key, value in payload.items() if key != "to"}
+    addressed["recipient_type"] = "individual"
+    addressed["recipient"] = recipient
+    return addressed
 
 #: Meta documents 256 characters for an interactive reply id. Anything longer did not come
 #: from our own renderer, so it is dropped rather than trusted.
@@ -134,7 +168,13 @@ def _profile_name(contacts: Any, sender: str) -> str | None:
     if not isinstance(contacts, list):
         return None
     for contact in contacts:
-        if not isinstance(contact, dict) or contact.get("wa_id") not in (None, sender):
+        if not isinstance(contact, dict):
+            continue
+        # The contact belongs to this sender when its phone (wa_id) or, for a username
+        # customer with no phone shared, its BSUID (user_id) is the sender's key. A contact
+        # with neither id is accepted as before (single-contact deliveries).
+        ids = (contact.get("wa_id"), contact.get("user_id"))
+        if sender not in ids and ids != (None, None):
             continue
         profile = contact.get("profile")
         name = profile.get("name") if isinstance(profile, dict) else None
@@ -215,10 +255,10 @@ def parse_event(payload: Any) -> dict[str, str] | None:
                 if not isinstance(message, dict):
                     continue
                 message_id = message.get("id")
-                sender = message.get("from")
+                sender = _sender_key(message)
                 if not (
                     isinstance(message_id, str) and MESSAGE_ID_RE.fullmatch(message_id)
-                    and isinstance(sender, str) and CUSTOMER_KEY_RE.fullmatch(sender)
+                    and sender is not None
                 ):
                     continue
                 base = {
@@ -759,7 +799,7 @@ def _post_message(
     outbound = urllib.request.Request(
         f"https://graph.facebook.com/{settings.whatsapp_graph_api_version}/"
         f"{phone_number_id}/messages",
-        data=json.dumps(payload).encode(),
+        data=json.dumps(_addressed(payload)).encode(),
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
         method="POST",
     )
