@@ -1,0 +1,44 @@
+{% extends "legal/_layout.html" %}
+{% block body %}
+<p>You can ask us to delete personal data that {{ op.product }} holds about you. This page explains
+  how.</p>
+
+<h2>How to ask</h2>
+<p>Email <a href="mailto:{{ op.email }}?subject=Data%20deletion%20request">{{ op.email }}</a> with
+  the subject <strong>"Data deletion request"</strong>. Tell us:</p>
+<ul>
+  <li>if you are a customer who chatted with a business on WhatsApp: your WhatsApp phone number
+    and the business you chatted with;</li>
+  <li>if you are a business owner or staff member: your sign-in email and your business's
+    name.</li>
+</ul>
+<p>To protect you, we may ask you to confirm the request from the same WhatsApp number or email
+  address before we delete anything.</p>
+
+<h2>If you connected WhatsApp through Facebook</h2>
+<p>If your business connected its WhatsApp account to {{ op.product }} through the Facebook / Meta
+  sign-up window:</p>
+<ol>
+  <li>On Facebook, go to <strong>Settings &amp; privacy</strong> &rarr; <strong>Settings</strong>
+    &rarr; <strong>Business integrations</strong>, find <strong>{{ op.legal_name }}</strong> and
+    choose <strong>Remove</strong>. This stops our access through Meta.</li>
+  <li>Then email us as described above, and we will delete the data we stored, including the
+    encrypted access token.</li>
+</ol>
+
+<h2>What happens next</h2>
+<ul>
+  <li>We confirm that we received your request, then delete or anonymise your data within
+    <strong>30 days</strong>. We email you when it is done.</li>
+  <li>If you chatted with a business, we tell that business too, because it is responsible for its
+    customers' data.</li>
+  <li>We may keep a small amount of data where the law requires it, for example business and tax
+    records, or for security records. We keep it only as long as needed. We will tell you if this
+    applies.</li>
+  <li>Copies of messages already delivered stay on the devices of the people who received them,
+    and in WhatsApp itself. We cannot delete those.</li>
+</ul>
+
+<p>Read our <a href="{{ url_for('legal.privacy') }}">Privacy Policy</a> for more about the data we
+  handle and your rights.</p>
+{% endblock %}

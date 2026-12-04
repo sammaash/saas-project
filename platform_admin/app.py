@@ -200,4 +200,7 @@ def create_app(
     app.register_blueprint(tenant_auth_bp)
     app.register_blueprint(tenant_dashboard_bp)
     app.register_blueprint(pwa_bp)
+    from .routes.legal import legal_bp  # noqa: PLC0415
+
+    app.register_blueprint(legal_bp)
     return app

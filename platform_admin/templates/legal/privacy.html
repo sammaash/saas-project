@@ -1,0 +1,130 @@
+{% extends "legal/_layout.html" %}
+{% block body %}
+<p>This policy explains what personal data {{ op.product }} handles, why, who we share it with and
+  the choices you have. {{ op.product }} is operated by <strong>{{ op.legal_name }}</strong>, Nairobi,
+  Kenya ("we", "us"). We follow the Kenya Data Protection Act, 2019.</p>
+
+<h2>1. What Samma is</h2>
+<p>{{ op.product }} is software that businesses use to answer their customers on WhatsApp. It
+  includes an automated assistant, a catalogue, quotations, broadcasts and a shared inbox for the
+  business's staff. It connects to WhatsApp through Meta's WhatsApp Business Platform.</p>
+
+<h2>2. Our role</h2>
+<ul>
+  <li><strong>Businesses that use Samma</strong> decide why and how their customers' data is used.
+    For that data they are the data controller, and we process it on their behalf (data processor).
+    If you chatted with a business on WhatsApp, contact that business first about your data. You can
+    also write to us, and we will pass your request on and help.</li>
+  <li><strong>Our own users</strong> are business owners and staff who sign in to Samma. For their
+    account data, we are the data controller.</li>
+</ul>
+
+<h2>3. The data we handle</h2>
+<h3>People who message a business on WhatsApp</h3>
+<ul>
+  <li>WhatsApp phone number and WhatsApp profile name.</li>
+  <li>The messages exchanged with the business, with their time and delivery status. This includes
+    any order details you share, such as products, quantities, dates and delivery information.</li>
+  <li>Records the business keeps about your requests: enquiries, quotations, orders, requests for
+    a person, and "tell me when it's back in stock" requests.</li>
+  <li>Your messaging choices. For example, whether you agreed to receive updates or offers, and
+    whether you asked to stop.</li>
+</ul>
+<h3>Business owners and staff</h3>
+<ul>
+  <li>Name, email address, role and the business you belong to.</li>
+  <li>Your password. Our sign-in provider stores it only as a secure one-way hash, and we cannot
+    read it.</li>
+  <li>Sign-in and activity records (audit logs) that keep accounts secure and show who changed
+    what.</li>
+</ul>
+<h3>Business and WhatsApp account details</h3>
+<ul>
+  <li>Business profile, catalogue, prices, settings and assistant instructions.</li>
+  <li>When a business connects WhatsApp through Meta's sign-up flow: its WhatsApp Business Account
+    and phone number identifiers, and an access token from Meta. We store the token encrypted.</li>
+</ul>
+<p>We do not ask for payment card details, and we do not knowingly collect sensitive personal
+  data. Please do not send such data in chats.</p>
+
+<h2>4. Why we use it</h2>
+<ul>
+  <li>To provide the service: receive and send WhatsApp messages for the business, prepare
+    automated replies, show conversations to the business's staff, and create quotations and
+    orders. <em>Legal basis: performing the contract with the business, and its legitimate interest
+    in answering its customers.</em></li>
+  <li>To send messages a customer asked for, or agreed to, such as order updates or offers. We
+    record that agreement and honour requests to stop. <em>Legal basis: consent where required.</em></li>
+  <li>To keep the service secure and reliable, prevent misuse and fix problems. <em>Legal basis:
+    legitimate interest.</em></li>
+  <li>To meet legal obligations.</li>
+</ul>
+<p>We do not sell personal data, and we do not use it for advertising.</p>
+
+<h2>5. Automated replies (AI)</h2>
+<p>To prepare automated replies, Samma sends the conversation and the business's own information
+  (catalogue, prices, opening hours, policies) to an AI service provider, OpenAI. OpenAI processes
+  it to generate the reply under its API data terms. Prices and totals in quotations are always
+  calculated by Samma from the business's catalogue, never by the AI. A customer can ask to speak
+  to a person at any time, and the business's staff can take over a conversation.</p>
+
+<h2>6. Who we share data with</h2>
+<p>We share personal data only with service providers who help us run Samma, and only as much as
+  they need:</p>
+<ul>
+  <li><strong>Meta Platforms</strong>: WhatsApp Business Platform, to deliver and receive WhatsApp
+    messages.</li>
+  <li><strong>OpenAI</strong>: to generate automated replies.</li>
+  <li><strong>Supabase</strong>: database hosting and sign-in, including invitation and
+    password-reset emails.</li>
+  <li><strong>Railway</strong>: application hosting.</li>
+  <li><strong>Resend</strong>: sending service alert emails to our operators.</li>
+</ul>
+<p>We may also disclose data when the law requires it, or to protect the rights and safety of
+  people or of the service. These providers may store or process data outside Kenya. When they do,
+  we rely on their contractual and security safeguards as the Data Protection Act requires.</p>
+
+<h2>7. How long we keep it</h2>
+<p>We keep data while the business uses Samma, so its staff can see past conversations, orders and
+  quotations.</p>
+<ul>
+  <li>When a business stops using Samma, or asks us to delete its data, we delete or anonymise
+    that business's data within 30 days.</li>
+  <li>When a person asks us to delete their data, we do so within 30 days.</li>
+  <li>Records we must keep by law, and security logs, may be kept for longer, but only as long as
+    needed.</li>
+</ul>
+
+<h2>8. Security</h2>
+<p>Data is encrypted in transit (HTTPS). Access tokens are encrypted at rest. Each business can
+  see only its own data, and the database enforces this. Staff accounts have roles, important
+  actions are recorded in an audit log, and passwords are hashed. No system is perfectly secure.
+  If a breach affects your data, we will notify you and the Data Commissioner as the law
+  requires.</p>
+
+<h2>9. Your rights</h2>
+<p>Under the Kenya Data Protection Act you can ask:</p>
+<ul>
+  <li>to see the personal data we hold about you;</li>
+  <li>to correct it;</li>
+  <li>to delete it;</li>
+  <li>to object to or restrict how it is used;</li>
+  <li>to receive a copy in a portable format.</li>
+</ul>
+<p>You can also withdraw consent, for example by replying STOP to marketing messages. To use these
+  rights, see <a href="{{ url_for('legal.data_deletion') }}">Data deletion</a> or email us. We reply
+  within 30 days. If you are not satisfied, you can complain to the Office of the Data Protection
+  Commissioner (ODPC), Kenya.</p>
+
+<h2>10. Cookies</h2>
+<p>Samma uses only the cookies needed to keep you signed in and to protect forms against misuse.
+  We do not use advertising or tracking cookies.</p>
+
+<h2>11. Children</h2>
+<p>Samma is a business tool and is not directed at children. Business accounts are for adults
+  only.</p>
+
+<h2>12. Changes</h2>
+<p>We may update this policy. The effective date at the top shows the latest version. If a change
+  is significant, we tell the businesses that use Samma.</p>
+{% endblock %}
