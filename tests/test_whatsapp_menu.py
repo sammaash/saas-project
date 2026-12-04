@@ -465,11 +465,14 @@ class CatalogueTests(unittest.TestCase):
         admin = FakeAdmin(catalogue=CATALOGUE)
         with _admin_patch(admin):
             reply = menu._product(_ctx(admin), PRODUCT_ID, now=1000)
-        self.assertEqual(reply.kind, "buttons")
+        # Options are a tappable list now; the text fallback keeps every price and status.
+        self.assertEqual(reply.kind, "list")
         self.assertIn("Chocolate Cake", reply.text)
         self.assertIn("KES 2,500.00", reply.text)
         self.assertIn("in stock", reply.text)
-        self.assertIn("Main menu", [button["title"] for button in reply.buttons])
+        options, other = reply.sections[0]["rows"], reply.sections[-1]["rows"]
+        self.assertEqual(menu.parse_action(options[0]["id"], now=1000).selection.step, "opt")
+        self.assertIn("Main menu", [row["title"] for row in other])
 
     def test_product_without_a_price_does_not_invent_one(self):
         admin = FakeAdmin(
