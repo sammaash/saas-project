@@ -36,13 +36,33 @@ class _FakeLoki(BaseHTTPRequestHandler):
     received: list[dict] = []
     auth: list[str] = []
     status = 204
+    location = ""
 
     def do_POST(self):  # noqa: N802
         body = self.rfile.read(int(self.headers["Content-Length"]))
         type(self).received.append(json.loads(body))
         type(self).auth.append(self.headers.get("Authorization", ""))
+        if type(self).location:
+            self.send_response(302)
+            self.send_header("Location", type(self).location)
+            self.end_headers()
+            return
         self.send_response(type(self).status)
         self.end_headers()
+
+
+class _OtherHost(BaseHTTPRequestHandler):
+    hits: list[str] = []
+
+    def do_POST(self):  # noqa: N802
+        type(self).hits.append(self.headers.get("Authorization", ""))
+        self.send_response(204)
+        self.end_headers()
+
+    do_GET = do_POST  # urllib turns a redirected POST into a GET (headers included)
+
+    def log_message(self, *args):
+        return
 
     def log_message(self, *args):
         return
@@ -135,7 +155,7 @@ class RequestIdTests(unittest.TestCase):
 
 class LokiShippingTests(unittest.TestCase):
     def setUp(self):
-        _FakeLoki.received, _FakeLoki.auth, _FakeLoki.status = [], [], 204
+        _FakeLoki.received, _FakeLoki.auth, _FakeLoki.status, _FakeLoki.location = [], [], 204, ""
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), _FakeLoki)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
@@ -174,6 +194,29 @@ class LokiShippingTests(unittest.TestCase):
         self.assertEqual(json.loads(values[0][1])["level"], "warning")
         self.assertNotIn("700123456", json.dumps(values))
         self.assertTrue(_FakeLoki.auth[0].startswith("Basic "))
+
+    def test_redirect_is_never_followed_with_credentials(self):
+        # Review round 2: a 3xx must not carry the Basic-auth header to another host.
+        _OtherHost.hits = []
+        other = ThreadingHTTPServer(("127.0.0.1", 0), _OtherHost)
+        threading.Thread(target=other.serve_forever, daemon=True).start()
+        try:
+            _FakeLoki.location = f"http://127.0.0.1:{other.server_address[1]}/steal"
+            handler = self._handler()
+            log = logging.getLogger("redirect-test")
+            log.addHandler(handler)
+            log.propagate = False
+            try:
+                log.warning("one line")
+                self.assertTrue(self._wait(lambda: handler.failures >= 1))
+            finally:
+                log.removeHandler(handler)
+            self.assertEqual(handler.sent, 0)
+            self.assertEqual(len(_FakeLoki.received), 1)
+            self.assertEqual(_OtherHost.hits, [])
+        finally:
+            other.shutdown()
+            other.server_close()
 
     def test_unreachable_loki_never_raises_and_drops(self):
         self.server.shutdown()

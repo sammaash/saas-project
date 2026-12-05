@@ -119,6 +119,17 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(_redact_obj(out), default=str, ensure_ascii=False)
 
 
+class _RefuseRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follow a redirect: the request carries the Loki Basic-auth credentials, which must only
+    ever go to the validated LOKI_PUSH_URL. A 3xx becomes an HTTPError (counted as a failed push)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102
+        return None
+
+
+_NO_REDIRECT = urllib.request.build_opener(_RefuseRedirect)
+
+
 def _loki_url_ok(url: str) -> bool:
     """https anywhere; plain http only to this machine (tests), judged on the parsed host, so
     ``http://127.0.0.1.evil.example`` cannot receive the Basic-auth credentials."""
@@ -213,7 +224,7 @@ class LokiHandler(logging.Handler):
                                      headers={"Content-Type": "application/json", "Authorization": self._auth,
                                               "User-Agent": "samma-log-shipper"})
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:  # noqa: S310 - https enforced above
+            with _NO_REDIRECT.open(req, timeout=self.timeout) as resp:  # https (or local http) enforced above
                 resp.read(256)
             self.sent += len(batch)
             self.failures = 0
