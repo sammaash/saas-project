@@ -237,7 +237,7 @@ class ConfigureTests(unittest.TestCase):
         for good in ("https://logs.example.grafana.net", "http://127.0.0.1:3100", "http://localhost:3100"):
             self.assertTrue(observability._loki_url_ok(good), good)
         for bad in ("http://127.0.0.1.evil.example/loki", "http://127.0.0.1" + "@" + "evil.example/",
-                    "http://logs.example.grafana.net", "https://u:p@logs.example.grafana.net", "ftp://127.0.0.1",
+                    "http://logs.example.grafana.net", "https://u:p" + "@" + "logs.example.grafana.net", "ftp://127.0.0.1",
                     "http://127.0.0.1:notaport", "https://"):
             self.assertFalse(observability._loki_url_ok(bad), bad)
             with self.assertRaises(ValueError):
