@@ -1,7 +1,12 @@
-﻿"""Production WSGI entry point for Railway."""
+"""Production WSGI entry point for Railway."""
 
-from platform_admin.app import create_app
-from platform_admin.config import Settings, verify_startup_database
+from platform_admin import observability
+
+# JSON logs (redacted) before anything else logs; optional Loki shipping and tracing by env.
+observability.configure()
+
+from platform_admin.app import create_app  # noqa: E402
+from platform_admin.config import Settings, verify_startup_database  # noqa: E402
 
 settings = Settings.from_env()
 verify_startup_database(settings)

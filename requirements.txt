@@ -19,3 +19,8 @@ reportlab>=4.2
 
 # Production WSGI server for Railway
 gunicorn>=23.0
+
+# Observability: OpenTelemetry tracing, imported only when OTEL_EXPORTER_OTLP_ENDPOINT is set
+# (platform_admin/observability.py). Log shipping to Loki needs no extra package.
+opentelemetry-sdk>=1.46,<2
+opentelemetry-exporter-otlp-proto-http>=1.46,<2
