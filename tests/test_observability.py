@@ -232,6 +232,17 @@ class ConfigureTests(unittest.TestCase):
         shipper = [h for h in self.root.handlers if isinstance(h, observability.LokiHandler)][0]
         self.assertEqual(shipper.url, "https://logs.example.grafana.net/loki/api/v1/push")
 
+    def test_loki_url_must_be_https_or_this_machine(self):
+        # Review round 1: plain http only to the parsed local host, never a look-alike prefix.
+        for good in ("https://logs.example.grafana.net", "http://127.0.0.1:3100", "http://localhost:3100"):
+            self.assertTrue(observability._loki_url_ok(good), good)
+        for bad in ("http://127.0.0.1.evil.example/loki", "http://127.0.0.1@evil.example/",
+                    "http://logs.example.grafana.net", "https://u:p@logs.example.grafana.net", "ftp://127.0.0.1",
+                    "http://127.0.0.1:notaport", "https://"):
+            self.assertFalse(observability._loki_url_ok(bad), bad)
+            with self.assertRaises(ValueError):
+                observability.LokiHandler(url=bad, user="1", token="t", labels={})
+
     def test_tracing_enabled_by_env_creates_server_spans(self):
         from opentelemetry.sdk.trace import TracerProvider
         from opentelemetry.sdk.trace.export import SimpleSpanProcessor

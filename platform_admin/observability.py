@@ -30,6 +30,7 @@ import sys
 import threading
 import time
 import traceback
+import urllib.parse
 import urllib.request
 import uuid
 from typing import Any
@@ -118,13 +119,29 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(_redact_obj(out), default=str, ensure_ascii=False)
 
 
+def _loki_url_ok(url: str) -> bool:
+    """https anywhere; plain http only to this machine (tests), judged on the parsed host, so
+    ``http://127.0.0.1.evil.example`` cannot receive the Basic-auth credentials."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = parts.hostname or ""
+        parts.port  # noqa: B018 - raises ValueError on a malformed port
+    except ValueError:
+        return False
+    if parts.username or parts.password or not host:
+        return False
+    if parts.scheme == "https":
+        return True
+    return parts.scheme == "http" and host in ("127.0.0.1", "localhost", "::1")
+
+
 class LokiHandler(logging.Handler):
     """Ships formatted lines to Loki's push API from a background thread (bounded, best effort)."""
 
     def __init__(self, *, url: str, user: str, token: str, labels: dict[str, str],
                  max_queue: int = 5000, batch_size: int = 500, interval: float = 2.0, timeout: float = 5.0) -> None:
         super().__init__(level=logging.INFO)
-        if not url.startswith("https://") and not url.startswith("http://127.0.0.1"):
+        if not _loki_url_ok(url):
             raise ValueError("LOKI_PUSH_URL must be an https URL")
         self.url = url.rstrip("/")
         if not self.url.endswith("/loki/api/v1/push"):
