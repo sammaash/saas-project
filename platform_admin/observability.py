@@ -65,15 +65,28 @@ def redact(text: str) -> str:
     return text
 
 
-def _redact_obj(value: Any) -> Any:
+def _redact_obj(value: Any, _depth: int = 0) -> Any:
+    """Redact recursively and return only JSON-native values, so nothing reaches json.dumps'
+    ``default=str`` unredacted: other objects are stringified *here* and then redacted."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
     if isinstance(value, str):
         return redact(value)
+    if _depth > 8:
+        return "[TRUNCATED]"
     if isinstance(value, dict):
-        return {k: ("[REDACTED]" if isinstance(k, str) and _SECRET_KEY_RE.search(k) else _redact_obj(v))
-                for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_redact_obj(v) for v in value]
-    return value
+        out = {}
+        for k, v in value.items():
+            key = redact(str(k))
+            out[key] = "[REDACTED]" if _SECRET_KEY_RE.search(str(k)) else _redact_obj(v, _depth + 1)
+        return out
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [_redact_obj(v, _depth + 1) for v in value]
+    try:
+        text = str(value)
+    except Exception:  # noqa: BLE001 - a broken __str__ must not break logging
+        text = f"<{type(value).__name__}>"
+    return redact(text)
 
 
 def _service_defaults() -> tuple[str, str, str]:

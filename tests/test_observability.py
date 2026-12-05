@@ -96,6 +96,31 @@ class RedactionTests(unittest.TestCase):
         self.assertEqual(line["level"], "info")
         self.assertEqual(line["service"], "svc")
 
+    def test_objects_and_dict_keys_in_extras_are_redacted(self):
+        # Review round 3: non-JSON objects and dict keys must not bypass redaction via default=str.
+        phone = "+254700" + "123456"
+        key = "sk-proj-" + "b" * 30
+
+        class Payload:
+            def __str__(self):
+                return f"customer {phone} used {key}"
+
+        class Broken:
+            def __str__(self):
+                raise RuntimeError("no")
+
+        formatter = observability.JsonFormatter(service="svc", environment="test")
+        record = logging.LogRecord("x", logging.INFO, __file__, 1, "hello", (), None)
+        record.payload = Payload()
+        record.by_customer = {phone: {"items": {Payload(), 3}}}
+        record.broken = Broken()
+        raw = formatter.format(record)
+        self.assertNotIn("700123456", raw)
+        self.assertNotIn("b" * 30, raw)
+        line = json.loads(raw)
+        self.assertIsInstance(line["payload"], str)
+        self.assertEqual(line["broken"], "<Broken>")
+
     def test_exception_is_structured(self):
         formatter = observability.JsonFormatter(service="svc", environment="test")
         secret = "".join(["abcdefgh", "12345678"])
