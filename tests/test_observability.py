@@ -18,8 +18,8 @@ from platform_admin.config import Settings
 
 def _settings() -> Settings:
     return Settings(secret_key="k" * 40, cookie_secure=False,
-                    app_database_url="postgresql://app_backend@db.invalid/postgres",
-                    platform_database_url="postgresql://saas_platform_admin@db.invalid/postgres")
+                    app_database_url="postgresql://db.invalid/postgres?user=app_backend",
+                    platform_database_url="postgresql://db.invalid/postgres?user=saas_platform_admin")
 
 
 class _Capture(logging.Handler):
