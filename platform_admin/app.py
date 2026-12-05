@@ -12,7 +12,7 @@ from flask import Flask, g, render_template, request
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from . import csrf
+from . import csrf, observability
 from .auth import AuthError, Authenticator, Identity, LoginRateLimiter, SupabaseAuthenticator
 from .auth_admin import AuthAdmin, build_auth_admin
 from .config import Settings
@@ -119,6 +119,8 @@ def create_app(
         auth_admin=auth_admin,
     )
 
+    # Request/correlation ids first, so every later log line (CSRF failures included) carries them.
+    observability.init_app(app)
     app.before_request(csrf.protect)
     app.jinja_env.globals["csrf_token"] = csrf.token
 

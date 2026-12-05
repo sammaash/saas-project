@@ -29,7 +29,10 @@ WORKER_LOGGER = "platform_admin.worker"
 def _configure_logging() -> None:
     # Structured messages only: ids, codes, durations. The config module's __repr__ and
     # the loop's log calls never include the DSN or any credential.
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    # JSON lines with redaction (LOG_FORMAT=text keeps the old format); optional Loki/tracing.
+    from platform_admin import observability  # noqa: PLC0415
+
+    observability.configure()
 
 
 def verify_worker_schema(config: WorkerConfig) -> None:
