@@ -1,0 +1,12 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1002",
+  "revision": 0,
+  "status": "completed",
+  "summary": "No code change was made. The evidence for INC1002 shows Meta reports the number's can_send state as LIMITED because 'Your display name has not been approved yet'. The number is CONNECTED with GREEN quality and is on the TIER_250 messaging limit. That is a state on the Meta/WhatsApp Business account (display name review pending), not a defect in this repository.\n\nI searched saas-project for any code that sets, caches or enforces a send limit, name status or tier. Only platform_admin/services/meta_graph.py reads Graph fields (verified_name, code_verification_status, quality_rating) and it does not gate sending. I found nothing in the code that could cause or clear this condition. A speculative change would not fix it and could hide a real Meta-side state, so none was made.",
+  "changes": [".samma/reports/T1002-r0.json"],
+  "tests": [],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "Root cause (from evidence): Meta display-name approval is pending for the number, so Meta limits sending (TIER_250). Not a code bug. Missing evidence: no deployment is recorded and no app-side error logs were provided. The only code searched was saas-project, plus a grep of samma-ops for the monitor, which only reports this state. No tests were run because no code changed.\n\nOwner action: in Meta Business Manager > WhatsApp Manager > Phone numbers, check the display name status. If rejected, fix the name to meet Meta's display-name guidelines (it must match the business) and resubmit. Once approved, Meta lifts the limit.\n\nVerify in production: the monitor's next health check should show can_send AVAILABLE rather than LIMITED, and the incident should resolve. Optionally, tell the monitor to treat 'display name pending' as an owner-action notice rather than a code-fix incident (suggested follow-up for samma-ops; not done here)."
+}
