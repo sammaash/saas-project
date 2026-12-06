@@ -1,0 +1,12 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1004",
+  "revision": 0,
+  "status": "blocked",
+  "summary": "No code change was made. INC1004 is raised by the Meta health monitor (samma-ops, ops/metamonitor.py). It correctly reports what Meta's API returns: the Meta business (id 1923490318827189) has can_send_message=LIMITED with error 141010, 'The Business has not passed business verification'. That is an account-level state on Meta's side, not a defect in saas-project or in the monitor. I checked that the monitor's business/WABA finding logic (severity medium for LIMITED, one finding per entity) and its existing tests in samma-ops/tests/test_metamonitor.py already cover this case (error code 141010 fixture). A speculative code change would only hide a true warning.",
+  "changes": [],
+  "tests": [],
+  "findings_addressed": [],
+  "blocked_reason": "Owner action needed outside code: complete Meta Business Verification for business 1923490318827189 in Meta Business Settings > Security Center. No code or secret change can lift the LIMITED state.",
+  "notes": "Root cause: Meta business not verified (error 141010), so Meta limits sending. To verify after resolving: once Meta approves verification, the next metamonitor run should no longer return can_send_message LIMITED for the BUSINESS entity, and finding meta:business:1923490318827189 should clear (observed_clear). Until then, expect the incident to recur. No tests were run because nothing was changed. Note: the sandbox's local main was at a different commit than base_commit; I fetched base_commit and branched from it."
+}
