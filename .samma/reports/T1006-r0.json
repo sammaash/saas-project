@@ -1,0 +1,14 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1006",
+  "revision": 0,
+  "status": "blocked",
+  "summary": "No code change was made. The incident evidence does not identify the cause, and the instructions say not to guess.\n\nWhat I checked: the only place that writes error_code 'processing_error' for inbound WhatsApp messages is the generic 'except Exception' handler at the end of the text-message turn in platform_admin/routes/__init__.py (around line 2779). It logs only type(error).__name__ and returns 502, so the exception type, message and traceback are not in the evidence supplied. Any exception in the turn (AI call, DB write, outbound send, tool call) lands there, so the 4 processing_error failures cannot be tied to one defect from the code alone. The 2 'ai_reply_suppressed' rows are the deliberate outcome when AI replies are paused or handed over (outbound_dispatch.SUPPRESSED_CODE); they are expected behaviour, not a bug. 5 of 6 failures are on tenant samma-demo (likely a demo/test tenant) and 1 on cindy-bakes; no deployment was recorded before detection and nothing is stuck over 10 minutes.\n\nThe full test suite at the base commit passes (1367 passed, 1498 skipped; skips are DB-backed tests with no test database configured). I could not write a failing regression test because no failing input is known.",
+  "changes": [],
+  "tests": [
+    {"command": "python -m pytest -q tests", "passed": true, "summary": "1367 passed, 1498 skipped, 817 subtests passed", "output_tail": "..........  [100%]\n1367 passed, 1498 skipped, 817 subtests passed in 36.62s"}
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "Missing evidence: the exception class/message/traceback behind the 4 'processing_error' failures. Please supply the application log lines 'WhatsApp webhook processing failed type=...' for 2026-12-06 ~21:00-22:00 UTC (samma-app production), or the failing whatsapp_webhook_events rows (error_code, message_id, tenant) for samma-demo and cindy-bakes. Also confirm whether samma-demo traffic is test traffic.",
+  "notes": "Suggested follow-up once the type is known: re-run this task with that evidence. A small observability improvement (log the traceback via logger.exception with redaction, since the logger already redacts) would make future incidents diagnosable; I did not add it because the task asks for no speculative change. How to verify later in production: processing_error count in the monitor's inbound failed_by error code should drop to 0 for new messages after a fix is deployed."
+}
