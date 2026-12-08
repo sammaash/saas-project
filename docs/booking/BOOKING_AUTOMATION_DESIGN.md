@@ -1,0 +1,68 @@
+# Booking System — Automation Design
+
+## 1. What exists and what we extend
+
+Existing (0055–0057, `platform_admin/services/automations.py`, `quotation_followups.py`, `restock.py`, `automation_pump.py`): two hard-coded kinds; per-kind work table with unique idempotency constraint; claim fence `attempted_at`; guard re-read under the conversation lock via `outbound_dispatch.dispatch_reply(guard=…)`; `automation_events` audit; opt-out and `send_blocker` consent checks; approved-template assignment with placeholder whitelist (`VARIABLES`); `expire_stuck`; DB-clock eligibility; a daemon pump thread per gunicorn worker started only when `MESSAGING_AUTOMATIONS_ENABLED=1` and `WHATSAPP_SEND_ENABLED=1`. **It is not a generic rules engine**, so the plan is a third module `booking_reminders.py` that copies the proven pattern, plus small registry extensions — not a rewrite or generalisation (decision recorded: copy-and-adapt keeps the audited send path untouched).
+
+## 2. Message catalogue
+
+| Kind (`booking_reminders.kind`) | Trigger | Recipient | Default timing | Channel/template |
+|---|---|---|---|---|
+| `confirmation` | booking created/confirmed | customer | immediately | Free-form inside 24 h window (customer just chatted) — otherwise (dashboard-created) UTILITY template `booking_confirmation` |
+| `reminder_24h` | scheduled | customer | start − 24 h | UTILITY template `booking_reminder` (window almost always closed) |
+| `reminder_2h` | scheduled | customer | start − 2 h | free-form if window open, else template |
+| `cancellation` | cancel | customer (if not the canceller) | immediately | window → free-form else `booking_cancelled` template |
+| `reschedule` | reschedule | customer | immediately | `booking_rescheduled` template or free-form |
+| `followup` | booking `completed` | customer | completed + 3 h (opt-in, off by default) | UTILITY thank-you/feedback template (marketing-flavoured wording ⇒ MARKETING consent) |
+| `rebook` | completed | customer | completed + service interval days (`attributes.rebook_after_days`) | MARKETING template + MARKETING opt-in |
+| `staff_new_booking` | booking created | staff with `receives_alerts` | immediately | dashboard badge always; WhatsApp via UTILITY template to staff number (see §7) |
+| `staff_daily` | cron-like | staff | local 07:30 on working days | UTILITY template with digest text (≤ 1024 chars, truncated "+N more") |
+
+Templates are tenant-owned and flow through the existing draft → validate → owner-approve → submit → Meta approval path; platform ships *starter* drafts (like `appointment_reminder`). New whitelisted variables: `customer_name, business_name, service_name, staff_name, appointment_date, appointment_time, booking_reference, cancellation_cutoff` (named parameters only; whitelist extended in `automations.VARIABLES` per kind).
+
+## 3. Scheduling model
+
+* On `create/confirm/reschedule`, in the **same transaction**, `bookings.schedule_reminders(booking)` inserts rows `(tenant, booking, kind, anchor_start_at, due_at)` with `on conflict (tenant_id, booking_id, kind, anchor_start_at) do nothing`. Rows whose `due_at` is already past (e.g. a 24 h reminder for a booking made 3 h ahead) are not created; `skipped(too_late)` is recorded in the event log instead.
+* `due_at = start_at − lead` computed in UTC from the stored instant, then adjusted by the **send window** (§5). Start instants are absolute, so DST cannot shift reminders relative to the appointment.
+* Cancel/reschedule marks pending rows `stopped` (`booking_cancelled` / `superseded`). Because the guard re-reads state at send time, a missed cancellation hook cannot cause a wrong send (same belt-and-braces as quotations).
+* Pump discovers work via the extended `app.automation_due_tenants()` (migration 0059) and calls `booking_reminders.send_next(...)` — bounded **batch** (default 10 per tenant per pass, paced by the broadcast pacing helper) instead of one, to avoid the 10-minute drain at 09:00 (R3).
+
+## 4. Send procedure (per row), mirroring `quotation_followups.send_next`
+
+1. `expire_stuck` for claims > 10 min.
+2. `select … for update skip locked` due row.
+3. `_stop_reason` re-read from DB: booking not `pending/confirmed`, start changed (`anchor_start_at` ≠ `start_at`), start already passed (for reminders), automation/tenant `bookings.enabled` off, customer opted out, conversation `ai_mode != ai_active` (**decision D-6:** transactional reminders for a staff-handled chat are still sent with `notice=True`, because the customer is expecting them; default proposal = send, since staff handling a chat shouldn't silently drop a reminder), no consent for template category.
+4. Window check: inside 24 h (≥ 30 min margin) ⇒ free-form text; else assigned approved template + `send_blocker` ⇒ else `skipped(no_consent|template_unavailable)` and `flag_attention` banner on Automations.
+5. Claim (`status=sending`, `attempted_at=now()`), save outbound `messages` row first (payload `kind: booking_reminder`, `reminder_id`), `dispatch_reply(guard=…)`; fenced settle of outcome: `sent`, `skipped`, `stopped`, `failed(not_delivered)`, `unknown` (never resent), lock-timeout ⇒ back to `scheduled`.
+6. `automation_events` + `booking_events` entry (`reminder_sent` etc.).
+
+**Duplicate prevention:** unique key per `(booking, kind, anchor)`; claim fence; unknown outcomes never retried; reschedule yields a new anchor (new reminder) while old is stopped — a customer can receive a "rescheduled" notice plus fresh reminders, never two reminders for the same start.
+**Failures/retries:** only definite-not-sent cases retry (lock timeout, stuck claim without message, quiet/send-window deferral). Meta rejections (`131026` undeliverable, template paused, etc.) mark `failed` with reason, surfaced on the booking detail and Automations attention banner; repeated template failure raises `flag_attention`. A reminder that is still unsent after the appointment start is `stopped(expired)`.
+
+## 5. Timezone and send-window policy (replaces fixed quiet hours for booking kinds)
+
+* Tenant zone from `tenant_settings.timezone`; values formatted with `zoneinfo` (`appointment_date` e.g. "Sat 14 Dec", `appointment_time` 24h/12h by tenant setting default 12-hour for display).
+* Booking transactional messages use `configuration.bookings.send_window` (default 07:00–21:00 local; the existing 21:00–08:00 quiet rule stays for marketing kinds and broadcasts).
+* If `due_at` falls outside the window: 24 h reminder moves to the **previous** in-window moment (e.g. 08:00-appointment ⇒ sent 21:00 prior day, i.e. window end), never later than the original; 2 h reminder moves to window start only if still ≥ 30 min before the appointment, else `skipped(outside_send_window)` — a reminder after the appointment began is worse than none. Immediate messages (confirmation/cancellation/reschedule) are sent immediately regardless of window (customer-initiated or triggered by staff action; decision D-7 to confirm).
+
+## 6. Consent and opt-in
+
+Existing: `customer_messaging_consents` (UTILITY/MARKETING, latest row wins, any opt-out blocks all), STOP/START text commands, consent asked once after an order/quotation. Gap: a booking-only customer has never been asked, so template reminders would be blocked. Proposal (decision **D-3**, needs owner/legal sign-off): the platform confirmation message includes a button "Remind me" (`consent.v1.yes`-style action id, new `booking.v1.remind.<id>`); the tap records a UTILITY opt-in with the tap's wamid as evidence (same shape as restock RS-CONSENT). Reminders sent only for customers who opted in or whose booking was made inside an open window *and* tapped. Dashboard-created bookings for customers with no consent: reminders are skipped with the visible reason "no consent", and staff can record verbal consent via the existing `record_consent`.
+
+## 7. Staff notifications
+
+* **New-booking alert:** always visible in the dashboard (Overview card, calendar badge). WhatsApp to staff is optional per staff (`receives_alerts`, `wa_number`).
+* **Constraint found:** staff numbers are not customers and have no 24 h window; the existing handover notification sends free-form text to the tenant staff number (works only if the staff member messaged the business recently, otherwise Meta rejects). Therefore staff WhatsApp alerts and the **daily schedule** must use an approved UTILITY template (`staff_new_booking`, `staff_daily_schedule`) and the staff member must have started the conversation at least once or the template must be allowed to open one (UTILITY templates may). Consent basis for staff = employment/owner configuration; recorded in `booking_events`. Daily schedule timing: 07:30 tenant-local on days the staff member has hours; empty days send nothing. Delivery state is visible in Team page; failures never block bookings.
+* Alternative if template cost/approval is a blocker: dashboard + email later; documented rather than assumed.
+
+## 8. Rebooking and follow-up
+
+`followup` default OFF (marketing risk). `rebook`: `booking_services.attributes.rebook_after_days` (e.g. haircut 28); scheduled when a booking becomes `completed`, due = completed + interval, stopped if the customer has any later non-cancelled booking for that service ("already rebooked"), opt-out, or MARKETING consent missing. Bounded by the existing 24 h/30 day style caps: max one rebook message per customer per service per interval.
+
+## 9. Observability and audit
+
+Every transition writes `automation_events` (kind `booking_*`, subject = reminder id) in the same transaction; booking detail shows per-reminder state; metrics: sent/failed/unknown counts, lateness (`settled_at − due_at`), template-blocked count; owner banner via `flag_attention`.
+
+## 10. Implementation touch-points (checklist)
+
+migration 0059 (table, CHECK widening, due-tenants function, provisioner policy); `automations.KINDS/KIND_LABELS/USE_LABELS/VARIABLES/REASON_LABELS`; `automations.html` per-kind rendering and `save_settings` branch; `automation_pump.run_once` tuple + generic failure `Result` (currently hard-codes `quotation_followups.Result`); template starters; consent button handler in `_whatsapp_webhook_turn`; tests modelled on `tests/test_automations.py`. Feature flags: existing two flags plus `configuration.bookings.enabled` per tenant.

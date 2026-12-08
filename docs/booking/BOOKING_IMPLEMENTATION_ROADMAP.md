@@ -1,0 +1,58 @@
+# Booking System — Implementation Roadmap
+
+Complexity: S ≈ ≤ 3 engineer-days, M ≈ 1–2 weeks, L ≈ 2–4 weeks (single engineer familiar with the repo; estimates are rough, ±50 %).
+
+## Phase 0 — Decisions and de-risking (S, before any code)
+* Resolve decisions D-1…D-9 (Executive Summary).
+* Verify `btree_gist` can be created on the production Postgres with the bundle's non-superuser role (D-1).
+* Confirm production-approval path for migrations 0055–0057 (prerequisite for Phase 3).
+* Submit starter UTILITY templates (`booking_confirmation`, `booking_reminder`, `booking_cancelled`, `booking_rescheduled`, staff templates) to Meta on a **staging WABA** to measure approval lead time and category outcome.
+* Prototype (optional, on a separate branch only): the availability function + concurrency test against local Postgres to validate the exclusion-constraint + row-lock design.
+
+## Phase 1 — Core data and service layer (L) — *build first*
+* Migration 0058 (+ test inventory registration, numbering/ledger tests, PG17 non-superuser test).
+* `saas/bookings.py`: availability, create/cancel/reschedule/status, events, errors, signed slot tokens.
+* `platform_admin/services/bookings.py` (validation, audit).
+* Tests: unit (availability matrix incl. DST), DB (RLS isolation, constraints), **concurrency** (threads), idempotency. No UI, no bot, no messages. Everything behind `bookings.enabled` (default off); zero behaviour change for existing tenants.
+* Exit: all tests green in CI; double-booking impossible under 50-way contention.
+
+## Phase 2 — Dashboard (L)
+Depends on P1. Services, Team & hours, time off, Calendar (day/week), List, Detail, New booking/walk-in, Settings, business-model switch, nav/icon, customer detail card, ui_screenshots entries. Exit: a salon tenant can be fully run manually from the dashboard.
+
+## Phase 3 — Customer notifications and reminders (M–L)
+Depends on P1 and production approval of 0055–0057. Migration 0059, `booking_reminders.py`, pump registration (batched), consent button, templates, Automations page rows, send-window policy. Sub-order: confirmation/cancellation/reschedule → 24 h/2 h reminders → staff new-booking alert (dashboard first, WhatsApp later). Exit: reminders delivered exactly once in staging with fake Meta.
+
+## Phase 4 — WhatsApp AI booking (L)
+Depends on P1 (P3 recommended for consent tap). Read-only tools + policy/prompt/safety extensions → `booking_flow` → interactive slot lists/confirm buttons → reschedule/cancel → handover reason → Studio section + evaluation scenarios. Release per tenant behind flag after evaluation passes; start with read-only (Q&A + availability) then enable writes.
+
+## Phase 5 — Staff and growth features (M)
+Daily staff schedule via WhatsApp template, post-appointment follow-up, rebook reminders, Insights page, per-staff calendar restriction (if D-4 says so).
+
+## Phase 6 — Future extensions (not designed in detail, hooks only)
+Recurring bookings (`series_id` reserved, generate occurrences as normal rows), public online booking page (reuses `get_availability`/`create_booking` with captcha/rate limit and customer verification), deposits/payments (new `booking_payments` linking to existing payment concepts; holds with expiry), multi-location, resources (rooms/equipment), waitlist, calendar sync (ICS/Google).
+
+## Dependency graph
+
+```mermaid
+flowchart TD
+  P0[P0 decisions + spikes] --> P1[P1 core + migration 0058]
+  P1 --> P2[P2 dashboard]
+  P1 --> P3[P3 reminders + 0059]
+  PROD[0055–0057 production approval] --> P3
+  P1 --> P4[P4 AI flow]
+  P3 -. consent tap .-> P4
+  P2 --> P5[P5 staff/growth]
+  P3 --> P5
+  P5 --> P6[P6 future]
+```
+P2 and P3 can run in parallel after P1; P4 can start read-only work after P1.
+
+## Priorities
+1) P1 (everything depends on it, lowest risk, no user-visible change). 2) P2 (delivers value to manual-booking tenants and validates the model). 3) P3 (largest operational value: no-show reduction). 4) P4 (highest wow, highest risk — gate with evaluation). 5) P5. P6 on demand.
+
+## Deployment and rollback strategy
+* **Staging first:** migrations 0058/0059 applied to staging via the runner; production via `build_migration_bundle.py` bundle (precondition/postcondition guarded, atomic). Both are additive; no existing table's rows or constraints change except widening two CHECKs and replacing one function (backward compatible).
+* **Feature flags:** global env flags (existing) + per-tenant `configuration.bookings.enabled`; ship dark, enable for one pilot tenant, then expand.
+* **Rollback:** (a) turn flag off (instant; flow/UI/pump ignore bookings); (b) app rollback is safe because old code ignores new tables/kinds; (c) schema is forward-only — an emergency drop script is prepared and reviewed but only executed by a human after export; widened CHECKs are left in place. Never destructive in the automated path.
+* **Release gates:** full test suite incl. PG16/17/18 role emulation; isolation tests; evaluation pass for AI; reminder dry-run mode (log-only `BOOKING_REMINDERS_DRY_RUN`) for first 48 h in production.
+* **Order matters:** schema → backend (flag off) → dashboard → automations (dry-run) → AI (read-only) → AI writes.
