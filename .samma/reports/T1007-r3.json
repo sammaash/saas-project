@@ -1,0 +1,20 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1007",
+  "revision": 3,
+  "status": "completed",
+  "summary": "Aligned BOOKING_AUTOMATION_DESIGN.md section 3 with the recipient-aware schema from revision 2. Scheduling now documents the named unique index ux_booking_reminders_recipient on (tenant_id, booking_id, kind, anchor_start_at, coalesce(staff_id, nil-uuid)) and an ON CONFLICT inference clause that matches it. Customer rows use staff_id IS NULL; staff_new_booking fans out one row per resolved recipient with staff_id and wa_number_snapshot. The duplicate-prevention prose was updated to the same key (digests keep their (tenant_id, staff_id, schedule_date) key).\n\nThe database design now names the index, and the test strategy gained a recipient-aware idempotency test row (fan-out, replay, no collapse, CHECKs, ON CONFLICT inference).",
+  "changes": ["docs/booking/BOOKING_AUTOMATION_DESIGN.md", "docs/booking/BOOKING_DATABASE_DESIGN.md", "docs/booking/BOOKING_TEST_STRATEGY.md", ".samma/reports/T1007-r3.json"],
+  "tests": [
+    {"command": "grep -rn -i 'on conflict' docs/booking", "passed": true, "summary": "Only recipient-aware ON CONFLICT clauses remain for booking_reminders; digests use their own key", "output_tail": "5 matches: DATABASE 95, 115; TEST_STRATEGY 11, 16; AUTOMATION 42"},
+    {"command": "grep -rn 'tenant_id, booking_id, kind, anchor_start_at)' docs/booking", "passed": true, "summary": "0 matches: no recipient-unaware key remains", "output_tail": ""},
+    {"command": "grep -rn 'staff_daily' docs/booking", "passed": true, "summary": "staff_daily appears only as a digest kind, never as a booking_reminders kind", "output_tail": "4 matches, all digest-scoped"}
+  ],
+  "findings_addressed": [
+    {"title": "Automation scheduling/idempotency prose still assumes one reminder row per booking/kind/anchor", "action": "fixed", "reason": "Section 3 insert and duplicate-prevention text now use the recipient-aware named index, customer rows with staff_id NULL, and per-recipient staff fan-out."},
+    {"title": "No revision-level consistency check was run", "action": "fixed", "reason": "Ran and reported grep consistency checks over on conflict, staff_daily and the old key; added a test-strategy row."},
+    {"title": "Independent review did not pass", "action": "fixed", "reason": "Both listed findings addressed; consistency checks reported above."}
+  ],
+  "blocked_reason": "",
+  "notes": "Documentation-only; no code or migrations changed, so no application test suite was run. Checks are grep-based doc consistency checks only."
+}
