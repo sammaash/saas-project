@@ -1,0 +1,30 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1007",
+  "revision": 0,
+  "status": "completed",
+  "summary": "Planning-only deliverable. Audited the repository (database/RLS/migrations, automations and outbound pipeline, templates/consent, bot tools and Bot Studio, tenant dashboard, test infrastructure) and produced the nine requested documents plus a README index in docs/booking/.\n\nThe design is a single transactional booking core (saas/bookings.py) shared by the dashboard, a deterministic WhatsApp booking flow and a reminder automation module. Double-booking is prevented by a staff row lock with re-validation, a GiST exclusion constraint and idempotency keys. The AI gets read-only tools; all writes go through a button-confirmed deterministic flow so the platform, not the model, authors every booking claim. Reminders extend the existing claim-fenced automation pattern. A business_model setting (products/services/hybrid, default products) adapts the dashboard and bot without separate systems.\n\nNo code, migrations or runtime behaviour were changed; nothing touched production, tenant data, WhatsApp credentials or messaging.",
+  "changes": [
+    "docs/booking/README.md",
+    "docs/booking/BOOKING_SYSTEM_ARCHITECTURE.md",
+    "docs/booking/BOOKING_DATABASE_DESIGN.md",
+    "docs/booking/BOOKING_USER_FLOWS.md",
+    "docs/booking/BOOKING_DASHBOARD_DESIGN.md",
+    "docs/booking/BOOKING_AUTOMATION_DESIGN.md",
+    "docs/booking/BOOKING_AI_INTEGRATION.md",
+    "docs/booking/BOOKING_IMPLEMENTATION_ROADMAP.md",
+    "docs/booking/BOOKING_TEST_STRATEGY.md",
+    "docs/booking/BOOKING_EXECUTIVE_SUMMARY.md"
+  ],
+  "tests": [
+    {
+      "command": "python3 -m unittest tests.test_migration_numbering",
+      "passed": true,
+      "summary": "4 tests OK (1 skipped: ledger parity needs a database)",
+      "output_tail": "s....\n----------------------------------------------------------------------\nRan 4 tests in 0.005s\n\nOK (skipped=1)"
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "Only the DB-free migration numbering test could be run: flask/psycopg and a Postgres server were not available in the sandbox, so the full suite was NOT run. No code changed, so regression risk is nil for this revision. Items needing human decisions (D-1..D-9) are in BOOKING_EXECUTIVE_SUMMARY.md; key ones: btree_gist availability in production, production approval of migrations 0055-0057 (prerequisite for reminders), consent-button wording, staff calendar visibility. Observations: docs/OUTBOUND_DELIVERY.md is stale versus the code; the S6 FIFO worker is dormant; migrations 0056/0057 lack updated_at triggers. The task base commit f20eae6 is not an ancestor of origin/main in the clone; the branch was created from base_commit as instructed."
+}
