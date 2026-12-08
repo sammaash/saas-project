@@ -15,7 +15,7 @@ Existing (0055–0057, `platform_admin/services/automations.py`, `quotation_foll
 | `reschedule` | reschedule | customer | immediately | `booking_rescheduled` template or free-form |
 | `followup` | booking `completed` | customer | completed + 3 h (opt-in, off by default) | UTILITY thank-you/feedback template (marketing-flavoured wording ⇒ MARKETING consent) |
 | `rebook` | completed | customer | completed + service interval days (`attributes.rebook_after_days`) | MARKETING template + MARKETING opt-in |
-| `staff_new_booking` | booking created | staff with `receives_alerts` | immediately | dashboard badge always; WhatsApp via UTILITY template to staff number (see §7) |
+| `staff_new_booking` | booking created | staff with `receives_alerts` (one `booking_reminders` row per recipient: assigned staff, plus others with `alert_scope='all_bookings'`) | immediately | dashboard badge always; WhatsApp via UTILITY template to staff number (see §7) |
 | `staff_daily` *(not in `booking_reminders`; tracked in `booking_staff_digests`)* | tenant-local daily pass | staff | local 07:30 on working days | UTILITY template with digest text (≤ 1024 chars, truncated "+N more") |
 
 Templates are tenant-owned and flow through the existing draft → validate → owner-approve → submit → Meta approval path; platform ships *starter* drafts (like `appointment_reminder`). New whitelisted variables: `customer_name, business_name, service_name, staff_name, appointment_date, appointment_time, booking_reference, cancellation_cutoff` (named parameters only; whitelist extended in `automations.VARIABLES` per kind).

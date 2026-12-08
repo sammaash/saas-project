@@ -1,0 +1,17 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1007",
+  "revision": 2,
+  "status": "completed",
+  "summary": "Addressed the three review findings in the booking design docs. (1) staff_new_booking rows are now recipient-addressable: booking_reminders gains recipient_type, staff_id and wa_number_snapshot, with CHECKs tying kind/recipient_type/staff_id together and a unique index including coalesce(staff_id) so there is one alert row per staff recipient; booking_staff gains alert_scope (assigned_only default, or all_bookings) to define recipients. (2) staff_daily removed from the booking_reminders.kind list; it now exists only as a booking_staff_digests work kind and as automation_events.kind booking_staff_daily, with a test requirement that the booking_reminders CHECK rejects it. (3) The 0059 migration checklist and section 2.10 now state that automation_due_tenants() unions both booking_reminders and booking_staff_digests, with provisioner SELECT policies/grants on both. The automation design table was updated to match.",
+  "changes": ["docs/booking/BOOKING_DATABASE_DESIGN.md", "docs/booking/BOOKING_AUTOMATION_DESIGN.md", ".samma/reports/T1007-r2.json"],
+  "tests": [],
+  "findings_addressed": [
+    {"title": "Staff new-booking alert work rows are not recipient-addressable", "action": "fixed", "reason": "Added recipient_type, staff_id, wa_number_snapshot, CHECKs, recipient-aware unique index and booking_staff.alert_scope."},
+    {"title": "`staff_daily` still appears as a `booking_reminders.kind` value despite D-11", "action": "fixed", "reason": "Removed from the kind list; documented as digest-only kind and to be rejected by the CHECK."},
+    {"title": "Migration checklist for `automation_due_tenants()` omits staff digest table", "action": "fixed", "reason": "Section 2.10 and the 0059 row now cover both tables and both provisioner policies/grants."},
+    {"title": "Independent review did not pass", "action": "fixed", "reason": "All listed reasons addressed by the three fixes above."}
+  ],
+  "blocked_reason": "",
+  "notes": "Documentation-only change; no code or migrations were modified, so no test suite was run (tests list is intentionally empty). The alert_scope column and recipient fan-out rule are new design decisions that need owner approval."
+}
