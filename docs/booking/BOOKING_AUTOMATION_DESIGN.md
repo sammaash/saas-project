@@ -16,9 +16,26 @@ Existing (0055–0057, `platform_admin/services/automations.py`, `quotation_foll
 | `followup` | booking `completed` | customer | completed + 3 h (opt-in, off by default) | UTILITY thank-you/feedback template (marketing-flavoured wording ⇒ MARKETING consent) |
 | `rebook` | completed | customer | completed + service interval days (`attributes.rebook_after_days`) | MARKETING template + MARKETING opt-in |
 | `staff_new_booking` | booking created | staff with `receives_alerts` | immediately | dashboard badge always; WhatsApp via UTILITY template to staff number (see §7) |
-| `staff_daily` | cron-like | staff | local 07:30 on working days | UTILITY template with digest text (≤ 1024 chars, truncated "+N more") |
+| `staff_daily` *(not in `booking_reminders`; tracked in `booking_staff_digests`)* | tenant-local daily pass | staff | local 07:30 on working days | UTILITY template with digest text (≤ 1024 chars, truncated "+N more") |
 
 Templates are tenant-owned and flow through the existing draft → validate → owner-approve → submit → Meta approval path; platform ships *starter* drafts (like `appointment_reminder`). New whitelisted variables: `customer_name, business_name, service_name, staff_name, appointment_date, appointment_time, booking_reference, cancellation_cutoff` (named parameters only; whitelist extended in `automations.VARIABLES` per kind).
+
+### 2a. Canonical kind mapping (single source of truth)
+`booking_reminders.kind` / `booking_staff_digests` are internal work-row kinds. Only **customer-facing, owner-configurable** kinds are template automations and therefore appear in `messaging_automations.kind` and `automation_events.kind`. Staff-facing kinds are settings (`configuration.bookings.staff_alerts`) but still audit to `automation_events`.
+
+| Work-row kind | Work table | `messaging_automations.kind` | `automation_events.kind` | Template key (tenant-owned, Meta-approved) | Recipient | UI label |
+|---|---|---|---|---|---|---|
+| `confirmation` | booking_reminders | `booking_confirmation` | `booking_confirmation` | `booking_confirmation` | customer | Booking confirmation |
+| `reminder_24h` | booking_reminders | `booking_reminder_24h` | `booking_reminder_24h` | `booking_reminder` | customer | 24-hour reminder |
+| `reminder_2h` | booking_reminders | `booking_reminder_2h` | `booking_reminder_2h` | `booking_reminder` | customer | 2-hour reminder |
+| `cancellation` | booking_reminders | *(none — transactional, always on)* | `booking_cancellation` | `booking_cancelled` | customer | Cancellation notice |
+| `reschedule` | booking_reminders | *(none — transactional, always on)* | `booking_reschedule` | `booking_rescheduled` | customer | Reschedule notice |
+| `followup` | booking_reminders | `booking_followup` | `booking_followup` | `booking_followup` | customer | Post-appointment follow-up |
+| `rebook` | booking_reminders | `booking_rebook` | `booking_rebook` | `booking_rebook` | customer | Rebooking reminder |
+| `staff_new_booking` | booking_reminders | *(setting: `staff_alerts`)* | `booking_staff_new_booking` | `staff_new_booking` | staff | New-booking alert |
+| `staff_daily` | booking_staff_digests | *(setting: `staff_alerts`)* | `booking_staff_daily` | `staff_daily_schedule` | staff | Daily schedule |
+
+Rule: the `automation_events.kind` CHECK is widened (0059) to **all** values in the fourth column plus the existing two; `messaging_automations.kind` CHECK is widened only with the kinds in the third column. In code, one dict `BOOKING_KIND_MAP` in `booking_reminders.py` holds this table and the unit test asserts it matches the migration CHECK lists, so the names cannot drift. Customer-facing kinds are subject to opt-out, consent and the `phone_only_contact` block (DATABASE §2.8b).
 
 ## 3. Scheduling model
 
@@ -52,7 +69,7 @@ Existing: `customer_messaging_consents` (UTILITY/MARKETING, latest row wins, any
 ## 7. Staff notifications
 
 * **New-booking alert:** always visible in the dashboard (Overview card, calendar badge). WhatsApp to staff is optional per staff (`receives_alerts`, `wa_number`).
-* **Constraint found:** staff numbers are not customers and have no 24 h window; the existing handover notification sends free-form text to the tenant staff number (works only if the staff member messaged the business recently, otherwise Meta rejects). Therefore staff WhatsApp alerts and the **daily schedule** must use an approved UTILITY template (`staff_new_booking`, `staff_daily_schedule`) and the staff member must have started the conversation at least once or the template must be allowed to open one (UTILITY templates may). Consent basis for staff = employment/owner configuration; recorded in `booking_events`. Daily schedule timing: 07:30 tenant-local on days the staff member has hours; empty days send nothing. Delivery state is visible in Team page; failures never block bookings.
+* **Constraint found:** staff numbers are not customers and have no 24 h window; the existing handover notification sends free-form text to the tenant staff number (works only if the staff member messaged the business recently, otherwise Meta rejects). Therefore staff WhatsApp alerts and the **daily schedule** must use an approved UTILITY template (`staff_new_booking`, `staff_daily_schedule`) and the staff member must have started the conversation at least once or the template must be allowed to open one (UTILITY templates may). The daily schedule is persisted in `booking_staff_digests` (DATABASE §2.8a): one row per staff per local date, unique key `(tenant_id, staff_id, schedule_date)`, claimed and settled with the same fence/status model as reminders and discovered by the same extended `automation_due_tenants()`. Consent basis for staff = employment/owner configuration; recorded in `booking_events`. Daily schedule timing: 07:30 tenant-local on days the staff member has hours; empty days send nothing. Delivery state is visible in Team page; failures never block bookings.
 * Alternative if template cost/approval is a blocker: dashboard + email later; documented rather than assumed.
 
 ## 8. Rebooking and follow-up
@@ -65,4 +82,4 @@ Every transition writes `automation_events` (kind `booking_*`, subject = reminde
 
 ## 10. Implementation touch-points (checklist)
 
-migration 0059 (table, CHECK widening, due-tenants function, provisioner policy); `automations.KINDS/KIND_LABELS/USE_LABELS/VARIABLES/REASON_LABELS`; `automations.html` per-kind rendering and `save_settings` branch; `automation_pump.run_once` tuple + generic failure `Result` (currently hard-codes `quotation_followups.Result`); template starters; consent button handler in `_whatsapp_webhook_turn`; tests modelled on `tests/test_automations.py`. Feature flags: existing two flags plus `configuration.bookings.enabled` per tenant.
+migration 0059 (`booking_reminders`, `booking_staff_digests`, CHECK widening, due-tenants function, provisioner policy); `automations.KINDS/KIND_LABELS/USE_LABELS/VARIABLES/REASON_LABELS`; `automations.html` per-kind rendering and `save_settings` branch; `automation_pump.run_once` tuple + generic failure `Result` (currently hard-codes `quotation_followups.Result`); template starters; consent button handler in `_whatsapp_webhook_turn`; tests modelled on `tests/test_automations.py`. Feature flags: existing two flags plus `configuration.bookings.enabled` per tenant.

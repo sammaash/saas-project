@@ -11,6 +11,9 @@ Existing infrastructure to reuse: `tests/saas_test_support.py` (`SaasDatabaseTes
 | Lifecycle | create → confirm → complete; pending/auto-confirm; cancel (customer within/outside cutoff, staff); no-show; reschedule (same staff, other staff, to overlapping own slot); invalid transitions rejected; version conflicts |
 | Idempotency | same key twice ⇒ one row; different keys same slot ⇒ one wins |
 | Walk-ins / manual | source values, outside-hours rejection, notify-off |
+| Customer identity | phone-only quick-create produces `identity_kind='phone_only'` with `phone:`/`walkin:` `wa_id`; duplicate phone rejected by partial unique index; every send path (reminders, confirmation, follow-up, rebook, broadcast) blocks phone-only with `phone_only_contact`; no consent row can be written for phone-only; promotion on first inbound (in place when no WhatsApp row, re-point bookings when one exists, concurrent inbound vs quick-create race); typo'd numbers never auto-merge; AI tools cannot see/create phone-only contacts; cross-tenant same number stays separate; existing customers default to `whatsapp` (regression) |
+| Staff digests | one row per staff/date (replay idempotent), due scan, claim fence, zero-bookings skip, no-WhatsApp-number skip, tenant-local date across DST, RLS isolation, `automation_due_tenants()` includes digests |
+| Kind mapping | `BOOKING_KIND_MAP` matches the 0059 CHECK constraints for `messaging_automations` and `automation_events` |
 | History | customer history ordering/isolation |
 | Config | business_model default `products` leaves nav/bot unchanged; partial-update contract for bookings section |
 

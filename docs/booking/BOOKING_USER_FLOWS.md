@@ -46,7 +46,7 @@ Services, prices, durations, staff, opening times, "do I have a booking?" are an
 ## 4. Staff (dashboard)
 
 * **See my day:** Bookings → Calendar (day) filtered to me; tap a booking → detail.
-* **Walk-in / phone booking:** New booking → pick/search customer (or quick-create by phone) → service → staff (default "first available") → slot list from the same availability service (or "walk-in now": next free slot) → create with `source=walk_in|phone`. Optionally "don't message customer".
+* **Walk-in / phone booking:** New booking → pick/search customer (or quick-create a **phone-only** contact — name + optional phone, `identity_kind='phone_only'`, no WhatsApp messages are ever sent to it; DATABASE §2.8b) → service → staff (default "first available") → slot list from the same availability service (or "walk-in now": next free slot) → create with `source=walk_in|phone`. For WhatsApp customers, "don't message customer" is available; for phone-only contacts messaging is blocked automatically and the screen says why. If the contact later messages the business from the same number, the identity is promoted/merged automatically (exact normalised-number match only).
 * **Run the appointment:** Confirm (if pending) → Complete or No-show. Cancel/reschedule with reason; customer gets the standard notification unless suppressed.
 * **Mark unavailable:** Team → my time off (leave/break/unavailable); the UI lists bookings it would collide with and requires choosing: reschedule them, cancel them, or abort. Nothing is cancelled silently.
 

@@ -18,6 +18,7 @@ erDiagram
   booking_staff ||--o{ bookings : with
   bookings ||--o{ booking_events : audited
   bookings ||--o{ booking_reminders : schedules
+  booking_staff ||--o{ booking_staff_digests : "daily schedule"
   conversations ||--o{ bookings : originated
   products ||--o{ booking_services : "optional link (hybrid)"
   tenant_users ||--o| booking_staff : "optional login"
@@ -91,7 +92,49 @@ Allowed transitions (enforced in service **and** by a small trigger for defence)
 ### 2.8 `booking_reminders` (automation work table — mirrors `quotation_followups`)
 `id, tenant_id, booking_id, kind` (`confirmation, reminder_24h, reminder_2h, cancellation, reschedule, followup, rebook, staff_new_booking, staff_daily`), `anchor_start_at timestamptz` (booking start this row was computed for), `due_at`, `status` (`scheduled, sending, sent, skipped, stopped, failed, unknown`), `reason`, `attempted_at` (claim fence), `settled_at`, `message_id` (composite FK messages), `template_id`, `error_code`.
 **Idempotency:** `unique (tenant_id, booking_id, kind, anchor_start_at)` — a reschedule changes `anchor_start_at`, so new reminder rows are created and the old ones are marked `stopped(superseded)`; a replayed schedule call is a no-op (`on conflict do nothing`). Partial due-index `(tenant_id, status, due_at) where status in ('scheduled','sending')`.
-Staff daily schedule rows reference no booking (`booking_id null`, `staff_id`, `schedule_date`) with unique `(tenant_id, staff_id, schedule_date, kind)` — modelled as a second small table `booking_staff_digests` if the null-booking variant is judged too clumsy at implementation time.
+`booking_reminders` is **customer- and booking-facing only**: `booking_id` is `NOT NULL` and `staff_daily` is **not** a kind in it (decision D-11, closes the earlier "null booking_id or second table" ambiguity). Staff-facing per-booking alerts (`staff_new_booking`) stay in this table because they do reference a booking. The staff daily schedule lives in its own table, §2.8a.
+
+### 2.8a `booking_staff_digests` (staff daily schedule work table)
+| Column | Type | Notes |
+|---|---|---|
+| id | uuid pk | |
+| tenant_id | uuid not null | FK tenants, `on delete cascade` |
+| staff_id | uuid not null | composite FK `(staff_id, tenant_id) → booking_staff(id, tenant_id)` |
+| schedule_date | date not null | the staff member's **tenant-local** calendar date being summarised |
+| due_at | timestamptz not null | local 07:30 (configurable) on `schedule_date`, converted to UTC, then clamped into the send window |
+| status | text not null | `scheduled, sending, sent, skipped, stopped, failed, unknown` (same vocabulary and meaning as `booking_reminders`) |
+| reason | text | e.g. `no_bookings`, `no_wa_number`, `alerts_off`, `template_missing`, `send_blocked` |
+| booking_count | int | snapshot at claim time (the digest text is **rendered at send time** from live bookings, never stored; no names or phone numbers persisted) |
+| attempted_at | timestamptz | claim fence (as in `booking_reminders`) |
+| settled_at | timestamptz | |
+| message_id | uuid null | composite FK `(message_id, tenant_id) → messages`; staff digests have no conversation, so the outbound row is recorded via the staff-notification path described in AUTOMATION §7; if that path cannot store a `messages` row, the column stays null and `automation_events` is the record |
+| template_id | uuid null | approved template used |
+| error_code | text | |
+| created_at | timestamptz default now() | |
+Constraints: `unique (tenant_id, staff_id, schedule_date)` (one digest per staff per day — the idempotency key; a replayed scheduler pass is `on conflict do nothing`); `unique (id, tenant_id)`; status check.
+Indexes: partial due index `(tenant_id, status, due_at) where status in ('scheduled','sending')` (pump scan); `(tenant_id, staff_id, schedule_date desc)` (Team page delivery state).
+RLS/grants: identical to `booking_reminders` (`enable` + `force`, `<t>_backend_all` policy on `tenant_id = app.current_tenant_id()`, provisioner SELECT policy for the due-tenants scan, no `authenticated` access). Added to `TENANT_SCOPED_TABLES` and `AUTHENTICATED_INACCESSIBLE_TABLES`.
+**Row creation:** a tenant-local daily pass (run by the pump once per tenant per local day, idempotent) inserts one row per active staff member with `receives_alerts`, a `wa_number`, and working hours on that date. **Due-scan semantics:** `status='scheduled' and due_at <= now()` is claimed (`attempted_at = now()`, status `sending`) exactly like reminders; at claim time the guard re-reads bookings for that staff/date; zero bookings ⇒ `skipped(no_bookings)`; unknown outcomes are never retried. `app.automation_due_tenants()` (0059) unions this table with `booking_reminders`.
+
+### 2.8b Customer identity for phone-only contacts (decision D-10)
+**Existing fact:** `public.customers.wa_id` is `NOT NULL`, opaque, unique per tenant, and is the *verified* WhatsApp identity (the inbound webhook `from`). It is never a place to put an unverified phone number. `phone_normalized` is optional and non-unique. The simulator already uses a synthetic `simulator-<uuid>` `wa_id` that is hidden from the portal — there is precedent for non-WhatsApp rows, but it is done by naming convention, which is too fragile to rely on for consent.
+
+**Design (additive, in migration 0058):** add two columns to `public.customers`:
+* `identity_kind text not null default 'whatsapp'` with `check (identity_kind in ('whatsapp','phone_only'))` — existing rows default to `whatsapp`, so current behaviour is unchanged;
+* `wa_verified_at timestamptz null` — set when an inbound WhatsApp message from this `wa_id` is first processed (backfill is not required; the **only** gate is `identity_kind`).
+Plus `unique (tenant_id, phone_normalized) where identity_kind = 'phone_only'` (partial index) so quick-create cannot make duplicate phone-only contacts.
+
+**Phone-only row:** created by the dashboard quick-create (staff entered a phone number; walk-in with a name only may omit the phone). `wa_id = 'phone:' || <E.164 normalised number>` (or `'walkin:' || gen_random_uuid()` when no number), `identity_kind = 'phone_only'`, `phone_normalized` set when known, `metadata.source = 'dashboard'`. The `phone:`/`walkin:` prefixes make a collision with a real WhatsApp id impossible (real ids are digits only).
+
+**Rules (enforced in `saas/bookings.py`, `automation` send guards and the customer service, and tested):**
+1. **No outbound WhatsApp to a phone-only contact — ever.** Every send path (booking reminders, confirmations, follow-ups, rebook, broadcasts, quotation/restock automations via `send_blocker`) treats `identity_kind <> 'whatsapp'` as a hard block with reason `phone_only_contact`. Reminders for such bookings are `skipped(phone_only_contact)`, visible in the booking detail; staff are told "This customer has not messaged you on WhatsApp, so no reminders will be sent."
+2. **No consent is inferred.** Consent rows (`customer_messaging_consents`) can only be created for `whatsapp` identities; verbal consent recorded by staff applies only after promotion (rule 3).
+3. **Promotion/merge on first inbound.** When an inbound message arrives from a `wa_id` whose normalised number equals a phone-only contact's `phone_normalized` in the same tenant, `customers.promote_phone_contact()` runs in one tenant transaction under the existing customer upsert lock: (a) if **no** `whatsapp` row exists for that `wa_id`, the phone-only row is converted in place (`wa_id` set to the real id, `identity_kind='whatsapp'`, `wa_verified_at = now()`), preserving its `id` so all bookings keep pointing at it; (b) if a `whatsapp` row already exists (race or earlier chat), bookings (and only bookings and booking_events detail) are re-pointed to the WhatsApp row and the phone-only row is deleted if it has no other references, else left `phone_only` and flagged for staff. Every promotion writes a `booking_events` row (`customer_identity_merged`, ids only). The merge is automatic **only** on exact normalised-number equality; name similarity never merges.
+4. **Manual merge** of ambiguous duplicates (e.g. number typed with a typo) is a staff action on the customer page, audited, never automatic.
+5. **WhatsApp bookings** always use the verified `customer_wa_id` from `ToolContext`; the AI can never create or look up phone-only contacts.
+6. **Portal/analytics:** phone-only contacts are listed with a "no WhatsApp yet" badge; broadcast and automation audience queries add `identity_kind = 'whatsapp'`. The `hide_simulator` filter is unchanged.
+7. **Number validation:** E.164 normalisation with a server-side library, rejecting numbers that fail validation; staff-entered numbers are *not* proof of WhatsApp reachability, which is exactly why rule 1 exists.
+This keeps one `customers` table (no parallel contacts table), keeps `wa_id` semantics intact, and defers the only risky step (messaging) until the customer proves WhatsApp reachability themselves.
 
 ### 2.9 Tenant configuration (no new table)
 * `tenant_settings.configuration.business_model ∈ {products, services, hybrid}` (default absent ⇒ `products`, i.e. today's behaviour).
@@ -114,6 +157,7 @@ Staff daily schedule rows reference no booking (`booking_id null`, `staff_id`, `
 | `booking_working_hours (tenant_id, staff_id, weekday)` | availability |
 | `booking_time_off (tenant_id, staff_id, start_at, end_at)` + partial for `staff_id is null` | availability |
 | `booking_reminders` due index (above) | pump scan |
+| `booking_staff_digests` due index and unique key (§2.8a) | pump scan, idempotency |
 | `booking_services (tenant_id, is_active, sort_order)` | catalogue listing |
 
 ## 4. Tenant isolation and RLS
@@ -125,8 +169,8 @@ Registration: add all tables to `TENANT_SCOPED_TABLES` and `AUTHENTICATED_INACCE
 
 | File | Contents | Reversibility |
 |---|---|---|
-| `0058_bookings_core.sql` | `create extension if not exists btree_gist` (verify), services, staff, service_staff, working_hours, time_off, bookings (+exclusion), booking_events, triggers, RLS, grants | Purely additive. Forward-only runner ⇒ rollback = leave tables unused behind feature flag; an *emergency, manually reviewed* drop script is documented in the rollout plan (never run automatically). |
-| `0059_booking_automations.sql` | `booking_reminders`, CHECK widening, replace `automation_due_tenants()`, grants | CHECK widening is backward compatible; old code ignores new kinds. |
+| `0058_bookings_core.sql` | `create extension if not exists btree_gist` (verify), **`customers.identity_kind` / `wa_verified_at` columns + partial unique index (§2.8b; additive, defaults preserve behaviour)**, services, staff, service_staff, working_hours, time_off, bookings (+exclusion), booking_events, triggers, RLS, grants | Purely additive. Forward-only runner ⇒ rollback = leave tables unused behind feature flag; an *emergency, manually reviewed* drop script is documented in the rollout plan (never run automatically). |
+| `0059_booking_automations.sql` | `booking_reminders`, `booking_staff_digests`, CHECK widening, replace `automation_due_tenants()`, grants | CHECK widening is backward compatible; old code ignores new kinds. |
 | `db/seeds/0003_booking_demo.sql` (dev only) | fake salon tenant data (fake names/numbers) | idempotent, not ledgered |
 Each starts with the standard header ("Test environment only until approved"). They are built into the Supabase bundle by `db/build_migration_bundle.py` with no per-file edits. The numbering test and ledger-parity test must pass.
 

@@ -10,7 +10,7 @@ Multi-tenant Postgres with forced RLS and a repeatable migration pattern; custom
 Any booking/appointment/staff-schedule schema or code; a calendar UI; a business-model switch (only a free-text `business_type` nothing reads); a generic automation engine (only two hard-coded kinds); `btree_gist`/exclusion constraints; per-staff identity; a staff-WhatsApp path outside the 24 h window; the S6 FIFO worker is dormant; `docs/OUTBOUND_DELIVERY.md` is stale.
 
 ## What needs to change
-* **New (build):** 7–8 tables (migration 0058), reminders table (0059), `saas/bookings.py` core, dashboard module, `booking_flow` WhatsApp flow, `booking_reminders` automation module, tests.
+* **New (build):** 7–8 tables (migration 0058), reminders + staff-digest tables (0059), `customers` identity columns (in 0058), `saas/bookings.py` core, dashboard module, `booking_flow` WhatsApp flow, `booking_reminders` automation module, tests.
 * **Extend:** automation kind CHECKs and `automation_due_tenants()`, `automations.*` registries, `automation_pump`, `bot_config.SECTIONS`, `tool_policy`/`output_safety`/prompt, nav/icons, `WHATSAPP_BUSINESS_TYPES`, handover reasons.
 * **Reuse unchanged:** tenancy/RLS helpers, send boundary, templates, consent, audit, validation, layout/CSS.
 
@@ -35,6 +35,8 @@ Any booking/appointment/staff-schedule schema or code; a calendar UI; a business
 | D-7 | Immediate confirmation/cancel messages ignore the send window | Approve |
 | D-8 | Production approval of migrations 0055–0057 (prerequisite for reminders) | Required before Phase 3 |
 | D-9 | v1 scope: no payments/deposits, single location, one staff per booking, cancellation cutoff default 2 h | Approve |
+| D-10 | Customer identity: phone-only contacts get `customers.identity_kind='phone_only'` (synthetic `wa_id`), never receive WhatsApp messages, and are promoted/merged on first inbound from the same number | Approve; adds 2 columns to `customers` in 0058 |
+| D-11 | Staff daily schedule persisted in its own `booking_staff_digests` table (not a null-booking row in `booking_reminders`) | Approve (decided in design) |
 
 ## Top risks
 Meta template approval lag/re-categorisation; 0055–0057 not production-approved; pump throughput (one item/tenant/pass) and web-process-bound pumps; fixed quiet hours vs early appointments; `btree_gist` availability; staff WhatsApp 24 h window; DST bugs; regression risk to product tenants (mitigated by default `products` model and feature flags). Full register: Architecture doc §7.
@@ -45,7 +47,7 @@ Phase 0 (decisions + `btree_gist` check + submit staging templates) → **Phase 
 ---
 
 ## Engineering handover (final review)
-**Verification performed:** all nine deliverables exist in `docs/booking/` (plus README index). The design was cross-checked against the repository by three parallel code audits (database/RLS/migrations; messaging/automation/outbound; bot/Studio/dashboard/tests) and spot-checked directly (e.g. `tenant_users` lacks an `(id, tenant_id)` key, `messaging_automations` CHECKs and delay bounds, fixed quiet hours, no existing `btree_gist`, next migration 0058). Existing vs proposed is labelled in each document. Internal consistency checked on names (`booking_reminders` kinds ↔ automation kinds ↔ templates), statuses, and decision numbers D-1…D-9.
+**Verification performed:** all nine deliverables exist in `docs/booking/` (plus README index). The design was cross-checked against the repository by three parallel code audits (database/RLS/migrations; messaging/automation/outbound; bot/Studio/dashboard/tests) and spot-checked directly (e.g. `tenant_users` lacks an `(id, tenant_id)` key, `messaging_automations` CHECKs and delay bounds, fixed quiet hours, no existing `btree_gist`, next migration 0058). Existing vs proposed is labelled in each document. Internal consistency checked on names (`booking_reminders` kinds ↔ automation kinds ↔ templates), statuses, and decision numbers D-1…D-11.
 
 **Build first:** Phase 1 only — migration 0058, `saas/bookings.py`, test-inventory registration, concurrency + isolation tests, behind `bookings.enabled` (off). It changes nothing for current tenants.
 **Reuse:** tenancy/RLS patterns, `dispatch_reply`, template/consent services, `ConversationStateManager`, quotation-flow pattern, audit/validation helpers, dashboard shell.

@@ -3,7 +3,7 @@
 Complexity: S ≈ ≤ 3 engineer-days, M ≈ 1–2 weeks, L ≈ 2–4 weeks (single engineer familiar with the repo; estimates are rough, ±50 %).
 
 ## Phase 0 — Decisions and de-risking (S, before any code)
-* Resolve decisions D-1…D-9 (Executive Summary).
+* Resolve decisions D-1…D-11 (Executive Summary).
 * Verify `btree_gist` can be created on the production Postgres with the bundle's non-superuser role (D-1).
 * Confirm production-approval path for migrations 0055–0057 (prerequisite for Phase 3).
 * Submit starter UTILITY templates (`booking_confirmation`, `booking_reminder`, `booking_cancelled`, `booking_rescheduled`, staff templates) to Meta on a **staging WABA** to measure approval lead time and category outcome.
