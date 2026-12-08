@@ -1,0 +1,27 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1007",
+  "revision": 1,
+  "status": "completed",
+  "summary": "Revision 1 addresses the three review findings in the booking design pack (documentation only; no code, migrations or configuration were changed).\n\nCustomer identity: added DATABASE_DESIGN section 2.8b. Phone-only contacts become customers rows with a new identity_kind ('whatsapp' default / 'phone_only') and wa_verified_at, added additively in migration 0058, with a synthetic wa_id ('phone:<E.164>' or 'walkin:<uuid>') that cannot collide with real WhatsApp ids. Phone-only contacts never receive WhatsApp messages (hard send block 'phone_only_contact' on every send path), no consent is inferred, and they are promoted or merged automatically on first inbound from the same normalised number (in place, or re-pointing bookings if a WhatsApp row already exists); typo duplicates are merged manually by staff. Architecture A3, User Flows walk-in journey, Test Strategy and the migration plan were updated.\n\nStaff daily schedule: chose a separate booking_staff_digests table (decision D-11), fully specified with columns, unique key (tenant_id, staff_id, schedule_date), due index, RLS/grants, row-creation pass and due-scan semantics; staff_daily removed from booking_reminders, which now always has a non-null booking_id. Migration 0059 and the ER diagram include it.\n\nKind naming: added a canonical mapping table (AUTOMATION_DESIGN 2a) covering work-row kind, work table, messaging_automations.kind, automation_events.kind, template key, recipient and UI label, plus a BOOKING_KIND_MAP drift test. Executive Summary gained decisions D-10 and D-11.",
+  "changes": [
+    "docs/booking/BOOKING_DATABASE_DESIGN.md",
+    "docs/booking/BOOKING_SYSTEM_ARCHITECTURE.md",
+    "docs/booking/BOOKING_USER_FLOWS.md",
+    "docs/booking/BOOKING_AUTOMATION_DESIGN.md",
+    "docs/booking/BOOKING_TEST_STRATEGY.md",
+    "docs/booking/BOOKING_EXECUTIVE_SUMMARY.md",
+    "docs/booking/BOOKING_IMPLEMENTATION_ROADMAP.md"
+  ],
+  "tests": [
+    {"command": "ls docs/booking | wc -l; grep -rn 'booking_id null' docs/booking", "passed": true, "summary": "10 files present; no remaining null-booking staff_daily design in the pack (only the D-11 decision text)", "output_tail": "10"}
+  ],
+  "findings_addressed": [
+    {"title": "Manual/phone customer identity is not reconciled with the existing WhatsApp customer model", "action": "fixed", "reason": "Added explicit identity design (identity_kind, wa_verified_at, synthetic wa_id, send block, no inferred consent, promotion/merge rules) and updated schema, flows, consent rules and tests."},
+    {"title": "Staff daily schedule reminder persistence is left ambiguous", "action": "fixed", "reason": "Decided on a separate booking_staff_digests table with full columns, constraints, indexes, RLS and due-scan semantics."},
+    {"title": "Automation kind names need a clearer canonical mapping", "action": "fixed", "reason": "Added a canonical mapping table and a drift-test requirement."},
+    {"title": "Independent review did not pass", "action": "fixed", "reason": "Both major findings and the minor finding are addressed above."}
+  ],
+  "blocked_reason": "",
+  "notes": "Documentation-only change. The project's pytest suite could not be run in this environment (flask and other dependencies are not installed: ModuleNotFoundError on tests/test_auth_admin.py), and it is not affected by markdown changes, so it is not listed as a passing test. New decisions D-10 (customers table gets two additive columns in 0058) and D-11 need owner approval."
+}
