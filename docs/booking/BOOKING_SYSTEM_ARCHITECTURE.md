@@ -100,7 +100,7 @@ Inputs: service (duration `D`, `buffer_after` `B`), eligible staff, date range, 
 
 1. For each eligible staff and each local date in range, take the **weekly working intervals** (`booking_working_hours`, local wall-clock times, several rows per weekday = breaks) valid on that date.
 2. Convert interval endpoints to UTC using `Z` (so DST is handled by converting per date, never by adding 24 h). Skip non-existent local times; ambiguous times take the first occurrence.
-3. Subtract **time-off** (`booking_time_off`: staff-specific leave/breaks and tenant-wide closures `staff_id is null`) and the **blocked ranges** of non-terminal bookings (`pending`, `confirmed`) — a booking blocks `[start_at, end_at + buffer_after)`.
+3. Subtract **time-off** (`booking_time_off`: staff-specific leave/breaks and tenant-wide closures `staff_id is null`) and the **blocked ranges** of non-terminal bookings (`pending`, `confirmed`) — a booking blocks `[start_at, blocked_until)`, where `blocked_until = end_at + buffer_after_minutes` is stored on the booking by trigger (DATABASE_DESIGN §2.6).
 4. Walk each remaining free interval in steps of `G` and emit a start `s` when `[s, s + D + B)` fits entirely inside the free interval.
 5. Drop starts earlier than `now + min_notice` or later than `now + max_advance_days`.
 6. "Any specialist": return the union of starts; allocation at booking time picks the eligible staff member with the fewest bookings that day (ties: lowest `sort_order`, then id) — deterministic, documented.

@@ -68,20 +68,22 @@ Constraints: `unique (id, tenant_id)`, `unique (tenant_id, name_normalized)`.
 | conversation_id | uuid null | composite FK conversations (set for WhatsApp-origin) |
 | service_id, staff_id | uuid | composite FKs (staff required; "any specialist" is resolved before insert) |
 | start_at, end_at | timestamptz | `end_at = start_at + duration` (snapshot) |
-| blocked_during | tstzrange **generated** | `tstzrange(start_at, end_at + buffer_after, '[)')`; `buffer_after_minutes` snapshot column stored |
+| buffer_after_minutes | int not null default 0 | snapshot of the service's buffer at booking time; `check (buffer_after_minutes between 0 and 240)` |
+| blocked_until | timestamptz not null | `end_at + make_interval(mins => buffer_after_minutes)`, set by the `bookings_set_blocked_until` BEFORE INSERT OR UPDATE OF `end_at, buffer_after_minutes` trigger (never by callers); `check (blocked_until >= end_at)` |
+| blocked_during | tstzrange **generated stored** | `generated always as (tstzrange(start_at, blocked_until, '[)')) stored`. Why not `end_at + interval` inside the generated column: `timestamptz + interval` is only STABLE in PostgreSQL, and generated columns and exclusion-constraint expressions must be IMMUTABLE, so the addition lives in the trigger and the generated column only calls the immutable `tstzrange(timestamptz, timestamptz, text)` |
 | status | text | `pending, confirmed, completed, cancelled, no_show` |
 | source | text | `whatsapp_ai, dashboard, walk_in, phone, api` |
 | is_walk_in | bool | |
 | service_name, duration_minutes, price | snapshots | history unaffected by later service edits |
 | notes | text | internal staff note (never sent to model/customer) |
 | customer_note | text | from customer, ≤ 500 |
-| idempotency_key | text | unique per tenant |
+| idempotency_key | text not null | unique per tenant; `check (length(btrim(idempotency_key)) between 8 and 200)`. Every creation path must supply one: WhatsApp = inbound message id; dashboard/walk-in/phone = a per-render form token (hidden field, generated server-side, so a double-submit is one booking); API = caller-supplied header. The service rejects a missing key before the INSERT, and NOT NULL is the database backstop, since a plain `unique` would allow repeated NULLs |
 | version | int default 1 | optimistic lock |
 | rescheduled_from_start_at | timestamptz | last previous start (full trail in events) |
 | series_id | uuid null | **reserved** for recurring (future); no logic in v1 |
 | cancelled_at, cancelled_by_type ('customer','staff','system'), cancel_reason | | |
 | confirmed_at, completed_at, created_by | | |
-Constraints: `unique (id, tenant_id)`; `unique (tenant_id, reference)`; `unique (tenant_id, idempotency_key)`; `check (end_at > start_at)`; status/source checks;
+Constraints: `unique (id, tenant_id)`; `unique (tenant_id, reference)`; `unique (tenant_id, idempotency_key)` (key is NOT NULL); `check (end_at > start_at)`; `check (blocked_until >= end_at)`; status/source checks;
 **`exclude using gist (tenant_id with =, staff_id with =, blocked_during with &&) where (status in ('pending','confirmed'))`** — the double-booking backstop.
 
 Allowed transitions (enforced in service **and** by a small trigger for defence): `pending→confirmed|cancelled`, `confirmed→completed|no_show|cancelled`, terminal states immutable except `completed↔no_show` correction by owner.
