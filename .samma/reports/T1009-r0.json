@@ -1,0 +1,46 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1009",
+ "revision": 0,
+ "status": "completed",
+ "summary": "Phase 1 of the booking system, built to docs/booking/. Migration 0058 adds btree_gist, the customers phone-only identity columns (D-10, defaults keep every existing row 'whatsapp'), and booking_services, booking_staff (verified-number columns + trigger that clears verification when the number changes, D-12), booking_service_staff, booking_working_hours (generated app.timerange/daterange + GiST exclusion), booking_time_off, bookings (generated blocked_during, trigger-derived end_at/blocked_until, status-transition trigger, exclusion constraint bookings_no_overlap, NOT NULL idempotency key) and append-only booking_events. All new tables have RLS enabled and forced, backend-only grants, no DELETE. Registered in the test inventory.\n\nsaas/bookings.py provides availability (local wall-clock hours, per-date zoneinfo conversion, DST gap/ambiguity handling, buffer_after only), create/cancel/reschedule/set_status/update_notes, booking events, typed errors, HMAC signed slot tokens, idempotency keys with replay, optimistic version, staff row lock in id order with in-lock revalidation, 23P01 -> SlotUnavailable, and 'any specialist' allocation. Everything raises BookingsDisabled unless configuration.bookings.enabled is true (default false); no existing module imports it (tested). platform_admin/services/bookings.py adds validation, error mapping and audit-in-the-same-transaction wrappers.\n\nExit criteria: 50 threads on one slot give exactly 1 booking and 49 SlotUnavailable (repeated 5x, stable); an independent SQL overlap scan and raw-INSERT test prove the DB backstop; migration applies on a non-superuser operator role (btree_gist created without superuser) on PG16 locally.",
+ "changes": [
+  "db/migrations/0058_bookings_core.sql",
+  "saas/bookings.py",
+  "platform_admin/services/bookings.py",
+  "tests/saas_test_support.py",
+  "tests/test_saas_supabase_compat.py",
+  "tests/test_bookings_unit.py",
+  "tests/test_bookings_db.py",
+  "tests/test_migration_0058_path.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m unittest tests.test_bookings_unit tests.test_bookings_db tests.test_migration_numbering",
+   "passed": true,
+   "summary": "114 passed (40 unit incl. DST matrix; DB: RLS on all 7 tables, constraints, lifecycle, idempotency, 50-thread concurrency)",
+   "output_tail": "Ran 114 tests ... OK"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p 'test_*.py' (as root, local PG16)",
+   "passed": false,
+   "summary": "2821 run; 1 failure fixed afterwards (supabase_compat guard now allows btree_gist); 5 errors only because initdb refuses to run as root in this sandbox (test_saas_migration_runner variants and the new path test); the same baseline run before my change had 4 such errors",
+   "output_tail": "FAILED (failures=1, errors=5, skipped=17)"
+  },
+  {
+   "command": "su postgres: python -m unittest discover -s tests -p test_saas_migration_runner.py; python -m unittest tests.test_migration_0058_path",
+   "passed": true,
+   "summary": "38 OK (4 skipped); 0058 path test 6 OK on PG16 (PG17/18 skipped: binaries not installed here)",
+   "output_tail": "OK (skipped=2)"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p test_saas_supabase_compat.py",
+   "passed": true,
+   "summary": "23 passed after the guard update",
+   "output_tail": "OK"
+  }
+ ],
+ "findings_addressed": [],
+ "blocked_reason": "",
+ "notes": "Deviations: (1) The roadmap mentions 'widened CHECKs'; the DB design places all CHECK widening and automation_due_tenants() in 0059, so 0058 widens none. (2) tests/test_saas_supabase_compat.py FORBIDDEN regex now also permits 'create extension if not exists btree_gist' (trusted extension, decision D-1). (3) end_at is derived by trigger as well as blocked_until, for defence. (4) No DELETE grant exists, so time off cannot be removed yet; Phase 2 needs a design for that (e.g. cancel flag). (5) booking_staff verification columns and clearing trigger exist, but the VERIFY inbound flow is a later phase. Not run here: PG17/18 path tests and ui-screenshots job (no UI changed) - CI must confirm. No PR was opened (not requested in this run's rules); the branch is pushed. Local test DB only; no production access."
+}
