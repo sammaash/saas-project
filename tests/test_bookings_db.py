@@ -705,6 +705,14 @@ class SchemaConstraintTests(BookingsDbCase):
              "'+254700000002', now())"),
             ("booking_staff", "insert into public.booking_staff (tenant_id, display_name, wa_number, "
              "receives_alerts) values (app.current_tenant_id(), 'x', '+254700000001', true)"),
+            # Review r4 (D-12): a verified number with NO current number must be refused, with or
+            # without alerts ('=' against NULL would have let both through).
+            ("booking_staff", "insert into public.booking_staff (tenant_id, display_name, wa_number, "
+             "wa_verified_number, wa_verified_at) values (app.current_tenant_id(), 'x', null, "
+             "'+254700000002', now())"),
+            ("booking_staff", "insert into public.booking_staff (tenant_id, display_name, wa_number, "
+             "wa_verified_number, wa_verified_at, receives_alerts) values (app.current_tenant_id(), 'x', "
+             "null, '+254700000002', now(), true)"),
             ("booking_time_off", "insert into public.booking_time_off (tenant_id, start_at, end_at) "
              "values (app.current_tenant_id(), now(), now())"),
             ("booking_time_off", "insert into public.booking_time_off (tenant_id, start_at, end_at, kind) "
@@ -831,6 +839,23 @@ class SchemaConstraintTests(BookingsDbCase):
             cur.execute("update public.booking_staff set wa_number = '+254700000009' where id = %s "
                         "returning receives_alerts, wa_verified_number", (self.s1,))
             self.assertEqual(cur.fetchone(), (False, None))              # cleared, alerts off
+            # Review r4: clearing the number directly cannot leave a verified number behind, and a
+            # raw update that sets a verified number while the current number is NULL is refused.
+            cur.execute("update public.booking_staff set wa_number = null where id = %s "
+                        "returning wa_verified_number, receives_alerts", (self.s1,))
+            self.assertEqual(cur.fetchone(), (None, False))
+            cur.execute("savepoint n")
+            with self.assertRaises(psycopg.errors.CheckViolation):
+                cur.execute("update public.booking_staff set wa_verified_number = '+254700000009', "
+                            "wa_verified_at = now(), receives_alerts = true where id = %s", (self.s1,))
+            cur.execute("rollback to savepoint n")
+            # Valid: current number, verified to that number, alerts on.
+            cur.execute("update public.booking_staff set wa_number = '+254700000009' where id = %s",
+                        (self.s1,))
+            cur.execute("update public.booking_staff set wa_verified_number = wa_number, "
+                        "wa_verified_at = now(), receives_alerts = true where id = %s "
+                        "returning receives_alerts", (self.s1,))
+            self.assertEqual(cur.fetchone(), (True,))
 
     def test_service_name_is_unique_per_tenant_ignoring_case(self):
         with self.assertRaises(Exception) as caught:

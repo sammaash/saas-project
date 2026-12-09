@@ -132,10 +132,14 @@ create table public.booking_staff (
   -- A verified number is always the CURRENT number; the trigger below clears it on any change.
   constraint booking_staff_verified_check
     check ((wa_verified_number is null) = (wa_verified_at is null)
-           and (wa_verified_number is null or wa_verified_number = wa_number)),
+           -- IS NOT DISTINCT FROM, not '=': with wa_number NULL, '=' yields NULL and a CHECK
+           -- passes on NULL, which would let a verified number exist without a current number.
+           and (wa_verified_number is null or wa_verified_number is not distinct from wa_number)),
   -- D-12: only a verified number may receive staff alerts or digests.
   constraint booking_staff_alerts_verified_check
-    check (not receives_alerts or wa_verified_number is not null),
+    check (not receives_alerts
+           or (wa_number is not null and wa_verified_number is not null
+               and wa_verified_number = wa_number and wa_verified_at is not null)),
   constraint booking_staff_verify_attempts_check check (wa_verify_attempts between 0 and 5),
   constraint booking_staff_alert_scope_check
     check (alert_scope in ('assigned_only', 'all_bookings')),
