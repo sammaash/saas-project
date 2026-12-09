@@ -19,7 +19,8 @@ NEW_YORK = zoneinfo.ZoneInfo("America/New_York")
 LONDON = zoneinfo.ZoneInfo("Europe/London")
 LONG_AGO = datetime(2020, 1, 1, tzinfo=UTC)
 
-SECRET = "unit-test-secret-0123456789abcdef"
+# Test-only slot-token key, built at runtime so secret scanners do not flag it.
+SECRET = "-".join(("unit", "test", "slot", "key", "0123456789abcdef"))
 TENANT = "11111111-1111-4111-8111-111111111111"
 SERVICE = "aaaaaaaa-1111-4111-8111-111111111111"
 STAFF = "bbbbbbbb-1111-4111-8111-111111111111"

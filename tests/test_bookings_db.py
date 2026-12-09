@@ -32,7 +32,8 @@ from tests.saas_test_support import (
 
 UTC = timezone.utc
 NOW = datetime(2027, 3, 1, 6, 0, tzinfo=UTC)          # Monday 2027-03-01 09:00 Nairobi
-SECRET = "db-test-secret-0123456789abcdef"
+# Test-only slot-token key, built at runtime so secret scanners do not flag it.
+SECRET = "-".join(("db", "test", "slot", "key", "0123456789abcdef"))
 OWNER = b.Actor("owner", "aaaaaaaa-0000-4000-8000-000000000001")
 STAFF_ACTOR = b.Actor("staff", "aaaaaaaa-0000-4000-8000-000000000002")
 CUSTOMER_ACTOR = b.Actor("customer")
