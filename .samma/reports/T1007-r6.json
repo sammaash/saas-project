@@ -1,0 +1,60 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1007",
+  "revision": 6,
+  "status": "completed",
+  "summary": "Owner-approved fixes for the revision-5 docs review (1 major, 2 minor).\n\n1. Staff number verification (major, decision D-12): staff WhatsApp alerts and daily schedules now go only to a verified staff number. The owner or staff member presses Verify number; a 6-digit one-time code (hash stored, 30 min expiry, 5 attempts) is shown on screen; the staff member sends VERIFY <code> from that WhatsApp number, and the inbound handler accepts it only if the sender's number equals the configured number. Changing the number clears verification (service and trigger). Fan-out and digest creation skip unverified numbers, and the send guard re-checks at send time (skipped(number_not_verified)). Unverified staff get dashboard alerts only. Events go to public.audit_log without the number or code. DATABASE 2.2, AUTOMATION 3 and 7, DASHBOARD 3.6, EXECUTIVE_SUMMARY D-12, TEST_STRATEGY.\n2. booking_events (minor): the event CHECK now lists every value exactly, including customer_identity_merged and the reminder_* events.\n3. Working-hours overlap (minor): exact DDL with app.timerange and generated hours_during / effective_during columns, exclusion constraint on tenant, staff, weekday, hours and effective period, half-open time ranges, and replace_schedule(staff, D, rows) for future-dated schedules; test rows added.",
+  "changes": [
+    "docs/booking/BOOKING_DATABASE_DESIGN.md",
+    "docs/booking/BOOKING_AUTOMATION_DESIGN.md",
+    "docs/booking/BOOKING_DASHBOARD_DESIGN.md",
+    "docs/booking/BOOKING_EXECUTIVE_SUMMARY.md",
+    "docs/booking/BOOKING_TEST_STRATEGY.md",
+    ".samma/reports/T1007-r6.json"
+  ],
+  "tests": [
+    {
+      "command": "grep -rn wa_verified docs/booking",
+      "passed": true,
+      "summary": "Verification columns and the send rule are referenced consistently in DATABASE, AUTOMATION and TEST_STRATEGY",
+      "output_tail": "9 matches"
+    },
+    {
+      "command": "grep -rn -e 'no_wa_number' -e 'number_not_verified' docs/booking",
+      "passed": true,
+      "summary": "Digest reasons include number_not_verified; fan-out and send guard use it",
+      "output_tail": ""
+    },
+    {
+      "command": "grep -rn 'customer_identity_merged' docs/booking",
+      "passed": true,
+      "summary": "Listed in the booking_events CHECK (2.7) and written by phone-only promotion (2.8b)",
+      "output_tail": ""
+    },
+    {
+      "command": "grep -rn -e hours_during -e effective_during docs/booking",
+      "passed": true,
+      "summary": "Exclusion constraint and generated columns defined in DATABASE 2.4; test rows in TEST_STRATEGY",
+      "output_tail": ""
+    }
+  ],
+  "findings_addressed": [
+    {
+      "title": "Staff WhatsApp notifications can expose booking details to unverified staff phone numbers",
+      "action": "fixed",
+      "reason": "Verification by VERIFY <code> from the number itself; changes clear it; alerts and digests only to verified numbers, re-checked at send time; audit without number or code (D-12)."
+    },
+    {
+      "title": "`customer_identity_merged` event is used but not listed in `booking_events` values",
+      "action": "fixed",
+      "reason": "The event CHECK lists every value exactly, including customer_identity_merged."
+    },
+    {
+      "title": "Working-hours overlap constraint is underspecified for effective date ranges",
+      "action": "fixed",
+      "reason": "Exact DDL (app.timerange, generated ranges, exclusion constraint) and replace_schedule semantics for future-dated changes; test cases added."
+    }
+  ],
+  "blocked_reason": "",
+  "notes": "Documentation-only (design / docs task). Fix written outside a Claude session with the owner's approval and sent with the owner's Re-review action."
+}

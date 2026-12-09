@@ -1,0 +1,47 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1007",
+  "revision": 7,
+  "status": "completed",
+  "summary": "Owner-approved fixes for the revision-6 review (1 major, 1 minor).\n\n1. Staff number binding (major): the destination of a staff alert or digest is always the row's wa_number_snapshot. At send time the guard requires snapshot = current wa_number = wa_verified_number (verified), otherwise skipped(number_changed) or skipped(number_not_verified). Changing a staff number stops that staff member's pending rows (stopped(number_changed)) in the same transaction. booking_staff_digests gains wa_number_snapshot. A queued row can never go to an old number or silently change recipient. DATABASE 2.2 and 2.8a, AUTOMATION 3, TEST_STRATEGY.\n2. Append-only booking_events (minor): the phone-only merge re-points only current bookings; booking_events are never updated, history resolves old ids through the customer_identity_merged event. DATABASE 2.8b, TEST_STRATEGY.",
+  "changes": [
+    "docs/booking/BOOKING_DATABASE_DESIGN.md",
+    "docs/booking/BOOKING_AUTOMATION_DESIGN.md",
+    "docs/booking/BOOKING_TEST_STRATEGY.md",
+    ".samma/reports/T1007-r7.json"
+  ],
+  "tests": [
+    {
+      "command": "grep -rn wa_number_snapshot docs/booking",
+      "passed": true,
+      "summary": "Snapshot is the only destination; send rule and digest column defined; AUTOMATION fan-out matches",
+      "output_tail": ""
+    },
+    {
+      "command": "grep -rn number_changed docs/booking",
+      "passed": true,
+      "summary": "stopped/skipped(number_changed) defined in DATABASE 2.2, 2.8a, AUTOMATION 3 and tested in TEST_STRATEGY",
+      "output_tail": ""
+    },
+    {
+      "command": "grep -rn -i -e re-point -e repoint docs/booking",
+      "passed": true,
+      "summary": "Only bookings are re-pointed; booking_events grants stay select, insert",
+      "output_tail": "DATABASE 147; TEST_STRATEGY 15, 19"
+    }
+  ],
+  "findings_addressed": [
+    {
+      "title": "Staff notification guard does not bind pending rows to the currently verified number",
+      "action": "fixed",
+      "reason": "Destination = row snapshot only; send requires snapshot = current = verified number; number change stops pending rows."
+    },
+    {
+      "title": "Phone-only merge flow conflicts with append-only `booking_events` semantics",
+      "action": "fixed",
+      "reason": "Only bookings are re-pointed; booking_events never updated; history resolved via the merge event."
+    }
+  ],
+  "blocked_reason": "",
+  "notes": "Documentation-only (design / docs task). Fix written outside a Claude session with the owner's approval."
+}

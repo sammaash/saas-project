@@ -1,0 +1,20 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1007",
+  "revision": 4,
+  "status": "completed",
+  "summary": "Owner-approved fix of the three minor findings from the revision-3 review (commit d653928).\n\n1. Buffer range: bookings now have buffer_after_minutes and a trigger-maintained blocked_until (end_at + buffer, set by a BEFORE INSERT OR UPDATE trigger, since timestamptz + interval is STABLE and cannot be used in a generated column or exclusion constraint). blocked_during is generated as tstzrange(start_at, blocked_until, '[)'), and the gist exclusion constraint uses it.\n2. Idempotency: idempotency_key is text NOT NULL with a length check, unique per tenant, and every creation path names its key source.\n3. Verbal consent can be recorded only for customers with identity_kind = 'whatsapp'; phone-only contacts are rejected by record_consent and stay skipped until promoted.\n\nThe test strategy gained rows for the buffer range, the NOT NULL key and the phone-only consent rejection.",
+  "changes": ["docs/booking/BOOKING_DATABASE_DESIGN.md", "docs/booking/BOOKING_AUTOMATION_DESIGN.md", "docs/booking/BOOKING_TEST_STRATEGY.md", "docs/booking/BOOKING_SYSTEM_ARCHITECTURE.md", ".samma/reports/T1007-r4.json"],
+  "tests": [
+    {"command": "grep -rn -e blocked_until -e blocked_during docs/booking", "passed": true, "summary": "blocked_until is trigger-set and blocked_during is generated from it; the exclusion constraint in DATABASE_DESIGN and ARCHITECTURE both use blocked_during", "output_tail": "7 matches: DATABASE 72, 73, 86, 87; ARCHITECTURE 103, 115; TEST_STRATEGY 13"},
+    {"command": "grep -rn -i 'idempotency_key' docs/booking", "passed": true, "summary": "Declared text not null with a length check and unique per tenant; ARCHITECTURE uses the same key", "output_tail": "DATABASE 80, 86; ARCHITECTURE 73, 116"},
+    {"command": "grep -rn -i \"identity_kind *= *'whatsapp'\" docs/booking", "passed": true, "summary": "Verbal consent is limited to WhatsApp customers; phone-only contacts cannot have consent recorded", "output_tail": "AUTOMATION 70; DATABASE 135, 138"}
+  ],
+  "findings_addressed": [
+    {"title": "Generated `blocked_during` expression is underspecified and appears inconsistent with the column name", "action": "fixed", "reason": "Defined as generated tstzrange(start_at, blocked_until, '[)') with blocked_until maintained by a trigger, because end_at + interval is not immutable."},
+    {"title": "Idempotency key is relied on but not declared non-null", "action": "fixed", "reason": "idempotency_key text not null with check (length(btrim(idempotency_key)) between 8 and 200); a source is named for each channel."},
+    {"title": "Verbal consent wording should explicitly exclude phone-only contacts", "action": "fixed", "reason": "record_consent only for identity_kind = 'whatsapp'; phone-only contacts are rejected and stay skipped(phone_only_contact) until promoted."}
+  ],
+  "blocked_reason": "",
+  "notes": "Documentation-only; no code or migrations changed, so no application test suite was run. Checks are grep-based doc consistency checks only. Fix written outside a Claude session and sent for review with the owner's Re-review action."
+}
