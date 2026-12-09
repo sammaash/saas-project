@@ -1,0 +1,61 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1013",
+  "revision": 0,
+  "status": "completed",
+  "summary": "Bookings Phase 2a: the owner can now set up a salon from the dashboard when bookings are switched on; with the flag off (or business model 'products') every /t/<tenant>/bookings route is a plain 404 and the navigation is unchanged for all tenants.\n\nEnable switch: a new 'Bookings' tab on the platform-admin business page (business_model products|services|hybrid + bookings.enabled), implemented as a 'bookings' section of the existing configuration editor so it merges, is audited like other configuration changes (tenant.config_updated) plus bookings.switch_changed with the values. Nothing is deleted when switching. Navigation: Bookings item (new i-calendar sprite) only when enabled and model != products; 'services' hides Catalogue/Quotations from the sidebar and swaps Catalogue for Bookings in the phone bar; hiding is cosmetic, every route checks membership/role and the flag server-side.\n\nScreens: Services (list active-then-archived, create/edit with notice/advance overrides, archive/restore, staff assignment with per-staff duration/price, hybrid-only linked product), Team (specialists, optional login link, E.164 number shown as 'Not verified', activate/deactivate; no sending, no verification, alerts toggle hidden), weekly hours editor (split shifts via extra rows, replace_schedule in one transaction, overlap and date conflicts shown as form errors), time off per specialist (add/edit, all-day, tenant timezone) and owner-only closures, and owner-only Settings (granularity, notice, max advance, cancellation cut-off, auto-confirm vs manual) stored in configuration.bookings and read back through parse_settings with bounds enforced. Staff: Services/Team read-only, own time off only when their login is linked to a specialist, colleagues' WhatsApp numbers hidden; closures and Settings return 403. Core additions in saas/bookings.py reuse the Phase 1 functions; the dashboard wrapper writes audit rows in the same tenant transaction (platform_record_audit is platform-admin only, so the Phase 1 wrapper's audit.record could not be used by a business owner; the Phase 1 wrapper tests were repointed at the new _audit helper).",
+  "changes": [
+    "docs/booking/BOOKING_DASHBOARD_DESIGN.md",
+    "docs/booking/BOOKING_IMPLEMENTATION_ROADMAP.md",
+    "platform_admin/routes/__init__.py",
+    "platform_admin/routes/tenant_dashboard.py",
+    "platform_admin/services/bookings.py",
+    "platform_admin/services/bot_config.py",
+    "platform_admin/static/app.css",
+    "platform_admin/templates/_icons.html",
+    "platform_admin/templates/_macros.html",
+    "platform_admin/templates/_nav.html",
+    "platform_admin/templates/tenant/_bookings_macros.html",
+    "platform_admin/templates/tenant/bookings_service.html",
+    "platform_admin/templates/tenant/bookings_services.html",
+    "platform_admin/templates/tenant/bookings_settings.html",
+    "platform_admin/templates/tenant/bookings_staff.html",
+    "platform_admin/templates/tenant/bookings_team.html",
+    "platform_admin/templates/tenant/bookings_time_off.html",
+    "platform_admin/templates/tenant_bookings.html",
+    "saas/bookings.py",
+    "scripts/ui_screenshots.py",
+    "tests/test_bookings_dashboard.py",
+    "tests/test_bookings_db.py",
+    "tests/test_tenant_config_partial_updates.py"
+  ],
+  "tests": [
+    {
+      "command": "python -m unittest tests.test_bookings_dashboard tests.test_bookings_db tests.test_bookings_unit",
+      "passed": true,
+      "summary": "148 passed (35 new dashboard tests, PostgreSQL 16, real app_backend role)",
+      "output_tail": "Ran 148 tests in 22.144s\n\nOK"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p \"test_*.py\" (full suite, PostgreSQL 16 sandbox)",
+      "passed": true,
+      "summary": "2900 run, no failure caused by this change; 5 errors are 'not run (environment)': test_migration_0058_path (setUpClass) and 4 test_saas_migration_runner variant tests need initdb, which the root sandbox user cannot run (they fail identically on the base commit). An earlier run showed 4 test_saas_isolation failures caused only by my local UI-screenshot run having seeded rows into the throwaway DB; on a freshly migrated database test_saas_isolation passes (33 OK).",
+      "output_tail": "Ran 2900 tests; the only errors were the 5 initdb-dependent tests listed above (not run, environment)"
+    },
+    {
+      "command": "python scripts/ui_screenshots.py (Chromium, local_dev_server on a throwaway DB, 4 widths)",
+      "passed": true,
+      "summary": "253 captures, 0 problems, incl. the 11 new bookings pages (no CSP/console errors, no horizontal overflow under 640 px, flag-off page is 404)",
+      "output_tail": "253 captures, 0 with problems."
+    },
+    {
+      "command": "PostgreSQL 17 and 18 role-emulation / non-superuser migration tests",
+      "passed": false,
+      "summary": "not run (environment): initdb cannot run as root in this sandbox; no migration or schema change was made, so CI's PG16/17/18 run is the authority",
+      "output_tail": ""
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "NO migration and NO schema change. Follow-ups recorded for the owner: (1) 'Remove time off' is not possible (booking_time_off has no DELETE grant by design); only edit is offered. (2) Un-assigning a specialist from a service is also not possible for the same reason (booking_service_staff has no DELETE grant): the UI only adds assignments/edits overrides; deactivate the specialist or archive the service instead. Both need a reviewed migration if wanted.\nReview points: (a) the Phase 1 wrapper's audit.record (platform function) cannot be used by tenant owners, so audit rows are now inserted in the same tenant transaction with actor_type 'system' and actor_user_id = the human (as quotations/embedded signup do); the old wrapper tests patch _audit instead; test_only_the_dashboard_reaches_the_bookings_service replaces the Phase 1 'nobody imports it' guard (now: only the wrapper imports the core, only the two route modules import the wrapper). (b) Registering the 'bookings' section changes the configuration read API's section list (test list updated). (c) For tenants using Bot Studio versions, the platform-admin switch becomes a draft (D-05) like every configuration edit; the owner Settings page writes the live configuration directly. (d) The tenant nav calls a cached (30 s) settings read per page for tenants; routes always read fresh. (e) The login-link dropdown labels logins by role and short id because the tenant side stores no emails. (f) ui_screenshots.py now enables bookings (hybrid) for the seeded Test Bakery through the platform-admin form and adds one fictional service/specialist/time-off entry on the throwaway CI database; CI workflow files were not touched. (g) Commit trailers carry no model identifier.\nPhase 2b (calendar, list, booking detail, new booking) is not started; the subnav and bookings_home are ready for it (see BOOKING_DASHBOARD_DESIGN.md section 6)."
+}
