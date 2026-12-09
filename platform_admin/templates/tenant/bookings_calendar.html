@@ -1,0 +1,119 @@
+{% extends "tenant/base.html" %}
+{% from "tenant/_bookings_macros.html" import subnav, status_badge with context %}
+{% from "_nav.html" import icon %}
+{% block title %}Calendar{% endblock %}
+{% block content %}
+{% set week = data.view == 'week' %}
+<div class="page-head">
+  <div><h1>Calendar</h1><p>{{ data.week_label if week else data.focus.strftime('%A %d %B %Y') }} · times in {{ data.tz_name }}</p></div>
+  <div class="actions"><a class="button" href="{{ url_for('tenant_dashboard.bookings_new', tenant_id=g.tenant_id) }}">{{ icon('plus') }}<span>New booking</span></a></div>
+</div>
+<div class="bookings-layout">
+  {{ subnav('calendar') }}
+  <div>
+    <form method="get" class="card cal-controls" aria-label="Calendar filters">
+      <input type="hidden" name="view" value="{{ data.view }}">
+      <div class="cal-view" role="group" aria-label="View">
+        <a class="button small {{ '' if not week else 'secondary' }}" href="{{ url_for('tenant_dashboard.bookings_home', tenant_id=g.tenant_id, view='day', date=data.focus.isoformat(), staff=data.staff_id or none, cancelled='1' if data.show_cancelled else none) }}"{% if not week %} aria-current="true"{% endif %}>Day</a>
+        <a class="button small cal-week-toggle {{ 'secondary' if not week else '' }}" href="{{ url_for('tenant_dashboard.bookings_home', tenant_id=g.tenant_id, view='week', date=data.focus.isoformat(), staff=data.staff_id or none, cancelled='1' if data.show_cancelled else none) }}"{% if week %} aria-current="true"{% endif %}>Week</a>
+      </div>
+      <label>Date <input type="date" name="date" value="{{ data.focus.isoformat() }}"></label>
+      <label>Specialist
+        <select name="staff">
+          {% if not week %}<option value="">All specialists</option>{% endif %}
+          {% for s in data.staff_options %}<option value="{{ s.id }}" {{ 'selected' if s.id == data.staff_id }}>{{ s.name }}</option>{% endfor %}
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" name="cancelled" value="1" {{ 'checked' if data.show_cancelled }}> Show cancelled</label>
+      <button type="submit" class="secondary small">Update</button>
+    </form>
+
+    <nav class="cal-nav" aria-label="Change date">
+      <a class="button secondary small" href="{{ url_for('tenant_dashboard.bookings_home', tenant_id=g.tenant_id, view=data.view, date=data.prev_date.isoformat(), staff=data.staff_id or none, cancelled='1' if data.show_cancelled else none) }}">&larr; Previous {{ 'week' if week else 'day' }}</a>
+      <a class="button secondary small" href="{{ url_for('tenant_dashboard.bookings_home', tenant_id=g.tenant_id, view=data.view, date=data.today.isoformat(), staff=data.staff_id or none, cancelled='1' if data.show_cancelled else none) }}">Today</a>
+      <a class="button secondary small" href="{{ url_for('tenant_dashboard.bookings_home', tenant_id=g.tenant_id, view=data.view, date=data.next_date.isoformat(), staff=data.staff_id or none, cancelled='1' if data.show_cancelled else none) }}">Next {{ 'week' if week else 'day' }} &rarr;</a>
+    </nav>
+
+    {% if not data.has_staff %}
+    <div class="card empty-state">
+      {{ icon('calendar') }}
+      <h2>No specialists yet</h2>
+      <p>Add the people who perform your services and set their weekly hours; the calendar then shows their day here.</p>
+      <a class="button" href="{{ url_for('tenant_dashboard.bookings_team', tenant_id=g.tenant_id) }}">Go to Team</a>
+    </div>
+    {% else %}
+    {% if data.booking_count == 0 %}
+    <p class="card cal-empty-note" role="status">No bookings {{ 'this week' if week else 'on this day' }}. Time off and closed hours are shaded.</p>
+    {% endif %}
+
+    {% if week %}<p class="card cal-phone-note" role="note">The week view needs a wider screen. <a href="{{ url_for('tenant_dashboard.bookings_home', tenant_id=g.tenant_id, view='day', date=data.focus.isoformat(), staff=data.staff_id or none) }}">Open the day view</a>.</p>{% endif %}
+
+    <div class="cal-scroll {{ 'cal-week' if week else 'cal-day' }}">
+      <table class="cal-grid keep-table" aria-label="{{ 'Week of ' ~ data.week_label if week else 'Bookings on ' ~ data.focus.strftime('%A %d %B %Y') }}, times in {{ data.tz_name }}">
+        <thead>
+          <tr>
+            <th scope="col" class="cal-time-head">Time</th>
+            {% for col in data.columns %}
+            <th scope="col" class="{{ 'cal-today' if col.is_today }}">{{ col.label }}{% if col.inactive %} <span class="muted">(inactive)</span>{% endif %}</th>
+            {% endfor %}
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in data.grid %}
+          <tr>
+            <th scope="row" class="cal-time">{{ row.label }}</th>
+            {% for cell in row.cells %}
+              {% if cell.type == 'empty' %}
+              <td class="cal-slot{{ ' cal-closed' if cell.off }}"></td>
+              {% elif cell.type == 'cluster' %}
+              <td class="cal-cell" rowspan="{{ cell.rowspan }}">
+                {% for item in cell.blocks %}
+                  {% if item.kind == 'booking' %}
+                  <a class="cal-block bk-{{ item.status }}" href="{{ url_for('tenant_dashboard.bookings_detail', tenant_id=g.tenant_id, booking_id=item.id) }}">
+                    <span class="cal-time-label">{% if item.continues_from %}&larr; {% endif %}{{ item.time_label }}{% if item.continues_to %} &rarr;{% endif %}</span>
+                    <strong>{{ item.first_name }}</strong>
+                    <span class="cal-service">{{ item.service }}</span>
+                    {{ status_badge(item.status, item.status_label) }}
+                  </a>
+                  {% else %}
+                  <div class="cal-block cal-off-block" aria-label="{{ item.label }}{{ ': ' ~ item.reason if item.reason }}">
+                    <span class="cal-time-label">{{ item.time_label }}</span>
+                    <strong>{{ item.label }}</strong>{% if item.reason %}<span class="cal-service">{{ item.reason }}</span>{% endif %}
+                  </div>
+                  {% endif %}
+                {% endfor %}
+              </td>
+              {% endif %}
+            {% endfor %}
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+
+    {% if not week %}
+    <section class="cal-agenda" aria-label="Day list">
+      <h2>{{ data.focus.strftime('%A %d %B') }}</h2>
+      {% if not data.agenda %}<p class="muted">Nothing booked.</p>{% endif %}
+      <ol>
+        {% for item in data.agenda %}
+        <li class="{{ 'cal-off-block' if item.kind != 'booking' }}">
+          {% if item.kind == 'booking' %}
+          <a class="cal-agenda-item bk-{{ item.status }}" href="{{ url_for('tenant_dashboard.bookings_detail', tenant_id=g.tenant_id, booking_id=item.id) }}">
+            <span class="cal-time-label">{{ item.time_label }}</span>
+            <strong>{{ item.first_name }}</strong> · {{ item.service }}
+            <span class="muted">with {{ item.column }}</span> {{ status_badge(item.status, item.status_label) }}
+          </a>
+          {% else %}
+          <span class="cal-time-label">{{ item.time_label }}</span> <strong>{{ item.label }}</strong>
+          <span class="muted">{{ item.column }}{{ ' · ' ~ item.reason if item.reason }}</span>
+          {% endif %}
+        </li>
+        {% endfor %}
+      </ol>
+    </section>
+    {% endif %}
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

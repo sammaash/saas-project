@@ -40,6 +40,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import zoneinfo
 from dataclasses import dataclass
@@ -763,7 +764,7 @@ def _availability(
 def get_availability(
     tenant_id: str, service_id: str, date_from: date, date_to: date, staff_id: str | None = None,
     *, now: datetime | None = None, secret: str | bytes | None = None,
-    cursor: Any = None, url: str | None = None,
+    exclude_booking_id: str | None = None, cursor: Any = None, url: str | None = None,
 ) -> list[Slot]:
     """Bookable slots (local dates ``date_from..date_to`` inclusive), each with a signed token.
 
@@ -783,7 +784,8 @@ def get_availability(
         if not service["is_active"]:
             raise ServiceInactive("service is not active")
         staff = _eligible_staff(cur, service_id, staff_id)
-        per_staff = _availability(cur, settings, service, staff, date_from, date_to, current)
+        per_staff = _availability(cur, settings, service, staff, date_from, date_to, current,
+                                  exclude_booking_id)
     durations = {str(s["id"]): int(s["duration_minutes"]) for s in staff}
     slots: list[Slot] = []
     if staff_id is None:
@@ -1117,6 +1119,87 @@ def list_bookings(
             "and (%s::text is null or status = %s::text) "
             "and (%s::uuid is null or customer_id = %s::uuid) order by start_at, id limit %s",
             (start, end, staff_id, staff_id, status, status, customer_id, customer_id, limit))
+        return _rows(cur)
+
+
+def _like_escape(text: str) -> str:
+    return text.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+
+
+def search_bookings(
+    tenant_id: str, *, start: datetime | None = None, end: datetime | None = None,
+    statuses: Sequence[str] | None = None, staff_id: str | None = None, source: str | None = None,
+    customer_id: str | None = None, query: str | None = None,
+    exclude_upcoming_from: datetime | None = None, newest_first: bool = False,
+    limit: int = 25, offset: int = 0, cursor: Any = None, url: str | None = None,
+) -> tuple[list[dict[str, Any]], int]:
+    """Filtered, paginated bookings for the dashboard list: ``(rows, total)``.
+
+    ``start`` / ``end`` bound ``start_at`` (``[start, end)``; either may be None). ``query`` matches
+    the customer's name, phone digits or the booking reference. ``exclude_upcoming_from`` leaves out
+    pending/confirmed bookings starting at or after that instant (the customer "history" view).
+    Every statement is tenant-scoped; user text only ever reaches the database as parameters.
+    """
+    start = _aware_utc(start, "start") if start is not None else None
+    end = _aware_utc(end, "end") if end is not None else None
+    exclude_from = (_aware_utc(exclude_upcoming_from, "exclude_upcoming_from")
+                    if exclude_upcoming_from is not None else None)
+    statuses = list(statuses) if statuses else None
+    if statuses is not None and any(s not in TRANSITIONS for s in statuses):
+        raise InvalidInput("unknown status")
+    if source is not None and source not in SOURCES:
+        raise InvalidInput("unknown source")
+    staff_id = _uuid(staff_id, "staff_id") if staff_id else None
+    customer_id = _uuid(customer_id, "customer_id") if customer_id else None
+    limit = max(1, min(int(limit), 200))
+    offset = max(0, int(offset))
+    text = (query or "").strip()[:80]
+    like = f"%{_like_escape(text.lower())}%" if text else None
+    digits = re.sub(r"\D", "", text)
+    digit_like = f"%{digits}%" if len(digits) >= 3 else None
+    where = (
+        "b.tenant_id = app.current_tenant_id() "
+        "and (%s::timestamptz is null or b.start_at >= %s) "
+        "and (%s::timestamptz is null or b.start_at < %s) "
+        "and (%s::text[] is null or b.status = any(%s::text[])) "
+        "and (%s::uuid is null or b.staff_id = %s::uuid) "
+        "and (%s::text is null or b.source = %s::text) "
+        "and (%s::uuid is null or b.customer_id = %s::uuid) "
+        "and (%s::timestamptz is null or not (b.status in ('pending', 'confirmed') "
+        "     and b.start_at >= %s)) "
+        "and (%s::text is null or upper(b.reference) like upper(%s) escape '!' or exists ("
+        "     select 1 from public.customers c where c.id = b.customer_id "
+        "     and c.tenant_id = app.current_tenant_id() and ("
+        "       lower(coalesce(c.name, '')) like %s escape '!' "
+        "       or (%s::text is not null and regexp_replace(coalesce(c.phone_normalized, c.wa_id), "
+        "           '[^0-9]', '', 'g') like %s))))"
+    )
+    params = (start, start, end, end, statuses, statuses, staff_id, staff_id, source, source,
+              customer_id, customer_id, exclude_from, exclude_from, like, like, like,
+              digit_like, digit_like)
+    order = "b.start_at desc, b.id" if newest_first else "b.start_at, b.id"
+    with _translated(), _session(tenant_id, cursor, url) as cur:
+        _require_enabled(cur)
+        cur.execute(f"select count(*) from public.bookings b where {where}", params)
+        total = int(cur.fetchone()[0])
+        cur.execute(f"select b.* from public.bookings b where {where} order by {order} "
+                    "limit %s offset %s", params + (limit, offset))
+        return _rows(cur), total
+
+
+def time_off_between(
+    tenant_id: str, start: datetime, end: datetime, *, cursor: Any = None, url: str | None = None,
+) -> list[dict[str, Any]]:
+    """Every time-off entry (specialist ones and tenant-wide closures) overlapping ``[start, end)``."""
+    start, end = _aware_utc(start, "start"), _aware_utc(end, "end")
+    if end <= start or end - start > timedelta(days=MAX_RANGE_DAYS + 2):
+        raise InvalidInput("range must be positive and at most 64 days")
+    with _translated(), _session(tenant_id, cursor, url) as cur:
+        _require_enabled(cur)
+        cur.execute(
+            "select id, staff_id, start_at, end_at, kind, reason from public.booking_time_off "
+            "where tenant_id = app.current_tenant_id() and start_at < %s and end_at > %s "
+            "order by start_at, id limit 1000", (end, start))
         return _rows(cur)
 
 

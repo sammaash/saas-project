@@ -35,6 +35,7 @@ import json
 import os
 import sys
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -120,7 +121,12 @@ BUSINESS_PAGES: tuple[Page, ...] = (
     # Bookings setup screens (Phase 2a). The run enables bookings for the seeded Test Bakery through
     # the platform-admin switch and adds one service and one specialist (_seed_bookings), so
     # these pages render with data; the detail pages are added at run time with real ids.
-    Page("biz_bookings", f"{OWNER_T}/bookings", expect_path=f"{OWNER_T}/bookings/services"),
+    # Phase 2b: the calendar is the Bookings landing page; the busy day, week, detail and
+    # new-booking-with-slots pages are added at run time (_seed_bookings) with real ids.
+    Page("biz_bookings", f"{OWNER_T}/bookings"),
+    Page("biz_bookings_calendar_empty", f"{OWNER_T}/bookings?date=2030-01-16"),
+    Page("biz_bookings_list", f"{OWNER_T}/bookings/list"),
+    Page("biz_bookings_new", f"{OWNER_T}/bookings/new"),
     Page("biz_bookings_services", f"{OWNER_T}/bookings/services"),
     Page("biz_bookings_service_new", f"{OWNER_T}/bookings/services/new"),
     Page("biz_bookings_team", f"{OWNER_T}/bookings/team"),
@@ -352,7 +358,50 @@ def _seed_bookings(page, base_url: str) -> tuple[Page, ...]:
             pages.append(Page("biz_bookings_time_off", href))
             # The confirmation step is a normal page (nothing is removed by opening it).
             pages.append(Page("biz_bookings_time_off_remove", f"{href}/remove"))
+    if service and staff:
+        pages.extend(_seed_calendar(page, base_url, service.rsplit("/", 1)[1]))
     return tuple(pages)
+
+
+def _next_monday() -> str:
+    """The Monday at least a week away (the seeded specialist works Mondays 09:00-17:00)."""
+    day = date.today() + timedelta(days=7)
+    return (day + timedelta(days=(7 - day.weekday()) % 7)).isoformat()
+
+
+def _seed_calendar(page, base_url: str, service_id: str) -> list[Page]:
+    """Take three fictional bookings on one Monday through the real form (once), then return the
+    calendar (busy day and week), list, detail and new-booking-with-slots pages for it."""
+    root = f"{base_url}{OWNER_T}/bookings"
+    day = _next_monday()
+    page.goto(f"{root}/list?from={day}&to={day}", wait_until="networkidle")
+    detail = None
+    links = page.locator("table a[href*='/bookings/']")
+    if not links.count():
+        for index, name in ((0, "Amina Test"), (2, "Brian Test"), (5, "Chidi Test")):
+            page.goto(f"{root}/new", wait_until="networkidle")
+            page.select_option("select[name=service_id]", service_id)
+            page.fill("input[name=date]", day)
+            with page.expect_navigation(wait_until="networkidle"):
+                page.click("button[name=action][value=show]")
+            page.fill("input[name=new_name]", name)
+            with page.expect_navigation(wait_until="networkidle"):
+                page.locator("button.slot").nth(index).click()
+            detail = urlsplit(page.url).path
+        page.goto(f"{root}/list?from={day}&to={day}", wait_until="networkidle")
+    if detail is None:
+        detail = page.locator("table a[href*='/bookings/']").first.get_attribute("href")
+    pages = [
+        Page("biz_bookings_calendar_day", f"{OWNER_T}/bookings?date={day}"),
+        Page("biz_bookings_calendar_week", f"{OWNER_T}/bookings?view=week&date={day}"),
+        Page("biz_bookings_list_day", f"{OWNER_T}/bookings/list?from={day}&to={day}"),
+        Page("biz_bookings_new_slots", f"{OWNER_T}/bookings/new?service_id={service_id}&date={day}"),
+    ]
+    if detail:
+        pages += [Page("biz_bookings_detail", detail),
+                  Page("biz_bookings_cancel", f"{detail}/cancel"),
+                  Page("biz_bookings_reschedule", f"{detail}/reschedule?date={day}")]
+    return pages
 
 
 def _check_drawer(page, base_url: str, viewport: str) -> Result:

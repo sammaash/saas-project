@@ -172,8 +172,10 @@ def tenant_home(tenant_id):
     except Exception:  # noqa: BLE001
         logging.getLogger("platform_admin.tenant_dashboard").warning("overview automations failed")
         automations = None
+    today_bookings = _try_bookings(bookings_service.todays_bookings)
     return render_template(
         "tenant/overview.html", profile=profile, stats=stats, automations=automations,
+        today_bookings=today_bookings, when=_when_formatter(_tenant_zone(settings)),
         handovers=tenant_overview.handover_groups(summary),
         handover_labels=tenant_overview.HANDOVER_LABELS,
     )
@@ -211,9 +213,11 @@ def customer_detail(tenant_id, customer_id):
     conversations, _ = customers_service.list_conversations(
         context().settings, g.tenant_id, customer_id=customer_id
     )
+    zone = _tenant_zone(context().settings)
     return render_template(
         "tenant/enquiry_detail.html", customer=customer, conversations=conversations,
-        fmt_time=_time_formatter(_tenant_zone(context().settings)),
+        fmt_time=_time_formatter(zone), bookings_card=_try_bookings(
+            bookings_service.customer_bookings, customer_id), when=_when_formatter(zone),
     )
 
 
@@ -486,6 +490,7 @@ def _render_inbox(selected_id: str | None):
     older = None
     customer = None
     indicator = None
+    upcoming_booking = None
     before = (request.args.get("before") or "").strip() or None
     if selected_id is not None:
         # Cross-tenant ids return None here and on the message queries: 404, never data.
@@ -502,6 +507,9 @@ def _render_inbox(selected_id: str | None):
         indicator = conversation_control.indicator(
             selected.get("ai_mode"), selected.get("needs_attention")
         )
+        if customer is not None:
+            upcoming_booking = _try_bookings(
+                bookings_service.next_booking_for_customer, str(customer["id"]))
     signature = customers_service.inbox_signature(settings, g.tenant_id, selected_id)
     return render_template(
         "tenant/inbox.html",
@@ -521,6 +529,8 @@ def _render_inbox(selected_id: str | None):
         view=view,
         signature=signature,
         fmt_time=_time_formatter(_tenant_zone(settings)),
+        upcoming_booking=upcoming_booking,
+        when=_when_formatter(_tenant_zone(settings)),
         sending_enabled=settings.whatsapp_send_enabled,
     )
 
@@ -1337,12 +1347,271 @@ def _range_label(entry: dict, tz) -> str:
     return f"{first:%a %d %b} {fields['start_time']} to {last:%a %d %b %Y} {fields['end_time']}"
 
 
+def _utcnow() -> datetime:
+    """The clock the bookings screens use (one seam, so tests can pin the time)."""
+    return datetime.now(timezone.utc)
+
+
+def _when_formatter(zone: ZoneInfo):
+    def fmt(value) -> str:
+        if not isinstance(value, datetime):
+            return str(value or "")
+        return value.astimezone(zone).strftime("%a %d %b %H:%M")
+
+    return fmt
+
+
+def _try_bookings(fn, *args, **kwargs):
+    """Data for a card on another page (customer, overview, inbox): None - so the card is hidden -
+    unless bookings are on for this tenant, and also when the lookup fails. The service itself
+    re-checks the flag; this keeps a booking problem from breaking the page it decorates."""
+    if not _bookings_state(g.tenant_id)["visible"]:
+        return None
+    try:
+        return fn(context().settings, g.tenant_id, *args, now=_utcnow(), **kwargs)
+    except Exception:  # noqa: BLE001
+        logging.getLogger("platform_admin.tenant_dashboard").warning("bookings card lookup failed")
+        return None
+
+
+def _uuid_or_none(value):
+    try:
+        return str(uuid.UUID(str(value)))
+    except (ValueError, TypeError):
+        return None
+
+
+def _date_or_none(value):
+    try:
+        return datetime.strptime(str(value).strip(), "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
+# ----- Calendar (Phase 2b)
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bookings")
 @member_required
 @bookings_required
 def bookings_home(tenant_id):
-    # Phase 2b puts the calendar here; until then the first setup screen is the landing page.
-    return redirect(_bk("bookings_services"))
+    settings = context().settings
+    mine = bookings_service.own_staff(settings, g.tenant_id, str(g.tenant_user_id))
+    data = bookings_service.calendar_data(
+        settings, g.tenant_id, day=_date_or_none(request.args.get("date")),
+        view="week" if request.args.get("view") == "week" else "day",
+        staff_id=_uuid_or_none(request.args.get("staff")),
+        show_cancelled=request.args.get("cancelled") == "1", now=_utcnow(),
+        preferred_staff_id=str(mine["id"]) if mine else None)
+    return render_template("tenant/bookings_calendar.html", data=data, active_tab="calendar")
+
+
+# ----- List
+@tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bookings/list")
+@member_required
+@bookings_required
+def bookings_list(tenant_id):
+    data = bookings_service.list_page(context().settings, g.tenant_id, request.args,
+                                      now=_utcnow())
+    query = {k: v for k, v in data["filters"].items() if v}
+    return render_template("tenant/bookings_list.html", data=data, query=query,
+                           when=_when_formatter(data["tz"]), active_tab="list")
+
+
+# ----- New booking / walk-in
+def _render_new(form, error=None, status=200):
+    settings = context().settings
+    choices = bookings_service.new_booking_choices(settings, g.tenant_id)
+    tz = choices["tz"]
+    today = _utcnow().astimezone(tz).date()
+    day = _date_or_none(form.get("date")) or today
+    service_id = _uuid_or_none(form.get("service_id"))
+    service = next((s for s in choices["services"] if str(s["id"]) == service_id), None)
+    staff_id = _uuid_or_none(form.get("staff_id"))
+    if service is None or staff_id not in {str(m["id"]) for m in service["staff"]}:
+        staff_id = None
+    customer_id = _uuid_or_none(form.get("customer_id"))
+    selected = (bookings_service.customer_summary(settings, g.tenant_id, customer_id)
+                if customer_id else None)
+    query = (form.get("q") or "").strip()
+    matches = bookings_service.search_customers(settings, g.tenant_id, query) if query else []
+    slots, slots_error = None, None
+    if service is not None:
+        try:
+            slots = bookings_service.slot_options(settings, g.tenant_id, str(service["id"]), day,
+                                                  staff_id, now=_utcnow())["slots"]
+        except ServiceError as problem:
+            slots_error = problem.message
+    values = {
+        "customer_id": selected["id"] if selected else "", "q": query,
+        "new_name": (form.get("new_name") or "").strip(),
+        "new_phone": (form.get("new_phone") or "").strip(),
+        "service_id": service_id or "", "staff_id": staff_id or "", "date": day.isoformat(),
+        "notes": form.get("notes") or "",
+        "source": form.get("source") if form.get("source") in ("dashboard", "phone") else "dashboard",
+        "form_token": form.get("form_token") or uuid.uuid4().hex}
+    return render_template(
+        "tenant/bookings_new.html", values=values, services=choices["services"], service=service,
+        selected=selected, matches=matches, slots=slots, slots_error=slots_error, error=error,
+        today=today.isoformat(), tz_name=str(tz), active_tab="new"), status
+
+
+@tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bookings/new")
+@member_required
+@bookings_required
+def bookings_new(tenant_id):
+    return _render_new(request.args if request.args.get("service_id") else {})
+
+
+def _new_form() -> dict:
+    """The posted form, with the customer picked from the search results (or kept from before)."""
+    data = request.form.to_dict()
+    data["customer_id"] = request.form.get("customer_id") or request.form.get("keep_customer_id") or ""
+    return data
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/new")
+@member_required
+@bookings_required
+def bookings_create(tenant_id):
+    # A slot button posts ``slot`` (book that time); "Walk-in" posts ``action=walkin``; anything
+    # else ("Show times", pressing Enter) just reloads the form with the slots.
+    action = "walkin" if request.form.get("action") == "walkin" else (
+        "book" if request.form.get("slot") else None)
+    form = _new_form()
+    if action is None:
+        return _render_new(form)
+    try:
+        booking = bookings_service.create_booking(
+            context().settings, str(g.tenant_user_id), g.tenant_id, g.tenant_role,
+            form, now=_utcnow(), walk_in=action == "walkin")
+    except ServiceError as problem:
+        if problem.status == 403:
+            raise
+        return _render_new(form, error=problem.message, status=problem.status)
+    if not booking.get("replayed"):
+        flash(f"Booking {booking['reference']} saved.")
+    return redirect(_bk("bookings_detail", booking_id=booking["id"]))
+
+
+# ----- Booking detail and actions
+def _render_detail(booking_id, error=None, status=200):
+    data = bookings_service.booking_detail(context().settings, g.tenant_id, str(booking_id),
+                                           g.tenant_role, now=_utcnow())
+    return render_template("tenant/bookings_detail.html", error=error,
+                           when=_when_formatter(data["tz"]), active_tab="calendar", **data), status
+
+
+@tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bookings/<uuid:booking_id>")
+@member_required
+@bookings_required
+def bookings_detail(tenant_id, booking_id):
+    return _render_detail(booking_id)
+
+
+def _booking_change(booking_id, work, message, render=None):
+    try:
+        work()
+    except ServiceError as problem:
+        if problem.status in (403, 404):
+            raise
+        return (render or _render_detail)(booking_id, error=problem.message, status=problem.status)
+    flash(message)
+    return redirect(_bk("bookings_detail", booking_id=booking_id))
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/<uuid:booking_id>/status")
+@member_required
+@bookings_required
+def bookings_status(tenant_id, booking_id):
+    labels = {"confirmed": "Booking confirmed.", "completed": "Marked as completed.",
+              "no_show": "Marked as no-show."}
+    status = request.form.get("status")
+    if status not in labels:
+        abort(400)
+    return _booking_change(booking_id, lambda: bookings_service.set_booking_status(
+        context().settings, str(g.tenant_user_id), g.tenant_id, g.tenant_role, str(booking_id),
+        request.form, now=_utcnow()), labels[status])
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/<uuid:booking_id>/note")
+@member_required
+@bookings_required
+def bookings_note(tenant_id, booking_id):
+    return _booking_change(booking_id, lambda: bookings_service.save_booking_note(
+        context().settings, str(g.tenant_user_id), g.tenant_id, g.tenant_role, str(booking_id),
+        request.form), "Note saved.")
+
+
+def _render_cancel(booking_id, error=None, status=200):
+    data = bookings_service.booking_detail(context().settings, g.tenant_id, str(booking_id),
+                                           g.tenant_role, now=_utcnow())
+    return render_template("tenant/bookings_cancel.html", error=error,
+                           when=_when_formatter(data["tz"]), active_tab="calendar", **data), status
+
+
+@tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bookings/<uuid:booking_id>/cancel")
+@member_required
+@bookings_required
+def bookings_cancel_confirm(tenant_id, booking_id):
+    return _render_cancel(booking_id)
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/<uuid:booking_id>/cancel")
+@member_required
+@bookings_required
+def bookings_cancel(tenant_id, booking_id):
+    return _booking_change(booking_id, lambda: bookings_service.cancel_booking(
+        context().settings, str(g.tenant_user_id), g.tenant_id, g.tenant_role, str(booking_id),
+        request.form, now=_utcnow()), "Booking cancelled.", render=_render_cancel)
+
+
+def _render_reschedule(booking_id, form, error=None, status=200):
+    settings = context().settings
+    data = bookings_service.booking_detail(settings, g.tenant_id, str(booking_id), g.tenant_role,
+                                           now=_utcnow())
+    booking, tz = data["booking"], data["tz"]
+    choices = bookings_service.new_booking_choices(settings, g.tenant_id)
+    service = next((s for s in choices["services"] if str(s["id"]) == str(booking["service_id"])),
+                   None)
+    members = service["staff"] if service else []
+    staff_id = _uuid_or_none(form.get("staff_id")) or str(booking["staff_id"])
+    if staff_id not in {str(m["id"]) for m in members}:
+        staff_id = str(booking["staff_id"])
+    today = _utcnow().astimezone(tz).date()
+    day = _date_or_none(form.get("date")) or max(today, booking["start_at"].astimezone(tz).date())
+    slots, slots_error = None, None
+    if service is not None:
+        try:
+            slots = bookings_service.slot_options(
+                settings, g.tenant_id, str(service["id"]), day, staff_id, now=_utcnow(),
+                exclude_booking_id=str(booking["id"]))["slots"]
+        except ServiceError as problem:
+            slots_error = problem.message
+    else:
+        slots_error = "This service is no longer offered, so the booking cannot be moved."
+    return render_template(
+        "tenant/bookings_reschedule.html", error=error, when=_when_formatter(tz), slots=slots,
+        slots_error=slots_error, members=members, staff_id=staff_id, date=day.isoformat(),
+        active_tab="calendar", **data), status
+
+
+@tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bookings/<uuid:booking_id>/reschedule")
+@member_required
+@bookings_required
+def bookings_reschedule_form(tenant_id, booking_id):
+    return _render_reschedule(booking_id, request.args)
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/<uuid:booking_id>/reschedule")
+@member_required
+@bookings_required
+def bookings_reschedule(tenant_id, booking_id):
+    if not request.form.get("slot"):
+        return _render_reschedule(booking_id, request.form)      # "Show times"
+    return _booking_change(
+        booking_id, lambda: bookings_service.reschedule_booking(
+            context().settings, str(g.tenant_user_id), g.tenant_id, g.tenant_role, str(booking_id),
+            request.form, now=_utcnow()), "Booking moved.",
+        render=lambda bid, error, status: _render_reschedule(bid, request.form, error, status))
 
 
 # ----- services

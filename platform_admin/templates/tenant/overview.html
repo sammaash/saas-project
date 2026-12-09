@@ -38,6 +38,28 @@
 {% endif %}
 {% endif %}
 
+{% if today_bookings is not none %}
+<div class="card" aria-label="Today's bookings">
+  <div class="card-head"><h2>Today's bookings</h2><a href="{{ url_for('tenant_dashboard.bookings_home', tenant_id=t) }}">Open calendar</a></div>
+  {% if not today_bookings.bookings %}
+  <p class="muted">No bookings today.</p>
+  {% else %}
+  <p class="muted">{{ today_bookings.count }} today{% if today_bookings.remaining != today_bookings.count %}, {{ today_bookings.remaining }} still to come{% endif %}.</p>
+  <table>
+    <tbody>
+      {% for b in today_bookings.bookings %}
+      <tr>
+        <td><a href="{{ url_for('tenant_dashboard.bookings_detail', tenant_id=t, booking_id=b.id) }}">{{ when(b.start_at)[-5:] }}</a></td>
+        <td>{{ b.customer_name }} · {{ b.service_name }}</td>
+        <td><span class="badge bk-{{ b.status }}">{{ b.status_label }}</span></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</div>
+{% endif %}
+
 <div class="grid-2 overview-panels">
   <div class="card">
     <h2>Handover requests</h2>

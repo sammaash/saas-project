@@ -1,0 +1,20 @@
+{% extends "tenant/base.html" %}
+{% from "tenant/_bookings_macros.html" import subnav, csrf, error_box with context %}
+{% block title %}Cancel booking{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>Cancel booking {{ booking.reference }}?</h1>
+  <p>{{ when(booking.start_at) }} · {{ booking.service_name }} · {{ booking.customer_name }}</p></div></div>
+<div class="bookings-layout">
+  {{ subnav('calendar') }}
+  <div>
+    {{ error_box(error) }}
+    <form method="post" class="card narrow" action="{{ url_for('tenant_dashboard.bookings_cancel', tenant_id=g.tenant_id, booking_id=booking.id) }}">
+      {{ csrf() }}<input type="hidden" name="version" value="{{ booking.version }}">
+      <p>The time is freed for other bookings. The customer is not messaged from here.</p>
+      <label>Reason (optional) <input type="text" name="reason" maxlength="300"></label>
+      <button type="submit" class="danger-outline">Cancel this booking</button>
+      <a class="button secondary" href="{{ url_for('tenant_dashboard.bookings_detail', tenant_id=g.tenant_id, booking_id=booking.id) }}">Keep it</a>
+    </form>
+  </div>
+</div>
+{% endblock %}

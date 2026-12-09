@@ -79,6 +79,7 @@
       <div>
         <strong>{{ customer.name if customer and customer.name else (customer.wa_id if customer else 'Customer') }}</strong>
         <div class="muted">{{ customer.wa_id if customer else '' }}</div>
+        {% if upcoming_booking %}<a class="booking-chip" href="{{ url_for('tenant_dashboard.bookings_detail', tenant_id=g.tenant_id, booking_id=upcoming_booking.id) }}">Upcoming booking: {{ when(upcoming_booking.start_at) }} · {{ upcoming_booking.service_name }}</a>{% endif %}
       </div>
       <div class="chat-flags">
         <span class="state-pill state-{{ indicator }}">

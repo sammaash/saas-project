@@ -1,0 +1,94 @@
+{% extends "tenant/base.html" %}
+{% from "tenant/_bookings_macros.html" import subnav, csrf, error_box with context %}
+{% from "_nav.html" import icon %}
+{% block title %}New booking{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>New booking</h1><p>For a phone call, a walk-in or the front desk. Times are in {{ tz_name }}.</p></div></div>
+<div class="bookings-layout">
+  {{ subnav('calendar') }}
+  <div>
+    {{ error_box(error) }}
+    {% if not services %}
+    <div class="card empty-state">
+      {{ icon('calendar') }}
+      <h2>No services to book yet</h2>
+      <p>Add a service and assign a specialist first.</p>
+      <a class="button" href="{{ url_for('tenant_dashboard.bookings_services', tenant_id=g.tenant_id) }}">Go to Services</a>
+    </div>
+    {% else %}
+    <form method="post" class="card" action="{{ url_for('tenant_dashboard.bookings_create', tenant_id=g.tenant_id) }}">
+      {{ csrf() }}
+      <input type="hidden" name="form_token" value="{{ values.form_token }}">
+
+      <fieldset>
+        <legend>1. Customer</legend>
+        {% if selected %}
+        <p><strong>{{ selected.name or 'Customer' }}</strong> <span class="muted">{{ selected.contact }}</span>
+          {% if selected.identity_kind == 'phone_only' %}<span class="badge off">No WhatsApp yet</span>{% endif %}</p>
+        <input type="hidden" name="keep_customer_id" value="{{ selected.id }}">
+        <p class="hint">To pick someone else, search again below.</p>
+        {% endif %}
+        <div class="form-grid">
+          <label>Find an existing customer <input type="search" name="q" value="{{ values.q }}" maxlength="80" placeholder="Name or phone number"></label>
+          <div><button type="submit" name="action" value="show" class="secondary">Search and show times</button></div>
+        </div>
+        {% if values.q %}
+          {% if matches %}
+          <div role="radiogroup" aria-label="Matching customers">
+            {% for m in matches %}
+            <label class="check"><input type="radio" name="customer_id" value="{{ m.id }}" {{ 'checked' if selected and selected.id == m.id }}> {{ m.name or 'Customer' }} <span class="muted">{{ m.contact }}</span>{% if m.identity_kind == 'phone_only' %} <span class="badge off">No WhatsApp yet</span>{% endif %}</label>
+            {% endfor %}
+          </div>
+          {% else %}<p class="muted">No customer matches "{{ values.q }}". Add them below.</p>{% endif %}
+        {% endif %}
+        <details {{ 'open' if (values.new_name or values.new_phone or not selected) }}>
+          <summary>Or add a new customer</summary>
+          <div class="form-grid">
+            <label>Name <input type="text" name="new_name" value="{{ values.new_name }}" maxlength="120"></label>
+            <label>Phone (international, optional) <input type="tel" name="new_phone" value="{{ values.new_phone }}" placeholder="+254700000001" maxlength="30"></label>
+          </div>
+          <p class="hint">A new contact is saved with this phone number only. They are never messaged on WhatsApp unless they write to you first. A customer who already has WhatsApp with this number is used instead.</p>
+        </details>
+      </fieldset>
+
+      <fieldset>
+        <legend>2. Service and specialist</legend>
+        <div class="form-grid">
+          <label>Service
+            <select name="service_id"><option value="">Choose a service</option>
+              {% for s in services %}<option value="{{ s.id }}" {{ 'selected' if values.service_id == s.id|string }}>{{ s.name }} ({{ s.duration_minutes }} min)</option>{% endfor %}
+            </select></label>
+          <label>Specialist
+            <select name="staff_id"><option value="">First available</option>
+              {% if service %}{% for m in service.staff %}<option value="{{ m.id }}" {{ 'selected' if values.staff_id == m.id|string }}>{{ m.display_name }}</option>{% endfor %}{% endif %}
+            </select></label>
+          <label>Date <input type="date" name="date" value="{{ values.date }}" min="{{ today }}"></label>
+          <label>How was it booked?
+            <select name="source"><option value="dashboard" {{ 'selected' if values.source == 'dashboard' }}>Entered by staff</option><option value="phone" {{ 'selected' if values.source == 'phone' }}>Phone call</option></select></label>
+        </div>
+        <p class="hint">Choose the service, then press "Search and show times" to see the free times for the date.</p>
+      </fieldset>
+
+      <fieldset>
+        <legend>3. Time</legend>
+        {% if not service %}<p class="muted">Choose a service to see free times.</p>
+        {% elif slots_error %}<p class="muted">{{ slots_error }}</p>
+        {% elif not slots %}<p class="muted">No free times on {{ values.date }}. Try another date or specialist.</p>
+        {% else %}
+        <div class="slot-grid" role="group" aria-label="Free times on {{ values.date }}">
+          {% for slot in slots %}<button type="submit" name="slot" value="{{ slot.value }}" class="secondary slot">{{ slot.label }}</button>{% endfor %}
+        </div>
+        <p class="hint">Pressing a time books it straight away.</p>
+        {% endif %}
+      </fieldset>
+
+      <label>Internal note (optional) <textarea name="notes" rows="2" maxlength="2000">{{ values.notes }}</textarea></label>
+      {% if service %}
+      <p><button type="submit" name="action" value="walkin">Walk-in (start now)</button>
+        <span class="hint">Books the first available specialist from this moment, if they are working and free.</span></p>
+      {% endif %}
+    </form>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}
