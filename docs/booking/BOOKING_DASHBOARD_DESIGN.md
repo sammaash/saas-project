@@ -87,7 +87,7 @@ Owner: everything. Staff: Services and Team read-only; may add/edit time off **o
 
 ### 6.3 Known limits / follow-ups (recorded for the owner)
 * **Remove time off** needs a reviewed migration (DELETE grant or a soft-delete column); deliberately not added here. Today an entry can be edited (e.g. moved to a harmless slot).
-* **Un-assign a specialist from a service** is not possible for the same reason (`booking_service_staff` has no DELETE grant). Deactivate the specialist, or archive the service.
+* **Un-assign a specialist from a service** is not possible for the same reason (`booking_service_staff` has no DELETE grant). Deactivate the specialist, or archive the service. **Accepted limitation of 2a** (acceptance narrowed: assignment checkboxes add and edit overrides only; the UI says assignments cannot be removed yet). Needs an owner decision on a migration (soft-delete column or DELETE grant) in a later task.
 * The "link to a login" dropdown labels logins by role and a short id (the tenant side stores no emails); a nicer label needs a member-name lookup.
 * Settings are written to the **live** configuration, also for Bot Studio tenants; a later Studio activation that carries an older copy of `configuration` could overwrite them (same class of issue as other owner-side config writes).
 

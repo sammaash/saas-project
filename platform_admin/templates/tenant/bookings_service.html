@@ -49,7 +49,7 @@
     <form method="post" class="card" action="{{ url_for('tenant_dashboard.bookings_service_staff', tenant_id=g.tenant_id, service_id=svc.id) }}">
       {{ csrf() }}
       <h2>Who performs it</h2>
-      <p class="muted">Leave duration and price empty to use the service's own. A specialist, once assigned, stays assigned: to stop offering them, deactivate them on the Team page.</p>
+      <p class="muted">Leave duration and price empty to use the service's own. Assignments cannot be removed yet (by design in this release): to stop offering a specialist, deactivate them on the Team page, or archive the service.</p>
       {% if not data.staff %}
       <p class="muted">No specialists yet. <a href="{{ url_for('tenant_dashboard.bookings_staff_new', tenant_id=g.tenant_id) }}">Add one</a> first.</p>
       {% else %}

@@ -142,10 +142,22 @@ def _service_values(form: Any) -> dict[str, Any]:
     return values
 
 
+def _hybrid_only(cursor: Any, values: dict[str, Any]) -> None:
+    """A linked product is a hybrid-model option: refuse it server-side for any other model."""
+    if values.get("product_id") is None:
+        return
+    cursor.execute("select configuration from public.tenant_settings "
+                   "where tenant_id = app.current_tenant_id()")
+    row = cursor.fetchone()
+    if core.business_model(row[0] if row else None) != "hybrid":
+        raise ServiceError("A product can only be linked when the business model is hybrid.")
+
+
 def create_service(settings: Settings, admin_id: str, tenant_id: str, form: dict[str, Any]) -> str:
     values = _service_values(form)
 
     def work(cursor: Any) -> str:
+        _hybrid_only(cursor, values)
         service_id = str(core.create_service(tenant_id, cursor=cursor, **values)["id"])
         _audit(cursor, admin_id, tenant_id, "bookings.service_created", "booking_service",
                service_id, {"name": values["name"]})
@@ -161,6 +173,8 @@ def update_service(settings: Settings, admin_id: str, tenant_id: str, service_id
 
     def work(cursor: Any) -> None:
         before = core.get_service(tenant_id, service_id, cursor=cursor)
+        if values.get("product_id") != (str(before["product_id"]) if before.get("product_id") else None):
+            _hybrid_only(cursor, values)
         core.update_service(tenant_id, service_id, cursor=cursor, **values)
         changed = sorted(k for k, new in values.items()
                          if (before.get(k) if k != "product_id" else

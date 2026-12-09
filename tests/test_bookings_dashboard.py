@@ -310,6 +310,16 @@ class ServicesTests(DashboardCase):
         # services-only businesses do not see the product link at all
         self.set_model("services")
         self.assertNotIn("Linked product", self.html(self.get("/services/new")))
+        # a crafted POST cannot link a product either (create and update)
+        crafted = self.post("/services/new", name="Crafted", duration_minutes="30", product_id=mine)
+        self.assertEqual(crafted.status_code, 400)
+        self.assertEqual(self.rows("select count(*) from public.booking_services where name = 'Crafted'"),
+                         [(0,)])
+        edit = self.post(f"/services/{service_id}", name="Colour", duration_minutes="30",
+                         product_id=str(uuid.uuid4()))
+        self.assertEqual(edit.status_code, 400)
+        self.assertEqual(self.rows("select product_id::text from public.booking_services where id = %s",
+                                   (service_id,)), [(mine,)])
 
 
 # ===========================================================================================
