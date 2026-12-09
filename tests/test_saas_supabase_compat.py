@@ -232,10 +232,13 @@ class MigrationPortabilityTests(unittest.TestCase):
 
     """Static checks: nothing may depend on being a PostgreSQL superuser."""
 
+    # Extensions allowed without superuser: pgcrypto and btree_gist (both "trusted" on PostgreSQL 13+;
+    # btree_gist is owner decision D-1 for the bookings exclusion constraints, proven by
+    # tests/test_migration_0058_path.py).
     FORBIDDEN = re.compile(
         r"\balter\s+system\b|\bcreate\s+language\b|session_replication_role|set\s+session\s+authorization"
         r"|\bcopy\b[^;]*\bprogram\b|\bcreate\s+event\s+trigger\b|\bcreate\s+tablespace\b"
-        r"|\bsuperuser\b(?!\s*\))|(?<!no)\bbypassrls\b|\breplication\b|create\s+extension\s+(?!if\s+not\s+exists\s+pgcrypto)",
+        r"|\bsuperuser\b(?!\s*\))|(?<!no)\bbypassrls\b|\breplication\b|create\s+extension\s+(?!if\s+not\s+exists\s+(?:pgcrypto|btree_gist)\b)",
         re.I,
     )
 
