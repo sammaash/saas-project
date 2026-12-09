@@ -194,10 +194,17 @@ def _meta_checks(settings: Settings, token: str, channel: dict[str, Any],
     try:
         details = meta_graph.phone_number_status(version, token, channel["phone_number_id"])
     except meta_graph.MetaGraphError as error:
-        paid = note_payment(error)
-        reason = ("Meta could not confirm the number's status because of the payment-method "
-                  "problem above." if paid else f"Meta could not be read ({error.message}).")
-        checks.append(_check("meta_phone", FAIL, reason + " The number is treated as not ready."))
+        if note_payment(error):
+            # A payment-method problem is a warning, never a blocker: Meta answered (so the
+            # token works) but declined to report status because of billing.
+            checks.append(_check("meta_phone", WARN,
+                                 "Meta could not report the number's status because of the "
+                                 "payment-method problem above. Not treated as a blocker.",
+                                 blocking=False))
+        else:
+            checks.append(_check("meta_phone", FAIL,
+                                 f"Meta could not be read ({error.message}). "
+                                 "The number is treated as not ready."))
     else:
         status = str(details.get("status") or "").upper()
         if status == "CONNECTED":
@@ -224,10 +231,15 @@ def _meta_checks(settings: Settings, token: str, channel: dict[str, Any],
     try:
         apps = meta_graph.subscribed_apps(version, token, channel["waba_id"])
     except meta_graph.MetaGraphError as error:
-        note_payment(error)
-        checks.append(_check("meta_subscription", FAIL,
-                             f"Meta could not be read ({error.message}). Subscription treated as "
-                             "not confirmed."))
+        if note_payment(error):
+            checks.append(_check("meta_subscription", WARN,
+                                 "Meta could not report the webhook subscription because of the "
+                                 "payment-method problem above. Not treated as a blocker.",
+                                 blocking=False))
+        else:
+            checks.append(_check("meta_subscription", FAIL,
+                                 f"Meta could not be read ({error.message}). Subscription treated "
+                                 "as not confirmed."))
         return
     subscribed = any(
         str((entry.get("whatsapp_business_api_data") or {}).get("id") or entry.get("id") or "") == app_id

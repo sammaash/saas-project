@@ -467,7 +467,10 @@ def main() -> int:
                 for target in PUBLIC_PAGES:
                     run(target)
                 _sign_in(page, base_url, email, password)
-                _ensure_pending_channel(page, base_url)
+                if os.environ.get("UI_SEED_PENDING_CHANNEL", "1") != "0":
+                    # base_url is forced to loopback by _require_loopback(); set
+                    # UI_SEED_PENDING_CHANNEL=0 to skip creating the fake channel.
+                    _ensure_pending_channel(page, base_url)
                 for target in PAGES + ADMIN_EXTRA:
                     run(target)
                 if viewport in ("desktop", "iphone"):

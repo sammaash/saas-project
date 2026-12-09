@@ -289,6 +289,21 @@ class CheckedActivationTests(ActivationTestCase):
         self.assertTrue(any("141006" in w for w in report["warnings"]))
         warn = [c for c in report["checks"] if c["status"] == "warn"]
         self.assertTrue(warn and not warn[0]["blocking"])
+        self.assertTrue(report["ready"])
+
+    def test_141006_on_every_meta_read_still_activates_and_audits_the_warning(self):
+        self.make_ready()
+        error = meta_graph.MetaGraphError("Payment method missing", 400, meta_code=141006)
+        self.fake.errors["phone"] = error
+        self.fake.errors["subscription"] = error
+        report = self._evaluate()
+        self.assertTrue(report["ready"])
+        self.assertEqual(self.activate().status_code, 302)
+        self.assertEqual(self.channel_status(), "active")
+        with self.superuser() as cursor:
+            cursor.execute("select metadata::text from public.audit_log where tenant_id = %s and "
+                           "action = 'channel.activated_checked'", (self.tenant,))
+            self.assertIn("141006", cursor.fetchone()[0])
 
     def _evaluate(self):
         from saas_test_support import PLATFORM_ADMIN_USER_ID
