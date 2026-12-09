@@ -86,7 +86,7 @@
         <tbody>
         {% for e in time_off %}
           <tr><td>{{ e.label }}</td><td>{{ e.kind|capitalize }}</td><td>{{ e.reason or '—' }}</td>
-            <td>{% if can_time_off %}<a href="{{ url_for('tenant_dashboard.bookings_time_off_edit', tenant_id=g.tenant_id, entry_id=e.id) }}">Edit</a>{% endif %}</td></tr>
+            <td>{% if can_time_off %}<a href="{{ url_for('tenant_dashboard.bookings_time_off_edit', tenant_id=g.tenant_id, entry_id=e.id) }}">Edit</a> <a class="button secondary small" href="{{ url_for('tenant_dashboard.bookings_time_off_remove_confirm', tenant_id=g.tenant_id, entry_id=e.id) }}">Remove</a>{% endif %}</td></tr>
         {% endfor %}
         </tbody>
       </table>

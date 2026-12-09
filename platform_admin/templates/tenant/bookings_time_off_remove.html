@@ -1,0 +1,24 @@
+{% extends "tenant/base.html" %}
+{% from "tenant/_bookings_macros.html" import subnav, csrf with context %}
+{% block title %}Remove {{ 'closure' if not staff else 'time off' }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Remove {{ 'closure' if not staff else 'time off' }}?</h1>
+    <p><a href="{{ url_for('tenant_dashboard.bookings_time_off_edit', tenant_id=g.tenant_id, entry_id=entry.id) }}">&larr; Back</a></p>
+  </div>
+</div>
+<div class="bookings-layout">
+  {{ subnav('team') }}
+  <div>
+    <form method="post" class="card" action="{{ url_for('tenant_dashboard.bookings_time_off_remove', tenant_id=g.tenant_id, entry_id=entry.id) }}">
+      {{ csrf() }}
+      <p><strong>{{ label }}</strong>{% if staff %} &middot; {{ staff.display_name }}{% endif %}</p>
+      <p>{{ entry.reason or 'No reason given.' }}</p>
+      <p class="muted">{{ 'Nobody' if not staff else 'This specialist' }} can be booked during this time again. Existing bookings are not changed. This cannot be undone.</p>
+      <button type="submit">Remove</button>
+      <a class="button secondary" href="{{ url_for('tenant_dashboard.bookings_time_off_edit', tenant_id=g.tenant_id, entry_id=entry.id) }}">Keep it</a>
+    </form>
+  </div>
+</div>
+{% endblock %}

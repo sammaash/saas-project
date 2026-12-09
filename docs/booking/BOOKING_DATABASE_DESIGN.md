@@ -1,6 +1,6 @@
 # Booking System — Database Design (*Proposed*)
 
-Conventions copied from migrations 0033/0055–0057: `uuid` PKs via `gen_random_uuid()`, `tenant_id uuid not null references public.tenants(id) on delete cascade`, `unique (id, tenant_id)` on every parent, **composite FKs** `(x_id, tenant_id)`, `text`+CHECK instead of enums, `jsonb_typeof = 'object'` checks, RLS enabled **and forced**, policy `<table>_backend_all` for `app_backend`, all Supabase default grants revoked, grants to `app_backend` only, **no DELETE grants**, and (fixing an inconsistency noted in 0056/0057) an `app.set_updated_at()` trigger on every table with `updated_at`.
+Conventions copied from migrations 0033/0055–0057: `uuid` PKs via `gen_random_uuid()`, `tenant_id uuid not null references public.tenants(id) on delete cascade`, `unique (id, tenant_id)` on every parent, **composite FKs** `(x_id, tenant_id)`, `text`+CHECK instead of enums, `jsonb_typeof = 'object'` checks, RLS enabled **and forced**, policy `<table>_backend_all` for `app_backend`, all Supabase default grants revoked, grants to `app_backend` only, **no DELETE grants** (exception, owner decision 2026-12-09, migration 0059: DELETE on `booking_service_staff` and `booking_time_off` only), and (fixing an inconsistency noted in 0056/0057) an `app.set_updated_at()` trigger on every table with `updated_at`.
 
 ## 1. Entity relationships
 
@@ -177,7 +177,7 @@ This keeps one `customers` table (no parallel contacts table), keeps `wa_id` sem
 
 ## 4. Tenant isolation and RLS
 
-Per table, exactly as 0057: `enable` + `force row level security`; `create policy <t>_backend_all on public.<t> for all to app_backend using (tenant_id = app.current_tenant_id()) with check (tenant_id = app.current_tenant_id())`; `revoke all … from public, anon, authenticated, app_backend` (and `service_role` if present) then `grant select, insert, update` (append-only `booking_events`: `select, insert`; **no DELETE anywhere**). Composite FKs make cross-tenant references impossible even if a bug passed a foreign id. `app.current_tenant_id()` is fail-closed (NULL ⇒ zero rows). Cross-tenant reads happen only in the `automation_due_tenants()` definer function, which returns tenant ids only.
+Per table, exactly as 0057: `enable` + `force row level security`; `create policy <t>_backend_all on public.<t> for all to app_backend using (tenant_id = app.current_tenant_id()) with check (tenant_id = app.current_tenant_id())`; `revoke all … from public, anon, authenticated, app_backend` (and `service_role` if present) then `grant select, insert, update` (append-only `booking_events`: `select, insert`; **no DELETE anywhere in 0058; migration 0059 then grants DELETE on `booking_service_staff` and `booking_time_off` only**). Composite FKs make cross-tenant references impossible even if a bug passed a foreign id. `app.current_tenant_id()` is fail-closed (NULL ⇒ zero rows). Cross-tenant reads happen only in the `automation_due_tenants()` definer function, which returns tenant ids only.
 Registration: add all tables to `TENANT_SCOPED_TABLES` and `AUTHENTICATED_INACCESSIBLE_TABLES` in `tests/saas_test_support.py`; `booking_events` also to the append-only list. `db/s6_security_*` need **no** change (they pin only 0046/0048 objects).
 
 ## 5. Migration plan
@@ -185,7 +185,8 @@ Registration: add all tables to `TENANT_SCOPED_TABLES` and `AUTHENTICATED_INACCE
 | File | Contents | Reversibility |
 |---|---|---|
 | `0058_bookings_core.sql` | `create extension if not exists btree_gist` (verify), **`customers.identity_kind` / `wa_verified_at` columns + partial unique index (§2.8b; additive, defaults preserve behaviour)**, services, staff, service_staff, working_hours, time_off, bookings (+exclusion), booking_events, triggers, RLS, grants | Purely additive. Forward-only runner ⇒ rollback = leave tables unused behind feature flag; an *emergency, manually reviewed* drop script is documented in the rollout plan (never run automatically). |
-| `0059_booking_automations.sql` | `booking_reminders` (with recipient columns), `booking_staff_digests`, CHECK widening, replace `automation_due_tenants()` (both tables), provisioner SELECT policies/grants on both, grants | CHECK widening is backward compatible; old code ignores new kinds. |
+| `0059_bookings_removals.sql` (built, T1014) | `grant delete` on `booking_service_staff` and `booking_time_off` to `app_backend`; nothing else | Additive; reversal is a forward migration that revokes. **The Phase 3 automations migration below therefore becomes `0060`.** |
+| `0059_booking_automations.sql` (renumber to 0060) | `booking_reminders` (with recipient columns), `booking_staff_digests`, CHECK widening, replace `automation_due_tenants()` (both tables), provisioner SELECT policies/grants on both, grants | CHECK widening is backward compatible; old code ignores new kinds. |
 | `db/seeds/0003_booking_demo.sql` (dev only) | fake salon tenant data (fake names/numbers) | idempotent, not ledgered |
 Each starts with the standard header ("Test environment only until approved"). They are built into the Supabase bundle by `db/build_migration_bundle.py` with no per-file edits. The numbering test and ledger-parity test must pass.
 

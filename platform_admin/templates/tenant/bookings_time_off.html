@@ -25,8 +25,8 @@
       {% endif %}
       <label>Reason <input name="reason" maxlength="300" value="{{ values.get('reason') or '' }}"></label>
       <button type="submit">Save</button>
-      <p class="muted">Time off cannot be removed yet. To free the time, edit the dates.</p>
     </form>
+    <p><a class="button secondary" href="{{ url_for('tenant_dashboard.bookings_time_off_remove_confirm', tenant_id=g.tenant_id, entry_id=entry.id) }}">Remove this {{ 'closure' if not staff else 'time off' }}</a></p>
   </div>
 </div>
 {% endblock %}

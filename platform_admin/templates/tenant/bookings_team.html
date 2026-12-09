@@ -54,7 +54,7 @@
         <tbody>
         {% for c in closures %}
           <tr><td>{{ c.label }}</td><td>{{ c.reason or '—' }}</td>
-            <td>{% if can_edit %}<a href="{{ url_for('tenant_dashboard.bookings_time_off_edit', tenant_id=g.tenant_id, entry_id=c.id) }}">Edit</a>{% endif %}</td></tr>
+            <td>{% if can_edit %}<a href="{{ url_for('tenant_dashboard.bookings_time_off_edit', tenant_id=g.tenant_id, entry_id=c.id) }}">Edit</a> <a class="button secondary small" href="{{ url_for('tenant_dashboard.bookings_time_off_remove_confirm', tenant_id=g.tenant_id, entry_id=c.id) }}">Remove</a>{% endif %}</td></tr>
         {% endfor %}
         </tbody>
       </table>

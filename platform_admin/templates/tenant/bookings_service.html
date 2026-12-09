@@ -49,7 +49,7 @@
     <form method="post" class="card" action="{{ url_for('tenant_dashboard.bookings_service_staff', tenant_id=g.tenant_id, service_id=svc.id) }}">
       {{ csrf() }}
       <h2>Who performs it</h2>
-      <p class="muted">Leave duration and price empty to use the service's own. Assignments cannot be removed yet (by design in this release): to stop offering a specialist, deactivate them on the Team page, or archive the service.</p>
+      <p class="muted">Leave duration and price empty to use the service's own. Tick a specialist to offer them for this service; untick one and save to stop offering them. Existing bookings are not changed, and the other specialists keep their duration and price.</p>
       {% if not data.staff %}
       <p class="muted">No specialists yet. <a href="{{ url_for('tenant_dashboard.bookings_staff_new', tenant_id=g.tenant_id) }}">Add one</a> first.</p>
       {% else %}
@@ -61,8 +61,7 @@
           {% if st.assigned or st.is_active %}
           <tr class="{{ '' if st.is_active else 'inactive' }}">
             <td>{{ st.display_name }}{% if not st.is_active %} <span class="badge off">Inactive</span>{% endif %}</td>
-            <td>{% if st.assigned %}<span class="badge ok">Assigned</span>
-                {% else %}<label class="check"><input type="checkbox" name="assign" value="{{ st.id }}" {{ 'disabled' if not can_edit }}> Assign</label>{% endif %}</td>
+            <td>{% if st.assigned %}<input type="hidden" name="listed" value="{{ st.id }}">{% endif %}<label class="check"><input type="checkbox" name="assign" value="{{ st.id }}" {{ 'checked' if st.assigned }} {{ 'disabled' if not can_edit }}> Assigned</label></td>
             <td><input type="number" name="duration_{{ st.id }}" min="5" max="720" value="{{ st.duration_minutes if st.duration_minutes is not none else '' }}" aria-label="Duration for {{ st.display_name }}" {{ 'disabled' if not can_edit }}></td>
             <td><input name="price_{{ st.id }}" inputmode="decimal" value="{{ st.price if st.price is not none else '' }}" aria-label="Price for {{ st.display_name }}" {{ 'disabled' if not can_edit }}></td>
           </tr>

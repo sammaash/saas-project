@@ -895,6 +895,114 @@ class SchemaConstraintTests(BookingsDbCase):
 
 
 # ===========================================================================================
+class RemovalTests(BookingsDbCase):
+    """Migration 0059: unassign a specialist from a service, remove time off (core level)."""
+
+    def setUp(self):
+        super().setUp()
+        self.call(b.assign_staff_to_service, self.sid, self.s2, duration_minutes=30)
+
+    def slots(self, staff="s1", day=MON8, **kw):
+        staff_id = {"s1": self.s1, "s2": self.s2, "any": None}[staff]
+        return self.call(b.get_availability, self.sid, date(2027, 3, day), date(2027, 3, day),
+                         staff_id, now=NOW, secret=SECRET, **kw)
+
+    def assigned(self):
+        return {str(r["id"]) for r in self.call(b.list_service_staff, self.sid) if r["assigned"]}
+
+    def test_unassign_removes_the_pair_from_listing_and_availability_only(self):
+        booking = self.book(at(MON8, 10), staff="s1")
+        self.call(b.unassign_staff_from_service, self.sid, self.s1, OWNER)
+        self.assertEqual(self.assigned(), {self.s2})
+        self.assertEqual(self.slots("s1"), [])                       # no future availability
+        self.assertIn(self.s2, {str(r["id"]) for r in self.call(b.list_staff_for_service, self.sid)})
+        self.assertNotIn(self.s1, {str(r["id"]) for r in self.call(b.list_staff_for_service, self.sid)})
+        self.assertIn(at(MON8, 9), {s.start_at for s in self.slots("s2")})
+        # the other assignment and its override are unchanged
+        override = [r for r in self.call(b.list_service_staff, self.sid) if str(r["id"]) == self.s2][0]
+        self.assertEqual(override["duration_minutes"], 30)
+        # the existing booking keeps its own service and staff ids
+        kept = self.call(b.get_booking, str(booking["id"]))
+        self.assertEqual((str(kept["service_id"]), str(kept["staff_id"]), kept["status"]),
+                         (self.sid, self.s1, booking["status"]))
+
+    def test_unassign_can_be_undone_by_assigning_again_and_unknown_pairs_are_not_found(self):
+        self.call(b.unassign_staff_from_service, self.sid, self.s1, OWNER)
+        with self.assertRaises(b.BookingNotFound):
+            self.call(b.unassign_staff_from_service, self.sid, self.s1, OWNER)    # already gone
+        with self.assertRaises(b.BookingNotFound):
+            self.call(b.unassign_staff_from_service, self.sid, str(uuid.uuid4()), OWNER)
+        self.call(b.assign_staff_to_service, self.sid, self.s1)
+        self.assertEqual(self.assigned(), {self.s1, self.s2})
+
+    def test_only_the_owner_may_unassign(self):
+        for actor in (STAFF_ACTOR, CUSTOMER_ACTOR, b.Actor("ai_flow")):
+            with self.subTest(actor=actor.type), self.assertRaises(b.NotAllowed):
+                self.call(b.unassign_staff_from_service, self.sid, self.s1, actor)
+        self.assertEqual(self.assigned(), {self.s1, self.s2})
+
+    def test_delete_time_off_makes_the_slot_available_again(self):
+        entry = self.call(b.add_time_off, staff_id=self.s1, start_at=at(MON8, 13), end_at=at(MON8, 14))
+        self.assertNotIn(at(MON8, 13), {s.start_at for s in self.slots("s1")})
+        removed = self.call(b.delete_time_off, str(entry["id"]), OWNER)
+        self.assertEqual(str(removed["id"]), str(entry["id"]))
+        self.assertIn(at(MON8, 13), {s.start_at for s in self.slots("s1")})
+        with self.assertRaises(b.BookingNotFound):
+            self.call(b.delete_time_off, str(entry["id"]), OWNER)
+
+    def test_closures_are_owner_only_and_staff_may_remove_only_their_own(self):
+        mine = self.call(b.create_staff, display_name="Staff Login Test", user_id=STAFF_ACTOR.user_id)
+        closure = self.call(b.add_time_off, staff_id=None, start_at=at(MON8, 0), end_at=at(MON8 + 1, 0),
+                            kind="closure")
+        others = self.call(b.add_time_off, staff_id=self.s1, start_at=at(MON8, 13), end_at=at(MON8, 14))
+        own = self.call(b.add_time_off, staff_id=str(mine["id"]), start_at=at(MON8, 15),
+                        end_at=at(MON8, 16))
+        for entry in (closure, others):
+            with self.subTest(entry=str(entry["id"])), self.assertRaises(b.NotAllowed):
+                self.call(b.delete_time_off, str(entry["id"]), STAFF_ACTOR)
+        with self.assertRaises(b.NotAllowed):
+            self.call(b.delete_time_off, str(own["id"]), CUSTOMER_ACTOR)
+        self.call(b.delete_time_off, str(own["id"]), STAFF_ACTOR)
+        self.assertEqual(self.rows("select count(*) from public.booking_time_off where tenant_id = %s",
+                                   (self.TENANT,)), [(2,)])
+        self.call(b.delete_time_off, str(closure["id"]), OWNER)
+        self.call(b.delete_time_off, str(others["id"]), OWNER)
+        self.assertEqual(self.slots("s1")[0].start_at, at(MON8, 9))
+
+    def test_a_staff_login_without_a_profile_cannot_remove_anything(self):
+        entry = self.call(b.add_time_off, staff_id=self.s1, start_at=at(MON8, 13), end_at=at(MON8, 14))
+        with self.assertRaises(b.NotAllowed):
+            self.call(b.delete_time_off, str(entry["id"]), STAFF_ACTOR)
+
+    def test_ids_of_another_tenant_are_not_found_and_untouched(self):
+        self.set_config(tenant=self.OTHER, enabled=True)
+        service = self.call(b.create_service, tenant=self.OTHER, name="Other cut", duration_minutes=30)
+        staff = self.call(b.create_staff, tenant=self.OTHER, display_name="Other staff")
+        self.call(b.assign_staff_to_service, str(service["id"]), str(staff["id"]), tenant=self.OTHER)
+        entry = self.call(b.add_time_off, tenant=self.OTHER, staff_id=str(staff["id"]),
+                          start_at=at(MON8, 13), end_at=at(MON8, 14))
+        with self.assertRaises(b.BookingNotFound):
+            self.call(b.unassign_staff_from_service, str(service["id"]), str(staff["id"]), OWNER)
+        with self.assertRaises(b.BookingNotFound):
+            self.call(b.delete_time_off, str(entry["id"]), OWNER)
+        self.assertEqual(self.rows("select count(*) from public.booking_service_staff where service_id = %s",
+                                   (str(service["id"]),)), [(1,)])
+        self.assertEqual(self.rows("select count(*) from public.booking_time_off where id = %s",
+                                   (str(entry["id"]),)), [(1,)])
+
+    def test_both_refuse_when_the_flag_is_off(self):
+        entry = self.call(b.add_time_off, staff_id=self.s1, start_at=at(MON8, 13), end_at=at(MON8, 14))
+        self.set_config(enabled=False)
+        with self.assertRaises(b.BookingsDisabled):
+            self.call(b.unassign_staff_from_service, self.sid, self.s1, OWNER)
+        with self.assertRaises(b.BookingsDisabled):
+            self.call(b.delete_time_off, str(entry["id"]), OWNER)
+        self.assertEqual(self.rows("select count(*) from public.booking_service_staff where service_id = %s",
+                                   (self.sid,)), [(2,)])
+        self.assertEqual(self.rows("select count(*) from public.booking_time_off where id = %s",
+                                   (str(entry["id"]),)), [(1,)])
+
+
 class TenantIsolationTests(BookingsDbCase):
     """RLS on every new table, cross-tenant references, fail-closed without context."""
 
@@ -972,14 +1080,44 @@ class TenantIsolationTests(BookingsDbCase):
             with self.assertRaises(b.InvalidInput):
                 b.list_services(self.TENANT, cursor=cursor)
 
-    def test_no_delete_grant_and_events_are_append_only(self):
+    def test_delete_is_granted_on_exactly_two_tables_and_events_are_append_only(self):
         import psycopg
+        removable = ("booking_service_staff", "booking_time_off")
         for table in BOOKING_TABLES:
+            if table in removable:
+                continue
             with self.subTest(table=table), self.backend(self.TENANT) as cur:
                 with self.assertRaises(psycopg.errors.InsufficientPrivilege):
                     cur.execute(f"delete from public.{table}")
+        self.assertEqual(self.rows(
+            "select table_name from information_schema.role_table_grants where grantee = 'app_backend' "
+            "and privilege_type = 'DELETE' and table_name like 'booking%%' order by 1"),
+            [(name,) for name in sorted(removable)])
+        self.assertEqual(self.rows(
+            "select count(*) from information_schema.role_table_grants where grantee = 'app_backend' "
+            "and privilege_type = 'TRUNCATE' and table_name like 'booking%%'"), [(0,)])
+        self.assertEqual(self.rows(
+            "select string_agg(privilege_type, ',' order by privilege_type) from "
+            "information_schema.role_table_grants where table_name = 'booking_events' "
+            "and grantee = 'app_backend'"), [("INSERT,SELECT",)])
         with self.backend(self.TENANT) as cur, self.assertRaises(psycopg.errors.InsufficientPrivilege):
             cur.execute("update public.booking_events set event = 'cancelled'")
+
+    def test_a_delete_on_the_two_removable_tables_only_reaches_the_current_tenant(self):
+        with superuser() as cur:
+            cur.execute("insert into public.booking_staff (tenant_id, display_name) values (%s, 'Foreign Sam') "
+                        "returning id", (self.OTHER,))
+            foreign_staff = cur.fetchone()[0]
+            cur.execute("insert into public.booking_time_off (tenant_id, staff_id, start_at, end_at, kind) "
+                        "values (%s, %s, '2027-06-01+00', '2027-06-02+00', 'leave')", (self.OTHER, foreign_staff))
+        self.call(b.add_time_off, staff_id=self.s1, start_at=at(MON8, 13), end_at=at(MON8, 14))
+        with tenant_transaction(self.TENANT, url()) as cur:      # commits
+            cur.execute("delete from public.booking_service_staff")
+            cur.execute("delete from public.booking_time_off")
+        self.assertEqual(self.rows("select count(*) from public.booking_service_staff where tenant_id = %s",
+                                   (self.TENANT,)), [(0,)])
+        self.assertEqual(self.rows("select count(*) from public.booking_time_off where tenant_id = %s",
+                                   (self.OTHER,)), [(1,)])
 
     def test_rls_is_enabled_and_forced_and_clients_have_no_access(self):
         for table in BOOKING_TABLES:

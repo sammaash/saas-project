@@ -1,0 +1,22 @@
+-- ============================================================================
+-- 0059 -- Bookings: allow removing a specialist from a service and removing time off
+-- ============================================================================
+-- Owner decision (2026-12-09): setup mistakes must be correctable. Migration 0058 deliberately
+-- granted app_backend no DELETE on any bookings table; this grants DELETE on EXACTLY two:
+--
+--   public.booking_service_staff   a specialist assigned to a service (unassigning only stops
+--                                  FUTURE availability; bookings keep their own service/staff ids)
+--   public.booking_time_off        a time-off entry or tenant-wide closure
+--
+-- Both tables already have row level security ENABLED and FORCED and a FOR ALL policy for
+-- app_backend keyed on app.current_tenant_id() (0058 section 11), so a DELETE can only ever reach
+-- the current tenant's rows. Nothing else changes: no other table, no policy, no column. In
+-- particular booking_events stays select + insert only, and bookings / booking_services /
+-- booking_staff / booking_working_hours keep no DELETE.
+--
+-- Additive and idempotent (re-granting is a no-op). Reversal, if ever needed, is a new forward
+-- migration that revokes these two grants. The runner records this file in
+-- public.saas_schema_migrations (version + checksum) like every other migration.
+-- ============================================================================
+grant delete on public.booking_service_staff to app_backend;
+grant delete on public.booking_time_off to app_backend;
