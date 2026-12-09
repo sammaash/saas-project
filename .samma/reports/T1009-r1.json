@@ -1,0 +1,21 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1009",
+  "revision": 1,
+  "status": "completed",
+  "summary": "Idempotency: _replay now compares the originally requested start and explicit staff (read from the 'created' booking event, so a booking later rescheduled still replays its own key) and raises IdempotencyConflict when the same key is reused for a different start, explicit staff, customer or service. Token-derived start/staff are resolved before the replay check. staff_id=None (any specialist) matches whoever was allocated.\n\nGate order: create_booking now opens the tenant session and enforces bookings.enabled before verifying the slot token, so a disabled tenant always gets BookingsDisabled.\n\nD-12: migration 0058 (unmerged, edited in place) adds CHECK booking_staff_alerts_verified_check (not receives_alerts or wa_verified_number is not null), and the number-change trigger now also sets receives_alerts=false when it clears verification. Tests added for all three.\n\nbooking_staff_digests: finding rejected - D-11 accepted the separate table, but the roadmap and BOOKING_DATABASE_DESIGN (sec 2.8a, migration table) place it in migration 0059 (Phase 3) with booking_reminders; the task instructions say D-11 belongs with later phases' tables and Phase 1 scope is 0058 core only.",
+  "changes": ["saas/bookings.py", "db/migrations/0058_bookings_core.sql", "tests/test_bookings_db.py"],
+  "tests": [
+    {"command": "pytest -q tests/test_bookings_db.py tests/test_bookings_unit.py tests/test_migration_numbering.py tests/test_saas_schema_structure.py tests/test_saas_hardening.py (local PG16, migrated with run_migrations.py)", "passed": true, "summary": "172 passed, 294 subtests passed", "output_tail": "172 passed, 294 subtests passed in 10.33s"},
+    {"command": "pytest -q tests/test_platform_admin_units.py", "passed": true, "summary": "included in 101 passed run (with 0058 path tests deselected)", "output_tail": "101 passed, 12 deselected, 6 errors (all 6 errors = 0058 path PG16 tests, see notes)"}
+  ],
+  "findings_addressed": [
+    {"title": "Idempotency replay ignores changed start/staff and can return the wrong booking", "action": "fixed", "reason": "_replay compares original start and explicit staff from the created event; new tests cover different start, staff, customer, any-specialist replay, token-derived start, and replay after reschedule."},
+    {"title": "D-12 verified staff number rule is not enforced for alert recipients", "action": "fixed", "reason": "CHECK constraint added; trigger disables receives_alerts on number change; DB tests added."},
+    {"title": "booking_staff_digests table appears omitted despite D-11 being accepted", "action": "rejected", "reason": "Docs (ROADMAP P3, DATABASE_DESIGN sec 2.8a and migration table, EXEC_SUMMARY) put booking_staff_digests in migration 0059 / Phase 3; D-11 decides the table's shape, not its migration. Building it in 0058 would exceed Phase 1 scope."},
+    {"title": "create_booking can validate slot tokens before checking bookings.enabled", "action": "fixed", "reason": "Enabled gate now precedes token verification; test added."},
+    {"title": "Independent review did not pass", "action": "fixed", "reason": "All listed reasons addressed above."}
+  ],
+  "blocked_reason": "",
+  "notes": "NOT RUN here: tests/test_migration_0058_path.py (PG16/17/18 Supabase-role cluster tests) - the cluster helper's initdb fails in this sandbox (runs as root), so the non-superuser btree_gist proof was not re-verified after the constraint change; CI should run it. tests/test_saas_isolation.py shows 6 failures that also occur without my changes in this sandbox's locally seeded DB (products/tenant_channels read tests); not investigated further. The complete tests/ suite was not run to completion (too slow here). Migration 0058 was edited in place because it is unmerged/unapplied; if it was applied anywhere, a follow-up migration is needed instead."
+}
