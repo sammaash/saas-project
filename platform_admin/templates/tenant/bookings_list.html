@@ -1,0 +1,74 @@
+{% extends "tenant/base.html" %}
+{% from "tenant/_bookings_macros.html" import subnav, status_badge with context %}
+{% from "_nav.html" import icon %}
+{% block title %}Bookings list{% endblock %}
+{% block content %}
+{% set f = data.filters %}
+<div class="page-head">
+  <div><h1>Bookings</h1><p>Every booking, with filters. {{ data.total }} found.</p></div>
+  <div class="actions"><a class="button" href="{{ url_for('tenant_dashboard.bookings_new', tenant_id=g.tenant_id) }}">{{ icon('plus') }}<span>New booking</span></a></div>
+</div>
+<div class="bookings-layout">
+  {{ subnav('list') }}
+  <div>
+    <form method="get" class="card" aria-label="Filter bookings">
+      <div class="form-grid">
+        <label>Search <input type="search" name="q" value="{{ f.q }}" maxlength="80" placeholder="Customer name, phone or reference"></label>
+        <label>Status
+          <select name="status"><option value="">Any status</option>
+            {% for key, label in data.status_labels.items() %}<option value="{{ key }}" {{ 'selected' if f.status == key }}>{{ label }}</option>{% endfor %}
+          </select></label>
+        <label>From <input type="date" name="from" value="{{ f['from'] }}"></label>
+        <label>To <input type="date" name="to" value="{{ f.to }}"></label>
+        <label>Specialist
+          <select name="staff"><option value="">Anyone</option>
+            {% for s in data.staff_options %}<option value="{{ s.id }}" {{ 'selected' if f.staff == s.id }}>{{ s.name }}</option>{% endfor %}
+          </select></label>
+        <label>Source
+          <select name="source"><option value="">Any source</option>
+            {% for key, label in data.source_labels.items() %}<option value="{{ key }}" {{ 'selected' if f.source == key }}>{{ label }}</option>{% endfor %}
+          </select></label>
+      </div>
+      <p class="hint">Showing bookings from {{ f['from'] or 'the beginning' }}{% if f.to %} to {{ f.to }}{% endif %}, in {{ data.tz }} time. Clear the "From" date to see past bookings too.</p>
+      <button type="submit">Apply filters</button>
+      <a class="button secondary" href="{{ url_for('tenant_dashboard.bookings_list', tenant_id=g.tenant_id, **{'from': ''}) }}">Reset</a>
+    </form>
+
+    {% if not data.rows %}
+    <div class="card empty-state">
+      {{ icon('calendar') }}
+      <h2>No bookings match</h2>
+      <p>Try a wider date range or remove a filter, or take a new booking.</p>
+    </div>
+    {% else %}
+    <div class="card">
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Reference</th><th>When</th><th>Customer</th><th>Service</th><th>Specialist</th><th>Status</th><th>Source</th></tr></thead>
+          <tbody>
+          {% for b in data.rows %}
+            <tr>
+              <td><a href="{{ url_for('tenant_dashboard.bookings_detail', tenant_id=g.tenant_id, booking_id=b.id) }}">{{ b.reference }}</a></td>
+              <td>{{ when(b.start_at) }}</td>
+              <td>{{ b.customer_name }}{% if b.customer.contact %}<br><span class="muted">{{ b.customer.contact }}</span>{% endif %}</td>
+              <td>{{ b.service_name }}</td>
+              <td>{{ b.staff_name }}</td>
+              <td>{{ status_badge(b.status, b.status_label) }}</td>
+              <td>{{ b.source_label }}</td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {% if data.pages > 1 %}
+    <nav class="pager" aria-label="Pages">
+      {% if data.page > 1 %}<a class="button secondary small" href="{{ url_for('tenant_dashboard.bookings_list', tenant_id=g.tenant_id, page=data.page - 1, **query) }}">&larr; Newer</a>{% endif %}
+      <span class="muted">Page {{ data.page }} of {{ data.pages }}</span>
+      {% if data.page < data.pages %}<a class="button secondary small" href="{{ url_for('tenant_dashboard.bookings_list', tenant_id=g.tenant_id, page=data.page + 1, **query) }}">Later &rarr;</a>{% endif %}
+    </nav>
+    {% endif %}
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

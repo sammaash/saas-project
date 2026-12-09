@@ -886,4 +886,4 @@ class PageShellTests(DashboardCase):
                 self.assertIn(">Services<", page)
                 self.assertIsNone(re.search(r"<script(?![^>]*\bsrc=)", page))
                 self.assertIsNone(re.search(r"\sstyle=|\sonclick=|\sonchange=", page))
-        self.assertEqual(self.get("").status_code, 302)               # /bookings lands on Services
+        self.assertEqual(self.get("").status_code, 200)               # /bookings is the calendar (2b)

@@ -1,0 +1,84 @@
+{% extends "tenant/base.html" %}
+{% from "tenant/_bookings_macros.html" import subnav, csrf, error_box, status_badge with context %}
+{% from "_nav.html" import icon %}
+{% block title %}Booking {{ booking.reference }}{% endblock %}
+{% block content %}
+{% set a = actions %}
+<div class="page-head">
+  <div><h1>Booking {{ booking.reference }} {{ status_badge(booking.status, booking.status_label) }}</h1>
+    <p>{{ when(booking.start_at) }} · {{ booking.service_name }} with {{ booking.staff_name }}</p></div>
+  <div class="actions"><a class="button secondary" href="{{ url_for('tenant_dashboard.bookings_home', tenant_id=g.tenant_id, date=booking.start_at.astimezone(tz).date().isoformat()) }}">Back to calendar</a></div>
+</div>
+<div class="bookings-layout">
+  {{ subnav('calendar') }}
+  <div>
+    {{ error_box(error) }}
+    {% if error %}<p><a href="{{ url_for('tenant_dashboard.bookings_detail', tenant_id=g.tenant_id, booking_id=booking.id) }}">Reload this booking</a></p>{% endif %}
+
+    <div class="grid-2">
+      <section class="card" aria-label="Customer">
+        <h2>Customer</h2>
+        <p><a href="{{ url_for('tenant_dashboard.customer_detail', tenant_id=g.tenant_id, customer_id=booking.customer_id) }}">{{ booking.customer_name }}</a></p>
+        {% if booking.customer.contact %}<p class="muted">{{ booking.customer.contact }}</p>{% endif %}
+        {% if phone_only %}<p class="hint">This customer has not messaged you on WhatsApp, so no reminders or messages are sent to them.</p>{% endif %}
+        {% if conversation_id %}<p><a href="{{ url_for('tenant_dashboard.inbox_conversation', tenant_id=g.tenant_id, conversation_id=conversation_id) }}">Open the WhatsApp conversation</a></p>{% endif %}
+        {% if booking.customer_note %}<p><strong>Customer's note:</strong> {{ booking.customer_note }}</p>{% endif %}
+      </section>
+      <section class="card" aria-label="Appointment">
+        <h2>Appointment</h2>
+        <table class="keep-table">
+          <tbody>
+            <tr><th scope="row">Service</th><td>{{ booking.service_name }}{% if booking.price is not none %} · {{ booking.price }}{% endif %}</td></tr>
+            <tr><th scope="row">Specialist</th><td>{{ booking.staff_name }}</td></tr>
+            <tr><th scope="row">Starts</th><td>{{ when(booking.start_at) }}</td></tr>
+            <tr><th scope="row">Ends</th><td>{{ when(booking.end_at) }} ({{ booking.duration_minutes }} min)</td></tr>
+            <tr><th scope="row">Source</th><td>{{ booking.source_label }}</td></tr>
+            {% if booking.status == 'cancelled' %}<tr><th scope="row">Cancelled</th><td>{{ when(booking.cancelled_at) }}{% if booking.cancel_reason %}: {{ booking.cancel_reason }}{% endif %}</td></tr>{% endif %}
+          </tbody>
+        </table>
+        <p class="muted">Times are in your business timezone ({{ tz }}).</p>
+      </section>
+    </div>
+
+    <section class="card" aria-label="Actions">
+      <h2>Actions</h2>
+      <div class="actions-row">
+        {% if a.confirm %}
+        <form method="post" action="{{ url_for('tenant_dashboard.bookings_status', tenant_id=g.tenant_id, booking_id=booking.id) }}">{{ csrf() }}<input type="hidden" name="version" value="{{ booking.version }}"><input type="hidden" name="status" value="confirmed"><button type="submit">Confirm</button></form>
+        {% endif %}
+        {% if a.complete %}
+        <form method="post" action="{{ url_for('tenant_dashboard.bookings_status', tenant_id=g.tenant_id, booking_id=booking.id) }}">{{ csrf() }}<input type="hidden" name="version" value="{{ booking.version }}"><input type="hidden" name="status" value="completed"><button type="submit">Mark completed</button></form>
+        {% endif %}
+        {% if a.no_show %}
+        <form method="post" action="{{ url_for('tenant_dashboard.bookings_status', tenant_id=g.tenant_id, booking_id=booking.id) }}">{{ csrf() }}<input type="hidden" name="version" value="{{ booking.version }}"><input type="hidden" name="status" value="no_show"><button type="submit" class="secondary">Mark no-show</button></form>
+        {% endif %}
+        {% if a.reschedule %}<a class="button secondary" href="{{ url_for('tenant_dashboard.bookings_reschedule_form', tenant_id=g.tenant_id, booking_id=booking.id) }}">Reschedule</a>{% endif %}
+        {% if a.cancel %}<a class="button danger-outline" href="{{ url_for('tenant_dashboard.bookings_cancel_confirm', tenant_id=g.tenant_id, booking_id=booking.id) }}">Cancel booking</a>{% endif %}
+      </div>
+      {% if a.cutoff_blocked %}<p class="hint">This booking starts in less than {{ a.cutoff_hours }} hours, so only an owner can cancel or move it.</p>{% endif %}
+      {% if a.close_waits %}<p class="hint">Completed and no-show become available when the appointment starts.</p>{% endif %}
+      {% if not (a.confirm or a.complete or a.no_show or a.reschedule or a.cancel or a.cutoff_blocked or a.close_waits) %}<p class="muted">No further actions: this booking is {{ booking.status_label|lower }}.</p>{% endif %}
+    </section>
+
+    <section class="card" aria-label="Internal note">
+      <h2>Internal note</h2>
+      <form method="post" action="{{ url_for('tenant_dashboard.bookings_note', tenant_id=g.tenant_id, booking_id=booking.id) }}">
+        {{ csrf() }}<input type="hidden" name="version" value="{{ booking.version }}">
+        <label>Only your team sees this <textarea name="notes" rows="3" maxlength="2000">{{ booking.notes or '' }}</textarea></label>
+        <button type="submit" class="secondary">Save note</button>
+      </form>
+    </section>
+
+    <section class="card" aria-label="History">
+      <h2>History</h2>
+      <ol class="timeline">
+        {% for e in timeline %}
+        <li><span class="muted">{{ when(e.at) }}</span> · <strong>{{ e.actor }}</strong>: {{ e.text }}</li>
+        {% else %}
+        <li class="muted">No history yet.</li>
+        {% endfor %}
+      </ol>
+    </section>
+  </div>
+</div>
+{% endblock %}

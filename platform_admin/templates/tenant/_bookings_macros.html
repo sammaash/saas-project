@@ -1,9 +1,10 @@
-{#- Bookings area: the sub-navigation (Services, Team, Settings; Phase 2b adds Calendar and List
-    in front) and small shared pieces. Hiding Settings from staff is cosmetic: the route is
-    owner-only on the server. -#}
+{#- Bookings area: the sub-navigation (Calendar, List, Services, Team, Settings) and small shared
+    pieces. Hiding Settings from staff is cosmetic: the route is owner-only on the server. -#}
 {% macro subnav(active) %}
 <nav class="subnav" aria-label="Bookings">
   {% for key, label, endpoint, owner_only in [
+    ('calendar', 'Calendar', 'tenant_dashboard.bookings_home', false),
+    ('list', 'List', 'tenant_dashboard.bookings_list', false),
     ('services', 'Services', 'tenant_dashboard.bookings_services', false),
     ('team', 'Team', 'tenant_dashboard.bookings_team', false),
     ('settings', 'Settings', 'tenant_dashboard.bookings_settings', true)] %}
@@ -29,3 +30,8 @@
   <label>Until <input type="time" name="end_time" value="{{ v.get('end_time') or '17:00' }}"></label>
 </div>
 {% endmacro %}
+
+{#- A status is always text as well as colour. -#}
+{% macro status_badge(status, label) %}<span class="badge bk-{{ status }}">{{ label }}</span>{% endmacro %}
+
+{% macro new_booking_button() %}<a class="button" href="{{ url_for('tenant_dashboard.bookings_new', tenant_id=g.tenant_id) }}">New booking</a>{% endmacro %}

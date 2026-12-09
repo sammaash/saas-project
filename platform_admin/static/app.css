@@ -752,3 +752,63 @@ fieldset.plain { border: 0; padding: 0; margin: 0; min-width: 0; }
 .hours-row { display: flex; align-items: center; gap: .4rem; }
 .hours-row input { margin: 0; min-width: 0; flex: 1 1 0; }
 .hours-row span { color: var(--muted); font-size: .85rem; }
+
+/* ==========================================================================
+   Bookings Phase 2b: calendar, list, detail, new booking
+   ========================================================================== */
+.badge.bk-pending { background: var(--info-50); color: var(--info); }
+.badge.bk-confirmed { background: var(--ok-50); color: var(--ok); }
+.badge.bk-completed { background: #f2f4f7; color: var(--text-2); }
+.badge.bk-no_show { background: var(--bad-50); color: var(--bad); }
+.badge.bk-cancelled { background: #f2f4f7; color: var(--muted); text-decoration: line-through; }
+.cal-controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .75rem 1rem; }
+.cal-controls label { margin: 0; }
+.cal-view { display: flex; gap: .35rem; }
+.cal-nav { display: flex; flex-wrap: wrap; gap: .5rem; margin: 0 0 .75rem; }
+.cal-scroll { overflow-x: auto; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+table.cal-grid { border: 0; border-radius: 0; table-layout: fixed; min-width: 560px; }
+.cal-grid th, .cal-grid td { padding: 0; border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.cal-grid thead th { padding: .5rem .6rem; text-align: center; position: sticky; top: 0; background: var(--surface-2); }
+.cal-grid .cal-today { color: var(--brand-600); }
+.cal-grid th.cal-time-head, .cal-grid th.cal-time { width: 4.5rem; }
+.cal-grid th.cal-time { height: 1.6rem; padding: 0 .5rem; font-size: .72rem; font-weight: 500; text-transform: none;
+  letter-spacing: 0; text-align: right; vertical-align: top; color: var(--muted); }
+.cal-slot { height: 1.6rem; }
+.cal-slot.cal-closed { background: var(--surface-2); }
+.cal-cell { vertical-align: top; padding: 2px; }
+.cal-block { display: flex; flex-direction: column; gap: .05rem; padding: .3rem .45rem; margin: 1px 0; border-radius: 6px;
+  border: 1px solid var(--border-strong); border-left-width: 4px; background: var(--surface); color: var(--text);
+  text-decoration: none; font-size: .78rem; line-height: 1.25; }
+a.cal-block:hover, a.cal-block:focus-visible { box-shadow: var(--shadow-2); }
+.cal-block.bk-pending { border-left-color: var(--info); background: var(--info-50); }
+.cal-block.bk-confirmed { border-left-color: var(--ok); background: var(--ok-50); }
+.cal-block.bk-completed { border-left-color: #667085; background: #f2f4f7; }
+.cal-block.bk-no_show { border-left-color: var(--bad); background: var(--bad-50); }
+.cal-block.bk-cancelled { border-left-color: var(--muted); background: #f2f4f7; opacity: .75; }
+.cal-block .badge { align-self: flex-start; margin-top: .1rem; }
+.cal-time-label { font-variant-numeric: tabular-nums; color: var(--text-2); font-weight: 600; }
+.cal-service { color: var(--text-2); }
+.cal-off-block { border-style: dashed; border-left-style: dashed; color: var(--text-2);
+  background: repeating-linear-gradient(135deg, #f2f4f7, #f2f4f7 6px, #e4e7ec 6px, #e4e7ec 12px); }
+.cal-empty-note { margin: 0 0 .75rem; }
+.cal-agenda, .cal-phone-note { display: none; }
+.cal-agenda ol { list-style: none; margin: 0; padding: 0; }
+.cal-agenda li { padding: .6rem .75rem; margin: 0 0 .5rem; background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius-sm); }
+.cal-agenda-item { display: block; color: inherit; text-decoration: none; }
+.slot-grid { display: flex; flex-wrap: wrap; gap: .5rem; margin: .5rem 0 1rem; }
+button.slot { min-width: 4.5rem; min-height: 2.5rem; justify-content: center; font-variant-numeric: tabular-nums; }
+.actions-row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.actions-row form { margin: 0; }
+.timeline { list-style: none; margin: 0; padding: 0; }
+.timeline li { padding: .4rem 0; border-bottom: 1px solid var(--border); }
+.pager { display: flex; align-items: center; gap: 1rem; justify-content: center; margin: 1rem 0; }
+.booking-chip { display: inline-block; margin-top: .25rem; padding: .1rem .6rem; border-radius: 99px; font-size: .78rem;
+  font-weight: 600; background: var(--info-50); color: var(--info); text-decoration: none; }
+@media (max-width: 639.98px) {
+  .cal-scroll.cal-day, .cal-view { display: none; }
+  .cal-scroll.cal-week { display: none; }
+  .cal-agenda { display: block; }
+  .cal-phone-note { display: block; }
+  .cal-controls { align-items: stretch; }
+}

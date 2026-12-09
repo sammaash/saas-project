@@ -17,9 +17,10 @@ each call fails with a 409 before touching a booking table.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -28,7 +29,7 @@ from saas.tenant_admin import tenant_admin
 from saas.tenant_context import tenant_transaction
 
 from ..config import Settings
-from . import audit, bot_config, validation as v
+from . import audit, bot_config, customers as customers_service, validation as v
 from .validation import ServiceError
 
 #: Typed core error -> (HTTP status, safe message shown to the user).
@@ -50,7 +51,7 @@ _ERRORS: dict[type[core.BookingError], tuple[int, str]] = {
     core.InvalidTransition: (409, "That change is not allowed for this booking."),
     core.StaleVersion: (409, "This booking was changed by someone else. Reload and try again."),
     core.Busy: (503, "The schedule is busy. Please try again."),
-    core.CancellationCutoff: (409, "It is too close to the start time to change this booking."),
+    core.CancellationCutoff: (409, "It is too close to the start time for staff to change this booking. Ask an owner to do it."),
     core.IdempotencyConflict: (409, "This request was already used for a different booking."),
     core.InvalidSlotToken: (409, "That slot offer expired. Please choose a time again."),
 }
@@ -716,77 +717,694 @@ def save_booking_settings(settings: Settings, admin_id: str, tenant_id: str, for
     _run(settings, tenant_id, work)
 
 
-# -- bookings ---------------------------------------------------------------------------------
-def create_booking(settings: Settings, admin_id: str, tenant_id: str, role: str,
-                   form: dict[str, Any]) -> dict[str, Any]:
-    """Manual / walk-in booking from the dashboard. ``form['form_token']`` is the idempotency key."""
-    source = str(form.get("source") or "dashboard").strip()
-    if source not in ("dashboard", "walk_in", "phone"):
-        raise ServiceError("Unknown booking source.")
-    customer_id = v.uuid_value(form.get("customer_id"), "Customer")
-    service_id = v.uuid_value(form.get("service_id"), "Service")
-    staff_id = v.optional_uuid(form.get("staff_id"), "Staff")
-    start = _datetime(form.get("start_at"), "Start")
-    key = v.text(form.get("form_token"), "Form token", max_length=200)
-    notes = v.text(form.get("notes"), "Notes", max_length=2000, required=False)
-    actor = _actor(admin_id, role)
+
+
+# ===========================================================================================
+# Phase 2b: calendar, list, booking detail, new booking / walk-in, integration cards.
+# Every function below runs in ONE tenant transaction (``_run``), takes the tenant id from the
+# caller (``g.tenant_id``, never a form) and never sends a message.
+# ===========================================================================================
+PAGE_SIZE = 25
+STATUS_LABELS = {"pending": "Pending", "confirmed": "Confirmed", "completed": "Completed",
+                 "no_show": "No-show", "cancelled": "Cancelled"}
+SOURCE_LABELS = {"whatsapp_ai": "WhatsApp assistant", "dashboard": "Dashboard", "walk_in": "Walk-in",
+                 "phone": "Phone", "api": "API"}
+#: Sources a person at the business can choose on the new-booking form.
+MANUAL_SOURCES = ("dashboard", "phone", "walk_in")
+_DEFAULT_RANGE = (8 * 60, 18 * 60)
+_ACTOR_LABELS = {"owner": "Owner", "staff": "Staff", "customer": "Customer", "system": "System",
+                 "ai_flow": "AI assistant"}
+
+
+def _utc(now: datetime | None) -> datetime:
+    return (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+
+
+def _first_name(name: Any) -> str:
+    parts = str(name or "").split()
+    return parts[0] if parts else "Customer"
+
+
+def contact_label(row: dict[str, Any]) -> str:
+    """The phone number to show for a customer row: E.164 for phone-only, digits for WhatsApp."""
+    if row.get("identity_kind") == "phone_only":
+        return str(row.get("phone_normalized") or "")
+    wa_id = str(row.get("wa_id") or "")
+    return f"+{wa_id}" if wa_id.isdigit() else wa_id
+
+
+def _customer_rows(cursor: Any, ids: list[str]) -> dict[str, dict[str, Any]]:
+    if not ids:
+        return {}
+    cursor.execute(
+        f"select c.id, {customers_service.display_name_sql('c.')} as name, c.wa_id, "
+        "c.phone_normalized, c.identity_kind from public.customers c "
+        "where c.tenant_id = app.current_tenant_id() and c.id = any(%s::uuid[])", (sorted(set(ids)),))
+    out = {}
+    for cid, name, wa_id, phone, kind in cursor.fetchall():
+        row = {"id": str(cid), "name": name, "wa_id": wa_id, "phone_normalized": phone,
+               "identity_kind": kind}
+        row["contact"] = contact_label(row)
+        out[str(cid)] = row
+    return out
+
+
+def _decorate(cursor: Any, bookings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Add customer, staff and status labels to booking rows (one query each, not per row)."""
+    customers = _customer_rows(cursor, [str(b["customer_id"]) for b in bookings])
+    cursor.execute("select id, display_name from public.booking_staff "
+                   "where tenant_id = app.current_tenant_id()")
+    staff = {str(i): n for i, n in cursor.fetchall()}
+    for row in bookings:
+        customer = customers.get(str(row["customer_id"]), {})
+        row["customer"] = customer
+        row["customer_name"] = customer.get("name") or "Customer"
+        row["staff_name"] = staff.get(str(row["staff_id"]), "")
+        row["status_label"] = STATUS_LABELS.get(row["status"], row["status"])
+        row["source_label"] = SOURCE_LABELS.get(row["source"], row["source"])
+    return bookings
+
+
+def _parse_day(value: Any) -> date | None:
+    try:
+        return date.fromisoformat(str(value).strip()) if value else None
+    except ValueError:
+        return None
+
+
+def _day_start(tz: Any, day: date) -> datetime:
+    return core.local_to_utc(datetime.combine(day, time(0, 0)), tz)
+
+
+def _minute(local: datetime) -> int:
+    return local.hour * 60 + local.minute
+
+
+def _hhmm(minute: int) -> str:
+    return f"{minute // 60:02d}:{minute % 60:02d}"
+
+
+def _clip(tz: Any, start: datetime, end: datetime, day_start: datetime, day_end: datetime,
+          granularity: int) -> tuple[int, int, bool, bool]:
+    """Wall-clock minutes of ``[start, end)`` inside one local day, plus "continues" flags."""
+    continues_from = start < day_start
+    continues_to = end > day_end
+    first = 0 if continues_from else _minute(start.astimezone(tz))
+    last = 1440 if end >= day_end else _minute(end.astimezone(tz))
+    if last <= first:
+        last = min(1440, first + granularity)
+    return first, last, continues_from, continues_to
+
+
+def calendar_data(settings: Settings, tenant_id: str, *, day: date | None, view: str,
+                  staff_id: str | None, show_cancelled: bool, now: datetime | None = None,
+                  preferred_staff_id: str | None = None) -> dict[str, Any]:
+    """Day or week grid for the Calendar page (server-rendered table: see tenant/bookings_calendar)."""
+    view = "week" if view == "week" else "day"
+    now = _utc(now)
 
     def work(cursor: Any) -> dict[str, Any]:
-        booking = core.create_booking(
-            tenant_id, customer_id, service_id, staff_id, start, source, key or "", actor, notes,
-            cursor=cursor)
-        if not booking["replayed"]:
-            _audit(cursor, admin_id, tenant_id, "bookings.booking_created", "booking",
-                         str(booking["id"]), {"source": source, "service_id": service_id})
-        return booking
+        cfg = core.load_settings(cursor)
+        tz, gran = cfg.tzinfo, cfg.slot_granularity_minutes
+        today = now.astimezone(tz).date()
+        focus = day or today
+        days = ([focus - timedelta(days=focus.isoweekday() - 1) + timedelta(days=i) for i in range(7)]
+                if view == "week" else [focus])
+        range_start = _day_start(tz, days[0])
+        range_end = _day_start(tz, days[-1] + timedelta(days=1))
+        staff_all = core.list_staff(tenant_id, cursor=cursor)
+        by_id = {str(s["id"]): s for s in staff_all}
+        active = [s for s in staff_all if s["is_active"]]
+        chosen = staff_id if staff_id in by_id else None
+        if view == "week" and chosen is None:
+            chosen = (preferred_staff_id if preferred_staff_id in by_id else
+                      (str(active[0]["id"]) if active else None))
+        # A booking that crossed midnight into the range starts the day before it.
+        rows = core.list_bookings(tenant_id, range_start - timedelta(days=1), range_end, limit=1000,
+                                  cursor=cursor)
+        rows = [r for r in rows if r["end_at"] > range_start]
+        if not show_cancelled:
+            rows = [r for r in rows if r["status"] != "cancelled"]
+        _decorate(cursor, rows)
+        off_rows = core.time_off_between(tenant_id, range_start, range_end, cursor=cursor)
+
+        if view == "week":
+            columns = ([{"staff_id": chosen, "day": d, "label": d.strftime("%a %d %b"),
+                         "is_today": d == today} for d in days] if chosen else [])
+        else:
+            with_bookings = {str(r["staff_id"]) for r in rows}
+            members = [s for s in staff_all if s["is_active"] or str(s["id"]) in with_bookings]
+            if chosen:
+                members = [s for s in members if str(s["id"]) == chosen]
+            columns = [{"staff_id": str(s["id"]), "day": focus, "label": s["display_name"],
+                        "inactive": not s["is_active"], "is_today": focus == today}
+                       for s in members]
+
+        hours: dict[str, list[dict[str, Any]]] = {}
+        for sid in {c["staff_id"] for c in columns}:
+            hours[sid] = core.list_schedule(tenant_id, sid, days[0], cursor=cursor)
+
+        lo, hi = 1440, 0
+        for col in columns:
+            day_start = _day_start(tz, col["day"])
+            day_end = _day_start(tz, col["day"] + timedelta(days=1))
+            col["working"] = []
+            for start, end in core.working_intervals_utc(tz, col["day"], hours[col["staff_id"]]):
+                first, last, _, _ = _clip(tz, start, end, day_start, day_end, gran)
+                col["working"].append((first, last))
+                lo, hi = min(lo, first), max(hi, last)
+            items = []
+            for r in rows:
+                if str(r["staff_id"]) != col["staff_id"]:
+                    continue
+                if not (r["start_at"] < day_end and r["end_at"] > day_start):
+                    continue
+                first, last, c_from, c_to = _clip(tz, r["start_at"], r["end_at"], day_start,
+                                                  day_end, gran)
+                items.append({
+                    "kind": "booking", "id": str(r["id"]), "start": first, "end": last,
+                    "time_label": (f"{r['start_at'].astimezone(tz):%H:%M}–"
+                                   f"{r['end_at'].astimezone(tz):%H:%M}"),
+                    "first_name": _first_name(r["customer_name"]), "service": r["service_name"],
+                    "status": r["status"], "status_label": r["status_label"],
+                    "staff_name": r["staff_name"], "continues_from": c_from, "continues_to": c_to,
+                    "reference": r["reference"]})
+            for t in off_rows:
+                if t["staff_id"] is not None and str(t["staff_id"]) != col["staff_id"]:
+                    continue
+                if not (t["start_at"] < day_end and t["end_at"] > day_start):
+                    continue
+                first, last, c_from, c_to = _clip(tz, t["start_at"], t["end_at"], day_start,
+                                                  day_end, gran)
+                closure = t["staff_id"] is None
+                items.append({
+                    "kind": "closure" if closure else "time_off", "id": str(t["id"]),
+                    "start": first, "end": last,
+                    "label": "Closed" if closure else str(t["kind"]).replace("_", " ").capitalize(),
+                    "reason": t.get("reason") or "", "continues_from": c_from, "continues_to": c_to,
+                    "time_label": f"{_hhmm(first)}–{_hhmm(last if last < 1440 else 0)}"
+                                  if last < 1440 else f"{_hhmm(first)}–24:00"})
+            col["items"] = sorted(items, key=lambda i: (i["start"], i["end"]))
+            for item in items:
+                lo, hi = min(lo, item["start"]), max(hi, item["end"])
+        if hi <= lo:
+            lo, hi = _DEFAULT_RANGE
+        lo, hi = lo // gran * gran, min(1440, -(-hi // gran) * gran)
+        count = max(1, (hi - lo) // gran)
+
+        for col in columns:
+            clusters: list[dict[str, Any]] = []
+            for item in col["items"]:
+                r0 = (item["start"] - lo) // gran
+                r1 = max(r0 + 1, -(-(item["end"] - lo) // gran))
+                if clusters and r0 < clusters[-1]["r1"]:
+                    clusters[-1]["r1"] = max(clusters[-1]["r1"], r1)
+                    clusters[-1]["items"].append(item)
+                else:
+                    clusters.append({"r0": r0, "r1": r1, "items": [item]})
+            col["clusters"] = {c["r0"]: c for c in clusters}
+        grid = []
+        skip = [0] * len(columns)
+        for r in range(count):
+            minute = lo + r * gran
+            cells = []
+            for index, col in enumerate(columns):
+                cluster = col["clusters"].get(r)
+                if cluster:
+                    span = min(cluster["r1"], count) - r
+                    skip[index] = span - 1
+                    cells.append({"type": "cluster", "rowspan": span, "blocks": cluster["items"],
+                                  "has_booking": any(i["kind"] == "booking" for i in cluster["items"])})
+                elif skip[index] > 0:
+                    skip[index] -= 1
+                    cells.append({"type": "skip"})
+                else:
+                    on = any(a <= minute < b for a, b in col["working"])
+                    cells.append({"type": "empty", "off": not on})
+            grid.append({"label": _hhmm(minute), "cells": cells})
+
+        agenda = []
+        if view == "day":
+            seen: set[str] = set()
+            for col in columns:
+                for item in col["items"]:
+                    if item["kind"] == "closure":
+                        if item["id"] in seen:
+                            continue
+                        seen.add(item["id"])
+                    agenda.append({**item, "column": col["label"]})
+            agenda.sort(key=lambda i: (i["start"], i["column"]))
+        shown = [i for c in columns for i in c["items"] if i["kind"] == "booking"]
+        return {
+            "tz": tz, "tz_name": cfg.timezone, "granularity": gran, "view": view, "days": days,
+            "focus": focus, "today": today, "columns": columns,
+            "prev_date": focus - timedelta(days=7 if view == "week" else 1),
+            "next_date": focus + timedelta(days=7 if view == "week" else 1), "grid": grid, "agenda": agenda,
+            "staff_options": [{"id": str(s["id"]), "name": s["display_name"]} for s in active]
+                             + ([{"id": chosen, "name": by_id[chosen]["display_name"]}]
+                                if chosen and not by_id[chosen]["is_active"] else []),
+            "staff_id": chosen, "has_staff": bool(active), "show_cancelled": show_cancelled,
+            "booking_count": len(shown),
+            "week_label": f"{days[0]:%d %b} – {days[-1]:%d %b %Y}"}
 
     return _run(settings, tenant_id, work)
 
 
-def cancel_booking(settings: Settings, admin_id: str, tenant_id: str, role: str, booking_id: str,
-                   form: dict[str, Any]) -> dict[str, Any]:
-    booking_id = v.uuid_value(booking_id, "Booking")
-    reason = v.text(form.get("reason"), "Reason", max_length=300, required=False)
-    version = v.integer(form.get("version"), "Version", minimum=1) if form.get("version") else None
+# ----- list
+def list_page(settings: Settings, tenant_id: str, args: Any, *, now: datetime | None = None
+              ) -> dict[str, Any]:
+    """The filtered, paginated List page. ``args`` is ``request.args``; bad values are ignored."""
+    now = _utc(now)
 
     def work(cursor: Any) -> dict[str, Any]:
+        cfg = core.load_settings(cursor)
+        tz = cfg.tzinfo
+        today = now.astimezone(tz).date()
+        raw_from, raw_to = _parse_day(args.get("from")), _parse_day(args.get("to"))
+        date_from = raw_from if "from" in args else today
+        status = args.get("status") if args.get("status") in STATUS_LABELS else None
+        source = args.get("source") if args.get("source") in SOURCE_LABELS else None
+        staff_filter = None
+        staff_all = core.list_staff(tenant_id, cursor=cursor)
+        if args.get("staff") in {str(s["id"]) for s in staff_all}:
+            staff_filter = args.get("staff")
+        query = (args.get("q") or "").strip()[:80]
+        try:
+            page = max(1, int(args.get("page", "1")))
+        except ValueError:
+            page = 1
+        start = _day_start(tz, date_from) if date_from else None
+        end = _day_start(tz, raw_to + timedelta(days=1)) if raw_to else None
+        rows, total = core.search_bookings(
+            tenant_id, start=start, end=end, statuses=[status] if status else None,
+            staff_id=staff_filter, source=source, query=query or None,
+            limit=PAGE_SIZE, offset=(page - 1) * PAGE_SIZE, cursor=cursor)
+        _decorate(cursor, rows)
+        return {"rows": rows, "total": total, "page": page, "page_size": PAGE_SIZE,
+                "pages": max(1, -(-total // PAGE_SIZE)), "tz": tz, "today": today,
+                "staff_options": [{"id": str(s["id"]), "name": s["display_name"]}
+                                  for s in staff_all],
+                "filters": {"from": date_from.isoformat() if date_from else "",
+                            "to": raw_to.isoformat() if raw_to else "", "status": status or "",
+                            "source": source or "", "staff": staff_filter or "", "q": query},
+                "status_labels": STATUS_LABELS, "source_labels": SOURCE_LABELS}
+
+    return _run(settings, tenant_id, work)
+
+
+# ----- detail
+def _event_text(event: dict[str, Any], tz: Any, staff: dict[str, str]) -> str:
+    kind, detail = event["event"], event.get("detail") or {}
+
+    def when(value: Any) -> str:
+        try:
+            return datetime.fromisoformat(str(value)).astimezone(tz).strftime("%a %d %b %H:%M")
+        except ValueError:
+            return "?"
+
+    if kind == "created":
+        return f"Booking created ({SOURCE_LABELS.get(detail.get('source'), 'unknown source')})."
+    if kind == "confirmed":
+        return "Booking confirmed" + (" automatically." if detail.get("auto") else ".")
+    if kind == "status_changed":
+        return (f"Status changed from {STATUS_LABELS.get(detail.get('from'), detail.get('from'))} "
+                f"to {STATUS_LABELS.get(detail.get('to'), detail.get('to'))}.")
+    if kind == "cancelled":
+        return "Booking cancelled."
+    if kind == "rescheduled":
+        text = f"Moved from {when(detail.get('from_start_at'))} to {when(detail.get('to_start_at'))}"
+        if detail.get("from_staff_id") != detail.get("to_staff_id"):
+            text += f" with {staff.get(str(detail.get('to_staff_id')), 'another specialist')}"
+        return text + "."
+    if kind == "note_changed":
+        return "Internal note changed."
+    return kind.replace("_", " ").capitalize() + "."
+
+
+def _allowed_actions(booking: dict[str, Any], role: str, now: datetime, cutoff_hours: int
+                     ) -> dict[str, Any]:
+    status, started = booking["status"], booking["start_at"] <= now
+    allowed = core.TRANSITIONS[status]
+    closed = status in ("completed", "no_show")
+    can_close = started and (not closed or role == "owner")
+    within_cutoff = role != "owner" and now > booking["start_at"] - timedelta(hours=cutoff_hours)
+    open_status = status in core.BLOCKING_STATUSES
+    return {
+        "confirm": "confirmed" in allowed,
+        "complete": "completed" in allowed and can_close,
+        "no_show": "no_show" in allowed and can_close,
+        "cancel": "cancelled" in allowed and not within_cutoff,
+        "reschedule": open_status and not within_cutoff,
+        "cutoff_blocked": open_status and within_cutoff,
+        "close_waits": (not started) and ("completed" in allowed or "no_show" in allowed),
+        "cutoff_hours": cutoff_hours,
+    }
+
+
+def booking_detail(settings: Settings, tenant_id: str, booking_id: str, role: str, *,
+                   now: datetime | None = None) -> dict[str, Any]:
+    booking_id = v.uuid_value(booking_id, "Booking")
+    now = _utc(now)
+
+    def work(cursor: Any) -> dict[str, Any]:
+        cfg = core.load_settings(cursor)
+        try:
+            booking = core.get_booking(tenant_id, booking_id, cursor=cursor)
+        except core.BookingNotFound:
+            raise ServiceError("Not found.", 404) from None
+        _decorate(cursor, [booking])
+        events = core.list_events(tenant_id, booking_id, cursor=cursor)
+        cursor.execute("select id, display_name from public.booking_staff "
+                       "where tenant_id = app.current_tenant_id()")
+        staff = {str(i): n for i, n in cursor.fetchall()}
+        timeline = [{"at": e["created_at"], "actor": _ACTOR_LABELS.get(e["actor_type"], "System"),
+                     "text": _event_text(e, cfg.tzinfo, staff)} for e in events]
+        conversation_id = booking.get("conversation_id")
+        if conversation_id is None and booking["customer"].get("identity_kind") == "whatsapp":
+            cursor.execute(
+                "select id from public.conversations where tenant_id = app.current_tenant_id() "
+                "and customer_id = %s order by last_message_at desc nulls last, created_at desc limit 1",
+                (str(booking["customer_id"]),))
+            row = cursor.fetchone()
+            conversation_id = row[0] if row else None
+        return {"booking": booking, "timeline": timeline, "tz": cfg.tzinfo,
+                "conversation_id": str(conversation_id) if conversation_id else None,
+                "actions": _allowed_actions(booking, role, now, cfg.cancellation_cutoff_hours),
+                "phone_only": booking["customer"].get("identity_kind") == "phone_only"}
+
+    return _run(settings, tenant_id, work)
+
+
+def _staff_cutoff_guard(cursor: Any, tenant_id: str, role: str, booking_id: str,
+                        version: int | None, now: datetime) -> None:
+    """Staff may not cancel or move a booking inside the cancellation cut-off; the owner may.
+
+    The core only applies the cut-off to customer-side actors, so the dashboard adds this rule
+    for the ``staff`` role. A stale version or a closed booking is left to the core, which
+    raises the more precise error.
+    """
+    if role == "owner":
+        return
+    booking = core.get_booking(tenant_id, booking_id, cursor=cursor)
+    if booking["status"] not in core.BLOCKING_STATUSES:
+        return
+    if version is not None and int(booking["version"]) != version:
+        return
+    hours = core.load_settings(cursor).cancellation_cutoff_hours
+    if now > booking["start_at"] - timedelta(hours=hours):
+        raise core.CancellationCutoff(f"staff cannot change a booking within {hours} hours of start")
+
+
+def _version(form: Any) -> int | None:
+    return v.integer(form.get("version"), "Version", minimum=1) if form.get("version") else None
+
+
+def cancel_booking(settings: Settings, admin_id: str, tenant_id: str, role: str, booking_id: str,
+                   form: dict[str, Any], *, now: datetime | None = None) -> dict[str, Any]:
+    booking_id = v.uuid_value(booking_id, "Booking")
+    reason = v.text(form.get("reason"), "Reason", max_length=300, required=False)
+    version = _version(form)
+    now = _utc(now)
+
+    def work(cursor: Any) -> dict[str, Any]:
+        _staff_cutoff_guard(cursor, tenant_id, role, booking_id, version, now)
         booking = core.cancel_booking(tenant_id, booking_id, _actor(admin_id, role), reason,
-                                      expected_version=version, cursor=cursor)
+                                      expected_version=version, now=now, cursor=cursor)
         _audit(cursor, admin_id, tenant_id, "bookings.booking_cancelled", "booking",
-                     booking_id, {})
+               booking_id, {})
         return booking
 
     return _run(settings, tenant_id, work)
 
 
 def reschedule_booking(settings: Settings, admin_id: str, tenant_id: str, role: str,
-                       booking_id: str, form: dict[str, Any]) -> dict[str, Any]:
+                       booking_id: str, form: dict[str, Any], *, now: datetime | None = None
+                       ) -> dict[str, Any]:
     booking_id = v.uuid_value(booking_id, "Booking")
-    start = _datetime(form.get("start_at"), "New start")
-    staff_id = v.optional_uuid(form.get("staff_id"), "Staff")
-    version = v.integer(form.get("version"), "Version", minimum=1) if form.get("version") else None
+    start, staff_id = _slot_value(form.get("slot")) if form.get("slot") else (
+        _datetime(form.get("start_at"), "New start"), v.optional_uuid(form.get("staff_id"), "Staff"))
+    version = _version(form)
+    now = _utc(now)
 
     def work(cursor: Any) -> dict[str, Any]:
+        _staff_cutoff_guard(cursor, tenant_id, role, booking_id, version, now)
         booking = core.reschedule_booking(tenant_id, booking_id, start, staff_id,
-                                          _actor(admin_id, role), version, cursor=cursor)
+                                          _actor(admin_id, role), version, now=now, cursor=cursor)
         _audit(cursor, admin_id, tenant_id, "bookings.booking_rescheduled", "booking",
-                     booking_id, {})
+               booking_id, {})
         return booking
 
     return _run(settings, tenant_id, work)
 
 
 def set_booking_status(settings: Settings, admin_id: str, tenant_id: str, role: str,
-                       booking_id: str, form: dict[str, Any]) -> dict[str, Any]:
+                       booking_id: str, form: dict[str, Any], *, now: datetime | None = None
+                       ) -> dict[str, Any]:
     booking_id = v.uuid_value(booking_id, "Booking")
     status = str(form.get("status") or "").strip()
-    version = v.integer(form.get("version"), "Version", minimum=1) if form.get("version") else None
+    version = _version(form)
+    now = _utc(now)
 
     def work(cursor: Any) -> dict[str, Any]:
         booking = core.set_status(tenant_id, booking_id, status, _actor(admin_id, role),
-                                  expected_version=version, cursor=cursor)
+                                  expected_version=version, now=now, cursor=cursor)
         _audit(cursor, admin_id, tenant_id, "bookings.booking_status_changed", "booking",
-                     booking_id, {"status": status})
+               booking_id, {"status": status})
         return booking
+
+    return _run(settings, tenant_id, work)
+
+
+def save_booking_note(settings: Settings, admin_id: str, tenant_id: str, role: str,
+                      booking_id: str, form: dict[str, Any]) -> dict[str, Any]:
+    booking_id = v.uuid_value(booking_id, "Booking")
+    notes = v.text(form.get("notes"), "Note", max_length=2000, required=False)
+    version = _version(form)
+
+    def work(cursor: Any) -> dict[str, Any]:
+        booking = core.update_notes(tenant_id, booking_id, notes, _actor(admin_id, role),
+                                    expected_version=version, cursor=cursor)
+        _audit(cursor, admin_id, tenant_id, "bookings.booking_note_changed", "booking",
+               booking_id, {})
+        return booking
+
+    return _run(settings, tenant_id, work)
+
+
+# ----- slots, customers and the new-booking form
+def _slot_value(value: Any) -> tuple[datetime, str | None]:
+    """``"<ISO UTC instant>|<staff id or empty>"`` as posted by a slot button."""
+    start_text, _, staff_text = str(value or "").partition("|")
+    return _datetime(start_text, "Time"), v.optional_uuid(staff_text or None, "Specialist")
+
+
+def slot_options(settings: Settings, tenant_id: str, service_id: str, day: date,
+                 staff_id: str | None, *, now: datetime | None = None,
+                 exclude_booking_id: str | None = None) -> dict[str, Any]:
+    """The slots ``core.get_availability`` offers for one local date, as buttons."""
+    now = _utc(now)
+
+    def work(cursor: Any) -> dict[str, Any]:
+        tz = core.load_settings(cursor).tzinfo
+        try:
+            slots = core.get_availability(
+                tenant_id, service_id, day, day, staff_id, now=now, secret=settings.secret_key,
+                exclude_booking_id=exclude_booking_id, cursor=cursor)
+        except core.ServiceInactive:
+            raise ServiceError("That service is not available.", 409) from None
+        except core.BookingNotFound:
+            raise ServiceError("That service was not found.", 404) from None
+        # The date may be the local day after a UTC conversion: keep only this local date.
+        slots = [s for s in slots if s.start_at.astimezone(tz).date() == day]
+        return {"tz": tz, "slots": [{
+            "value": f"{s.start_at.isoformat()}|{s.staff_id or ''}",
+            "label": f"{s.start_at.astimezone(tz):%H:%M}", "start_at": s.start_at,
+            "staff_id": s.staff_id} for s in slots]}
+
+    return _run(settings, tenant_id, work)
+
+
+def search_customers(settings: Settings, tenant_id: str, query: str, limit: int = 8
+                     ) -> list[dict[str, Any]]:
+    """Existing customers matching a name or phone fragment (simulator test customers hidden)."""
+    text = (query or "").strip()[:80]
+    if len(text) < 2:
+        return []
+    like = f"%{text.lower().replace('!', '!!').replace('%', '!%').replace('_', '!_')}%"
+    digits = re.sub(r"\D", "", text)
+    digit_like = f"%{digits}%" if len(digits) >= 3 else None
+
+    def work(cursor: Any) -> list[dict[str, Any]]:
+        cursor.execute(
+            f"select c.id from public.customers c where c.tenant_id = app.current_tenant_id() "
+            f"{customers_service.SIMULATOR_CUSTOMER_FILTER.format(alias='c.')} "
+            "and (lower(coalesce(c.name, '')) like %s escape '!' "
+            "     or (%s::text is not null and regexp_replace(coalesce(c.phone_normalized, c.wa_id), "
+            "         '[^0-9]', '', 'g') like %s)) "
+            "order by (c.identity_kind = 'whatsapp') desc, c.last_interaction_at desc nulls last, "
+            "c.created_at desc limit %s", (like, digit_like, digit_like, limit))
+        ids = [str(r[0]) for r in cursor.fetchall()]
+        found = _customer_rows(cursor, ids)
+        return [found[i] for i in ids if i in found]
+
+    return _run(settings, tenant_id, work)
+
+
+def customer_summary(settings: Settings, tenant_id: str, customer_id: str) -> dict[str, Any] | None:
+    customer_id = v.uuid_value(customer_id, "Customer")
+    return _run(settings, tenant_id,
+                lambda cursor: _customer_rows(cursor, [customer_id]).get(customer_id))
+
+
+def _resolve_customer(cursor: Any, admin_id: str, tenant_id: str, customer_id: str | None,
+                      name: str | None, phone: str | None, token: str) -> str:
+    """The customer a manual booking is for: an existing one, one found by phone, or a new
+    phone-only / walk-in contact (D-10). A phone-only contact is never messaged."""
+    if customer_id:
+        cursor.execute("select id from public.customers where id = %s "
+                       "and tenant_id = app.current_tenant_id()", (customer_id,))
+        row = cursor.fetchone()
+        if row is None:
+            raise ServiceError("That customer was not found. Search again.", 404)
+        return str(row[0])
+    phone_e164 = _wa_number(phone)
+    if phone_e164:
+        digits = phone_e164[1:]
+        cursor.execute(
+            "select id from public.customers where tenant_id = app.current_tenant_id() "
+            "and identity_kind = 'whatsapp' and (wa_id = %s or phone_normalized in (%s, %s)) "
+            "order by last_interaction_at desc nulls last, created_at limit 1",
+            (digits, digits, phone_e164))
+        row = cursor.fetchone()
+        if row:
+            return str(row[0])
+        cursor.execute(
+            "select id from public.customers where tenant_id = app.current_tenant_id() "
+            "and identity_kind = 'phone_only' and phone_normalized = %s", (phone_e164,))
+        row = cursor.fetchone()
+        if row:
+            return str(row[0])
+        wa_id = f"phone:{phone_e164}"
+    elif name:
+        # A name-only walk-in: the id is derived from the form token, so a double submit
+        # finds the same contact instead of creating a second one.
+        wa_id = "walkin:" + hashlib.sha256(f"{tenant_id}:{token}".encode()).hexdigest()[:32]
+    else:
+        raise ServiceError("Choose a customer, or enter a name (and a phone number if you have one).")
+    if not name:
+        raise ServiceError("Enter the customer's name.")
+    cursor.execute(
+        "insert into public.customers (tenant_id, wa_id, name, phone_normalized, identity_kind, "
+        "metadata) values (app.current_tenant_id(), %s, %s, %s, 'phone_only', "
+        "'{\"source\": \"dashboard\"}'::jsonb) on conflict do nothing", (wa_id, name, phone_e164))
+    created = cursor.rowcount == 1
+    cursor.execute("select id from public.customers where tenant_id = app.current_tenant_id() "
+                   "and wa_id = %s", (wa_id,))
+    customer = str(cursor.fetchone()[0])
+    if created:
+        _audit(cursor, admin_id, tenant_id, "bookings.customer_created", "customer", customer,
+               {"identity_kind": "phone_only"})
+    return customer
+
+
+def create_booking(settings: Settings, admin_id: str, tenant_id: str, role: str,
+                   form: dict[str, Any], *, now: datetime | None = None, walk_in: bool = False
+                   ) -> dict[str, Any]:
+    """Manual or walk-in booking. ``form['form_token']`` is the idempotency key: a double click
+    replays the first booking. The customer is resolved (or created) in the same transaction, so a
+    refused booking leaves no stray contact behind."""
+    now = _utc(now)
+    service_id = v.uuid_value(form.get("service_id"), "Service")
+    key = v.text(form.get("form_token"), "Form token", max_length=200)
+    notes = v.text(form.get("notes"), "Notes", max_length=2000, required=False)
+    customer_id = v.optional_uuid(form.get("customer_id"), "Customer")
+    name = v.text(form.get("new_name"), "Name", max_length=120, required=False)
+    phone = form.get("new_phone")
+    if walk_in:
+        source = "walk_in"
+        start = now.replace(second=0, microsecond=0)
+        staff_id = v.optional_uuid(form.get("staff_id"), "Specialist")
+    else:
+        source = str(form.get("source") or "dashboard").strip()
+        if source not in MANUAL_SOURCES:
+            raise ServiceError("Unknown booking source.")
+        if form.get("slot"):
+            start, staff_id = _slot_value(form.get("slot"))
+        else:                                   # an explicit instant (and optional specialist)
+            start = _datetime(form.get("start_at"), "Start")
+            staff_id = v.optional_uuid(form.get("staff_id"), "Staff")
+    actor = _actor(admin_id, role)
+
+    def work(cursor: Any) -> dict[str, Any]:
+        cid = _resolve_customer(cursor, admin_id, tenant_id, customer_id, name, phone, key or "")
+        booking = core.create_booking(
+            tenant_id, cid, service_id, staff_id, start, source, key or "", actor, notes,
+            now=now, cursor=cursor)
+        if not booking["replayed"]:
+            _audit(cursor, admin_id, tenant_id, "bookings.booking_created", "booking",
+                   str(booking["id"]), {"source": source, "service_id": service_id})
+        return booking
+
+    return _run(settings, tenant_id, work)
+
+
+def new_booking_choices(settings: Settings, tenant_id: str) -> dict[str, Any]:
+    """Active services with the specialists who perform each (for the service/specialist pickers)."""
+    def work(cursor: Any) -> dict[str, Any]:
+        services = core.list_services(tenant_id, only_active=True, cursor=cursor)
+        for service in services:
+            service["staff"] = core.list_staff_for_service(tenant_id, str(service["id"]),
+                                                           cursor=cursor)
+        return {"services": services, "tz": core.load_settings(cursor).tzinfo}
+    return _run(settings, tenant_id, work)
+
+
+# ----- integration cards (customer page, overview, inbox)
+def customer_bookings(settings: Settings, tenant_id: str, customer_id: str, *,
+                      now: datetime | None = None) -> dict[str, Any]:
+    customer_id = v.uuid_value(customer_id, "Customer")
+    now = _utc(now)
+
+    def work(cursor: Any) -> dict[str, Any]:
+        upcoming, _ = core.search_bookings(
+            tenant_id, customer_id=customer_id, start=now, statuses=["pending", "confirmed"],
+            limit=10, cursor=cursor)
+        history, total = core.search_bookings(
+            tenant_id, customer_id=customer_id, exclude_upcoming_from=now, newest_first=True,
+            limit=10, cursor=cursor)
+        return {"upcoming": _decorate(cursor, upcoming), "history": _decorate(cursor, history),
+                "history_total": total}
+
+    return _run(settings, tenant_id, work)
+
+
+def todays_bookings(settings: Settings, tenant_id: str, *, now: datetime | None = None
+                    ) -> dict[str, Any]:
+    now = _utc(now)
+
+    def work(cursor: Any) -> dict[str, Any]:
+        tz = core.load_settings(cursor).tzinfo
+        today = now.astimezone(tz).date()
+        rows = core.list_bookings(tenant_id, _day_start(tz, today),
+                                  _day_start(tz, today + timedelta(days=1)), limit=200,
+                                  cursor=cursor)
+        rows = [r for r in rows if r["status"] != "cancelled"]
+        return {"bookings": _decorate(cursor, rows)[:8], "count": len(rows),
+                "remaining": sum(1 for r in rows if r["end_at"] > now
+                                 and r["status"] in core.BLOCKING_STATUSES)}
+
+    return _run(settings, tenant_id, work)
+
+
+def next_booking_for_customer(settings: Settings, tenant_id: str, customer_id: str, *,
+                              now: datetime | None = None) -> dict[str, Any] | None:
+    customer_id = v.uuid_value(customer_id, "Customer")
+    now = _utc(now)
+
+    def work(cursor: Any) -> dict[str, Any] | None:
+        rows, _ = core.search_bookings(
+            tenant_id, customer_id=customer_id, start=now, statuses=["pending", "confirmed"],
+            limit=1, cursor=cursor)
+        return rows[0] if rows else None
 
     return _run(settings, tenant_id, work)

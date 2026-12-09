@@ -1,0 +1,31 @@
+{% extends "tenant/base.html" %}
+{% from "tenant/_bookings_macros.html" import subnav, csrf, error_box with context %}
+{% block title %}Reschedule booking{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>Reschedule {{ booking.reference }}</h1>
+  <p>Now: {{ when(booking.start_at) }} · {{ booking.service_name }} · {{ booking.customer_name }}</p></div></div>
+<div class="bookings-layout">
+  {{ subnav('calendar') }}
+  <div>
+    {{ error_box(error) }}
+    <form method="post" class="card" action="{{ url_for('tenant_dashboard.bookings_reschedule', tenant_id=g.tenant_id, booking_id=booking.id) }}">
+      {{ csrf() }}<input type="hidden" name="version" value="{{ booking.version }}">
+      <div class="form-grid">
+        <label>New date <input type="date" name="date" value="{{ date }}"></label>
+        <label>Specialist
+          <select name="staff_id">{% for m in members %}<option value="{{ m.id }}" {{ 'selected' if m.id|string == staff_id }}>{{ m.display_name }}</option>{% endfor %}</select></label>
+      </div>
+      <button type="submit" name="action" value="show" class="secondary">Show times</button>
+      <h2>Free times on {{ date }}</h2>
+      {% if slots_error %}<p class="muted">{{ slots_error }}</p>
+      {% elif not slots %}<p class="muted">No free times on this date. Try another date.</p>
+      {% else %}
+      <div class="slot-grid" role="group" aria-label="Free times">
+        {% for slot in slots %}<button type="submit" name="slot" value="{{ slot.value }}" class="secondary slot">{{ slot.label }}</button>{% endfor %}
+      </div>
+      {% endif %}
+    </form>
+    <p><a href="{{ url_for('tenant_dashboard.bookings_detail', tenant_id=g.tenant_id, booking_id=booking.id) }}">Back to the booking</a></p>
+  </div>
+</div>
+{% endblock %}
