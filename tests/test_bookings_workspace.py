@@ -220,9 +220,9 @@ class CalendarTests(WorkspaceCase):
         day = f"date=2027-03-{MON8:02d}"
         notice = "more entries than the calendar can show"
         self.assertNotIn(notice, self.html(self.get(f"?{day}")))
-        with patch.object(bookings_service, "CALENDAR_ROW_LIMIT", 1):
-            self.assertIn(notice, self.html(self.get(f"?{day}")))
-            # Choosing a specialist loads only their bookings, so the advice in the notice works.
+        with patch.object(bookings_service, "CALENDAR_ROW_LIMIT", 2):
+            self.assertIn(notice, self.html(self.get(f"?{day}")))      # 2 bookings reach the limit
+            # Choosing a specialist loads only their bookings (1 here), so the notice's advice works.
             page = self.html(self.get(f"?{day}&staff={self.s2}"))
             self.assertNotIn(notice, page)
             self.assertIn("Brian", page)
