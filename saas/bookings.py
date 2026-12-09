@@ -79,6 +79,12 @@ class InvalidInput(BookingError):
     code = "invalid_input"
 
 
+class NotAllowed(BookingError):
+    """The actor may not perform this change (the route maps it to 403)."""
+
+    code = "not_allowed"
+
+
 class SlotUnavailable(BookingError):
     code = "slot_unavailable"
 
@@ -1487,6 +1493,29 @@ def assign_staff_to_service(
             (service_id, staff_id, duration_minutes, price))
 
 
+def unassign_staff_from_service(
+    tenant_id: str, service_id: str, staff_id: str, actor: Actor, *, cursor: Any = None,
+    url: str | None = None,
+) -> None:
+    """Stop offering a specialist for a service (owner / system only).
+
+    Only the ``booking_service_staff`` row goes: it stops FUTURE availability for the pair. Existing
+    bookings carry their own service and staff ids and are not touched; the other assignments and
+    their overrides are unchanged. An unknown or other-tenant id (or a pair that is not assigned)
+    is ``BookingNotFound``.
+    """
+    service_id, staff_id = _uuid(service_id, "service_id"), _uuid(staff_id, "staff_id")
+    if actor.type not in ("owner", "system"):
+        raise NotAllowed("only the owner may remove a specialist from a service")
+    with _translated(), _session(tenant_id, cursor, url) as cur:
+        _require_enabled(cur)
+        cur.execute(
+            "delete from public.booking_service_staff where tenant_id = app.current_tenant_id() "
+            "and service_id = %s and staff_id = %s returning staff_id", (service_id, staff_id))
+        if cur.fetchone() is None:
+            raise BookingNotFound("assignment not found")
+
+
 def replace_schedule(
     tenant_id: str, staff_id: str, effective_from: date | None,
     rows: Sequence[dict[str, Any]], *, cursor: Any = None, url: str | None = None,
@@ -1592,8 +1621,7 @@ def update_time_off(
     kind: str = "unavailable", reason: str | None = None, cursor: Any = None,
     url: str | None = None,
 ) -> dict[str, Any]:
-    """Edit dates, kind and reason. Who it belongs to never changes. There is no delete: the
-    table has no DELETE grant by design (follow-up: removing time off needs a reviewed migration)."""
+    """Edit dates, kind and reason. Who it belongs to never changes."""
     time_off_id = _uuid(time_off_id, "time_off_id")
     start_at, end_at = _aware_utc(start_at, "start_at"), _aware_utc(end_at, "end_at")
     if end_at <= start_at:
@@ -1609,6 +1637,31 @@ def update_time_off(
         if row is None:
             raise BookingNotFound("time off not found")
         return row
+
+
+def delete_time_off(tenant_id: str, time_off_id: str, actor: Actor, *, cursor: Any = None,
+                    url: str | None = None) -> dict[str, Any]:
+    """Remove a time-off entry or closure; the time becomes bookable again (migration 0059).
+
+    Authorisation is decided here from the row itself: the owner (and the system) may remove any
+    entry or closure; a staff actor only their OWN specialist's entry (their login linked to that
+    profile), never a closure or a colleague's; customer-side actors never. An id of another tenant
+    is ``BookingNotFound`` (RLS), not a refusal. Returns the removed row (for the audit record).
+    """
+    time_off_id = _uuid(time_off_id, "time_off_id")
+    with _translated(), _session(tenant_id, cursor, url) as cur:
+        _require_enabled(cur)
+        entry = get_time_off(tenant_id, time_off_id, cursor=cur)
+        if actor.type not in ("owner", "system"):
+            mine = (staff_for_user(tenant_id, actor.user_id, cursor=cur)
+                    if actor.type == "staff" and actor.user_id else None)
+            if entry["staff_id"] is None or mine is None or str(mine["id"]) != str(entry["staff_id"]):
+                raise NotAllowed("you can only remove your own time off")
+        cur.execute("delete from public.booking_time_off where id = %s "
+                    "and tenant_id = app.current_tenant_id() returning id", (time_off_id,))
+        if cur.fetchone() is None:
+            raise BookingNotFound("time off not found")
+        return entry
 
 
 def update_settings(tenant_id: str, values: dict[str, Any], *, cursor: Any = None,

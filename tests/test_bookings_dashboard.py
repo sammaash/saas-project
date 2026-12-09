@@ -28,7 +28,7 @@ from tests.saas_test_support import (
     OUTSIDER_USER_ID,
     app_backend_test_url,
 )
-from tests.test_bookings_db import BookingsDbCase, _jsonb, superuser
+from tests.test_bookings_db import MON8, NOW, SECRET, BookingsDbCase, _jsonb, at, superuser
 
 T1, T2 = TENANT_ONE_ID, TENANT_TWO_ID
 ROLES = {(TENANT_ONE_OWNER_USER_ID, T1): "owner", (TENANT_ONE_STAFF_USER_ID, T1): "staff",
@@ -65,6 +65,12 @@ class DashboardCase(BookingsDbCase):
         self.base = f"/t/{T1}/bookings"
 
     # -- plumbing ----------------------------------------------------------------------
+    def slots(self, staff="s1"):
+        from datetime import date
+        staff_id = {"s1": self.s1, "s2": self.s2}[staff]
+        return self.call(b.get_availability, self.sid, date(2027, 3, MON8), date(2027, 3, MON8),
+                         staff_id, now=NOW, secret=SECRET)
+
     def login(self, user_id):
         with self.client.session_transaction() as session:
             session.update(t_user_id=user_id, t_email="user@localhost", t_exp=time_module.time() + 600,
@@ -269,7 +275,7 @@ class ServicesTests(DashboardCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn('value="Kept name"', self.html(response))
 
-    def test_assign_staff_with_overrides_and_never_unassign(self):
+    def test_assign_staff_with_overrides_and_a_form_without_listed_rows_removes_nothing(self):
         response = self.post(f"/services/{self.sid}/staff", **{
             f"duration_{self.s1}": "45", f"price_{self.s1}": "2500.00",
             f"duration_{self.s2}": "", f"price_{self.s2}": ""})
@@ -290,6 +296,45 @@ class ServicesTests(DashboardCase):
         self.assertEqual(bad.status_code, 400)
         self.assertIn("Duration", self.html(bad))
         self.assertIn("bookings.staff_assigned", self.audit_actions())
+
+    def test_unticking_a_specialist_removes_only_that_assignment(self):
+        self.post(f"/services/{self.sid}/staff", **{f"duration_{self.s1}": "45", f"price_{self.s1}": "2500.00",
+                                                     f"duration_{self.s2}": "30", f"price_{self.s2}": ""})
+        booking = self.book(at(MON8, 10), staff="s1")
+        page = self.html(self.get(f"/services/{self.sid}"))
+        self.assertEqual(len(re.findall(r'name="assign" value="[0-9a-f-]+" +checked', page)), 2)
+        self.assertNotIn("cannot be removed", page)
+        # s1 is unticked (still listed), s2 stays ticked with its overrides
+        response = self.post(f"/services/{self.sid}/staff", listed=[self.s1, self.s2], assign=self.s2,
+                             **{f"duration_{self.s1}": "45", f"price_{self.s1}": "2500.00",
+                                f"duration_{self.s2}": "30", f"price_{self.s2}": ""})
+        self.assertEqual(response.status_code, 302)
+        rows = {str(r["id"]): r for r in self.call(b.list_service_staff, self.sid)}
+        self.assertFalse(rows[self.s1]["assigned"])
+        self.assertTrue(rows[self.s2]["assigned"])
+        self.assertEqual(rows[self.s2]["duration_minutes"], 30)
+        self.assertEqual(self.call(b.get_booking, str(booking["id"]))["staff_id"].__str__(), self.s1)
+        self.assertEqual(self.slots("s1"), [])
+        self.assertEqual(self.audit_actions().count("bookings.staff_unassigned"), 1)
+        detail = self.rows("select metadata from public.audit_log where action = 'bookings.staff_unassigned'")
+        self.assertEqual(detail[0][0]["staff_ids"], [self.s1])
+        # an unassigned active specialist is offered as unticked and can be ticked again
+        page = self.html(self.get(f"/services/{self.sid}"))
+        self.assertEqual(len(re.findall(r'name="assign" value="[0-9a-f-]+" +checked', page)), 1)
+        self.post(f"/services/{self.sid}/staff", assign=self.s1)
+        self.assertTrue({str(r["id"]): r for r in self.call(b.list_service_staff, self.sid)}[self.s1]["assigned"])
+
+    def test_unticking_everyone_and_inactive_specialists(self):
+        self.call(b.set_staff_active, self.s2, False)
+        page = self.html(self.get(f"/services/{self.sid}"))
+        self.assertIn(f'value="{self.s2}"', page)          # assigned + inactive stays listed
+        self.post(f"/services/{self.sid}/staff", listed=[self.s1, self.s2])
+        self.assertEqual([r for r in self.call(b.list_service_staff, self.sid) if r["assigned"]], [])
+
+    def test_staff_cannot_change_assignments(self):
+        self.login(TENANT_ONE_STAFF_USER_ID)
+        self.assertEqual(self.post(f"/services/{self.sid}/staff", listed=[self.s1]).status_code, 403)
+        self.assertEqual(len([r for r in self.call(b.list_service_staff, self.sid) if r["assigned"]]), 2)
 
     def test_hybrid_links_a_product_of_the_tenant_only(self):
         self.set_model("hybrid")
@@ -465,9 +510,81 @@ class TimeOffTests(DashboardCase):
                                "Dentist", self.s1))      # the specialist never changes
         self.assertEqual(self.rows("select count(*) from public.booking_time_off where staff_id = %s",
                                    (self.s1,)), [(1,)])
-        self.assertIn(self.post(f"/time-off/{entry_id}/delete").status_code, (404, 405))
+        self.assertIn(self.post(f"/time-off/{entry_id}/delete").status_code, (404, 405))   # only /remove exists
         self.assertEqual(self.audit_actions(),
                          ["bookings.time_off_added", "bookings.time_off_updated"])
+
+    def test_owner_removes_time_off_through_a_confirmation_page(self):
+        self.post(f"/team/{self.s1}/time-off", **self.entry(start_date="2027-03-08", end_date="2027-03-08"))
+        entry_id = str(self.rows("select id from public.booking_time_off where staff_id = %s",
+                                 (self.s1,))[0][0])
+        listing = self.html(self.get(f"/team/{self.s1}"))
+        self.assertIn(f"/time-off/{entry_id}/remove", listing)
+        confirm = self.get(f"/time-off/{entry_id}/remove")           # a normal page, nothing removed
+        self.assertEqual(confirm.status_code, 200)
+        self.assertIn('method="post"', self.html(confirm))
+        self.assertIn("Family visit", self.html(confirm))
+        self.assertNotIn("confirm(", self.html(confirm))
+        self.assertEqual(self.rows("select count(*) from public.booking_time_off", ()), [(1,)])
+        self.assertEqual(self.client.post(f"/t/{T1}/bookings/time-off/{entry_id}/remove", data={}).status_code,
+                         400)                                         # CSRF is enforced
+        self.assertEqual(self.rows("select count(*) from public.booking_time_off", ()), [(1,)])
+        response = self.post(f"/time-off/{entry_id}/remove")
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.rows("select count(*) from public.booking_time_off", ()), [(0,)])
+        self.assertTrue(self.slots("s1"))                             # bookable again
+        self.assertEqual(self.post(f"/time-off/{entry_id}/remove").status_code, 404)
+        self.assertEqual(self.audit_actions(), ["bookings.time_off_added", "bookings.time_off_removed"])
+        self.assertNotIn("cannot be removed", self.html(self.get(f"/team/{self.s1}")))
+
+    def test_owner_removes_a_closure(self):
+        self.post("/closures", start_date="2027-12-25", end_date="2027-12-26", all_day="1", reason="Holiday")
+        entry_id = str(self.rows("select id from public.booking_time_off where tenant_id = %s", (T1,))[0][0])
+        self.assertIn(f"/time-off/{entry_id}/remove", self.html(self.get("/team")))
+        response = self.post(f"/time-off/{entry_id}/remove")
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response.headers["Location"].endswith("/bookings/team"))
+        self.assertEqual(self.rows("select count(*) from public.booking_time_off", ()), [(0,)])
+
+    def test_staff_remove_only_their_own_time_off(self):
+        mine = self.call(b.create_staff, display_name="Staff Login Test", user_id=TENANT_ONE_STAFF_USER_ID)
+        other_entry = self.call(b.add_time_off, staff_id=self.s1, start_at=datetime(2027, 5, 1, tzinfo=timezone.utc),
+                                end_at=datetime(2027, 5, 2, tzinfo=timezone.utc), kind="leave")
+        closure = self.call(b.add_time_off, staff_id=None, start_at=datetime(2027, 5, 5, tzinfo=timezone.utc),
+                            end_at=datetime(2027, 5, 6, tzinfo=timezone.utc), kind="closure")
+        own = self.call(b.add_time_off, staff_id=str(mine["id"]), start_at=datetime(2027, 5, 8, tzinfo=timezone.utc),
+                        end_at=datetime(2027, 5, 9, tzinfo=timezone.utc), kind="leave")
+        self.login(TENANT_ONE_STAFF_USER_ID)
+        for entry in (other_entry, closure):
+            with self.subTest(entry=str(entry["id"])):
+                self.assertEqual(self.get(f"/time-off/{entry['id']}/remove").status_code, 403)
+                self.assertEqual(self.post(f"/time-off/{entry['id']}/remove").status_code, 403)
+        self.assertEqual(self.rows("select count(*) from public.booking_time_off", ()), [(3,)])
+        self.assertNotIn("/remove", self.html(self.get(f"/team/{self.s1}")))
+        self.assertIn(f"/time-off/{own['id']}/remove", self.html(self.get(f"/team/{mine['id']}")))
+        self.assertEqual(self.get(f"/time-off/{own['id']}/remove").status_code, 200)
+        self.assertEqual(self.post(f"/time-off/{own['id']}/remove").status_code, 302)
+        self.assertEqual(self.rows("select count(*) from public.booking_time_off", ()), [(2,)])
+        self.assertEqual(self.audit_actions(), ["bookings.time_off_removed"])
+
+    def test_a_staff_login_without_a_profile_cannot_remove(self):
+        entry = self.call(b.add_time_off, staff_id=self.s1, start_at=datetime(2027, 5, 1, tzinfo=timezone.utc),
+                          end_at=datetime(2027, 5, 2, tzinfo=timezone.utc), kind="leave")
+        self.login(TENANT_ONE_STAFF_USER_ID)
+        self.assertEqual(self.post(f"/time-off/{entry['id']}/remove").status_code, 403)
+        self.assertEqual(self.rows("select count(*) from public.booking_time_off", ()), [(1,)])
+
+    def test_removal_is_a_404_when_the_flag_is_off(self):
+        entry = self.call(b.add_time_off, staff_id=self.s1, start_at=datetime(2027, 5, 1, tzinfo=timezone.utc),
+                          end_at=datetime(2027, 5, 2, tzinfo=timezone.utc), kind="leave")
+        self.set_config(enabled=False)
+        tenant_dashboard._BOOKINGS_NAV_CACHE.clear()
+        self.assertEqual(self.get(f"/time-off/{entry['id']}/remove").status_code, 404)
+        self.assertEqual(self.post(f"/time-off/{entry['id']}/remove").status_code, 404)
+        self.assertEqual(self.post(f"/services/{self.sid}/staff", listed=[self.s1]).status_code, 404)
+        self.assertEqual(self.rows("select count(*) from public.booking_time_off", ()), [(1,)])
+        self.assertEqual(self.rows("select count(*) from public.booking_service_staff where service_id = %s",
+                                   (self.sid,)), [(2,)])
 
     def test_time_off_blocks_availability(self):
         self.post(f"/team/{self.s1}/time-off", **self.entry(start_date="2027-03-08", end_date="2027-03-08"))
@@ -645,6 +762,9 @@ class IsolationTests(DashboardCase):
                   ("post", f"/team/{self.foreign_staff}/hours", {"start_1": ["09:00"], "end_1": ["10:00"]}),
                   ("post", f"/team/{self.foreign_staff}/time-off",
                    {"start_date": "2027-04-01", "end_date": "2027-04-01", "all_day": "1"}),
+                  ("post", f"/services/{self.sid}/staff", {"listed": self.foreign_staff}),
+                  ("get", f"/time-off/{self.foreign_entry}/remove", {}),
+                  ("post", f"/time-off/{self.foreign_entry}/remove", {}),
                   ("get", f"/time-off/{self.foreign_entry}", {}),
                   ("post", f"/time-off/{self.foreign_entry}",
                    {"start_date": "2027-04-01", "end_date": "2027-04-01", "all_day": "1"}))

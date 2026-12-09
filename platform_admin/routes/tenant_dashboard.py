@@ -1423,7 +1423,8 @@ def bookings_service_state(tenant_id, service_id, action):
 def bookings_service_staff(tenant_id, service_id):
     try:
         bookings_service.save_service_staff(context().settings, str(g.tenant_user_id),
-                                            g.tenant_id, str(service_id), request.form)
+                                            g.tenant_id, str(service_id), request.form,
+                                            role=g.tenant_role)
     except ServiceError as error:
         return _form_failure(error, lambda **kw: _render_service(str(service_id),
                                                                  form=request.form, **kw))
@@ -1625,6 +1626,35 @@ def bookings_time_off_save(tenant_id, entry_id):
     entry = bookings_service.time_off_entry(context().settings, g.tenant_id, str(entry_id))
     if entry["staff"]:
         return redirect(_bk("bookings_staff_detail", staff_id=entry["staff"]["id"]))
+    return redirect(_bk("bookings_team"))
+
+
+@tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bookings/time-off/<uuid:entry_id>/remove")
+@member_required
+@bookings_required
+def bookings_time_off_remove_confirm(tenant_id, entry_id):
+    # A normal page (no JavaScript dialog): it shows what will be removed and posts to the route
+    # below. Who may remove is the same rule as editing (a staff login: only its own entries).
+    data = bookings_service.time_off_entry(context().settings, g.tenant_id, str(entry_id))
+    if not _is_owner():
+        mine = bookings_service.own_staff(context().settings, g.tenant_id, str(g.tenant_user_id))
+        if data["staff"] is None or mine is None or str(mine["id"]) != str(data["staff"]["id"]):
+            raise ServiceError("You can only change your own time off.", 403)
+    return render_template("tenant/bookings_time_off_remove.html", entry=data["entry"],
+                           staff=data["staff"], label=_range_label(data["entry"], data["tz"]),
+                           active_tab="team")
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/time-off/<uuid:entry_id>/remove")
+@member_required
+@bookings_required
+def bookings_time_off_remove(tenant_id, entry_id):
+    staff_id = bookings_service.delete_time_off(context().settings, str(g.tenant_user_id),
+                                                g.tenant_id, g.tenant_role, str(entry_id))
+    flash("Time off removed. That time can be booked again."
+          if staff_id else "Closure removed. That time can be booked again.")
+    if staff_id:
+        return redirect(_bk("bookings_staff_detail", staff_id=staff_id))
     return redirect(_bk("bookings_team"))
 
 

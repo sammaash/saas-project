@@ -326,6 +326,12 @@ def _seed_bookings(page, base_url: str) -> tuple[Page, ...]:
         staff = first_link("team", "team")
     pages: list[Page] = []
     if service:
+        # Assign the specialist once, so the service page shows the ticked (removable) state.
+        page.goto(f"{base_url}{service}", wait_until="networkidle")
+        if staff and page.locator("input[name=assign]:not(:checked)").count():
+            page.locator("input[name=assign]:not(:checked)").first.check()
+            with page.expect_navigation(wait_until="networkidle"):
+                page.click("form[action$='/staff'] button[type=submit]")
         pages.append(Page("biz_bookings_service", service))
     if staff:
         page.goto(f"{base_url}{staff}", wait_until="networkidle")
@@ -342,7 +348,10 @@ def _seed_bookings(page, base_url: str) -> tuple[Page, ...]:
         pages.append(Page("biz_bookings_staff", staff))
         entry = page.locator("a[href*='/bookings/time-off/']").first
         if entry.count():
-            pages.append(Page("biz_bookings_time_off", entry.get_attribute("href")))
+            href = entry.get_attribute("href")
+            pages.append(Page("biz_bookings_time_off", href))
+            # The confirmation step is a normal page (nothing is removed by opening it).
+            pages.append(Page("biz_bookings_time_off_remove", f"{href}/remove"))
     return tuple(pages)
 
 

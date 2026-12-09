@@ -35,6 +35,7 @@ from .validation import ServiceError
 _ERRORS: dict[type[core.BookingError], tuple[int, str]] = {
     core.BookingsDisabled: (409, "Bookings are not enabled for this business."),
     core.BookingNotFound: (404, "Not found."),
+    core.NotAllowed: (403, "You are not allowed to do that."),
     core.ScheduleOverlap: (400, "Working hours overlap. Remove or change the overlapping times and "
                                 "save again."),
     core.ScheduleConflict: (400, "A schedule already starts on or after that date. Choose a later "
@@ -436,27 +437,49 @@ def product_choices(settings: Settings, tenant_id: str) -> list[dict[str, Any]]:
     return _run(settings, tenant_id, _products)
 
 
-def save_service_staff(settings: Settings, admin_id: str, tenant_id: str, service_id: str,
-                       form: Any) -> int:
-    """Assign specialists (checkbox ``assign``) and save per-specialist duration / price overrides.
+def unassign_staff(settings: Settings, admin_id: str, tenant_id: str, role: str, service_id: str,
+                   staff_id: str) -> None:
+    """Remove one specialist from a service (owner only, audited in the same transaction)."""
+    service_id, staff_id = v.uuid_value(service_id, "Service"), v.uuid_value(staff_id, "Staff")
+    actor = _actor(admin_id, role)
 
-    ``booking_service_staff`` has no DELETE grant (by design), so this only ever adds an assignment
-    or changes an override; an assignment is never removed here (a specialist who should stop
-    taking the service is deactivated, or the service is archived). An id that is not one of this
-    tenant's specialists is refused with a 404, never ignored.
-    Returns the number of assignments written.
+    def work(cursor: Any) -> None:
+        core.unassign_staff_from_service(tenant_id, service_id, staff_id, actor, cursor=cursor)
+        _audit(cursor, admin_id, tenant_id, "bookings.staff_unassigned", "booking_service",
+               service_id, {"staff_id": staff_id})
+
+    _run(settings, tenant_id, work)
+
+
+def save_service_staff(settings: Settings, admin_id: str, tenant_id: str, service_id: str,
+                       form: Any, role: str = "owner") -> int:
+    """Save the specialists of a service: checkbox ``assign`` (checked = assigned) and the
+    per-specialist duration / price overrides.
+
+    A specialist who is assigned, listed on the form (hidden field ``listed``) and no longer
+    checked is removed from the service; existing bookings are unaffected. A form without any
+    ``listed`` field never removes anything. Overrides of the specialists who stay are kept. An id
+    that is not one of this tenant's specialists is refused with a 404, never ignored.
+    Returns the number of assignments written (added or changed).
     """
     service_id = v.uuid_value(service_id, "Service")
     wanted = {v.uuid_value(x, "Staff") for x in _getlist(form, "assign")}
+    listed = {v.uuid_value(x, "Staff") for x in _getlist(form, "listed")}
+    actor = _actor(admin_id, role)
 
     def work(cursor: Any) -> int:
         rows = core.list_service_staff(tenant_id, service_id, cursor=cursor)
         known = {str(r["id"]) for r in rows}
-        if wanted - known:
+        if (wanted | listed) - known:
             raise ServiceError("Not found.", 404)
-        written = []
+        written, removed = [], []
         for row in rows:
             staff_id = str(row["id"])
+            if row["assigned"] and staff_id in listed and staff_id not in wanted:
+                core.unassign_staff_from_service(tenant_id, service_id, staff_id, actor,
+                                                 cursor=cursor)
+                removed.append(staff_id)
+                continue
             if not (row["assigned"] or staff_id in wanted):
                 continue
             minutes_raw = str(form.get(f"duration_{staff_id}") or "").strip()
@@ -470,8 +493,12 @@ def save_service_staff(settings: Settings, admin_id: str, tenant_id: str, servic
             core.assign_staff_to_service(tenant_id, service_id, staff_id, duration_minutes=minutes,
                                          price=price, cursor=cursor)
             written.append(staff_id)
-        _audit(cursor, admin_id, tenant_id, "bookings.staff_assigned", "booking_service",
-               service_id, {"staff_ids": written})
+        if written or not removed:
+            _audit(cursor, admin_id, tenant_id, "bookings.staff_assigned", "booking_service",
+                   service_id, {"staff_ids": written})
+        if removed:
+            _audit(cursor, admin_id, tenant_id, "bookings.staff_unassigned", "booking_service",
+                   service_id, {"staff_ids": removed})
         return len(written)
 
     return _run(settings, tenant_id, work)
@@ -584,7 +611,7 @@ def save_time_off(settings: Settings, user_id: str, tenant_id: str, role: str, f
 
     ``staff_id`` (add) comes from the URL path of a specialist page, ``None`` meaning a tenant-wide
     closure; for an edit the owner of the entry is read from the database, never from the form.
-    There is no removal (booking_time_off has no DELETE grant by design).
+    Removal is ``delete_time_off`` below.
     """
     user_id = v.uuid_value(user_id, "User")
     staff_id = v.optional_uuid(staff_id, "Staff")
@@ -617,6 +644,25 @@ def save_time_off(settings: Settings, user_id: str, tenant_id: str, role: str, f
         _audit(cursor, user_id, tenant_id, action, "booking_time_off", str(row["id"]),
                {"staff_id": target, "kind": kind})
         return str(row["id"])
+
+    return _run(settings, tenant_id, work)
+
+
+def delete_time_off(settings: Settings, user_id: str, tenant_id: str, role: str,
+                    entry_id: str) -> str | None:
+    """Remove a time-off entry or closure. The owner may remove any; a staff login only its own
+    specialist's entries (decided in the core from the row, 403 otherwise). Audited in the same
+    transaction. Returns the specialist id the entry belonged to (None for a closure)."""
+    user_id = v.uuid_value(user_id, "User")
+    entry_id = v.uuid_value(entry_id, "Time off")
+    actor = _actor(user_id, role)
+
+    def work(cursor: Any) -> str | None:
+        entry = core.delete_time_off(tenant_id, entry_id, actor, cursor=cursor)
+        target = str(entry["staff_id"]) if entry["staff_id"] else None
+        _audit(cursor, user_id, tenant_id, "bookings.time_off_removed", "booking_time_off",
+               entry_id, {"staff_id": target, "kind": entry["kind"]})
+        return target
 
     return _run(settings, tenant_id, work)
 

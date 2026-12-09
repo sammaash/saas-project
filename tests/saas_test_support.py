@@ -141,8 +141,9 @@ TENANT_SCOPED_TABLES: tuple[tuple[str, str], ...] = (
     ("quotation_followups", "tenant_id"),
     ("restock_subscriptions", "tenant_id"),
     ("automation_events", "tenant_id"),
-    # Migration 0058: bookings core (backend only; no DELETE grant; booking_events is
-    # append-only).
+    # Migration 0058: bookings core (backend only; booking_events is append-only). Since 0059
+    # app_backend holds DELETE on exactly booking_service_staff and booking_time_off; every
+    # other bookings table still has none.
     ("booking_services", "tenant_id"),
     ("booking_staff", "tenant_id"),
     ("booking_service_staff", "tenant_id"),
