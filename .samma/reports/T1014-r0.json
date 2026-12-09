@@ -1,0 +1,42 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1014",
+  "revision": 0,
+  "status": "completed",
+  "summary": "Migration 0059_bookings_removals.sql grants app_backend DELETE on exactly public.booking_service_staff and public.booking_time_off (nothing else; RLS/policies unchanged, booking_events stays select+insert).\n\nsaas/bookings.py gains unassign_staff_from_service(tenant_id, service_id, staff_id, actor) and delete_time_off(tenant_id, time_off_id, actor): tenant-scoped, flag-gated, BookingNotFound for other-tenant ids (RLS), and a new NotAllowed error (403) when the actor may not act (unassign: owner/system only; time off: owner/system any, staff only their own specialist's entry, never closures). Admin wrappers unassign_staff and delete_time_off write the audit row (bookings.staff_unassigned / bookings.time_off_removed) in the same transaction; save_service_staff now removes assignments that were listed on the form but unticked, keeping the other overrides (a form without the hidden 'listed' fields removes nothing). Existing bookings are untouched.\n\nUI: service page assignments are checkboxes (checked = assigned); time-off lists (specialist page, closures on Team, edit page) get a Remove link to a normal confirmation page that POSTs with CSRF. The 'cannot be removed' copy is gone. scripts/ui_screenshots.py covers the ticked service page and the confirmation page; docs/booking updated (limitation resolved; the Phase 3 automations migration is renumbered to 0060 in the design doc).",
+  "changes": [
+    "db/migrations/0059_bookings_removals.sql",
+    "saas/bookings.py",
+    "platform_admin/services/bookings.py",
+    "platform_admin/routes/tenant_dashboard.py",
+    "platform_admin/templates/tenant/bookings_service.html",
+    "platform_admin/templates/tenant/bookings_staff.html",
+    "platform_admin/templates/tenant/bookings_team.html",
+    "platform_admin/templates/tenant/bookings_time_off.html",
+    "platform_admin/templates/tenant/bookings_time_off_remove.html",
+    "scripts/ui_screenshots.py",
+    "tests/test_bookings_db.py",
+    "tests/test_bookings_dashboard.py",
+    "tests/test_migration_0059_path.py",
+    "tests/saas_test_support.py",
+    "docs/booking/BOOKING_DASHBOARD_DESIGN.md",
+    "docs/booking/BOOKING_DATABASE_DESIGN.md"
+  ],
+  "tests": [
+    {
+      "command": "python -m unittest discover -s tests -p 'test_*.py'  (local PG16, migrations 0001-0059 applied to a throwaway local DB, run as non-root user)",
+      "passed": true,
+      "summary": "Ran 2929 tests, OK (skipped=19)",
+      "output_tail": "Ran 2929 tests in 427.698s\nOK (skipped=19)"
+    },
+    {
+      "command": "python -m unittest tests.test_migration_0059_path",
+      "passed": true,
+      "summary": "4 passed on PG16; PG17 and PG18 classes skipped: not run (environment, only PG16 binaries available)",
+      "output_tail": "Ran 4 tests\nOK (skipped=2)"
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "Not applied anywhere real: 0059 was applied only to a throwaway local PG16 for tests. The operator applies 0059 to production separately, with a backup. CI should run the PG17/18 variants of tests/test_migration_0059_path.py. The unticking UI saves with the existing 'Save specialists' button (no extra confirmation step, as specified). docs/booking previously planned 0059 for Phase 3 automations; that migration must now be numbered 0060."
+}
