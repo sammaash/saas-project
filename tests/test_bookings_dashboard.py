@@ -183,6 +183,31 @@ class NavigationAndGateTests(DashboardCase):
         self.assertEqual(self.rows("select count(*) from public.booking_services where tenant_id = %s",
                                    (T1,)), [(1,)])      # nothing was created
 
+    def test_staff_get_404_not_403_on_owner_only_routes_when_off(self):
+        """The gate runs before the role check: a disabled feature is a 404 for staff too."""
+        self.login(TENANT_ONE_STAFF_USER_ID)
+        sid, staff = self.sid, self.s1
+        gets = ["/services/new", "/team/new", "/settings"]
+        posts = ["/services/new", f"/services/{sid}", f"/services/{sid}/archive",
+                 f"/services/{sid}/staff", "/team/new", f"/team/{staff}",
+                 f"/team/{staff}/deactivate", f"/team/{staff}/hours", "/closures", "/settings"]
+        for label, setup in (("products", lambda: self.set_model("products")),
+                             ("flag off", lambda: (self.set_model("services"),
+                                                   self.set_config(enabled=False)))):
+            setup()
+            for path in gets:
+                with self.subTest(label=label, get=path):
+                    self.assertEqual(self.get(path).status_code, 404)
+            for path in posts:
+                with self.subTest(label=label, post=path):
+                    self.assertEqual(self.post(path, name="x").status_code, 404)
+
+    def test_services_phone_bar_has_no_quotes_tab(self):
+        tabbar = self.nav().split('class="tabbar"')[1]
+        self.assertNotIn(f'href="/t/{T1}/quotations"', tabbar)
+        self.set_model("hybrid")
+        self.assertIn(f'href="/t/{T1}/quotations"', self.nav().split('class="tabbar"')[1])
+
     def test_a_signed_out_or_foreign_user_never_reaches_the_flag_check(self):
         self.login(OUTSIDER_USER_ID)
         self.assertEqual(self.get("/services").status_code, 403)

@@ -57,7 +57,7 @@
 {% set ep = request.endpoint or '' %}
 {% set t = g.get('tenant_id') %}
 {% set bk = bookings_nav|default({'visible': false, 'model': 'products'}) %}
-{#- Services-only businesses swap Catalogue for Bookings in the phone bar. -#}
+{#- Services-only businesses swap Catalogue for Bookings in the phone bar and drop Quotes. -#}
 {% set third = ('tenant_dashboard.bookings_home', 'calendar', 'Bookings', ep.startswith('tenant_dashboard.bookings'))
    if (bk.visible and bk.model == 'services') else
    ('tenant_dashboard.catalogue', 'catalogue', 'Catalogue', ep.startswith('tenant_dashboard.catalogue')) %}
@@ -65,8 +65,8 @@
   {% for endpoint, name, label, active in [
       ('tenant_dashboard.inbox', 'inbox', 'Inbox', ep.startswith('tenant_dashboard.inbox')),
       ('tenant_dashboard.tenant_home', 'overview', 'Overview', ep == 'tenant_dashboard.tenant_home'),
-      third,
-      ('tenant_dashboard.quotations', 'quotation', 'Quotes', ep.startswith('tenant_dashboard.quotation'))] %}
+      third] + ([] if (bk.visible and bk.model == 'services') else
+      [('tenant_dashboard.quotations', 'quotation', 'Quotes', ep.startswith('tenant_dashboard.quotation'))]) %}
   <a class="tab{{ ' active' if active }}" href="{{ url_for(endpoint, tenant_id=t) }}"{% if active %} aria-current="page"{% endif %}>{{ icon(name) }}<span>{{ label }}</span></a>
   {% endfor %}
   <button type="button" class="tab" data-nav-open aria-controls="sidebar" aria-expanded="false">{{ icon('more') }}<span>More</span></button>
