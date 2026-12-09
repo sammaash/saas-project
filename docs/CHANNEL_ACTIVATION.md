@@ -40,3 +40,11 @@ JavaScript dialog). Activation then runs in **one database transaction**: the st
 an audit record `channel.activated_checked` (admin, channel, tenant, masked number, every check
 result, the warnings shown). If either fails, neither is kept. *Disable channel* is always
 available and runs no checks.
+
+## Page views do not read Meta
+
+Opening the WhatsApp tab runs only the account, channel, token and signup checks. The two Meta
+checks show "Not checked" and the Activate button stays disabled. The admin presses **Check with
+Meta** (`POST /tenants/<id>/whatsapp/<channel_id>/check`, one channel, read-only) to run the live
+read and enable the button. Clicking Activate always re-runs every check live, so the check button
+is a convenience and never authoritative.

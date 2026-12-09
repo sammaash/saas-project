@@ -143,6 +143,12 @@ class ActivationTestCase(DashboardTestCase):
         return self.post(f"/tenants/{tenant or self.tenant}/whatsapp/{channel or self.channel}/activate",
                          {"confirm_last4": last4}, client=client)
 
+    def check_page(self, channel=None) -> str:
+        """The tab after the explicit "Check with Meta" action (live read)."""
+        response = self.post(f"/tenants/{self.tenant}/whatsapp/{channel or self.channel}/check", {})
+        self.assertEqual(response.status_code, 200)
+        return self.body(response)
+
     def body(self, response) -> str:
         return response.get_data(as_text=True)
 
@@ -270,7 +276,7 @@ class CheckedActivationTests(ActivationTestCase):
         self.make_ready()
         self.fake.name_status = "PENDING_REVIEW"
         self.fake.verification = "NOT_VERIFIED"
-        page = self.page(f"/tenants/{self.tenant}/whatsapp")
+        page = self.check_page()
         self.assertIn("display name is PENDING_REVIEW", page)
         self.assertNotRegex(page, r'<button type="submit" disabled>Activate channel</button>')
         self.assertEqual(self.activate().status_code, 302)
@@ -320,7 +326,7 @@ class CheckedActivationTests(ActivationTestCase):
 
     def test_readiness_is_checked_again_at_click_time_not_trusted_from_the_form(self):
         self.make_ready()
-        page = self.page(f"/tenants/{self.tenant}/whatsapp")
+        page = self.check_page()
         self.assertNotRegex(page, r'<button type="submit" disabled>Activate channel</button>')
         self.fake.status = "DISCONNECTED"  # changes after the page was rendered
         response = self.post(f"/tenants/{self.tenant}/whatsapp/{self.channel}/activate",
@@ -366,6 +372,59 @@ class CheckedActivationTests(ActivationTestCase):
         response = self.post(f"/tenants/{self.tenant}/whatsapp/{self.channel}/status", {"status": "active"})
         self.assertIn("disabled in this environment", self.message_after(response))
         self.assertEqual(self.channel_status(), "pending")
+
+
+class PageRenderTests(ActivationTestCase):
+    def test_viewing_the_tab_never_reads_meta_and_blocks_activation_until_checked(self):
+        self.make_ready()
+        page = self.page(f"/tenants/{self.tenant}/whatsapp")
+        self.assertEqual(self.fake.calls, [])
+        self.assertIn("Check with Meta", page)
+        self.assertIn("Not checked", page)
+        self.assertRegex(page, r'<button type="submit" disabled>Activate channel</button>')
+
+    def test_a_failed_activation_response_does_not_read_meta_for_the_panel(self):
+        self.make_ready()
+        self.fake.status = "DISCONNECTED"
+        self.assertEqual(self.activate().status_code, 409)
+        self.assertEqual(len(self.fake.calls), 2)  # only the click-time reads, none for the page
+
+    def test_check_reads_only_the_requested_channel_and_enables_the_button(self):
+        self.make_ready()
+        other_phone = "7" + str(uuid.uuid4().int)[:12]
+        other = self.connect(phone=other_phone, waba="6" + other_phone[1:])
+        self.store_token(other)
+        page = self.check_page()
+        self.assertTrue(self.fake.calls)
+        self.assertTrue(all(self.phone in url or self.waba in url for _, url in self.fake.calls))
+        self.assertIn("Meta reports the phone number as CONNECTED", page)
+        self.assertEqual(self.channel_status(), "pending")  # a check never activates
+        self.assertEqual(page.count("Not checked"), 4)  # other channel: two checks, label + message each
+
+    def test_check_with_a_meta_failure_stays_blocked(self):
+        self.make_ready()
+        self.fake.status = "DISCONNECTED"
+        page = self.check_page()
+        self.assertRegex(page, r'<button type="submit" disabled>Activate channel</button>')
+        self.assertIn("not CONNECTED", page)
+
+    def test_check_refuses_foreign_and_unknown_channels(self):
+        other = self.onboard(SPECS[2])
+        other_phone = "7" + str(uuid.uuid4().int)[:12]
+        other_channel = self.connect(tenant=other, slug=SPECS[2]["slug"], phone=other_phone, waba="6" + other_phone[1:])
+        self.store_token(other_channel)
+        for channel in (other_channel, str(uuid.uuid4()), "not-a-uuid"):
+            response = self.post(f"/tenants/{self.tenant}/whatsapp/{channel}/check", {})
+            self.assertEqual(response.status_code, 404, channel)
+        self.assertEqual(self.fake.calls, [])
+
+    def test_a_non_admin_cannot_run_a_check(self):
+        self.make_ready()
+        anonymous = self.app.test_client()
+        anonymous.get("/login")
+        response = self.post(f"/tenants/{self.tenant}/whatsapp/{self.channel}/check", {}, client=anonymous)
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.fake.calls, [])
 
 
 class IsolationTests(ActivationTestCase):

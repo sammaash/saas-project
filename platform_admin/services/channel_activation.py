@@ -26,7 +26,7 @@ from ..config import Settings
 from . import credential_vault, meta_graph
 from . import validation as v
 
-PASS, FAIL, WARN = "pass", "fail", "warn"
+PASS, FAIL, WARN, UNCHECKED = "pass", "fail", "warn", "unchecked"
 ACTIVATABLE_FROM = ("pending", "disabled")
 AUDIT_ACTION = "channel.activated_checked"
 PAYMENT_ERROR_CODE = 141006
@@ -79,8 +79,14 @@ def _signup_status(cursor: Any, channel_id: str) -> str | None:
     return row[0] if row else None
 
 
-def evaluate(settings: Settings, admin_id: str, tenant_id: str, channel_id: str) -> dict[str, Any]:
-    """Run every readiness check now. Raises ServiceError(404) for a foreign/unknown channel.
+def evaluate(settings: Settings, admin_id: str, tenant_id: str, channel_id: str,
+             *, live: bool = True) -> dict[str, Any]:
+    """Run every readiness check now.
+
+    ``live=False`` skips the Meta reads (used to render the page without depending on Meta's
+    latency): the Meta checks come back ``unchecked`` and blocking, so ``ready`` is False.
+    ``activate`` always evaluates with ``live=True``.
+ Raises ServiceError(404) for a foreign/unknown channel.
 
     Returns ``{"policy", "channel", "checks", "warnings", "ready", "can_activate"}``. ``ready``
     means every blocking check passed; ``can_activate`` additionally needs policy ``checked``.
@@ -156,7 +162,11 @@ def evaluate(settings: Settings, admin_id: str, tenant_id: str, channel_id: str)
 
     # e. live Meta reads, only with a usable token (fail closed otherwise).
     warnings: list[str] = []
-    if token is None:
+    if not live:
+        note = "Not checked yet. Press \"Check with Meta\" to read the live status."
+        checks.append(_check("meta_phone", UNCHECKED, note))
+        checks.append(_check("meta_subscription", UNCHECKED, note))
+    elif token is None:
         checks.append(_check("meta_phone", FAIL, "Meta was not checked: no usable token."))
         checks.append(_check("meta_subscription", FAIL, "Meta was not checked: no usable token."))
     elif not channel["waba_id"]:
@@ -258,7 +268,7 @@ def activate(settings: Settings, admin_id: str, tenant_id: str, channel_id: str,
     """Re-run the checks and, only if all blocking ones pass, activate in one transaction."""
     if settings.channel_activation != "checked":
         raise v.ServiceError("Activating channels from the dashboard is disabled in this environment.", 403)
-    report = evaluate(settings, admin_id, tenant_id, channel_id)  # 404 for a foreign channel
+    report = evaluate(settings, admin_id, tenant_id, channel_id, live=True)  # 404 for a foreign channel
     channel = report["channel"]
     if not report["ready"]:
         first = next(c for c in report["checks"] if c["blocking"] and c["status"] != PASS)

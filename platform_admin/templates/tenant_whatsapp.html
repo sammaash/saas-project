@@ -48,10 +48,11 @@
   {% if not r or r.error %}
   <p class="muted">{{ r.error if r else 'Readiness could not be checked.' }}</p>
   {% else %}
-  <p class="muted">Checked just now, on the server, including a live read of Meta. Nothing is written to Meta.</p>
+  {% set live = not (r.checks | selectattr('status', 'equalto', 'unchecked') | list) %}
+  <p class="muted">{{ 'Checked just now, on the server, including a live read of Meta.' if live else 'Account checks are fresh; Meta has not been read for this view.' }} Nothing is written to Meta.</p>
   <ul class="checklist">
     {% for k in r.checks if k.status != 'warn' %}
-    <li class="check-{{ k.status }}"><strong>{{ 'Ready' if k.status == 'pass' else 'Blocked' }}</strong> &middot; {{ k.message }}</li>
+    <li class="check-{{ k.status }}"><strong>{{ 'Ready' if k.status == 'pass' else ('Not checked' if k.status == 'unchecked' else 'Blocked') }}</strong> &middot; {{ k.message }}</li>
     {% endfor %}
     {% for k in r.checks if k.status == 'warn' %}
     <li class="check-warn"><strong>Warning</strong> &middot; {{ k.message }}</li>
@@ -60,12 +61,16 @@
   {% if activation_policy != 'checked' %}
   <p class="muted">Activating channels from the dashboard is disabled in this environment.</p>
   {% endif %}
+  <form method="post" class="inline" action="{{ url_for('admin.channel_check', tenant_id=tenant.id, channel_id=c.id) }}">
+    {{ csrf_field() }}
+    <button type="submit">Check with Meta</button>
+  </form>
   <form method="post" action="{{ url_for('admin.channel_activate', tenant_id=tenant.id, channel_id=c.id) }}">
     {{ csrf_field() }}
     <label>Type the last 4 digits of the business number to confirm
       <input name="confirm_last4" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off" required {{ '' if r.can_activate else 'disabled' }}></label>
     <button type="submit" {{ '' if r.can_activate else 'disabled' }}>Activate channel</button>
-    {% if not r.ready %}<span class="muted">Fix the blocked items above to enable activation.</span>{% endif %}
+    {% if not r.ready %}<span class="muted">{{ 'Fix the blocked items above to enable activation.' if live else 'Press "Check with Meta" to enable activation.' }}</span>{% endif %}
   </form>
   {% endif %}
 </section>

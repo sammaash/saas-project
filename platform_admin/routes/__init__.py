@@ -3947,7 +3947,10 @@ def quotation_download(tenant_id, quotation_id):
 
 
 # ----------------------------------------------------------------- whatsapp
-def _render_whatsapp(tenant: dict, status: int = 200):
+def _render_whatsapp(tenant: dict, status: int = 200, live_channel: str | None = None):
+    """Render the tab. Page views never read Meta; only the explicit per-channel
+    "Check with Meta" action (``live_channel``) does, so the page does not depend on Meta's
+    latency. Click-time activation always re-checks live."""
     settings = context().settings
     channels = channel_service.list_channels(settings, tenant["id"])
     readiness = {}
@@ -3955,7 +3958,9 @@ def _render_whatsapp(tenant: dict, status: int = 200):
         if channel["status"] == "active":
             continue
         try:
-            report = activation_service.evaluate(settings, g.admin_id, tenant["id"], str(channel["id"]))
+            report = activation_service.evaluate(
+                settings, g.admin_id, tenant["id"], str(channel["id"]),
+                live=str(channel["id"]) == live_channel)
         except ServiceError as error:
             report = {"error": error.message}
         readiness[str(channel["id"])] = report
@@ -3986,6 +3991,20 @@ def channel_update(tenant_id, channel_id):
     return _act("admin.tenant_whatsapp", tenant["id"], "Channel saved.",
                 lambda: channel_service.update_channel(
                     context().settings, g.admin_id, tenant["id"], channel_id, _form()))
+
+
+@admin_bp.post("/tenants/<tenant_id>/whatsapp/<channel_id>/check")
+@admin_required
+def channel_check(tenant_id, channel_id):
+    """Refresh one channel's readiness with a live (read-only) Meta check."""
+    tenant = _tenant(tenant_id)
+    try:
+        channel_id = str(uuid.UUID(channel_id))
+    except ValueError:
+        abort(404)
+    if not any(str(c["id"]) == channel_id for c in channel_service.list_channels(context().settings, tenant["id"])):
+        abort(404)  # not a channel of the URL's tenant
+    return _render_whatsapp(tenant, live_channel=channel_id)
 
 
 @admin_bp.post("/tenants/<tenant_id>/whatsapp/<channel_id>/activate")
