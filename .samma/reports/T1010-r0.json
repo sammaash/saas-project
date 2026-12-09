@@ -1,0 +1,42 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1010",
+  "revision": 0,
+  "status": "completed",
+  "summary": "Added a per-channel, readiness-checked 'Activate channel' action for platform administrators.\n\nPolicy: new setting PLATFORM_CHANNEL_ACTIVATION = off (default, incl. staging; activation refused with 403) or checked (production only). Unknown values stop the app at boot, and 'checked' also stops boot when SAAS_ENVIRONMENT=staging. db/staging_preflight.py now FAILS on PLATFORM_CHANNEL_ACTIVATION=checked. PLATFORM_ALLOW_ACTIVE_CHANNELS is untouched and the new button never reads it.\n\nChecks (server side, run on page render and again at click time, never read from the form). Blocking: tenant active; channel pending/disabled and in the URL's tenant (else 404); business number recorded (needed for the last-4 confirmation); encrypted business token present, unrevoked, unexpired and decryptable; embedded-signup channels need newest signup session 'ready'; live read-only Meta GET: phone status CONNECTED; live read-only Meta GET: WABA subscribed to our META_APP_ID. Any Meta read failure = not ready, with reason (fail closed). Warnings (never block): Meta error 141006, display name not approved, number verification incomplete.\n\nUI: tenant_whatsapp.html shows a readiness panel per non-active channel (Ready/Blocked/Warning lines) and a server-rendered form requiring the last 4 digits of the business number; no JS confirm(). Active channels get a 'Disable channel' button; the status dropdown now offers pending/disabled only.\n\nActivation runs platform_set_channel_status plus platform_record_audit in ONE platform transaction (audit action channel.activated_checked: masked number, every check result, warnings). No DB schema change. Disable always works without checks.",
+  "changes": [
+    "platform_admin/services/channel_activation.py",
+    "platform_admin/services/meta_graph.py",
+    "platform_admin/config.py",
+    "platform_admin/routes/__init__.py",
+    "platform_admin/templates/tenant_whatsapp.html",
+    "platform_admin/static/app.css",
+    "db/staging_preflight.py",
+    "scripts/ui_screenshots.py",
+    "tests/test_platform_admin_channel_activation.py",
+    "docs/CHANNEL_ACTIVATION.md"
+  ],
+  "tests": [
+    {
+      "command": "python -m unittest discover -s tests -p test_platform_admin_channel_activation.py",
+      "passed": true,
+      "summary": "Ran 32 tests, OK",
+      "output_tail": "Ran 32 tests in 13.207s\n\nOK"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p test_*.py (full suite, incl. all test_platform_admin_* and test_saas_*, local PG16 with migrations + seed)",
+      "passed": false,
+      "summary": "2744 tests; 4 errors, all in tests/test_saas_migration_runner.py (private PostgreSQL clusters cannot start as root in this sandbox: environment limitation, unrelated to this change). All other tests, including every platform admin and isolation test, passed.",
+      "output_tail": "        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    )\n    ^\n  File \"/usr/local/lib/python3.13/subprocess.py\", line 578, in run\n    raise CalledProcessError(retcode, process.args,\n                             output=stdout, stderr=stderr)\nsubprocess.CalledProcessError: Command '['/usr/lib/postgresql/16/bin/initdb', '-D', '/tmp/saas-runner-variants-pg16-r4zsibtj/data', '-U', 'supabase_admin', '-A', 'trust', '--no-locale', '-E', 'UTF8']'\n\n----------------------------------------------------------------------\nRan 2744 tests in 282.961s\n\nFAILED (errors=4, skipped=15)"
+    },
+    {
+      "command": "scripts/ui_screenshots.py against local_dev_server.py on the seeded local DB (Chromium)",
+      "passed": true,
+      "summary": "209 captures, 0 with problems; includes new business_whatsapp_activation page (readiness panel)",
+      "output_tail": "209 captures, 0 with problems."
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "PRODUCTION ENV CHANGE: set PLATFORM_CHANNEL_ACTIVATION=checked; leave PLATFORM_ALLOW_ACTIVE_CHANNELS=0. Nothing else; no migration.\n\nFull-suite honesty: the 4 test_saas_migration_runner errors come from the sandbox running as root (postgres refuses to start private clusters); CI runs them as non-root. I did not run them successfully here, so rely on CI for those.\n\nDecisions to review: (1) a Meta read that fails with 141006 is shown as a warning but the check it came from still fails closed, because phone status/subscription then cannot be confirmed; (2) added blocking check 'business number recorded' since the last-4 confirmation needs it; (3) legacy PLATFORM_ALLOW_ACTIVE_CHANNELS=1 still lets the status route set 'active' as before (only the dropdown no longer offers it); (4) small TOCTOU window between the click-time checks and the DB update, mitigated by the DB's own tenant-active rule and the audit; (5) readiness panels make live Meta reads on each page view of a tenant's WhatsApp tab for non-active channels (two GETs, 10s timeout each) only; (6) scripts/ui_screenshots.py now records a fake pending channel for the seeded Test Bakery on its disposable DB so the panel can be screenshotted (CI workflow untouched). The PR was not opened (not requested)."
+}
