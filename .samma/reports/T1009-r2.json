@@ -1,0 +1,18 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1009",
+  "revision": 2,
+  "status": "completed",
+  "summary": "No source changes were needed for this revision. The r1 review finding was that tests/test_migration_0058_path.py (non-superuser Supabase role emulation, btree_gist) had not been run and the platform-admin run showed 6 errors. The cause was environmental: the sandbox runs as root and initdb refuses to run as root, and psycopg was not installed. This revision ran the tests as a non-root OS user (postgres) with the dependencies installed, so the role-emulation clusters start.\n\nResult: tests/test_migration_0058_path.py passes on PostgreSQL 16 (B01-B06: non-superuser clean apply incl. btree_gist, re-apply no-op, superuser path, rollback injection, exclusion constraints and client-role denial, existing data untouched). The whole tests/ suite passes with zero errors and zero failures (2830 passed, 166 skipped).",
+  "changes": [".samma/reports/T1009-r2.json"],
+  "tests": [
+    {"command": "runuser -u postgres -- pytest -q tests/test_migration_0058_path.py (SAAS_REQUIRE_PG16_REGRESSION=1)", "passed": true, "summary": "6 passed, 12 skipped (PG17/PG18 binaries not installable here), 4 subtests passed", "output_tail": "6 passed, 12 skipped, 4 subtests passed in 2.57s"},
+    {"command": "runuser -u postgres -- pytest -q tests (full suite, local PG16 migrated with run_migrations.py --include-local --seed)", "passed": true, "summary": "2830 passed, 166 skipped, 2051 subtests passed, 0 errors", "output_tail": "2830 passed, 166 skipped, 2051 subtests passed in 425.01s (0:07:05)"}
+  ],
+  "findings_addressed": [
+    {"title": "Required migration-path/non-superuser tests are not cleanly passing for this revision", "action": "partially_fixed", "reason": "Ran and passed the 0058 path tests (and the whole suite, zero errors) on PG16 with the Supabase non-superuser role emulation. The PG17 and PG18 variants are skipped locally because those server binaries are not available in this sandbox (apt has only PG16); they must run in CI, which sets SAAS_REQUIRE_PG17/18_REGRESSION=1. No migration or code defect was found."},
+    {"title": "Independent review did not pass", "action": "partially_fixed", "reason": "The only major test finding is addressed as above; PG17/18 proof remains to be confirmed by CI."}
+  ],
+  "blocked_reason": "",
+  "notes": "PG17/PG18 runs of test_migration_0058_path.py are skipped here (binaries unavailable); CI is required to confirm them. ui-screenshots was not run locally. Earlier r1 note about 6 test_saas_isolation failures did not reproduce: the full suite is green on a freshly migrated and seeded DB."
+}
