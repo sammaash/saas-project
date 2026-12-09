@@ -1,0 +1,41 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1010",
+ "revision": 4,
+ "status": "completed",
+ "summary": "Owner-approved revision 4 (written outside a Claude session; sent with the owner's Re-review action).\n\n1. Review r3 minor (Activate enabled while the Meta checks are 'Not checked'): behaviour is unchanged and safe - pressing Activate re-runs every check live, including both Meta reads, and refuses with 409 listing the blockers if any fails. The page now says this plainly: the Meta lines are described as provisional until Activate (or the 'Check with Meta' preview) reads Meta, and next to the button: 'Activate first checks Meta live and only activates if every check passes; if anything is blocked, nothing changes and the blockers are listed here.' docs/CHANNEL_ACTIVATION.md states what the button means. A test asserts the new copy.\n\n2. Review r3 minor (isolation-tests and ui-screenshots not evidenced): the repository's full CI workflow (saas-isolation.yml, PostgreSQL 16/17/18 installed, SAAS_REQUIRE_PG16/17/18_REGRESSION=1) was run on this exact commit and passed, including ui-screenshots with the readiness-panel capture. The earlier sandbox 'errors' were environmental (initdb refuses to run as root); CI runs as a normal user.",
+ "changes": [
+  "platform_admin/templates/tenant_whatsapp.html",
+  "tests/test_platform_admin_channel_activation.py",
+  "docs/CHANNEL_ACTIVATION.md",
+  ".samma/reports/T1010-r4.json"
+ ],
+ "tests": [
+  {
+   "command": "GitHub Actions saas-isolation.yml (workflow_dispatch) on 084d3f3 - https://github.com/sammaash/saas-project/actions/runs/48336472582",
+   "passed": true,
+   "summary": "isolation-tests: success; ui-screenshots: success",
+   "output_tail": "isolation-tests: Phase 1 isolation/structural 273 OK; platform admin 199 OK; PG17 non-superuser migration 12 OK; complete repository suite Ran 2898 tests OK (skipped=2). ui-screenshots: Capture and check pages success"
+  },
+  {
+   "command": "GitHub Actions saas-isolation.yml on r3 head 3f76196 - https://github.com/sammaash/saas-project/actions/runs/48334099278",
+   "passed": true,
+   "summary": "isolation-tests and ui-screenshots both success on the revision-3 code",
+   "output_tail": "conclusion: success"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Activate can be enabled while blocking Meta checks are still unchecked",
+   "action": "fixed",
+   "reason": "Chose the reviewer's second option: kept one-click click-time live checks (authoritative, refuses on any blocker) and made the UI copy and docs say explicitly that the Meta checks are provisional until Activate runs them; asserted in tests."
+  },
+  {
+   "title": "Current revision did not rerun ui-screenshots or isolation jobs",
+   "action": "fixed",
+   "reason": "Full CI workflow run on this commit passed: https://github.com/sammaash/saas-project/actions/runs/48336472582"
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "No behaviour change in r4: template copy, docs and one test assertion only. Test evidence is from GitHub Actions, not the sandbox."
+}

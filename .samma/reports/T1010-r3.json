@@ -1,0 +1,47 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1010",
+ "revision": 3,
+ "status": "completed",
+ "summary": "Revision 3 makes activation genuinely one-click, as the task asked. On page view only the non-Meta checks run (account, channel, number, token, signup) and Meta is not contacted. The Activate button is now enabled whenever none of those has failed (Meta checks show 'Not checked'), and the admin types the last 4 digits. Clicking Activate re-runs every check live, including both Meta reads; if any blocker exists it is refused with 409 and the page shows the full live panel with every blocker. 'Check with Meta' remains as an optional, read-only preview. Policy 'off' still refuses with 403, and fail-closed behaviour, warnings, audit in the same transaction, and disable are unchanged.\n\nDocs (docs/CHANNEL_ACTIVATION.md) were made consistent: they now state that page load runs only non-Meta checks, Meta is read on 'Check with Meta' and always again on Activate.",
+ "changes": [
+  "platform_admin/services/channel_activation.py",
+  "platform_admin/routes/__init__.py",
+  "platform_admin/templates/tenant_whatsapp.html",
+  "docs/CHANNEL_ACTIVATION.md",
+  "tests/test_platform_admin_channel_activation.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m unittest discover -s tests -p test_platform_admin_channel_activation.py (local Postgres 16, migrations applied)",
+   "passed": true,
+   "summary": "Ran 40 tests, OK",
+   "output_tail": "Ran 40 tests in 31.629s\nOK"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p 'test_*.py' (full suite, local Postgres 16)",
+   "passed": false,
+   "summary": "Ran 2752 tests, 4 errors, 15 skipped. All 4 errors are in test_saas_migration_runner (Variant A/B ledger and 0037 guard tests) because initdb of the throwaway PG16 cluster fails when run as root in this sandbox. They are unrelated to this change; every other test passes, including all channel activation tests. CI runs these as a non-root user.",
+   "output_tail": "subprocess.CalledProcessError: Command '[/usr/lib/postgresql/16/bin/initdb', '-D', '/tmp/saas-runner-variants-pg16-.../data', '-U', 'supabase_admin', ...]\nRan 2752 tests in 488.259s\nFAILED (errors=4, skipped=15)"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Activation flow now requires a separate \u201cCheck with Meta\u201d step",
+   "action": "fixed",
+   "reason": "Activate is enabled on page view when no non-Meta blocking check failed; the click re-runs live checks and reports blockers. Check with Meta is only an optional preview. Tests updated and added."
+  },
+  {
+   "title": "Documentation is internally inconsistent about page-load checks",
+   "action": "fixed",
+   "reason": "Docs now say non-Meta checks run on page load, Meta is read only via Check with Meta and again on Activate."
+  },
+  {
+   "title": "Independent review did not pass",
+   "action": "partially_fixed",
+   "reason": "Both reviewer items fixed. Tests were run and reported. The full suite has 4 environmental errors (initdb as root) that could not be run in this sandbox; the ui-screenshots and isolation CI jobs were not run here."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "Production env change unchanged: PLATFORM_CHANNEL_ACTIVATION=checked, leave PLATFORM_ALLOW_ACTIVE_CHANNELS=0. No schema change. The 4 migration-runner tests should be confirmed in CI (non-root)."
+}

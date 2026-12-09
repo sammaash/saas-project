@@ -255,6 +255,13 @@ def analyse(environ: dict[str, str]) -> list[Finding]:
             "PLATFORM_ALLOW_ACTIVE_CHANNELS=1 lets operators activate live channels; leave 0 "
             "unless testing inbound webhooks.",
         )
+    if (environ.get("PLATFORM_CHANNEL_ACTIVATION") or "off").strip().lower() == "checked":
+        add(
+            FAIL,
+            "channel-activation",
+            "PLATFORM_CHANNEL_ACTIVATION=checked lets administrators activate live channels; it "
+            "is for production only. Leave it unset (off) in staging.",
+        )
     return findings
 
 

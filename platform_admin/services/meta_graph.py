@@ -186,6 +186,22 @@ def phone_number_details(version: str, token: str, phone_number_id: str) -> dict
     }), token=token)
 
 
+def phone_number_status(version: str, token: str, phone_number_id: str) -> dict[str, Any]:
+    """GET /<PHONE_NUMBER_ID> (read only): connection status plus the soft-limit fields."""
+    return transport("GET", _url(version, require_id(phone_number_id, "Phone number"), {
+        "fields": "display_phone_number,verified_name,status,name_status,code_verification_status,"
+                  "quality_rating",
+    }), token=token)
+
+
+def subscribed_apps(version: str, token: str, waba_id: str) -> list[dict[str, Any]]:
+    """GET /<WABA_ID>/subscribed_apps (read only): the apps this account's webhooks go to."""
+    result = transport("GET", _url(version, f"{require_id(waba_id, 'Account')}/subscribed_apps"),
+                       token=token)
+    data = result.get("data")
+    return [row for row in data if isinstance(row, dict)] if isinstance(data, list) else []
+
+
 # --------------------------------------------------------------------------- templates
 TEMPLATE_FIELDS = "id,name,language,status,category,rejected_reason,quality_score"
 

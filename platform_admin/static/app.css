@@ -736,3 +736,10 @@ body.legal > main.legal-page { max-width: 760px; margin: 2.5rem auto 4rem; paddi
 .legal-nav a[aria-current="page"] { font-weight: 700; text-decoration: none; }
 .legal-contact { margin-top: 2.5rem; padding-top: 1rem; border-top: 1px solid var(--line, #e5e7eb); }
 .legal-links { margin-top: 1.5rem; }
+
+/* Channel activation readiness panel (tenant_whatsapp.html) */
+.checklist { list-style: none; margin: .5rem 0 1rem; padding: 0; }
+.checklist li { padding: .4rem .6rem; margin: .25rem 0; border-radius: 6px; border: 1px solid var(--border); }
+.checklist li.check-pass { background: var(--ok-50); color: var(--ok); }
+.checklist li.check-fail { background: var(--bad-50); color: var(--bad); }
+.checklist li.check-warn { background: var(--warn-50); color: var(--warn); }

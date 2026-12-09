@@ -1,0 +1,41 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1010",
+  "revision": 2,
+  "status": "completed",
+  "summary": "Revision 2. Rendering the WhatsApp tab no longer performs live Meta reads. evaluate() takes live=False for page views: account, channel, token and signup checks run, while the two Meta checks come back 'unchecked' (blocking), so the Activate button stays disabled. A new per-channel, read-only action 'Check with Meta' (POST /tenants/<id>/whatsapp/<channel_id>/check; 404 for a channel not belonging to the URL's tenant, admin only) performs the live read for that single channel and enables the button when everything passes. Activation (activate()) always re-runs every check live, so click-time checks stay fresh and authoritative. An error response after a failed activation also no longer reads Meta for the panel.\n\nThe UI screenshot suite was run this revision against the revised code on a disposable local database, including the readiness-panel capture (business_whatsapp_activation).",
+  "changes": [
+    "platform_admin/services/channel_activation.py",
+    "platform_admin/routes/__init__.py",
+    "platform_admin/templates/tenant_whatsapp.html",
+    "tests/test_platform_admin_channel_activation.py",
+    "docs/CHANNEL_ACTIVATION.md"
+  ],
+  "tests": [
+    {
+      "command": "python -m unittest discover -s tests -p test_platform_admin_channel_activation.py (local Postgres 16, migrated+seeded)",
+      "passed": true,
+      "summary": "39 tests OK (6 new: page view makes no Meta calls, failed activation page makes no extra reads, check reads only the requested channel, Meta failure stays blocked, foreign/unknown channel 404, non-admin refused)",
+      "output_tail": "Ran 39 tests in 15.428s\n\nOK"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p test_*.py (local Postgres 16)",
+      "passed": false,
+      "summary": "2751 run, 4 errors, 15 skipped; the 4 errors are test_saas_migration_runner variant tests whose own initdb fails when run as root in this sandbox (environmental, same as r1, unrelated to this change); all other tests passed",
+      "output_tail": "subprocess.CalledProcessError: Command '[.../initdb', '-D', '/tmp/saas-runner-variants-pg16-.../data', ...]' returned non-zero exit status 1.\nRan 2751 tests in 264.773s\nFAILED (errors=4, skipped=15)"
+    },
+    {
+      "command": "python scripts/ui_screenshots.py (local dev server + disposable seeded Postgres; Chromium launched with the sandbox's pre-installed binary via a temporary script copy, not committed)",
+      "passed": true,
+      "summary": "209 captures, 0 with problems, including business_whatsapp_activation at desktop/tablet/android/iphone",
+      "output_tail": "iphone  biz_not_found                ok\niphone  drawer                       ok\n\n209 captures, 0 with problems."
+    }
+  ],
+  "findings_addressed": [
+    {"title": "WhatsApp tab now performs live readiness checks for every non-active channel on every render", "action": "fixed", "reason": "Page renders use evaluate(live=False): no Meta reads. Live reads happen only on the explicit per-channel 'Check with Meta' action and at activation click time, which stays fresh and authoritative."},
+    {"title": "UI screenshots were not rerun after UI/script changes", "action": "fixed", "reason": "Screenshot suite run against the revised code: 209 captures, 0 problems, including the readiness-panel capture."},
+    {"title": "Independent review did not pass", "action": "fixed", "reason": "Both listed reasons addressed; tests and screenshots run and reported honestly."}
+  ],
+  "blocked_reason": "",
+  "notes": "Production env change unchanged: set PLATFORM_CHANNEL_ACTIVATION=checked and leave PLATFORM_ALLOW_ACTIVE_CHANNELS=0. UX change: an admin now presses 'Check with Meta' before the Activate button enables. The 4 migration-runner errors in the full suite are sandbox-only (initdb refuses to run as root); CI runs them as non-root. No schema changes."
+}

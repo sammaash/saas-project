@@ -27,6 +27,9 @@ FORBIDDEN_DB_USERS = frozenset({"service_role", "postgres", "supabase_admin"})
 #: has never set it keeps booting exactly as before.
 ENVIRONMENTS = ("production", "staging")
 
+#: Values of PLATFORM_CHANNEL_ACTIVATION (see platform_admin/services/channel_activation.py).
+CHANNEL_ACTIVATION_POLICIES = ("off", "checked")
+
 #: A Supabase project reference appears as a host label (``db.<ref>.supabase.co``) or as the
 #: username suffix (``app_backend.<ref>``, the pooled connection form).
 _PROJECT_REF_RE = re.compile(r"^[a-z0-9]{16,32}$")
@@ -321,6 +324,9 @@ class Settings:
     cookie_secure: bool = True
     session_minutes: int = 60
     allow_active_channels: bool = False
+    #: Per-channel activation policy for the dashboard's "Activate channel" action:
+    #: "off" refuses it everywhere; "checked" allows it only when every readiness check passes.
+    channel_activation: str = "off"
     trusted_proxies: int = 0
     openai_api_key: str | None = None
     openai_model: str = "gpt-4o-mini"
@@ -400,6 +406,18 @@ class Settings:
                 "SAAS_ENVIRONMENT=staging."
             )
 
+        channel_activation = (environ.get("PLATFORM_CHANNEL_ACTIVATION") or "off").strip().lower()
+        if channel_activation not in CHANNEL_ACTIVATION_POLICIES:
+            raise ConfigError(
+                "PLATFORM_CHANNEL_ACTIVATION must be one of: "
+                + ", ".join(CHANNEL_ACTIVATION_POLICIES) + "."
+            )
+        if channel_activation == "checked" and environment != "production":
+            raise ConfigError(
+                "PLATFORM_CHANNEL_ACTIVATION=checked is allowed only when "
+                "SAAS_ENVIRONMENT=production; staging must not activate live channels."
+            )
+
         try:
             session_minutes = int(environ.get("PLATFORM_SESSION_MINUTES", "60"))
             trusted_proxies = int(environ.get("PLATFORM_TRUSTED_PROXIES", "0"))
@@ -440,6 +458,7 @@ class Settings:
             cookie_secure=not insecure_cookies,
             session_minutes=session_minutes,
             allow_active_channels=_flag(environ, "PLATFORM_ALLOW_ACTIVE_CHANNELS"),
+            channel_activation=channel_activation,
             trusted_proxies=trusted_proxies,
             openai_api_key=environ.get("OPENAI_API_KEY") or None,
             openai_model=environ.get("OPENAI_MODEL", "gpt-4o-mini").strip() or "gpt-4o-mini",

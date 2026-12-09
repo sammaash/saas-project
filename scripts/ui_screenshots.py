@@ -86,6 +86,9 @@ PAGES: tuple[Page, ...] = (
     Page("business_quotations", f"/tenants/{CINDY}/quotations"),
     Page("business_new_quotation", f"/tenants/{CINDY}/quotations/new"),
     Page("business_whatsapp", f"/tenants/{CINDY}/whatsapp"),
+    # Readiness panel: shown for a non-active channel (seeded channels are active, so the CI
+    # run adds a pending one first; see the ui-screenshots job).
+    Page("business_whatsapp_activation", f"/tenants/{TEST_BAKERY}/whatsapp"),
     Page("business_members", f"/tenants/{CINDY}/members"),
     Page("business_subscription", f"/tenants/{CINDY}/subscription"),
     Page("business_audit", f"/tenants/{CINDY}/audit"),
@@ -254,6 +257,23 @@ def _write_report(results: list[Result], out_dir: Path) -> None:
         ),
         encoding="utf-8",
     )
+
+
+def _ensure_pending_channel(page, base_url: str) -> None:
+    """Record one fake pending channel for the seeded Test Bakery so the activation
+    readiness panel (shown only for non-active channels) has something to render.
+    Disposable database only; reuses the channel on a re-run."""
+    url = f"{base_url}/tenants/{TEST_BAKERY}/whatsapp"
+    page.goto(url, wait_until="networkidle")
+    if page.locator("section.readiness").count():
+        return
+    form = page.locator("form[action$='/whatsapp/connect']")
+    form.locator("input[name=phone_number_id]").fill("ui-check-pending-001")
+    form.locator("input[name=display_phone_number]").fill("+254700000099")
+    form.locator("input[name=confirm_slug]").fill(
+        form.locator("input[name=confirm_slug]").get_attribute("placeholder") or "")
+    with page.expect_navigation(wait_until="networkidle"):
+        form.locator("button[type=submit]").click()
 
 
 def _check_drawer(page, base_url: str, viewport: str) -> Result:
@@ -447,6 +467,10 @@ def main() -> int:
                 for target in PUBLIC_PAGES:
                     run(target)
                 _sign_in(page, base_url, email, password)
+                if os.environ.get("UI_SEED_PENDING_CHANNEL", "1") != "0":
+                    # base_url is forced to loopback by _require_loopback(); set
+                    # UI_SEED_PENDING_CHANNEL=0 to skip creating the fake channel.
+                    _ensure_pending_channel(page, base_url)
                 for target in PAGES + ADMIN_EXTRA:
                     run(target)
                 if viewport in ("desktop", "iphone"):
