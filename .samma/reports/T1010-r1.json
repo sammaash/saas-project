@@ -1,0 +1,52 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1010",
+  "revision": 1,
+  "status": "completed",
+  "summary": "Revision 1. Meta error 141006 (payment method) is now a true warning on every Meta read: when the phone-status or subscribed-apps read fails with 141006, the check is recorded as a non-blocking WARN (and the warning is audited) instead of a blocking FAIL, so activation stays possible. Any other Meta read failure still fails closed with its reason. Added a test where both Meta reads return 141006: readiness is true, activation succeeds and the audit row contains the 141006 warning; the existing 141006 test now also asserts ready.\n\nScreenshot script: it already refuses non-loopback URLs (_require_loopback), so it cannot touch staging or shared environments. Seeding the fake pending channel is now additionally opt-out via UI_SEED_PENDING_CHANNEL=0.",
+  "changes": [
+    "db/staging_preflight.py",
+    "docs/CHANNEL_ACTIVATION.md",
+    "platform_admin/config.py",
+    "platform_admin/routes/__init__.py",
+    "platform_admin/services/channel_activation.py",
+    "platform_admin/services/meta_graph.py",
+    "platform_admin/static/app.css",
+    "platform_admin/templates/tenant_whatsapp.html",
+    "scripts/ui_screenshots.py",
+    "tests/test_platform_admin_channel_activation.py"
+  ],
+  "tests": [
+    {
+      "command": "python -m unittest discover -s tests -p test_platform_admin_channel_activation.py -v (local Postgres 16, migrated+seeded)",
+      "passed": true,
+      "summary": "33 tests OK",
+      "output_tail": "Ran 33 tests in 12.750s\n\nOK"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p test_*.py (local Postgres 16)",
+      "passed": false,
+      "summary": "2745 run, 4 errors, 15 skipped; the 4 errors are all test_saas_migration_runner variant tests whose own initdb fails when run as root in this sandbox (environmental, unrelated to this change); all other tests, including all channel-activation tests, passed",
+      "output_tail": "subprocess.CalledProcessError: Command '[.../initdb', '-D', '/tmp/saas-runner-variants-pg16-.../data', ...]' returned non-zero exit status 1.\nRan 2745 tests in 275.006s\nFAILED (errors=4, skipped=15)"
+    }
+  ],
+  "findings_addressed": [
+    {
+      "title": "Meta payment error 141006 can still block activation",
+      "action": "fixed",
+      "reason": "141006 on the phone or subscription read now yields a non-blocking WARN check plus the audited warning; only non-payment read failures block. New test covers activation with 141006 on both reads."
+    },
+    {
+      "title": "Screenshot script now creates fake channel data in its target environment",
+      "action": "partially_fixed",
+      "reason": "The script already only runs against loopback URLs (_require_loopback), so it cannot reach staging or shared environments; added UI_SEED_PENDING_CHANNEL=0 to skip seeding. The fake channel is not deleted afterwards because it is reused on re-runs and lives only in the disposable local DB."
+    },
+    {
+      "title": "Independent review did not pass",
+      "action": "fixed",
+      "reason": "Addressed the major finding above; tests re-run."
+    }
+  ],
+  "blocked_reason": "",
+  "notes": "Production env change: set PLATFORM_CHANNEL_ACTIVATION=checked and leave PLATFORM_ALLOW_ACTIVE_CHANNELS=0. Staging preflight rejects 'checked' outside production. Caveat: with 141006 the phone CONNECTED / subscription facts cannot be confirmed from Meta, so they are shown as warnings rather than blockers, per the task. ui-screenshots was not re-run in this revision (Playwright run not performed). No schema changes."
+}
