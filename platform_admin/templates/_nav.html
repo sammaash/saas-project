@@ -24,11 +24,16 @@
 {% set ep = request.endpoint or '' %}
 {% set t = g.get('tenant_id') %}
 {% set owner = g.get('tenant_role') == 'owner' %}
+{% set bk = bookings_nav|default({'visible': false, 'model': 'products'}) %}
 {% if t %}
 {{ link(url_for('tenant_dashboard.inbox', tenant_id=t), 'inbox', 'Inbox', ep.startswith('tenant_dashboard.inbox')) }}
 {{ link(url_for('tenant_dashboard.tenant_home', tenant_id=t), 'overview', 'Overview', ep == 'tenant_dashboard.tenant_home') }}
+{#- Cosmetic only: a services-only business hides Catalogue and Quotations; the routes still check. -#}
+{% if not (bk.visible and bk.model == 'services') %}
 {{ link(url_for('tenant_dashboard.catalogue', tenant_id=t), 'catalogue', 'Catalogue', ep.startswith('tenant_dashboard.catalogue')) }}
 {{ link(url_for('tenant_dashboard.quotations', tenant_id=t), 'quotation', 'Quotations', ep.startswith('tenant_dashboard.quotation')) }}
+{% endif %}
+{% if bk.visible %}{{ link(url_for('tenant_dashboard.bookings_home', tenant_id=t), 'calendar', 'Bookings', ep.startswith('tenant_dashboard.bookings')) }}{% endif %}
 <div class="nav-section">Customers</div>
 {{ link(url_for('tenant_dashboard.handovers', tenant_id=t), 'handover', 'Handovers', ep.startswith('tenant_dashboard.handover')) }}
 {{ link(url_for('tenant_dashboard.enquiries', tenant_id=t), 'customers', 'Customers', ep.startswith('tenant_dashboard.enquir') or ep in ('tenant_dashboard.customer_detail', 'tenant_dashboard.conversation_detail')) }}
@@ -51,11 +56,16 @@
 {% macro business_tabs() %}
 {% set ep = request.endpoint or '' %}
 {% set t = g.get('tenant_id') %}
+{% set bk = bookings_nav|default({'visible': false, 'model': 'products'}) %}
+{#- Services-only businesses swap Catalogue for Bookings in the phone bar. -#}
+{% set third = ('tenant_dashboard.bookings_home', 'calendar', 'Bookings', ep.startswith('tenant_dashboard.bookings'))
+   if (bk.visible and bk.model == 'services') else
+   ('tenant_dashboard.catalogue', 'catalogue', 'Catalogue', ep.startswith('tenant_dashboard.catalogue')) %}
 <nav class="tabbar" aria-label="Quick navigation">
   {% for endpoint, name, label, active in [
       ('tenant_dashboard.inbox', 'inbox', 'Inbox', ep.startswith('tenant_dashboard.inbox')),
       ('tenant_dashboard.tenant_home', 'overview', 'Overview', ep == 'tenant_dashboard.tenant_home'),
-      ('tenant_dashboard.catalogue', 'catalogue', 'Catalogue', ep.startswith('tenant_dashboard.catalogue')),
+      third,
       ('tenant_dashboard.quotations', 'quotation', 'Quotes', ep.startswith('tenant_dashboard.quotation'))] %}
   <a class="tab{{ ' active' if active }}" href="{{ url_for(endpoint, tenant_id=t) }}"{% if active %} aria-current="page"{% endif %}>{{ icon(name) }}<span>{{ label }}</span></a>
   {% endfor %}

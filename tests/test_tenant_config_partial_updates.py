@@ -303,7 +303,7 @@ class LoadSavedConfigurationTests(ConfigurationManagerTestCase):
         self.assertEqual(
             [item["name"] for item in payload["sections"]],
             ["identity", "persona", "hours", "rules", "logic", "api", "menu", "knowledge",
-             "quotations", "faq", "document"],
+             "quotations", "bookings", "faq", "document"],
         )
 
     def test_an_unconfigured_client_shows_not_set_instead_of_invented_defaults(self):

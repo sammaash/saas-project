@@ -1,0 +1,115 @@
+{% extends "tenant/base.html" %}
+{% from "tenant/_bookings_macros.html" import subnav, csrf, error_box, time_off_fields with context %}
+{% set f = form if form is not none else {} %}
+{% macro val(name, default='') %}{{ f.get(name) if f.get(name) is not none else (staff[name] if staff and staff[name] is not none else default) }}{% endmacro %}
+{% block title %}{{ staff.display_name if staff else 'Add specialist' }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>{{ staff.display_name if staff else 'Add specialist' }}
+      {% if staff and not staff.is_active %}<span class="badge off">Inactive</span>{% endif %}</h1>
+    <p><a href="{{ url_for('tenant_dashboard.bookings_team', tenant_id=g.tenant_id) }}">&larr; Team</a></p>
+  </div>
+</div>
+<div class="bookings-layout">
+  {{ subnav('team') }}
+  <div>
+    {{ error_box(error) }}
+    <form method="post" class="card" action="{{ url_for('tenant_dashboard.bookings_staff_update', tenant_id=g.tenant_id, staff_id=staff.id) if staff else url_for('tenant_dashboard.bookings_staff_create', tenant_id=g.tenant_id) }}">
+      {{ csrf() }}
+      <h2>Profile</h2>
+      <fieldset class="plain" {{ 'disabled' if not can_edit }}>
+      <div class="form-grid">
+        <label>Display name <input name="display_name" required maxlength="120" value="{{ val('display_name') }}"></label>
+        <label>Sort order <input type="number" name="sort_order" min="0" value="{{ val('sort_order', 0) }}"></label>
+        <label>Dashboard login <span class="muted">(optional)</span>
+          {% set chosen = f.get('user_id') if f.get('user_id') is not none else (staff.user_id|string if staff and staff.user_id else '') %}
+          <select name="user_id">
+            <option value="">Not linked</option>
+            {% for m in members %}<option value="{{ m.user_id }}" {{ 'selected' if chosen == m.user_id }}>{{ m.label }}</option>{% endfor %}
+          </select></label>
+        <label>WhatsApp number <span class="muted">(optional, +254700000001 format)</span>
+          <input name="wa_number" inputmode="tel" maxlength="30" value="{{ val('wa_number') }}"></label>
+      </div>
+      </fieldset>
+      {% if staff and staff.number_hidden %}
+      <p class="muted">The WhatsApp number is visible to the owner and to this specialist only.</p>
+      {% endif %}
+      {% if staff and staff.wa_number %}
+      <p class="muted">Number status:
+        <span class="badge {{ 'ok' if staff.number_status == 'Verified' else 'pending' }}">{{ staff.number_status }}</span>
+        Alerts to this number are not available yet. Changing the number always resets it to not verified.</p>
+      {% endif %}
+      {% if can_edit %}<button type="submit">{{ 'Save specialist' if staff else 'Add specialist' }}</button>{% endif %}
+    </form>
+
+    {% if staff %}
+    <form method="post" class="card" action="{{ url_for('tenant_dashboard.bookings_staff_hours', tenant_id=g.tenant_id, staff_id=staff.id) }}">
+      {{ csrf() }}
+      <h2>Weekly hours</h2>
+      <p class="muted">Times are in your business timezone. Use two rows on the same day for a break or a split shift, for example 09:00 to 13:00 and 14:00 to 18:00. Leave a day empty when this person does not work.</p>
+      {{ error_box(hours_error) }}
+      {% if upcoming %}
+      <p class="flash error" role="status">A new schedule already starts on {{ upcoming[0].effective_from.isoformat() }}. Saving here needs a start date after it.</p>
+      {% endif %}
+      <fieldset class="plain" {{ 'disabled' if not can_edit }}>
+      <div class="hours-grid">
+      {% for day in range(1, 8) %}
+        <div class="hours-day">
+          <strong>{{ weekdays[day - 1] }}</strong>
+          <div class="hours-rows">
+          {% for pair in intervals[day] %}
+            <div class="hours-row">
+              <input type="time" name="start_{{ day }}" value="{{ pair[0] }}" aria-label="{{ weekdays[day - 1] }} start {{ loop.index }}">
+              <span aria-hidden="true">to</span>
+              <input type="time" name="end_{{ day }}" value="{{ pair[1] }}" aria-label="{{ weekdays[day - 1] }} end {{ loop.index }}">
+            </div>
+          {% endfor %}
+          </div>
+        </div>
+      {% endfor %}
+      </div>
+      <label>{{ 'Applies from' if has_schedule else 'Applies from (optional)' }}
+        <input type="date" name="effective_from" value="{{ (hours_form.get('effective_from') if hours_form else '') or (today.isoformat() if has_schedule else '') }}" {{ 'required' if has_schedule }}></label>
+      {% if has_schedule %}<p class="muted">Your current hours end the day before this date; bookings already made are not changed.</p>{% endif %}
+      </fieldset>
+      {% if can_edit %}<button type="submit">Save weekly hours</button>{% endif %}
+    </form>
+
+    <div class="card">
+      <h2>Time off</h2>
+      <p class="muted">Leave, breaks and other times this person cannot be booked. Times are in your business timezone.</p>
+      {% if time_off %}
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>When</th><th>Type</th><th>Reason</th><th></th></tr></thead>
+        <tbody>
+        {% for e in time_off %}
+          <tr><td>{{ e.label }}</td><td>{{ e.kind|capitalize }}</td><td>{{ e.reason or '—' }}</td>
+            <td>{% if can_time_off %}<a href="{{ url_for('tenant_dashboard.bookings_time_off_edit', tenant_id=g.tenant_id, entry_id=e.id) }}">Edit</a>{% endif %}</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      </div>
+      {% else %}<p class="muted">No upcoming time off.</p>{% endif %}
+      {% if can_time_off %}
+      <h3>Add time off</h3>
+      {{ error_box(time_off_error) }}
+      <form method="post" action="{{ url_for('tenant_dashboard.bookings_time_off_add', tenant_id=g.tenant_id, staff_id=staff.id) }}">
+        {{ csrf() }}
+        {{ time_off_fields(time_off_form if time_off_form is not none else time_off_defaults) }}
+        {% set kind = (time_off_form.get('kind') if time_off_form else None) or 'leave' %}
+        <label>Type
+          <select name="kind">
+            {% for k, label in [('leave', 'Leave'), ('break', 'Break'), ('unavailable', 'Unavailable'), ('other', 'Other')] %}
+            <option value="{{ k }}" {{ 'selected' if kind == k }}>{{ label }}</option>{% endfor %}
+          </select></label>
+        <label>Reason <input name="reason" maxlength="300" value="{{ (time_off_form.get('reason') if time_off_form else '') or '' }}"></label>
+        <button type="submit">Add time off</button>
+      </form>
+      {% endif %}
+    </div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

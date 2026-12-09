@@ -184,18 +184,27 @@ class FlagOffTests(BookingsDbCase):
                       "key-other-tenant", OWNER, tenant=self.OTHER, now=NOW)
         self.assertEqual(len(self.call(b.list_services)), 1)   # tenant one is on
 
-    def test_no_other_module_imports_the_bookings_service(self):
+    def test_only_the_dashboard_reaches_the_bookings_service(self):
+        """Phase 2a: ``saas.bookings`` is imported by its wrapper only, and the wrapper by the two
+        dashboards' route modules only (the platform-admin switch and the tenant screens)."""
         root = Path(__file__).resolve().parent.parent
-        allowed = {root / "saas" / "bookings.py", root / "platform_admin" / "services" / "bookings.py"}
-        pattern = re.compile(r"(from\s+saas\s+import\s+[^\n]*\bbookings\b|import\s+saas\.bookings|"
-                             r"from\s+saas\.bookings|from\s+\.\s*import\s+[^\n]*\bbookings\b|"
-                             r"from\s+\.bookings|services\s+import\s+[^\n]*\bbookings\b)")
+        core_pattern = re.compile(r"(from\s+saas\s+import\s+[^\n]*\bbookings\b|import\s+saas\.bookings|"
+                                  r"from\s+saas\.bookings)")
+        wrapper_pattern = re.compile(r"(from\s+\.\s*import\s+[^\n]*\bbookings\b|from\s+\.bookings|"
+                                     r"services\s+import\s+[^\n]*\bbookings\b|^\s+bookings\s+as\s+\w+,)",
+                                     re.MULTILINE)
+        core_ok = {root / "saas" / "bookings.py", root / "platform_admin" / "services" / "bookings.py"}
+        wrapper_ok = core_ok | {root / "platform_admin" / "routes" / "__init__.py",
+                                root / "platform_admin" / "routes" / "tenant_dashboard.py"}
         offenders = []
         for folder in ("saas", "platform_admin"):
             for path in (root / folder).rglob("*.py"):
-                if path not in allowed and pattern.search(path.read_text(encoding="utf-8")):
+                text = path.read_text(encoding="utf-8")
+                if path not in core_ok and core_pattern.search(text):
                     offenders.append(str(path.relative_to(root)))
-        self.assertEqual(offenders, [], "existing code must not call the bookings service yet")
+                if path not in wrapper_ok and wrapper_pattern.search(text):
+                    offenders.append(str(path.relative_to(root)))
+        self.assertEqual(offenders, [], "only the bookings dashboard may call the bookings service")
 
     def test_existing_customers_stay_whatsapp_identities(self):
         rows = self.rows("select identity_kind, wa_verified_at is null from public.customers "
@@ -858,9 +867,8 @@ class SchemaConstraintTests(BookingsDbCase):
             self.assertEqual(cur.fetchone(), (True,))
 
     def test_service_name_is_unique_per_tenant_ignoring_case(self):
-        with self.assertRaises(Exception) as caught:
+        with self.assertRaises(b.DuplicateName):
             self.call(b.create_service, name="  haircut ", duration_minutes=30)
-        self.assertEqual(getattr(caught.exception, "sqlstate", None), "23505")
 
     def test_phone_only_customers(self):
         import psycopg
@@ -1113,7 +1121,7 @@ class AdminWrapperTests(BookingsDbCase):
         self.settings = Settings(secret_key="k" * 40, cookie_secure=False, app_database_url=url(),
                                  platform_database_url="postgresql://saas_platform_admin@127.0.0.1:1/never")
         self.audits: list[tuple] = []
-        patcher = patch.object(admin_bookings.audit, "record", side_effect=lambda *a, **k: self.audits.append(a))
+        patcher = patch.object(admin_bookings, "_audit", side_effect=lambda *a, **k: self.audits.append(a))
         patcher.start()
         self.addCleanup(patcher.stop)
         self.form = {"customer_id": self.customer, "service_id": self.sid, "staff_id": self.s1,
@@ -1172,7 +1180,7 @@ class AdminWrapperTests(BookingsDbCase):
             self.assertEqual(caught.exception.status, 400)
 
     def test_audit_failure_rolls_the_change_back(self):
-        with patch.object(admin_bookings.audit, "record", side_effect=RuntimeError("audit down")):
+        with patch.object(admin_bookings, "_audit", side_effect=RuntimeError("audit down")):
             with self.assertRaises(RuntimeError):
                 self.create()
         self.assertEqual(self.rows("select count(*) from public.bookings where tenant_id = %s",

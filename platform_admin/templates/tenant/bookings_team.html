@@ -1,0 +1,76 @@
+{% extends "tenant/base.html" %}
+{% from "tenant/_bookings_macros.html" import subnav, csrf, error_box, time_off_fields with context %}
+{% from "_nav.html" import icon %}
+{% block title %}Team{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><h1>Team</h1><p>The specialists customers can book, their hours and their time off.</p></div>
+  {% if can_edit %}<div class="actions"><a class="button" href="{{ url_for('tenant_dashboard.bookings_staff_new', tenant_id=g.tenant_id) }}">{{ icon('plus') }}<span>Add specialist</span></a></div>{% endif %}
+</div>
+<div class="bookings-layout">
+  {{ subnav('team') }}
+  <div>
+    {% if not staff %}
+    <div class="card empty-state">
+      {{ icon('customers') }}
+      <h2>No specialists yet</h2>
+      <p>Add the people who perform your services, then set their weekly hours.</p>
+      {% if can_edit %}<a class="button" href="{{ url_for('tenant_dashboard.bookings_staff_new', tenant_id=g.tenant_id) }}">Add a specialist</a>{% endif %}
+    </div>
+    {% else %}
+    <div class="card">
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Name</th><th>WhatsApp number</th><th>Status</th><th></th></tr></thead>
+          <tbody>
+          {% for st in staff %}
+            <tr class="{{ '' if st.is_active else 'inactive' }}">
+              <td><a href="{{ url_for('tenant_dashboard.bookings_staff_detail', tenant_id=g.tenant_id, staff_id=st.id) }}">{{ st.display_name }}</a></td>
+              <td>{{ st.wa_number or ('Hidden' if st.number_hidden else '—') }}
+                {% if st.wa_number %}<br><span class="badge {{ 'ok' if st.number_status == 'Verified' else 'pending' }}">{{ st.number_status }}</span>{% endif %}</td>
+              <td><span class="badge {{ 'ok' if st.is_active else 'off' }}">{{ 'Active' if st.is_active else 'Inactive' }}</span></td>
+              <td>
+                {% if can_edit %}
+                <form method="post" action="{{ url_for('tenant_dashboard.bookings_staff_state', tenant_id=g.tenant_id, staff_id=st.id, action='deactivate' if st.is_active else 'activate') }}">
+                  {{ csrf() }}<button type="submit" class="secondary small">{{ 'Deactivate' if st.is_active else 'Activate' }}</button>
+                </form>
+                {% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {% endif %}
+
+    <div class="card">
+      <h2>Closures</h2>
+      <p class="muted">Days or times when the whole business is closed, such as a public holiday. Nobody can be booked during a closure.</p>
+      {% if closures %}
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>When</th><th>Reason</th><th></th></tr></thead>
+        <tbody>
+        {% for c in closures %}
+          <tr><td>{{ c.label }}</td><td>{{ c.reason or '—' }}</td>
+            <td>{% if can_edit %}<a href="{{ url_for('tenant_dashboard.bookings_time_off_edit', tenant_id=g.tenant_id, entry_id=c.id) }}">Edit</a>{% endif %}</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      </div>
+      {% else %}<p class="muted">No upcoming closures.</p>{% endif %}
+      {% if can_edit %}
+      <h3>Add a closure</h3>
+      {{ error_box(error) }}
+      <form method="post" action="{{ url_for('tenant_dashboard.bookings_closure_add', tenant_id=g.tenant_id) }}">
+        {{ csrf() }}
+        {{ time_off_fields(form if form is not none else defaults) }}
+        <label>Reason <input name="reason" maxlength="300" value="{{ (form.get('reason') if form is not none else '') or '' }}"></label>
+        <button type="submit">Add closure</button>
+      </form>
+      {% endif %}
+    </div>
+  </div>
+</div>
+{% endblock %}

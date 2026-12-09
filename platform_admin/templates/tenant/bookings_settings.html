@@ -1,0 +1,32 @@
+{% extends "tenant/base.html" %}
+{% from "tenant/_bookings_macros.html" import subnav, csrf, error_box with context %}
+{% set f = form if form is not none else {} %}
+{% block title %}Booking settings{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><h1>Booking settings</h1><p>The rules customers and staff booking follow.</p></div>
+</div>
+<div class="bookings-layout">
+  {{ subnav('settings') }}
+  <div>
+    {{ error_box(error) }}
+    <form method="post" class="card narrow" action="{{ url_for('tenant_dashboard.bookings_settings_save', tenant_id=g.tenant_id) }}">
+      {{ csrf() }}
+      {% for key, label in data.fields %}
+      {% set low, high = data.bounds[key] %}
+      <label>{{ label }} <span class="muted">({{ low }} to {{ high }})</span>
+        <input type="number" name="{{ key }}" min="{{ low }}" max="{{ high }}" required
+               value="{{ f.get(key) if f.get(key) is not none else data[key] }}"></label>
+      {% endfor %}
+      {% set approval = f.get('approval') or ('auto' if data.auto_confirm else 'manual') %}
+      <fieldset>
+        <legend>New bookings</legend>
+        <label class="check"><input type="radio" name="approval" value="auto" {{ 'checked' if approval == 'auto' }}> Confirm automatically</label>
+        <label class="check"><input type="radio" name="approval" value="manual" {{ 'checked' if approval == 'manual' }}> I approve each booking myself</label>
+      </fieldset>
+      <button type="submit">Save settings</button>
+      <p class="muted">Times use your business timezone: {{ data.timezone }}. Reminders are not part of this release.</p>
+    </form>
+  </div>
+</div>
+{% endblock %}

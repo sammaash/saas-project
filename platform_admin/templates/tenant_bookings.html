@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block content %}
+{% from "_macros.html" import csrf_field, tenant_tabs %}
+{{ tenant_tabs(tenant, tab) }}
+<h2>Bookings</h2>
+<p class="muted">Lets this business take appointments. Switching never deletes anything: services,
+specialists, hours and bookings are kept when bookings are turned off. Customers and the business
+see nothing new until bookings are on <em>and</em> the business model is not "products".</p>
+{% if switch.studio %}
+<p class="flash error" role="status">This business uses Bot Studio versions, so a change here is saved as a draft and applies when that version is activated.</p>
+{% endif %}
+<form method="post" class="card narrow">
+  {{ csrf_field() }}
+  <input type="hidden" name="version" value="{{ switch.version }}">
+  <label>Business model
+    <select name="business_model">
+      {% for key, label in [('products', 'Products (default: catalogue and quotations only)'), ('services', 'Services (appointments only)'), ('hybrid', 'Hybrid (products and appointments)')] %}
+      <option value="{{ key }}" {{ 'selected' if switch.model == key }}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label class="check"><input type="checkbox" name="bookings_enabled" value="1" {{ 'checked' if switch.enabled }}> Bookings enabled</label>
+  <button type="submit">Save</button>
+</form>
+{% endblock %}

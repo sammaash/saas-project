@@ -493,6 +493,27 @@ def _quotations_patch(form: SubmittedForm) -> dict[str, Any]:
     return _column("configuration", _nested("quotations", {"enabled": enabled}))
 
 
+BUSINESS_MODELS = ("products", "services", "hybrid")
+
+
+def _bookings_patch(form: SubmittedForm) -> dict[str, Any]:
+    """Bookings switch -> ``configuration.business_model`` and ``configuration.bookings.enabled``.
+
+    Like the quotations opt-in the flag is a boolean, so the template posts
+    ``present_bookings_enabled`` next to the checkbox. Only these two keys are written, so every
+    other ``bookings`` setting (rules the owner saved) and every booking row survives a switch.
+    """
+    patch: dict[str, Any] = {}
+    if form.submitted("business_model"):
+        model = optional_choice(form.value("business_model"), "Business model", BUSINESS_MODELS)
+        if model is None:
+            raise v.ServiceError("Choose a business model.")
+        patch["business_model"] = model
+    if form.submitted("bookings_enabled"):
+        patch["bookings"] = {"enabled": _flag(form.value("bookings_enabled"), "Enable bookings")}
+    return _column("configuration", patch)
+
+
 def _knowledge_patch(form: SubmittedForm) -> dict[str, Any]:
     """G. Knowledge base -> ``configuration.knowledge_base``."""
     patch: dict[str, Any] = {}
@@ -587,6 +608,13 @@ SECTIONS: tuple[SectionSpec, ...] = (
         ("configuration",),
         _quotations_patch,
         markers=("quotations_enabled",),
+    ),
+    SectionSpec(
+        "bookings",
+        "Bookings",
+        ("configuration",),
+        _bookings_patch,
+        markers=("bookings_enabled",),
     ),
     SectionSpec("faq", "One FAQ", ("configuration",), _faq_patch),
     SectionSpec("document", "One document", ("configuration",), _document_patch),

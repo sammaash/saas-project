@@ -65,3 +65,31 @@ All via `member_required`/`owner_required`; tenant id from `g.tenant_id`, never 
 ## 5. Constraints and implementation notes
 
 Static assets: `static/bookings.css` additions go into `app.css` (single stylesheet convention); add `i-calendar` to `_icons.html`; add pages to `scripts/ui_screenshots.py` (CI checks). Dates use `_time_formatter(_tenant_zone(settings))`. Accessibility: grid is a real table with headers/`aria-label`s; colour is never the only status signal (badge text). Phone: day view only, stacked list under 640 px.
+
+## 6. Phase 2a — built (setup screens) and what is left for 2b
+
+Phase 2 is split. **2a (built, flag off by default)** is everything a salon needs to *set up*; **2b (not built)** is the day-to-day work screens.
+
+### 6.1 Built in 2a
+| Area | Where | Notes |
+|---|---|---|
+| Enable switch | Platform admin → business → **Bookings** tab (`/tenants/<id>/bookings`) | `configuration.business_model` (products \| services \| hybrid, default products) and `configuration.bookings.enabled`. Implemented as a `bookings` section of the existing configuration editor (`bot_config.SECTIONS`), so it merges (nothing else in the configuration is lost) and is audited like every configuration change (`tenant.config_updated`), plus `bookings.switch_changed` with the new values. For a tenant that uses Bot Studio versions the change is a draft (D-05), like every other configuration edit. Switching never deletes data. |
+| Navigation | `_nav.html`, `_icons.html` (`i-calendar`) | **Bookings** item only when `enabled` **and** model ≠ products. `services` model hides Catalogue and Quotations from the sidebar and swaps Catalogue for Bookings in the phone bar. Cosmetic only. |
+| Flag gate | `bookings_required` (tenant_dashboard.py) | Every `/t/<tenant>/bookings*` route is a plain **404** when the flag is off or the model is `products`; the check is fresh per request (the nav may use a 30 s cache). Membership/role checks run first (non-members get 403). |
+| Services | `/t/<tenant>/bookings/services[/new\|/<id>]` | List (active first, archived after), create/edit (name, description, category, duration, buffer, price, minimum-notice and max-advance overrides, sort order), archive/restore, staff assignment with optional per-staff duration/price, hybrid-only linked product (tenant's own products). |
+| Team | `/t/<tenant>/bookings/team[/new\|/<id>]` | Specialists: display name, optional link to a tenant login, WhatsApp number (E.164), activate/deactivate. Number status shown as **Not verified** (Phase 3 owns VERIFY and alerts, D-12: nothing sends or verifies here and the alerts toggle is not shown). Number edits go through the 0058 guard trigger, which clears verification. |
+| Weekly hours | specialist page | Rows per weekday; two blank rows per day are always offered (break / split shift without JavaScript). Saved with `replace_schedule` in one transaction; the database overlap refusal and "a schedule already starts on or after that date" come back as form errors. |
+| Time off | specialist page, `/bookings/time-off/<id>`, Team page (closures) | Date range, all-day toggle, kind, reason; times are entered and shown in the tenant's timezone (all-day = local midnight to midnight). Edit is supported; **removal is not** (`booking_time_off` has no DELETE grant by design). Tenant-wide closures: owner only. |
+| Settings | `/t/<tenant>/bookings/settings` (owner only) | Slot granularity, minimum notice, max advance days, cancellation cut-off hours, auto-confirm vs approve manually → `configuration.bookings`, validated against `saas.bookings.SETTINGS_BOUNDS` (the same bounds `parse_settings` uses) and shown back through `parse_settings`. No reminder settings (Phase 3). |
+
+### 6.2 Permissions as built
+Owner: everything. Staff: Services and Team read-only; may add/edit time off **only for the specialist profile linked to their own login** (checked on the server from the database row, never from the form); never closures, never Settings (403). Tenant id is always `g.tenant_id`; ids from another tenant are 404 (RLS plus the `(id, tenant_id)` keys). CSRF on every POST.
+
+### 6.3 Known limits / follow-ups (recorded for the owner)
+* **Remove time off** needs a reviewed migration (DELETE grant or a soft-delete column); deliberately not added here. Today an entry can be edited (e.g. moved to a harmless slot).
+* **Un-assign a specialist from a service** is not possible for the same reason (`booking_service_staff` has no DELETE grant). Deactivate the specialist, or archive the service.
+* The "link to a login" dropdown labels logins by role and a short id (the tenant side stores no emails); a nicer label needs a member-name lookup.
+* Settings are written to the **live** configuration, also for Bot Studio tenants; a later Studio activation that carries an older copy of `configuration` could overwrite them (same class of issue as other owner-side config writes).
+
+### 6.4 Left for Phase 2b
+Calendar (day/week), List, booking detail with status actions and history, New booking / walk-in (with the slot picker), customer-detail "Bookings" card, Overview card, and the `bookings.js` helper. The `.subnav` is ready: add **Calendar** and **List** before Services in `_bookings_macros.html`, and point `bookings_home` at the calendar.

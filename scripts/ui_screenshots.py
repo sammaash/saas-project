@@ -84,6 +84,8 @@ PAGES: tuple[Page, ...] = (
     Page("business_handovers", f"/tenants/{CINDY}/handovers"),
     Page("business_catalogue", f"/tenants/{CINDY}/catalogue"),
     Page("business_quotations", f"/tenants/{CINDY}/quotations"),
+    # Platform-admin Bookings switch (Phase 2a).
+    Page("business_bookings_switch", f"/tenants/{CINDY}/bookings"),
     Page("business_new_quotation", f"/tenants/{CINDY}/quotations/new"),
     Page("business_whatsapp", f"/tenants/{CINDY}/whatsapp"),
     # Readiness panel: shown for a non-active channel (seeded channels are active, so the CI
@@ -115,6 +117,17 @@ BUSINESS_PAGES: tuple[Page, ...] = (
     Page("biz_bot_studio", f"{OWNER_T}/bot-quality"),
     Page("biz_whatsapp", f"{OWNER_T}/whatsapp"),
     Page("biz_settings", f"{OWNER_T}/settings"),
+    # Bookings setup screens (Phase 2a). The run enables bookings for the seeded Test Bakery through
+    # the platform-admin switch and adds one service and one specialist (_seed_bookings), so
+    # these pages render with data; the detail pages are added at run time with real ids.
+    Page("biz_bookings", f"{OWNER_T}/bookings", expect_path=f"{OWNER_T}/bookings/services"),
+    Page("biz_bookings_services", f"{OWNER_T}/bookings/services"),
+    Page("biz_bookings_service_new", f"{OWNER_T}/bookings/services/new"),
+    Page("biz_bookings_team", f"{OWNER_T}/bookings/team"),
+    Page("biz_bookings_staff_new", f"{OWNER_T}/bookings/team/new"),
+    Page("biz_bookings_settings", f"{OWNER_T}/bookings/settings"),
+    # Bookings are off for the seeded Cindy fixture: every bookings route is a plain 404.
+    Page("staff_bookings_off", f"{STAFF_T}/bookings/services", expect_status=404),
     Page("staff_inbox", f"{STAFF_T}/inbox"),
     Page("staff_catalogue", f"{STAFF_T}/catalogue"),
     Page("staff_settings_denied", f"{STAFF_T}/settings", expect_status=403),
@@ -274,6 +287,63 @@ def _ensure_pending_channel(page, base_url: str) -> None:
         form.locator("input[name=confirm_slug]").get_attribute("placeholder") or "")
     with page.expect_navigation(wait_until="networkidle"):
         form.locator("button[type=submit]").click()
+
+
+def _enable_bookings(page, base_url: str) -> None:
+    """Switch Bookings on (hybrid model) for the seeded Test Bakery with the platform-admin form,
+    so the business screens below exist. Disposable database only; idempotent."""
+    page.goto(f"{base_url}/tenants/{TEST_BAKERY}/bookings", wait_until="networkidle")
+    page.select_option("select[name=business_model]", "hybrid")
+    page.check("input[name=bookings_enabled]")
+    with page.expect_navigation(wait_until="networkidle"):
+        page.click("form.card button[type=submit]")   # not the sidebar's "Sign out" form
+
+
+def _seed_bookings(page, base_url: str) -> tuple[Page, ...]:
+    """Add one service, one specialist, weekly hours and one time-off entry to Test Bakery (once)
+    and return the detail pages built from their real ids. Signed in as the business owner."""
+    root = f"{base_url}{OWNER_T}/bookings"
+
+    def first_link(listing: str, fragment: str) -> str | None:
+        page.goto(f"{root}/{listing}", wait_until="networkidle")
+        link = page.locator(f"a[href*='/bookings/{fragment}/']:not([href$='/new'])").first
+        return link.get_attribute("href") if link.count() else None
+
+    def create(path: str, fields: dict[str, str]) -> None:
+        page.goto(f"{root}/{path}", wait_until="networkidle")
+        for name, value in fields.items():
+            page.fill(f"form.card input[name={name}]", value)
+        with page.expect_navigation(wait_until="networkidle"):
+            page.click("form.card button[type=submit]")
+
+    service = first_link("services", "services")
+    if not service:
+        create("services/new", {"name": "UI Check Cut", "duration_minutes": "45", "price": "1500"})
+        service = first_link("services", "services")
+    staff = first_link("team", "team")
+    if not staff:
+        create("team/new", {"display_name": "UI Check Sam", "wa_number": "+254700000098"})
+        staff = first_link("team", "team")
+    pages: list[Page] = []
+    if service:
+        pages.append(Page("biz_bookings_service", service))
+    if staff:
+        page.goto(f"{base_url}{staff}", wait_until="networkidle")
+        if not page.locator("input[name=start_1][value]:not([value=''])").count():
+            page.fill("input[name=start_1]", "09:00")
+            page.fill("input[name=end_1]", "17:00")
+            with page.expect_navigation(wait_until="networkidle"):
+                page.click("form[action$='/hours'] button[type=submit]")
+        if not page.locator("a[href*='/bookings/time-off/']").count():
+            page.fill("form[action$='/time-off'] input[name=start_date]", "2030-01-15")
+            page.check("form[action$='/time-off'] input[name=all_day]")
+            with page.expect_navigation(wait_until="networkidle"):
+                page.click("form[action$='/time-off'] button[type=submit]")
+        pages.append(Page("biz_bookings_staff", staff))
+        entry = page.locator("a[href*='/bookings/time-off/']").first
+        if entry.count():
+            pages.append(Page("biz_bookings_time_off", entry.get_attribute("href")))
+    return tuple(pages)
 
 
 def _check_drawer(page, base_url: str, viewport: str) -> Result:
@@ -471,6 +541,7 @@ def main() -> int:
                     # base_url is forced to loopback by _require_loopback(); set
                     # UI_SEED_PENDING_CHANNEL=0 to skip creating the fake channel.
                     _ensure_pending_channel(page, base_url)
+                _enable_bookings(page, base_url)
                 for target in PAGES + ADMIN_EXTRA:
                     run(target)
                 if viewport in ("desktop", "iphone"):
@@ -480,7 +551,7 @@ def main() -> int:
                           f"{'; '.join(workspace.problems) or 'ok'}", flush=True)
                 # Business portal: the same local identity signs in there separately.
                 _sign_in(page, base_url, email, password, path="/t/login")
-                for target in BUSINESS_PAGES:
+                for target in BUSINESS_PAGES + _seed_bookings(page, base_url):
                     run(target)
                 if viewport != "desktop":
                     drawer = _check_drawer(page, base_url, viewport)

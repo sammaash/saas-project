@@ -1,0 +1,32 @@
+{% extends "tenant/base.html" %}
+{% from "tenant/_bookings_macros.html" import subnav, csrf, error_box, time_off_fields with context %}
+{% block title %}Edit time off{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Edit {{ 'closure' if not staff else 'time off' }}</h1>
+    <p><a href="{{ url_for('tenant_dashboard.bookings_staff_detail', tenant_id=g.tenant_id, staff_id=staff.id) if staff else url_for('tenant_dashboard.bookings_team', tenant_id=g.tenant_id) }}">&larr; Back</a>
+      {% if staff %}&middot; {{ staff.display_name }}{% endif %}</p>
+  </div>
+</div>
+<div class="bookings-layout">
+  {{ subnav('team') }}
+  <div>
+    {{ error_box(error) }}
+    <form method="post" class="card" action="{{ url_for('tenant_dashboard.bookings_time_off_save', tenant_id=g.tenant_id, entry_id=entry.id) }}">
+      {{ csrf() }}
+      {{ time_off_fields(values) }}
+      {% if staff %}
+      <label>Type
+        <select name="kind">
+          {% for k, label in [('leave', 'Leave'), ('break', 'Break'), ('unavailable', 'Unavailable'), ('other', 'Other')] %}
+          <option value="{{ k }}" {{ 'selected' if values.get('kind') == k }}>{{ label }}</option>{% endfor %}
+        </select></label>
+      {% endif %}
+      <label>Reason <input name="reason" maxlength="300" value="{{ values.get('reason') or '' }}"></label>
+      <button type="submit">Save</button>
+      <p class="muted">Time off cannot be removed yet. To free the time, edit the dates.</p>
+    </form>
+  </div>
+</div>
+{% endblock %}
