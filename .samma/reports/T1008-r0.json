@@ -1,0 +1,12 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1008",
+  "revision": 0,
+  "status": "blocked",
+  "summary": "No implementation was started. The task names docs/booking/ as the specification and says it was merged from T1007. At base_commit f20eae63 (the current head of platform-admin-dashboard) docs/booking/ does not exist. T1007 is still open as PR #38 (branch claude/samma-t1007, head a081258, revision 7) and is not merged. Building a migration and a concurrency-critical service on a design that is still under review risks rework, so no code or migration was written.",
+  "changes": [],
+  "tests": [],
+  "findings_addressed": [],
+  "blocked_reason": "docs/booking/ is not in base_commit f20eae63c572ab105278b675cc9346e29f9d6d33; T1007 (PR #38) is unmerged. Owner decision needed: either merge PR #38 and re-fire T1008 with the new base_commit, or confirm in owner_note that the design on claude/samma-t1007 at a081258 is final and may be used as the specification (the branch would then be based on the merged state).",
+  "notes": "Migration 0057 is the latest on the base, so 0058 is free. Nothing was changed apart from this report."
+}
