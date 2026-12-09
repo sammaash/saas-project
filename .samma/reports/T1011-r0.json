@@ -1,0 +1,12 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1011",
+  "revision": 0,
+  "status": "blocked",
+  "summary": "No code changes were made. The task describes changes to ops/engine.py, ops/github.py, ops/review.py, ops/routine.py, routine/SAMMA_ENGINEER_PROMPT.md, ops/states.py and tests/test_engine.py. Those files do not exist in sammaash/saas-project at base_commit 73b2c04d661fa5a3b4847c0278087bad77ac24ed; they live in the sammaash/samma-ops repository. The payload names repo sammaash/saas-project, and the hard rules limit work to that repo.",
+  "changes": [],
+  "tests": [],
+  "findings_addressed": [],
+  "blocked_reason": "Payload repo/base_commit mismatch: the task targets the samma-ops gateway code (ops/engine.py etc.), but repo is sammaash/saas-project, which contains none of those files. Also, the instructions text appears truncated after BUILD step 1 (steps 2+ missing). Please re-submit the task with repo=sammaash/samma-ops, a valid samma-ops base_commit, and the complete instructions.",
+  "notes": "Nothing was run; no tests were executed."
+}
