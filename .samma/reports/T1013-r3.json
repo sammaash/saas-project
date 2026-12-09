@@ -1,0 +1,18 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1013",
+  "revision": 3,
+  "status": "blocked",
+  "summary": "No code changed in this revision. The only open finding is that specialists cannot be unassigned from a service. After re-checking migration 0058, this cannot be done without a schema or privilege change.\n\nbooking_service_staff has no DELETE grant for app_backend (select, insert, update only, by design) and no soft-delete or active column. Its primary key is (tenant_id, service_id, staff_id), and an UPDATE cannot express removal without repurposing columns, which would corrupt the override data and the resolution logic used by saas/bookings.py. The task forbids any migration and schema change and says to stop and explain if one seems needed, so I am stopping here rather than shipping a workaround.\n\nThe current state from r2 stays: assignments and per-specialist duration/price overrides can be added and edited. The UI states that assignments cannot be removed yet. A specialist can be stopped from being offered by deactivating them on the Team page, and a service can be archived.",
+  "changes": [],
+  "tests": [
+    {"command": "python3 -m py_compile platform_admin/services/bookings.py tests/test_bookings_dashboard.py", "passed": true, "summary": "syntax OK (no code changed in r3)", "output_tail": "compiled"},
+    {"command": "python -m pytest tests/test_bookings_dashboard.py -q", "passed": false, "summary": "not run (environment): no PostgreSQL server and Flask/psycopg not installed in the sandbox; CI (PG16/17/18) must run it. No code changed since r2.", "output_tail": ""}
+  ],
+  "findings_addressed": [
+    {"title": "Service-staff assignments still cannot be removed", "action": "partially_fixed", "reason": "True unassignment needs either a DELETE grant on booking_service_staff or a soft-delete column (a migration). Both are out of scope for this task (no migration or schema change). Add and edit of assignments and overrides work; removal is a documented blocker needing an owner decision."},
+    {"title": "Independent review did not pass", "action": "partially_fixed", "reason": "Depends on the finding above. Everything else is unchanged and was not flagged."}
+  ],
+  "blocked_reason": "Owner decision needed on service-staff unassignment. Option A: approve a follow-up migration that adds an additive soft-delete column (for example removed_at) to booking_service_staff, with the read paths filtering on it (reversible, keeps history). Option B: approve a DELETE grant on booking_service_staff to app_backend (the RLS policy already scopes rows to the tenant). Option C: explicitly accept the limitation (assignments cannot be removed in 2a; deactivate the specialist or archive the service) and ship 2a as is. Removal of time off is the same kind of follow-up (no DELETE grant on booking_time_off).",
+  "notes": "Tests could not be run in this sandbox (no Postgres or Flask), so CI on PG16/17/18 is the first real run. Follow-ups needing an owner decision: (1) unassign specialist from service; (2) remove time off. Both need a migration or privilege change and are deliberately not included."
+}
