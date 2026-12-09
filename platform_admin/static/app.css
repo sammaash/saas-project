@@ -121,7 +121,7 @@ button.nav-link.as-button:hover { background: var(--surface-2); color: var(--tex
 
 /* Phone, business portal: bottom tab bar. */
 @media (max-width: 639.98px) {
-  .has-tabs .tabbar { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); position: fixed; inset: auto 0 0 0; z-index: 30;
+  .has-tabs .tabbar { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); position: fixed; inset: auto 0 0 0; z-index: 30;
     height: calc(var(--tabbar-h) + env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom);
     background: var(--surface); border-top: 1px solid var(--border); }
   .tabbar .tab { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .15rem; min-width: 0;
@@ -250,7 +250,7 @@ pre { background: var(--surface-2); border: 1px solid var(--border); border-radi
 .tabs a { padding: .55rem .8rem; text-decoration: none; color: var(--muted); font-weight: 550; border-bottom: 2px solid transparent; margin-bottom: -1px; }
 .tabs a:hover { color: var(--text); }
 .tabs a.active { border-bottom-color: var(--brand); color: var(--brand-600); }
-.studio-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 1.5rem; align-items: start; }
+.studio-layout, .bookings-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 1.5rem; align-items: start; }
 .subnav { position: sticky; top: 1rem; display: flex; flex-direction: column; gap: .1rem; }
 .subnav a { display: block; padding: .5rem .7rem; border-radius: var(--radius-sm); color: var(--text-2); text-decoration: none; font-weight: 560; }
 .subnav a small { display: block; color: var(--muted); font-weight: 400; font-size: .75rem; }
@@ -281,7 +281,7 @@ pre { background: var(--surface-2); border: 1px solid var(--border); border-radi
 .document-row span { flex: 1; font-size: .9rem; }
 
 @media (max-width: 1023.98px) {
-  .studio-layout { grid-template-columns: minmax(0, 1fr); }
+  .studio-layout, .bookings-layout { grid-template-columns: minmax(0, 1fr); }
   .subnav { position: static; flex-direction: row; overflow-x: auto; gap: .25rem; }
   .subnav a { white-space: nowrap; }
   .subnav a small, .subnav .nav-section { display: none; }
@@ -743,3 +743,12 @@ body.legal > main.legal-page { max-width: 760px; margin: 2.5rem auto 4rem; paddi
 .checklist li.check-pass { background: var(--ok-50); color: var(--ok); }
 .checklist li.check-fail { background: var(--bad-50); color: var(--bad); }
 .checklist li.check-warn { background: var(--warn-50); color: var(--warn); }
+
+/* ---- Bookings setup screens (Phase 2a) ------------------------------------- */
+fieldset.plain { border: 0; padding: 0; margin: 0; min-width: 0; }
+.hours-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: .75rem 1.25rem; margin-bottom: 1rem; }
+.hours-day { display: flex; flex-direction: column; gap: .35rem; }
+.hours-rows { display: flex; flex-direction: column; gap: .3rem; }
+.hours-row { display: flex; align-items: center; gap: .4rem; }
+.hours-row input { margin: 0; min-width: 0; flex: 1 1 0; }
+.hours-row span { color: var(--muted); font-size: .85rem; }

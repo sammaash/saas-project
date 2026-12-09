@@ -32,6 +32,7 @@ from ..services import catalogue as catalogue_service
 from ..services import operational_alerts as operational_alerts_service
 from ..services import catalogue_import as catalogue_import_service
 from ..services import bot_config as bot_config_service
+from ..services import bookings as bookings_admin_service
 from ..services import channels as channel_service
 from ..services import channel_activation as activation_service
 from ..services import customers as customer_service
@@ -3324,6 +3325,26 @@ def tenant_status(tenant_id):
             request.form.get("waive_owner") == "1",
         ),
     )
+
+
+@admin_bp.route("/tenants/<tenant_id>/bookings", methods=["GET", "POST"])
+@admin_required
+def tenant_bookings(tenant_id):
+    """The Bookings enable switch: business model and ``bookings.enabled`` (nothing is deleted)."""
+    tenant = _tenant(tenant_id)
+    settings = context().settings
+    if request.method == "POST":
+        try:
+            live = bookings_admin_service.save_switch(settings, g.admin_id, tenant["id"],
+                                                      request.form)
+            flash("Bookings settings saved." if live else
+                  "Bookings settings saved as a Bot Studio draft: they apply when that version "
+                  "is activated.", "ok")
+        except ServiceError as error:
+            flash(error.message, "error")
+        return redirect(url_for("admin.tenant_bookings", tenant_id=tenant["id"]))
+    return render_template("tenant_bookings.html", tenant=tenant, tab="bookings",
+                           switch=bookings_admin_service.get_switch(settings, tenant["id"]))
 
 
 @admin_bp.route("/tenants/<tenant_id>/profile", methods=["GET", "POST"])

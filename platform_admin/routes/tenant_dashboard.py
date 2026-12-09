@@ -13,7 +13,8 @@ import io
 import logging
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
+from functools import wraps
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from flask import (
@@ -45,6 +46,7 @@ from ..services import (
     automation_pump,
     automations as automations_service,
     broadcast_pump,
+    bookings as bookings_service,
     broadcasts as broadcasts_service,
     quotation_followups as followups_service,
     restock as restock_service,
@@ -1231,3 +1233,425 @@ def automations_cancel_subscription(tenant_id, subscription_id):
     else:
         flash("Alert cancelled. The customer will not be notified.")
     return _automations_redirect()
+
+
+# --------------------------------------------------------------------------- bookings (Phase 2a)
+# Setup screens: Services, Team (weekly hours, time off, closures) and Settings. Everything is
+# behind configuration.bookings.enabled AND a business model other than "products": with either
+# off every /bookings route is a plain 404 and the navigation shows nothing. Hiding the nav item
+# is cosmetic; each route still checks membership/role and the flag on the server. The tenant id
+# is ``g.tenant_id`` (set by member_required/owner_required after the membership check), the
+# services take it as an argument and never read it from a form.
+_BOOKINGS_NAV_TTL_SECONDS = 30
+_BOOKINGS_NAV_CACHE: dict[str, tuple[dict, float]] = {}
+_NO_BOOKINGS = {"visible": False, "enabled": False, "model": "products"}
+
+
+def _bookings_state(tenant_id: str, *, fresh: bool = False) -> dict:
+    """Whether the Bookings area is on for the tenant. The nav uses a 30 s cache; routes pass
+    ``fresh=True`` so the server-side check never trusts it. A lookup failure hides the area."""
+    now = time.monotonic()
+    cached = _BOOKINGS_NAV_CACHE.get(tenant_id)
+    if not fresh and cached and now - cached[1] < _BOOKINGS_NAV_TTL_SECONDS:
+        return cached[0]
+    try:
+        state = bookings_service.module_state(context().settings, tenant_id)
+    except Exception:  # noqa: BLE001 - the shell must render without it
+        logging.getLogger("platform_admin.tenant_dashboard").warning("bookings state lookup failed")
+        return dict(_NO_BOOKINGS)
+    if len(_BOOKINGS_NAV_CACHE) > 500:
+        _BOOKINGS_NAV_CACHE.clear()
+    _BOOKINGS_NAV_CACHE[tenant_id] = (state, now)
+    return state
+
+
+@tenant_dashboard_bp.app_context_processor
+def _bookings_nav() -> dict:
+    tenant_id = g.get("tenant_id")
+    return {"bookings_nav": _bookings_state(tenant_id) if tenant_id else dict(_NO_BOOKINGS)}
+
+
+def bookings_required(view):
+    """Plain 404 unless bookings are on for this tenant (apply below member/owner_required)."""
+
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if not _bookings_state(g.tenant_id, fresh=True)["visible"]:
+            abort(404)
+        return view(*args, **kwargs)
+
+    return wrapped
+
+
+def _is_owner() -> bool:
+    return g.get("tenant_role") == "owner"
+
+
+def bookings_owner_required(view):
+    """Order: membership (403 for strangers), then the bookings gate (404 when off, for staff and
+    owners alike), then the owner role (403 for staff). A staff member never learns more than a
+    404 about a disabled feature."""
+
+    @member_required
+    @bookings_required
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if not _is_owner():
+            abort(403)
+        return view(*args, **kwargs)
+
+    return wrapped
+
+
+def _bk(endpoint: str, **values):
+    return url_for(f"tenant_dashboard.{endpoint}", tenant_id=g.tenant_id, **values)
+
+
+def _form_failure(error: ServiceError, render):
+    """A rejected form comes back as the same page with the message and the typed values."""
+    if error.status in (403, 404):
+        raise error
+    return render(error=error.message, status=error.status)
+
+
+def _hide_numbers(rows, mine) -> None:
+    """Staff see a colleague's WhatsApp number as "Hidden": only the owner and the specialist
+    themselves may see it (it is personal data and Services/Team are read-only for staff)."""
+    if _is_owner():
+        return
+    for row in rows:
+        if row.get("wa_number") and (mine is None or str(row["id"]) != str(mine["id"])):
+            row["wa_number"], row["number_hidden"] = None, True
+
+
+def _range_label(entry: dict, tz) -> str:
+    fields = bookings_service.time_off_fields(entry, tz)
+    first = datetime.fromisoformat(fields["start_date"])
+    last = datetime.fromisoformat(fields["end_date"])
+    if fields["all_day"]:
+        if first == last:
+            return f"{first:%a %d %b %Y}, all day"
+        return f"{first:%a %d %b} to {last:%a %d %b %Y}, all day"
+    if first == last:
+        return f"{first:%a %d %b %Y} {fields['start_time']} to {fields['end_time']}"
+    return f"{first:%a %d %b} {fields['start_time']} to {last:%a %d %b %Y} {fields['end_time']}"
+
+
+@tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bookings")
+@member_required
+@bookings_required
+def bookings_home(tenant_id):
+    # Phase 2b puts the calendar here; until then the first setup screen is the landing page.
+    return redirect(_bk("bookings_services"))
+
+
+# ----- services
+def _render_service(service_id=None, form=None, error=None, status=200):
+    settings = context().settings
+    if service_id:
+        data = bookings_service.service_detail(settings, g.tenant_id, service_id)
+    else:
+        data = {"service": None, "staff": [],
+                "products": bookings_service.product_choices(settings, g.tenant_id)}
+    model = _bookings_state(g.tenant_id)["model"]
+    return render_template(
+        "tenant/bookings_service.html", data=data, form=form, error=error, can_edit=_is_owner(),
+        model=model, active_tab="services"), status
+
+
+@tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bookings/services")
+@member_required
+@bookings_required
+def bookings_services(tenant_id):
+    services = bookings_service.services_overview(context().settings, g.tenant_id)
+    return render_template("tenant/bookings_services.html", services=services,
+                           can_edit=_is_owner(), active_tab="services")
+
+
+@tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bookings/services/new")
+@bookings_owner_required
+def bookings_service_new(tenant_id):
+    return _render_service()
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/services/new")
+@bookings_owner_required
+def bookings_service_create(tenant_id):
+    try:
+        service_id = bookings_service.create_service(context().settings, str(g.tenant_user_id),
+                                                     g.tenant_id, request.form)
+    except ServiceError as error:
+        return _form_failure(error, lambda **kw: _render_service(form=request.form, **kw))
+    flash("Service created. Now choose who performs it.")
+    return redirect(_bk("bookings_service_detail", service_id=service_id))
+
+
+@tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bookings/services/<uuid:service_id>")
+@member_required
+@bookings_required
+def bookings_service_detail(tenant_id, service_id):
+    return _render_service(str(service_id))
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/services/<uuid:service_id>")
+@bookings_owner_required
+def bookings_service_update(tenant_id, service_id):
+    try:
+        bookings_service.update_service(context().settings, str(g.tenant_user_id), g.tenant_id,
+                                        str(service_id), request.form)
+    except ServiceError as error:
+        return _form_failure(error, lambda **kw: _render_service(str(service_id),
+                                                                 form=request.form, **kw))
+    flash("Service saved.")
+    return redirect(_bk("bookings_service_detail", service_id=service_id))
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/services/<uuid:service_id>/<action>")
+@bookings_owner_required
+def bookings_service_state(tenant_id, service_id, action):
+    if action not in ("archive", "restore"):
+        abort(404)
+    bookings_service.set_service_active(context().settings, str(g.tenant_user_id), g.tenant_id,
+                                        str(service_id), action == "restore")
+    flash("Service archived. It is hidden from new bookings; existing bookings are kept."
+          if action == "archive" else "Service restored.")
+    return redirect(_bk("bookings_services"))
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/services/<uuid:service_id>/staff")
+@bookings_owner_required
+def bookings_service_staff(tenant_id, service_id):
+    try:
+        bookings_service.save_service_staff(context().settings, str(g.tenant_user_id),
+                                            g.tenant_id, str(service_id), request.form)
+    except ServiceError as error:
+        return _form_failure(error, lambda **kw: _render_service(str(service_id),
+                                                                 form=request.form, **kw))
+    flash("Specialists saved.")
+    return redirect(_bk("bookings_service_detail", service_id=service_id))
+
+
+# ----- team
+def _render_team(error=None, status=200, form=None, **_):
+    settings = context().settings
+    data = bookings_service.team_overview(settings, g.tenant_id, datetime.now(timezone.utc))
+    _hide_numbers(data["staff"], None if _is_owner() else
+                  bookings_service.own_staff(settings, g.tenant_id, str(g.tenant_user_id)))
+    closures = [{**c, "label": _range_label(c, data["tz"])} for c in data["closures"]]
+    return render_template("tenant/bookings_team.html", staff=data["staff"], closures=closures,
+                           can_edit=_is_owner(), error=error, form=form, active_tab="team",
+                           defaults=bookings_service.time_off_fields(None, data["tz"])), status
+
+
+@tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bookings/team")
+@member_required
+@bookings_required
+def bookings_team(tenant_id):
+    return _render_team()
+
+
+def _render_staff_form(staff_id=None, form=None, error=None, status=200):
+    settings = context().settings
+    staff = None
+    if staff_id:
+        staff = bookings_service.staff_detail(
+            settings, g.tenant_id, staff_id, datetime.now(timezone.utc).date(),
+            datetime.now(timezone.utc))["staff"]
+    members = bookings_service.member_choices(settings, g.tenant_id, str(g.tenant_user_id))
+    return render_template("tenant/bookings_staff.html", staff=staff, members=members, form=form,
+                           error=error, can_edit=_is_owner(), active_tab="team"), status
+
+
+def _intervals(rows, form=None):
+    """Weekday -> [(start, end)] shown in the hours editor, plus two blank rows per day (the
+    "add interval" for a break or a split shift needs no JavaScript)."""
+    days: dict[int, list[tuple[str, str]]] = {d: [] for d in range(1, 8)}
+    if form is not None:
+        for day in range(1, 8):
+            starts, ends = form.getlist(f"start_{day}"), form.getlist(f"end_{day}")
+            days[day] = [(a, b) for a, b in zip(starts, ends) if a.strip() or b.strip()]
+    else:
+        for row in rows:
+            days[row["weekday"]].append((row["start_time"].strftime("%H:%M"),
+                                         row["end_time"].strftime("%H:%M")))
+    return {day: pairs + [("", "")] * 2 for day, pairs in days.items()}
+
+
+def _render_staff(staff_id, error=None, status=200, form=None, hours_error=None,
+                  time_off_error=None, **_):
+    settings = context().settings
+    now = datetime.now(timezone.utc)
+    zone_today = datetime.now(_tenant_zone(settings)).date()
+    data = bookings_service.staff_detail(settings, g.tenant_id, staff_id, zone_today, now)
+    mine = bookings_service.own_staff(settings, g.tenant_id, str(g.tenant_user_id))
+    _hide_numbers([data["staff"]], mine)
+    can_time_off = _is_owner() or (mine is not None and str(mine["id"]) == str(staff_id))
+    entries = [{**e, "label": _range_label(e, data["tz"])} for e in data["time_off"]]
+    members = bookings_service.member_choices(settings, g.tenant_id, str(g.tenant_user_id))
+    hours_form = form if hours_error else None
+    return render_template(
+        "tenant/bookings_staff.html", staff=data["staff"], members=members,
+        form=form if error else None, error=error, can_edit=_is_owner(), active_tab="team",
+        intervals=_intervals(data["current"], hours_form), upcoming=data["upcoming"],
+        has_schedule=bool(data["current"] or data["upcoming"]), hours_error=hours_error,
+        hours_form=hours_form, today=zone_today, time_off=entries, can_time_off=can_time_off,
+        time_off_error=time_off_error, time_off_form=form if time_off_error else None,
+        time_off_defaults=bookings_service.time_off_fields(None, data["tz"]),
+        weekdays=("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"),
+    ), status
+
+
+@tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bookings/team/new")
+@bookings_owner_required
+def bookings_staff_new(tenant_id):
+    return _render_staff_form()
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/team/new")
+@bookings_owner_required
+def bookings_staff_create(tenant_id):
+    try:
+        staff_id = bookings_service.create_staff(context().settings, str(g.tenant_user_id),
+                                                 g.tenant_id, request.form)
+    except ServiceError as error:
+        return _form_failure(error, lambda **kw: _render_staff_form(form=request.form, **kw))
+    flash("Specialist added. Set their weekly hours next.")
+    return redirect(_bk("bookings_staff_detail", staff_id=staff_id))
+
+
+@tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bookings/team/<uuid:staff_id>")
+@member_required
+@bookings_required
+def bookings_staff_detail(tenant_id, staff_id):
+    return _render_staff(str(staff_id))
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/team/<uuid:staff_id>")
+@bookings_owner_required
+def bookings_staff_update(tenant_id, staff_id):
+    try:
+        bookings_service.update_staff(context().settings, str(g.tenant_user_id), g.tenant_id,
+                                      str(staff_id), request.form)
+    except ServiceError as error:
+        return _form_failure(error, lambda **kw: _render_staff(str(staff_id), form=request.form,
+                                                               **kw))
+    flash("Specialist saved. A changed WhatsApp number must be verified again.")
+    return redirect(_bk("bookings_staff_detail", staff_id=staff_id))
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/team/<uuid:staff_id>/<action>")
+@bookings_owner_required
+def bookings_staff_state(tenant_id, staff_id, action):
+    if action not in ("deactivate", "activate"):
+        abort(404)
+    bookings_service.set_staff_active(context().settings, str(g.tenant_user_id), g.tenant_id,
+                                      str(staff_id), action == "activate")
+    flash("Specialist deactivated: no new bookings are offered for them."
+          if action == "deactivate" else "Specialist activated.")
+    return redirect(_bk("bookings_team"))
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/team/<uuid:staff_id>/hours")
+@bookings_owner_required
+def bookings_staff_hours(tenant_id, staff_id):
+    try:
+        bookings_service.save_weekly_hours(context().settings, str(g.tenant_user_id), g.tenant_id,
+                                           str(staff_id), request.form)
+    except ServiceError as error:
+        return _form_failure(error, lambda **kw: _render_staff(
+            str(staff_id), form=request.form, hours_error=kw["error"], status=kw["status"]))
+    flash("Weekly hours saved.")
+    return redirect(_bk("bookings_staff_detail", staff_id=staff_id))
+
+
+# ----- time off and closures
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/team/<uuid:staff_id>/time-off")
+@member_required
+@bookings_required
+def bookings_time_off_add(tenant_id, staff_id):
+    try:
+        bookings_service.save_time_off(context().settings, str(g.tenant_user_id), g.tenant_id,
+                                       g.tenant_role, request.form, staff_id=str(staff_id))
+    except ServiceError as error:
+        return _form_failure(error, lambda **kw: _render_staff(
+            str(staff_id), form=request.form, time_off_error=kw["error"], status=kw["status"]))
+    flash("Time off added.")
+    return redirect(_bk("bookings_staff_detail", staff_id=staff_id))
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/closures")
+@bookings_owner_required
+def bookings_closure_add(tenant_id):
+    try:
+        bookings_service.save_time_off(context().settings, str(g.tenant_user_id), g.tenant_id,
+                                       g.tenant_role, request.form, staff_id=None)
+    except ServiceError as error:
+        return _form_failure(error, lambda **kw: _render_team(form=request.form, **kw))
+    flash("Closure added. Nobody can be booked during it.")
+    return redirect(_bk("bookings_team"))
+
+
+def _render_time_off_edit(entry_id, form=None, error=None, status=200):
+    data = bookings_service.time_off_entry(context().settings, g.tenant_id, entry_id)
+    mine = None
+    if not _is_owner():
+        mine = bookings_service.own_staff(context().settings, g.tenant_id, str(g.tenant_user_id))
+        if data["staff"] is None or mine is None or str(mine["id"]) != str(data["staff"]["id"]):
+            raise ServiceError("You can only change your own time off.", 403)
+    return render_template(
+        "tenant/bookings_time_off.html", entry=data["entry"], staff=data["staff"], error=error,
+        values=form if form is not None else bookings_service.time_off_fields(
+            data["entry"], data["tz"]), active_tab="team"), status
+
+
+@tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bookings/time-off/<uuid:entry_id>")
+@member_required
+@bookings_required
+def bookings_time_off_edit(tenant_id, entry_id):
+    return _render_time_off_edit(str(entry_id))
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/time-off/<uuid:entry_id>")
+@member_required
+@bookings_required
+def bookings_time_off_save(tenant_id, entry_id):
+    try:
+        bookings_service.save_time_off(context().settings, str(g.tenant_user_id), g.tenant_id,
+                                       g.tenant_role, request.form, entry_id=str(entry_id))
+    except ServiceError as error:
+        return _form_failure(error, lambda **kw: _render_time_off_edit(
+            str(entry_id), form=_flat(request.form), **kw))
+    flash("Time off saved.")
+    entry = bookings_service.time_off_entry(context().settings, g.tenant_id, str(entry_id))
+    if entry["staff"]:
+        return redirect(_bk("bookings_staff_detail", staff_id=entry["staff"]["id"]))
+    return redirect(_bk("bookings_team"))
+
+
+def _flat(form) -> dict:
+    return {key: form.get(key) for key in form}
+
+
+# ----- settings
+def _render_settings(form=None, error=None, status=200):
+    data = bookings_service.get_booking_settings(context().settings, g.tenant_id)
+    return render_template("tenant/bookings_settings.html", data=data, form=form, error=error,
+                           active_tab="settings"), status
+
+
+@tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bookings/settings")
+@bookings_owner_required
+def bookings_settings(tenant_id):
+    return _render_settings()
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/settings")
+@bookings_owner_required
+def bookings_settings_save(tenant_id):
+    try:
+        bookings_service.save_booking_settings(context().settings, str(g.tenant_user_id),
+                                               g.tenant_id, request.form)
+    except ServiceError as error:
+        return _form_failure(error, lambda **kw: _render_settings(form=request.form, **kw))
+    flash("Booking settings saved.")
+    return redirect(_bk("bookings_settings"))

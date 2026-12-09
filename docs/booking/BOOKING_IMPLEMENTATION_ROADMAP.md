@@ -19,6 +19,8 @@ Complexity: S ≈ ≤ 3 engineer-days, M ≈ 1–2 weeks, L ≈ 2–4 weeks (sin
 ## Phase 2 — Dashboard (L)
 Depends on P1. Services, Team & hours, time off, Calendar (day/week), List, Detail, New booking/walk-in, Settings, business-model switch, nav/icon, customer detail card, ui_screenshots entries. Exit: a salon tenant can be fully run manually from the dashboard.
 
+**Split:** **2a** (enable switch, navigation, Services, Team & hours, Time off, Settings; flag off) is built; **2b** (Calendar, List, Detail, New booking/walk-in, customer card) is next. See `BOOKING_DASHBOARD_DESIGN.md` §6.
+
 ## Phase 3 — Customer notifications and reminders (M–L)
 Depends on P1 and production approval of 0055–0057. Migration 0059, `booking_reminders.py`, pump registration (batched), consent button, templates, Automations page rows, send-window policy. Sub-order: confirmation/cancellation/reschedule → 24 h/2 h reminders → staff new-booking alert (dashboard first, WhatsApp later). Exit: reminders delivered exactly once in staging with fake Meta.
 

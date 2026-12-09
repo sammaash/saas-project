@@ -1,0 +1,89 @@
+{% extends "tenant/base.html" %}
+{% from "tenant/_bookings_macros.html" import subnav, csrf, error_box with context %}
+{% set svc = data.service %}
+{% set f = form if form is not none else {} %}
+{% macro val(name, default='') %}{{ f.get(name) if f.get(name) is not none else (svc[name] if svc and svc[name] is not none else default) }}{% endmacro %}
+{% block title %}{{ svc.name if svc else 'New service' }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>{{ svc.name if svc else 'New service' }}
+      {% if svc and not svc.is_active %}<span class="badge off">Archived</span>{% endif %}</h1>
+    <p><a href="{{ url_for('tenant_dashboard.bookings_services', tenant_id=g.tenant_id) }}">&larr; All services</a></p>
+  </div>
+</div>
+<div class="bookings-layout">
+  {{ subnav('services') }}
+  <div>
+    {{ error_box(error) }}
+    <form method="post" class="card" action="{{ url_for('tenant_dashboard.bookings_service_update', tenant_id=g.tenant_id, service_id=svc.id) if svc else url_for('tenant_dashboard.bookings_service_create', tenant_id=g.tenant_id) }}">
+      {{ csrf() }}
+      <h2>Details</h2>
+      <fieldset class="plain" {{ 'disabled' if not can_edit }}>
+      <div class="form-grid">
+        <label class="full">Name <input name="name" required maxlength="120" value="{{ val('name') }}"></label>
+        <label class="full">Description <textarea name="description" maxlength="1000" rows="3">{{ val('description') }}</textarea></label>
+        <label>Category <input name="category" maxlength="80" value="{{ val('category') }}"></label>
+        <label>Price <input name="price" inputmode="decimal" value="{{ val('price') }}" placeholder="e.g. 1500.00"></label>
+        <label>Duration (minutes) <input type="number" name="duration_minutes" min="5" max="720" required value="{{ val('duration_minutes', 60) }}"></label>
+        <label>Buffer after (minutes) <input type="number" name="buffer_after_minutes" min="0" max="240" value="{{ val('buffer_after_minutes', 0) }}"></label>
+        <label>Minimum notice, minutes <span class="muted">(blank = use Settings)</span>
+          <input type="number" name="min_notice_minutes" min="0" max="43200" value="{{ val('min_notice_minutes') }}"></label>
+        <label>Book at most this many days ahead <span class="muted">(blank = use Settings)</span>
+          <input type="number" name="max_advance_days" min="1" max="730" value="{{ val('max_advance_days') }}"></label>
+        <label>Sort order <input type="number" name="sort_order" min="0" value="{{ val('sort_order', 0) }}"></label>
+        {% if model == 'hybrid' %}
+        <label>Linked product <span class="muted">(optional)</span>
+          <select name="product_id">
+            <option value="">None</option>
+            {% set chosen = f.get('product_id') if f.get('product_id') is not none else (svc.product_id|string if svc and svc.product_id else '') %}
+            {% for p in data.products %}<option value="{{ p.id }}" {{ 'selected' if chosen == p.id }}>{{ p.name }}{{ '' if p.is_active else ' (inactive)' }}</option>{% endfor %}
+          </select></label>
+        {% endif %}
+      </div>
+      </fieldset>
+      {% if can_edit %}<button type="submit">{{ 'Save service' if svc else 'Create service' }}</button>{% endif %}
+    </form>
+
+    {% if svc %}
+    <form method="post" class="card" action="{{ url_for('tenant_dashboard.bookings_service_staff', tenant_id=g.tenant_id, service_id=svc.id) }}">
+      {{ csrf() }}
+      <h2>Who performs it</h2>
+      <p class="muted">Leave duration and price empty to use the service's own. Assignments cannot be removed yet (by design in this release): to stop offering a specialist, deactivate them on the Team page, or archive the service.</p>
+      {% if not data.staff %}
+      <p class="muted">No specialists yet. <a href="{{ url_for('tenant_dashboard.bookings_staff_new', tenant_id=g.tenant_id) }}">Add one</a> first.</p>
+      {% else %}
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>Specialist</th><th>Assigned</th><th>Duration (min)</th><th>Price</th></tr></thead>
+        <tbody>
+        {% for st in data.staff %}
+          {% if st.assigned or st.is_active %}
+          <tr class="{{ '' if st.is_active else 'inactive' }}">
+            <td>{{ st.display_name }}{% if not st.is_active %} <span class="badge off">Inactive</span>{% endif %}</td>
+            <td>{% if st.assigned %}<span class="badge ok">Assigned</span>
+                {% else %}<label class="check"><input type="checkbox" name="assign" value="{{ st.id }}" {{ 'disabled' if not can_edit }}> Assign</label>{% endif %}</td>
+            <td><input type="number" name="duration_{{ st.id }}" min="5" max="720" value="{{ st.duration_minutes if st.duration_minutes is not none else '' }}" aria-label="Duration for {{ st.display_name }}" {{ 'disabled' if not can_edit }}></td>
+            <td><input name="price_{{ st.id }}" inputmode="decimal" value="{{ st.price if st.price is not none else '' }}" aria-label="Price for {{ st.display_name }}" {{ 'disabled' if not can_edit }}></td>
+          </tr>
+          {% endif %}
+        {% endfor %}
+        </tbody>
+      </table>
+      </div>
+      {% if can_edit %}<button type="submit">Save specialists</button>{% endif %}
+      {% endif %}
+    </form>
+    {% if can_edit %}
+    <div class="card">
+      <h2>{{ 'Archive' if svc.is_active else 'Restore' }}</h2>
+      <p class="muted">{{ 'Archiving hides the service from new bookings. Nothing is deleted: existing bookings keep their details.' if svc.is_active else 'Restoring makes the service available for new bookings again.' }}</p>
+      <form method="post" action="{{ url_for('tenant_dashboard.bookings_service_state', tenant_id=g.tenant_id, service_id=svc.id, action='archive' if svc.is_active else 'restore') }}">
+        {{ csrf() }}<button type="submit" class="secondary">{{ 'Archive service' if svc.is_active else 'Restore service' }}</button>
+      </form>
+    </div>
+    {% endif %}
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

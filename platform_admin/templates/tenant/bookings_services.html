@@ -1,0 +1,51 @@
+{% extends "tenant/base.html" %}
+{% from "tenant/_bookings_macros.html" import subnav with context %}
+{% from "_nav.html" import icon %}
+{% block title %}Services{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><h1>Services</h1><p>What your customers can book.</p></div>
+  {% if can_edit %}<div class="actions"><a class="button" href="{{ url_for('tenant_dashboard.bookings_service_new', tenant_id=g.tenant_id) }}">{{ icon('plus') }}<span>New service</span></a></div>{% endif %}
+</div>
+<div class="bookings-layout">
+  {{ subnav('services') }}
+  <div>
+    {% if not services %}
+    <div class="card empty-state">
+      {{ icon('calendar') }}
+      <h2>No services yet</h2>
+      <p>Add the first service you offer, for example a haircut, with how long it takes and what it costs.</p>
+      {% if can_edit %}<a class="button" href="{{ url_for('tenant_dashboard.bookings_service_new', tenant_id=g.tenant_id) }}">Add a service</a>{% endif %}
+    </div>
+    {% else %}
+    <div class="card">
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Service</th><th>Duration</th><th>Price</th><th>Specialists</th><th>Status</th><th></th></tr></thead>
+          <tbody>
+          {% for s in services %}
+            <tr class="{{ '' if s.is_active else 'inactive' }}">
+              <td><a href="{{ url_for('tenant_dashboard.bookings_service_detail', tenant_id=g.tenant_id, service_id=s.id) }}">{{ s.name }}</a>
+                {% if s.category %}<br><span class="muted">{{ s.category }}</span>{% endif %}</td>
+              <td>{{ s.duration_minutes }} min{% if s.buffer_after_minutes %} <span class="muted">+ {{ s.buffer_after_minutes }} buffer</span>{% endif %}</td>
+              <td>{{ s.price if s.price is not none else '—' }}</td>
+              <td>{{ s.staff_names|join(', ') if s.staff_names else '—' }}</td>
+              <td><span class="badge {{ 'ok' if s.is_active else 'off' }}">{{ 'Active' if s.is_active else 'Archived' }}</span></td>
+              <td>
+                {% if can_edit %}
+                <form method="post" action="{{ url_for('tenant_dashboard.bookings_service_state', tenant_id=g.tenant_id, service_id=s.id, action='archive' if s.is_active else 'restore') }}">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <button type="submit" class="secondary small">{{ 'Archive' if s.is_active else 'Restore' }}</button>
+                </form>
+                {% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}
