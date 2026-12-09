@@ -472,6 +472,7 @@ class LifecycleTests(BookingsDbCase):
         with self.assertRaises(b.InvalidSlotToken):   # expired
             self.call(b.create_booking, self.customer, None, None, None, "api", f"key-{uuid.uuid4()}",
                       CUSTOMER_ACTOR, slot_token=slot.token, secret=SECRET, now=NOW + timedelta(hours=1))
+        self.set_config(tenant=self.OTHER, enabled=True)
         with self.assertRaises(b.InvalidSlotToken):   # another tenant's context
             self.call(b.create_booking, self.new_customer("X", self.OTHER), None, None, None, "api",
                       f"key-{uuid.uuid4()}", CUSTOMER_ACTOR, slot_token=slot.token, secret=SECRET,
@@ -480,6 +481,40 @@ class LifecycleTests(BookingsDbCase):
         with self.assertRaises(b.SlotUnavailable):
             self.call(b.create_booking, self.customer2, None, None, None, "api", f"key-{uuid.uuid4()}",
                       CUSTOMER_ACTOR, slot_token=slot.token, secret=SECRET, now=NOW)
+
+    def test_slot_token_is_checked_after_the_enabled_gate(self):
+        self.set_config(enabled=False)
+        for token in ("not-a-token", None):
+            with self.subTest(token=token), self.assertRaises(b.BookingsDisabled):
+                self.call(b.create_booking, self.customer, self.sid, None, at(MON8, 10), "api",
+                          f"key-{uuid.uuid4()}", CUSTOMER_ACTOR, slot_token=token, now=NOW)
+
+    def test_idempotency_key_reuse_with_a_different_request_conflicts(self):
+        key = f"idem-{uuid.uuid4()}"
+        first = self.book(at(MON8, 10), key=key)
+        again = self.book(at(MON8, 10), key=key)
+        self.assertEqual((again["id"], again["replayed"]), (first["id"], True))
+        with self.assertRaises(b.IdempotencyConflict):            # different start
+            self.book(at(MON8, 11), key=key)
+        with self.assertRaises(b.IdempotencyConflict):            # different explicit staff
+            self.book(at(MON8, 10), staff="s2", key=key)
+        with self.assertRaises(b.IdempotencyConflict):            # different customer
+            self.book(at(MON8, 10), customer=self.customer2, key=key)
+        # "any specialist" replays whoever was allocated the first time
+        self.assertEqual(self.book(at(MON8, 10), staff="any", key=key)["id"], first["id"])
+        self.assertEqual(self.rows("select count(*) from public.bookings where tenant_id = %s",
+                                   (self.TENANT,)), [(1,)])
+
+    def test_idempotency_with_slot_token_derived_start_and_staff(self):
+        slots = self.call(b.get_availability, self.sid, date(2027, 3, 8), date(2027, 3, 8), self.s1,
+                          now=NOW, secret=SECRET)
+        key = f"idem-{uuid.uuid4()}"
+        args = (self.customer, None, None, None, "api", key, CUSTOMER_ACTOR)
+        first = self.call(b.create_booking, *args, slot_token=slots[8].token, secret=SECRET, now=NOW)
+        again = self.call(b.create_booking, *args, slot_token=slots[8].token, secret=SECRET, now=NOW)
+        self.assertEqual((again["id"], again["replayed"]), (first["id"], True))
+        with self.assertRaises(b.IdempotencyConflict):            # same key, token for another slot
+            self.call(b.create_booking, *args, slot_token=slots[9].token, secret=SECRET, now=NOW)
 
     def test_list_bookings_filters(self):
         a = self.book(at(MON8, 10))
@@ -663,6 +698,8 @@ class SchemaConstraintTests(BookingsDbCase):
             ("booking_staff", "insert into public.booking_staff (tenant_id, display_name, wa_number, "
              "wa_verified_number, wa_verified_at) values (app.current_tenant_id(), 'x', '+254700000001', "
              "'+254700000002', now())"),
+            ("booking_staff", "insert into public.booking_staff (tenant_id, display_name, wa_number, "
+             "receives_alerts) values (app.current_tenant_id(), 'x', '+254700000001', true)"),
             ("booking_time_off", "insert into public.booking_time_off (tenant_id, start_at, end_at) "
              "values (app.current_tenant_id(), now(), now())"),
             ("booking_time_off", "insert into public.booking_time_off (tenant_id, start_at, end_at, kind) "
@@ -773,6 +810,22 @@ class SchemaConstraintTests(BookingsDbCase):
                         "wa_verify_attempts", (self.s1,))
             self.assertEqual(cur.fetchone(), (None, None, None, 0))
             cur.execute("update public.booking_staff set wa_number = null where id = %s", (self.s1,))
+
+    def test_unverified_number_cannot_receive_alerts_and_number_change_disables_them(self):
+        import psycopg
+        with self.backend(self.TENANT) as cur:
+            cur.execute("update public.booking_staff set wa_number = '+254700000001' where id = %s",
+                        (self.s1,))
+            cur.execute("savepoint s")
+            with self.assertRaises(psycopg.errors.CheckViolation):       # D-12
+                cur.execute("update public.booking_staff set receives_alerts = true where id = %s",
+                            (self.s1,))
+            cur.execute("rollback to savepoint s")
+            cur.execute("update public.booking_staff set wa_verified_number = wa_number, "
+                        "wa_verified_at = now(), receives_alerts = true where id = %s", (self.s1,))
+            cur.execute("update public.booking_staff set wa_number = '+254700000009' where id = %s "
+                        "returning receives_alerts, wa_verified_number", (self.s1,))
+            self.assertEqual(cur.fetchone(), (False, None))              # cleared, alerts off
 
     def test_service_name_is_unique_per_tenant_ignoring_case(self):
         with self.assertRaises(Exception) as caught:

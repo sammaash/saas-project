@@ -827,10 +827,25 @@ def _booking_by_key(cursor: Any, key: str) -> dict[str, Any] | None:
     return _one(cursor)
 
 
-def _replay(existing: dict[str, Any], customer_id: str, service_id: str,
-            start_at: datetime | None) -> dict[str, Any]:
+def _replay(cursor: Any, existing: dict[str, Any], customer_id: str, service_id: str,
+            start_at: datetime, staff_id: str | None = None) -> dict[str, Any]:
+    """Return the booking a key already created, or refuse a key reused for a different request.
+
+    The comparison is against what was *originally requested* (the ``created`` event), not the
+    booking's current state, so a booking that was later rescheduled still replays its own key.
+    An explicit ``staff_id`` must match; ``None`` means "any specialist".
+    """
+    cursor.execute(
+        "select detail from public.booking_events where tenant_id = app.current_tenant_id() "
+        "and booking_id = %s and event = 'created' order by created_at, id limit 1",
+        (str(existing["id"]),))
+    row = cursor.fetchone()
+    detail = (row[0] if row else None) or {}
+    original_start = detail.get("start_at")
+    original_staff = detail.get("staff_id") or str(existing["staff_id"])
     same = (str(existing["customer_id"]) == customer_id and str(existing["service_id"]) == service_id
-            and (start_at is None or existing["start_at"] == start_at))
+            and (original_start is None or original_start == _iso(start_at))
+            and (staff_id is None or original_staff == staff_id))
     if not same:
         raise IdempotencyConflict("this idempotency key was used for a different booking")
     return {**existing, "replayed": True}
@@ -857,29 +872,31 @@ def create_booking(
         raise InvalidInput(f"unknown source {source!r}")
     customer_id = _uuid(customer_id, "customer_id")
     conversation_id = _uuid(conversation_id, "conversation_id") if conversation_id else None
-    if slot_token is not None:
-        ref = verify_slot_token(slot_token, tenant_id, secret=secret, now=current)
-        for given, expected, label in ((service_id, ref.service_id, "service"),
-                                       (staff_id, ref.staff_id, "staff"),
-                                       (start_at, ref.start_at, "start")):
-            if given is not None and (_aware_utc(given) if label == "start" else str(given)) != expected:
-                raise InvalidSlotToken(f"slot token does not match the requested {label}")
-        service_id, staff_id, start_at = ref.service_id, ref.staff_id, ref.start_at
-    if service_id is None or start_at is None:
-        raise InvalidInput("service_id and start_at are required")
-    service_id = _uuid(service_id, "service_id")
-    staff_id = _uuid(staff_id, "staff_id") if staff_id else None
-    start_at = _aware_utc(start_at, "start_at")
     if customer_note is not None and len(customer_note) > 500:
         raise InvalidInput("customer_note must be at most 500 characters")
     if notes is not None and len(notes) > 2000:
         raise InvalidInput("notes must be at most 2000 characters")
 
     with _translated(), _session(tenant_id, cursor, url) as cur:
+        # The enabled gate comes first: a disabled tenant always gets BookingsDisabled, even
+        # with a malformed token or a missing token secret.
         settings = _require_enabled(cur)
+        if slot_token is not None:
+            ref = verify_slot_token(slot_token, tenant_id, secret=secret, now=current)
+            for given, expected, label in ((service_id, ref.service_id, "service"),
+                                           (staff_id, ref.staff_id, "staff"),
+                                           (start_at, ref.start_at, "start")):
+                if given is not None and (_aware_utc(given) if label == "start" else str(given)) != expected:
+                    raise InvalidSlotToken(f"slot token does not match the requested {label}")
+            service_id, staff_id, start_at = ref.service_id, ref.staff_id, ref.start_at
+        if service_id is None or start_at is None:
+            raise InvalidInput("service_id and start_at are required")
+        service_id = _uuid(service_id, "service_id")
+        staff_id = _uuid(staff_id, "staff_id") if staff_id else None
+        start_at = _aware_utc(start_at, "start_at")
         existing = _booking_by_key(cur, key)
         if existing is not None:
-            return _replay(existing, customer_id, service_id, None)
+            return _replay(cur, existing, customer_id, service_id, start_at, staff_id)
 
         service = _service(cur, service_id)
         if not service["is_active"]:
@@ -905,7 +922,7 @@ def create_booking(
         # A concurrent request with the same key may have committed while we waited.
         existing = _booking_by_key(cur, key)
         if existing is not None:
-            return _replay(existing, customer_id, service_id, None)
+            return _replay(cur, existing, customer_id, service_id, start_at, staff_id)
 
         if staff_id is None:
             candidates = _order_any_specialist(cur, settings, candidates, start_at)
@@ -923,7 +940,7 @@ def create_booking(
             if booking is None:  # exclusion violation on the savepoint, or lost a key race
                 existing = _booking_by_key(cur, key)
                 if existing is not None:
-                    return _replay(existing, customer_id, service_id, None)
+                    return _replay(cur, existing, customer_id, service_id, start_at, staff_id)
                 last_error = SlotUnavailable("that time is no longer available")
                 continue
             return {**booking, "replayed": False}

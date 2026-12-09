@@ -133,6 +133,9 @@ create table public.booking_staff (
   constraint booking_staff_verified_check
     check ((wa_verified_number is null) = (wa_verified_at is null)
            and (wa_verified_number is null or wa_verified_number = wa_number)),
+  -- D-12: only a verified number may receive staff alerts or digests.
+  constraint booking_staff_alerts_verified_check
+    check (not receives_alerts or wa_verified_number is not null),
   constraint booking_staff_verify_attempts_check check (wa_verify_attempts between 0 and 5),
   constraint booking_staff_alert_scope_check
     check (alert_scope in ('assigned_only', 'all_bookings')),
@@ -144,7 +147,8 @@ create index booking_staff_list_idx
   on public.booking_staff (tenant_id, is_active, sort_order);
 
 -- Changing the number clears verification and any pending code in the same statement, so a
--- typo fix or a new phone always needs a new verification (design 2.2, rule 3).
+-- typo fix or a new phone always needs a new verification (design 2.2, rule 3). Alerts are
+-- switched off at the same time (D-12): an unverified number never receives them.
 create or replace function app.booking_staff_number_guard()
 returns trigger
 language plpgsql
@@ -156,6 +160,7 @@ begin
     new.wa_verify_code_hash := null;
     new.wa_verify_expires_at := null;
     new.wa_verify_attempts := 0;
+    new.receives_alerts := false;
   end if;
   return new;
 end;
