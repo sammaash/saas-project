@@ -1,0 +1,39 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1009",
+ "revision": 4,
+ "status": "completed",
+ "summary": "Owner-approved revision 4 (written outside a Claude session; sent with the owner's Re-review action).\n\nPG17/PG18 non-superuser migration proof: the Claude sandbox cannot install PostgreSQL 17/18, so the repository's own CI workflow (saas-isolation.yml: installs PostgreSQL 16, 17 and 18 server binaries and sets SAAS_REQUIRE_PG16/17/18_REGRESSION=1, so a missing version FAILS instead of skipping) was run on this branch.\n\nThe first CI run on r3 (https://github.com/sammaash/saas-project/actions/runs/48335853786) passed everything on PG16 and PG17 but found one real test defect on PostgreSQL 18: test_b06_existing_data_is_untouched compared pg_constraint before/after, and PostgreSQL 18 records NOT NULL as pg_constraint rows (contype 'n'), so customers_identity_kind_not_null appeared as an unexpected 'added' constraint. The migration is correct and identical on all versions; the test now compares non-NOT-NULL constraints and asserts identity_kind is NOT NULL directly via pg_attribute (commit b523003).\n\nThe CI run on b523003 passed completely, including tests/test_migration_0058_path.py (B01-B06: non-superuser clean apply incl. btree_gist, re-apply no-op, superuser path, rollback injection, exclusion constraints and client-role denial, existing data untouched) on PostgreSQL 16, 17 and 18, and ui-screenshots.",
+ "changes": [
+  "tests/test_migration_0058_path.py",
+  ".samma/reports/T1009-r4.json"
+ ],
+ "tests": [
+  {
+   "command": "GitHub Actions saas-isolation.yml (workflow_dispatch) on b523003 - https://github.com/sammaash/saas-project/actions/runs/48339129815",
+   "passed": true,
+   "summary": "isolation-tests: success; ui-screenshots: success; PG16/PG17/PG18 required (SAAS_REQUIRE_PG*_REGRESSION=1)",
+   "output_tail": "Phase 1 isolation/structural: Ran 273 OK; platform admin: Ran 159 OK; PG17 non-superuser migration step: Ran 12 OK; complete repository suite (includes test_migration_0058_path Pg16/Pg17/Pg18): Ran 2989 tests OK (skipped=2). ui-screenshots: Capture and check pages success"
+  },
+  {
+   "command": "GitHub Actions saas-isolation.yml on r3 head fec4b22 - https://github.com/sammaash/saas-project/actions/runs/48335853786",
+   "passed": false,
+   "summary": "1 failure only: test_b06_existing_data_is_untouched on PostgreSQL 18 (test assumption about pg_constraint, fixed in b523003); PG16/PG17 and everything else passed",
+   "output_tail": "Ran 2989 tests; FAILED (failures=1, skipped=2) - AssertionError: extra 'customers_identity_kind_not_null' (PG18 contype 'n')"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Required PG17 non-superuser migration proof is still missing",
+   "action": "fixed",
+   "reason": "CI with PostgreSQL 16/17/18 required passed on b523003: https://github.com/sammaash/saas-project/actions/runs/48339129815. It also surfaced and fixed a PG18-only test assumption."
+  },
+  {
+   "title": "Required ui-screenshots check is not evidenced",
+   "action": "fixed",
+   "reason": "ui-screenshots job passed in the same CI run: https://github.com/sammaash/saas-project/actions/runs/48339129815"
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "No application or migration code changed in r4: one test assertion fixed for PostgreSQL 18 semantics plus this report. Test evidence is from GitHub Actions, not the sandbox."
+}
