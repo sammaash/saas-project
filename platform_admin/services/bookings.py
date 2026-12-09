@@ -816,6 +816,11 @@ def _clip(tz: Any, start: datetime, end: datetime, day_start: datetime, day_end:
     return first, last, continues_from, continues_to
 
 
+# The core list functions return at most this many rows; when a calendar range reaches it the page
+# says so instead of silently showing an incomplete day or week.
+CALENDAR_ROW_LIMIT = 1000
+
+
 def calendar_data(settings: Settings, tenant_id: str, *, day: date | None, view: str,
                   staff_id: str | None, show_cancelled: bool, now: datetime | None = None,
                   preferred_staff_id: str | None = None) -> dict[str, Any]:
@@ -840,13 +845,18 @@ def calendar_data(settings: Settings, tenant_id: str, *, day: date | None, view:
             chosen = (preferred_staff_id if preferred_staff_id in by_id else
                       (str(active[0]["id"]) if active else None))
         # A booking that crossed midnight into the range starts the day before it.
-        rows = core.list_bookings(tenant_id, range_start - timedelta(days=1), range_end, limit=1000,
-                                  cursor=cursor)
+        # Only the chosen specialist's bookings when one is picked (always in week view), so the
+        # row limit applies per specialist rather than to the whole salon.
+        rows = core.list_bookings(tenant_id, range_start - timedelta(days=1), range_end,
+                                  staff_id=chosen, limit=CALENDAR_ROW_LIMIT, cursor=cursor)
+        truncated = len(rows) >= CALENDAR_ROW_LIMIT
         rows = [r for r in rows if r["end_at"] > range_start]
         if not show_cancelled:
             rows = [r for r in rows if r["status"] != "cancelled"]
         _decorate(cursor, rows)
-        off_rows = core.time_off_between(tenant_id, range_start, range_end, cursor=cursor)
+        off_rows = core.time_off_between(tenant_id, range_start, range_end, staff_id=chosen,
+                                         limit=CALENDAR_ROW_LIMIT, cursor=cursor)
+        truncated = truncated or len(off_rows) >= CALENDAR_ROW_LIMIT
 
         if view == "week":
             columns = ([{"staff_id": chosen, "day": d, "label": d.strftime("%a %d %b"),
@@ -964,7 +974,7 @@ def calendar_data(settings: Settings, tenant_id: str, *, day: date | None, view:
                              + ([{"id": chosen, "name": by_id[chosen]["display_name"]}]
                                 if chosen and not by_id[chosen]["is_active"] else []),
             "staff_id": chosen, "has_staff": bool(active), "show_cancelled": show_cancelled,
-            "booking_count": len(shown),
+            "booking_count": len(shown), "truncated": truncated,
             "week_label": f"{days[0]:%d %b} – {days[-1]:%d %b %Y}"}
 
     return _run(settings, tenant_id, work)

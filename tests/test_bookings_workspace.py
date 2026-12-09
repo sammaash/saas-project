@@ -16,6 +16,7 @@ from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from platform_admin.routes import tenant_dashboard
+from platform_admin.services import bookings as bookings_service
 from saas import bookings as b
 from tests.saas_test_support import (
     TENANT_ONE_CHANNEL_ID,
@@ -213,6 +214,33 @@ class CalendarTests(WorkspaceCase):
         self.assertIsNone(re.search(r"<script(?![^>]*\bsrc=)", page))
         self.assertIsNone(re.search(r"\sstyle=|\sonclick=|\sonchange=", page))
 
+    def test_a_calendar_that_reaches_the_row_limit_says_so(self):
+        self.book(at(MON8, 10), staff="s1")
+        self.book(at(MON8, 11), staff="s2", customer=self.customer2)
+        day = f"date=2027-03-{MON8:02d}"
+        notice = "more entries than the calendar can show"
+        self.assertNotIn(notice, self.html(self.get(f"?{day}")))
+        with patch.object(bookings_service, "CALENDAR_ROW_LIMIT", 2):
+            self.assertIn(notice, self.html(self.get(f"?{day}")))      # 2 bookings reach the limit
+            # Choosing a specialist loads only their bookings (1 here), so the notice's advice works.
+            page = self.html(self.get(f"?{day}&staff={self.s2}"))
+            self.assertNotIn(notice, page)
+            self.assertIn("Brian", page)
+
+    def test_other_specialists_time_off_does_not_fill_the_limit_for_one_specialist(self):
+        self.book(at(MON8, 10), staff="s2", customer=self.customer2)
+        for hour in (9, 12):
+            self.call(b.add_time_off, staff_id=self.s1, start_at=at(MON8, hour),
+                      end_at=at(MON8, hour + 1), kind="leave")
+        day = f"date=2027-03-{MON8:02d}"
+        notice = "more entries than the calendar can show"
+        with patch.object(bookings_service, "CALENDAR_ROW_LIMIT", 2):
+            self.assertIn(notice, self.html(self.get(f"?{day}")))        # 2 time-off rows (Sam)
+            page = self.html(self.get(f"?{day}&staff={self.s2}"))         # Tina: 1 booking, no time off
+            self.assertNotIn(notice, page)
+            self.assertIn("Brian", page)
+            self.assertNotIn("Leave", page)
+
     def test_bad_query_values_never_cause_an_error(self):
         for query in ("?date=garbage", "?view=month", "?staff=not-a-uuid", f"?staff={uuid.uuid4()}",
                       "?view=week&date=2027-13-45"):
@@ -377,6 +405,18 @@ class NewBookingTests(WorkspaceCase):
         response = self.post("/new", **self.new_form(at(MON8, 10), customer_id=foreign))
         self.assertEqual(response.status_code, 404)
         self.assertEqual(self.bookings_count(), 0)
+
+    def test_personal_fields_in_the_url_are_ignored(self):
+        # Search, new contact details, the picked customer and notes are accepted from the POSTed
+        # form only; the URL may carry just the service, specialist and date for the slot list.
+        page = self.html(self.get(
+            f"/new?service_id={self.sid}&staff_id={self.s1}&date=2027-03-{MON8:02d}"
+            f"&q=amina&customer_id={self.customer}&new_name=Zed+Url&new_phone=%2B254700000077"
+            f"&notes=url-note"))
+        self.assertTrue(self.slot_values(page))          # the slot prefill still works
+        for leaked in ("Amina Test", "Zed Url", "254700000077", "url-note"):
+            self.assertNotIn(leaked, page)
+        self.assertIn(f'value="2027-03-{MON8:02d}"', page)
 
     def test_the_form_offers_no_notify_option_and_sends_nothing(self):
         page = self.html(self.get(f"/new?service_id={self.sid}&date=2027-03-{MON8:02d}"))
