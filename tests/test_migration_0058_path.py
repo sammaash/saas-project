@@ -245,19 +245,24 @@ class _Migration0058PathTests:
     def test_b06_existing_data_is_untouched(self):
         db = self._fresh_db()
         before = self._q(db, "select count(*), count(*) filter (where wa_id like 'simulator-%') from public.customers")
+        # PostgreSQL 18 also lists NOT NULL rules in pg_constraint (contype 'n', named
+        # <table>_<column>_not_null); older servers do not. Compare CHECK/FK/unique/exclusion
+        # constraints only, and check the new NOT NULL column directly below.
         constraints_before = self._q(db, "select conrelid::regclass::text, conname from pg_constraint where "
-                                         "connamespace = 'public'::regnamespace order by 1, 2")
+                                         "connamespace = 'public'::regnamespace and contype <> 'n' order by 1, 2")
         self.assertIsNone(self._install(db)[0])
         self.assertEqual(before, self._q(db, "select count(*), count(*) filter (where wa_id like 'simulator-%') "
                                              "from public.customers"))
         self.assertEqual(self._q(db, "select count(*) from public.customers where identity_kind <> 'whatsapp' "
                                      "or wa_verified_at is not null"), [(0,)])
         constraints_after = set(self._q(db, "select conrelid::regclass::text, conname from pg_constraint where "
-                                            "connamespace = 'public'::regnamespace order by 1, 2"))
+                                            "connamespace = 'public'::regnamespace and contype <> 'n' order by 1, 2"))
         added = constraints_after - set(constraints_before)
         self.assertEqual({n for t, n in added if t == "customers"},
                          {"customers_identity_kind_check", "customers_phone_only_wa_id_check"})
         self.assertTrue(set(constraints_before) <= constraints_after, "no existing constraint was dropped")
+        self.assertEqual(self._q(db, "select attnotnull from pg_attribute where attrelid = 'public.customers'::regclass "
+                                     "and attname = 'identity_kind'"), [(True,)])
 
 
 class Migration0058PathPg16Tests(_Migration0058PathTests, unittest.TestCase):
