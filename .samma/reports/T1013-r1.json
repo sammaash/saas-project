@@ -1,0 +1,20 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1013",
+  "revision": 1,
+  "status": "completed",
+  "summary": "Fixed the 403-vs-404 ordering: all owner-only bookings routes now use a new bookings_owner_required decorator that checks membership first, then the bookings flag/model gate (plain 404 when off, for staff and owners alike), then the owner role (403 for staff). Services-only tenants no longer get a Quotes tab in the phone bottom bar (Inbox, Overview, Bookings, More); the tab bar grid now sizes to the number of tabs. Added tests for both, and updated the dashboard design doc.\n\nThe service-staff unassign finding is rejected as not fixable within scope: booking_service_staff has no DELETE grant and no active/soft-delete column, so removal needs a migration, which this task forbids.",
+  "changes": ["platform_admin/routes/tenant_dashboard.py", "platform_admin/templates/_nav.html", "platform_admin/static/app.css", "tests/test_bookings_dashboard.py", "docs/booking/BOOKING_DASHBOARD_DESIGN.md"],
+  "tests": [
+    {"command": "python -m pytest tests/test_bookings_dashboard.py tests/test_bookings_unit.py -q", "passed": false, "summary": "not run (environment): no PostgreSQL server in the sandbox and Flask was not installed; the DB-backed suite cannot run here. CI (PG16/17/18) must run it.", "output_tail": ""},
+    {"command": "python -c py_compile of tenant_dashboard.py and test_bookings_dashboard.py; jinja2 parse of _nav.html", "passed": true, "summary": "syntax and template parse OK", "output_tail": "ok"}
+  ],
+  "findings_addressed": [
+    {"title": "Owner-only bookings routes return 403 instead of the required 404 for staff when the feature is disabled", "action": "fixed", "reason": "New bookings_owner_required decorator (member -> bookings gate -> owner check) replaces owner_required+bookings_required on all 13 owner-only routes. Test test_staff_get_404_not_403_on_owner_only_routes_when_off covers products model and flag off."},
+    {"title": "Service staff assignment checkboxes cannot remove an assignment", "action": "rejected", "reason": "booking_service_staff has no DELETE grant (migration 0058) and no is_active column, so unassigning is impossible without a schema change, which is out of scope. Needs an owner product decision: add a migration (soft-delete column or DELETE grant) in a follow-up. Current workaround: deactivate the specialist or archive the service; the UI says so."},
+    {"title": "Services-only phone navigation still includes Quotations", "action": "fixed", "reason": "business_tabs() omits Quotes when bookings are visible and model is services; CSS grid uses auto columns. Test test_services_phone_bar_has_no_quotes_tab added."},
+    {"title": "Independent review did not pass", "action": "fixed", "reason": "Both functional findings addressed as above; the remaining one is recorded as rejected with a reason."}
+  ],
+  "blocked_reason": "",
+  "notes": "Tests not run locally (no Postgres). Follow-ups: (1) remove time off needs a DELETE grant or soft-delete migration; (2) unassign specialist from service needs a migration (owner decision); both deliberately not done here."
+}
