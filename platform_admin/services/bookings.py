@@ -4,8 +4,11 @@ The dashboard (Phase 2) calls these, never ``saas.bookings`` directly:
 
 * form values are validated here (the core re-checks everything that matters);
 * every typed ``saas.bookings.BookingError`` becomes a user-safe ``ServiceError``;
-* each change runs in ONE tenant transaction together with its ``audit.record`` call, so a change
-  never commits without its audit event (see ``audit.record``);
+* each change runs inside a tenant transaction and ``audit.record`` is called before it commits. The
+  audit event is written over a SEPARATE platform connection, so the guarantee is one-directional:
+  a booking change never commits without its audit event (an audit failure rolls the change back),
+  but if the final tenant commit itself fails after the audit write, an audit event can exist for a
+  change that did not commit. The two are not a single atomic transaction;
 * the tenant id comes from the server (``g.tenant_id``), never from a form.
 
 Everything is gated by ``configuration.bookings.enabled`` inside ``saas.bookings``; with the flag off

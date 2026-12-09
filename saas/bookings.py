@@ -1145,7 +1145,7 @@ def set_status(
         cur.execute(
             "update public.bookings set status = %s, "
             "confirmed_at = case when %s = 'confirmed' then %s else confirmed_at end, "
-            "completed_at = case when %s = 'completed' then %s else completed_at end, "
+            "completed_at = case when %s = 'completed' then %s else null end, "
             "version = version + 1 where id = %s and tenant_id = app.current_tenant_id() returning *",
             (new_status, new_status, current, new_status, current, booking_id))
         updated = _one(cur)

@@ -404,11 +404,16 @@ class LifecycleTests(BookingsDbCase):
             self.call(b.set_status, bid, "completed", CUSTOMER_ACTOR, now=at(MON8, 12))
         done = self.call(b.set_status, bid, "no_show", STAFF_ACTOR, now=at(MON8, 12))
         self.assertEqual(done["status"], "no_show")
+        self.assertIsNone(done["completed_at"])
         with self.assertRaises(b.InvalidTransition):
             self.call(b.set_status, bid, "completed", STAFF_ACTOR, now=at(MON8, 12))  # owner only
         fixed = self.call(b.set_status, bid, "completed", OWNER, now=at(MON8, 12))
         self.assertEqual((fixed["status"], fixed["version"]), ("completed", 3))
         self.assertIsNotNone(fixed["completed_at"])
+        # completed -> no_show correction clears completed_at again.
+        back = self.call(b.set_status, bid, "no_show", OWNER, now=at(MON8, 12))
+        self.assertEqual(back["status"], "no_show")
+        self.assertIsNone(back["completed_at"])
         # A no-show/completed booking no longer blocks the slot.
         self.book(at(MON8, 10))
 
