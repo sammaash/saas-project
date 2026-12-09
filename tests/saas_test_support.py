@@ -141,6 +141,15 @@ TENANT_SCOPED_TABLES: tuple[tuple[str, str], ...] = (
     ("quotation_followups", "tenant_id"),
     ("restock_subscriptions", "tenant_id"),
     ("automation_events", "tenant_id"),
+    # Migration 0058: bookings core (backend only; no DELETE grant; booking_events is
+    # append-only).
+    ("booking_services", "tenant_id"),
+    ("booking_staff", "tenant_id"),
+    ("booking_service_staff", "tenant_id"),
+    ("booking_working_hours", "tenant_id"),
+    ("booking_time_off", "tenant_id"),
+    ("bookings", "tenant_id"),
+    ("booking_events", "tenant_id"),
 )
 
 # Tables that the `authenticated` dashboard role holds no grant on at all, so a dashboard
@@ -204,6 +213,14 @@ AUTHENTICATED_INACCESSIBLE_TABLES = frozenset(
         "quotation_followups",
         "restock_subscriptions",
         "automation_events",
+        # 0058: app_backend only.
+        "booking_services",
+        "booking_staff",
+        "booking_service_staff",
+        "booking_working_hours",
+        "booking_time_off",
+        "bookings",
+        "booking_events",
     }
 )
 
