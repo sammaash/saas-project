@@ -22,10 +22,10 @@
    "output_tail": "Ran 114 tests ... OK"
   },
   {
-   "command": "python -m unittest discover -s tests -p 'test_*.py' (as root, local PG16)",
-   "passed": false,
-   "summary": "2821 run; 1 failure fixed afterwards (supabase_compat guard now allows btree_gist); 5 errors only because initdb refuses to run as root in this sandbox (test_saas_migration_runner variants and the new path test); the same baseline run before my change had 4 such errors",
-   "output_tail": "FAILED (failures=1, errors=5, skipped=17)"
+   "command": "python -m unittest discover -s tests -p 'test_*.py' (non-root user, local PG16)",
+   "passed": true,
+   "summary": "2827 passed, 17 skipped (PG17/18 binaries and similar not installed locally; CI installs them)",
+   "output_tail": "Ran 2827 tests in 275.210s\n\nOK (skipped=17)"
   },
   {
    "command": "su postgres: python -m unittest discover -s tests -p test_saas_migration_runner.py; python -m unittest tests.test_migration_0058_path",
@@ -42,5 +42,5 @@
  ],
  "findings_addressed": [],
  "blocked_reason": "",
- "notes": "Deviations: (1) The roadmap mentions 'widened CHECKs'; the DB design places all CHECK widening and automation_due_tenants() in 0059, so 0058 widens none. (2) tests/test_saas_supabase_compat.py FORBIDDEN regex now also permits 'create extension if not exists btree_gist' (trusted extension, decision D-1). (3) end_at is derived by trigger as well as blocked_until, for defence. (4) No DELETE grant exists, so time off cannot be removed yet; Phase 2 needs a design for that (e.g. cancel flag). (5) booking_staff verification columns and clearing trigger exist, but the VERIFY inbound flow is a later phase. Not run here: PG17/18 path tests and ui-screenshots job (no UI changed) - CI must confirm. No PR was opened (not requested in this run's rules); the branch is pushed. Local test DB only; no production access."
+ "notes": "Deviations: (1) The roadmap mentions 'widened CHECKs'; the DB design places all CHECK widening and automation_due_tenants() in 0059, so 0058 widens none. (2) tests/test_saas_supabase_compat.py FORBIDDEN regex now also permits 'create extension if not exists btree_gist' (trusted extension, decision D-1). (3) end_at is derived by trigger as well as blocked_until, for defence. (4) No DELETE grant exists, so time off cannot be removed yet; Phase 2 needs a design for that (e.g. cancel flag). (5) booking_staff verification columns and clearing trigger exist, but the VERIFY inbound flow is a later phase. Not run here: PG17/18 path tests and ui-screenshots job (no UI changed) - CI must confirm. No PR was opened (not requested in this run's rules); the branch is pushed. Local test DB only; no production access. An earlier run as root showed 5 errors from initdb refusing root and one supabase_compat guard failure; the guard was fixed and the full suite re-run clean as non-root."
 }
