@@ -37,6 +37,7 @@ Any booking/appointment/staff-schedule schema or code; a calendar UI; a business
 | D-9 | v1 scope: no payments/deposits, single location, one staff per booking, cancellation cutoff default 2 h | Approve |
 | D-10 | Customer identity: phone-only contacts get `customers.identity_kind='phone_only'` (synthetic `wa_id`), never receive WhatsApp messages, and are promoted/merged on first inbound from the same number | Approve; adds 2 columns to `customers` in 0058 |
 | D-11 | Staff daily schedule persisted in its own `booking_staff_digests` table (not a null-booking row in `booking_reminders`) | Approve (decided in design) |
+| D-12 | Staff WhatsApp alerts and daily schedules go only to a **verified** staff number: the staff member sends `VERIFY <code>` from it; changing the number clears verification; unverified = dashboard only | Approved by owner 2026-12-09 (review fix) |
 
 ## Top risks
 Meta template approval lag/re-categorisation; 0055–0057 not production-approved; pump throughput (one item/tenant/pass) and web-process-bound pumps; fixed quiet hours vs early appointments; `btree_gist` availability; staff WhatsApp 24 h window; DST bugs; regression risk to product tenants (mitigated by default `products` model and feature flags). Full register: Architecture doc §7.

@@ -41,7 +41,7 @@ Single form: customer (search or create), service, staff ("first available" or s
 Table + simple form: name, description, duration, buffer, price, category, active, staff assignment checkboxes with optional per-staff duration/price. Archive instead of delete. Hybrid: optional "linked product".
 
 ### 3.6 Team & availability (`/bookings/team`)
-Per specialist: profile (name, optional login link, alert number), **weekly hours editor** (rows per weekday with add-interval for breaks/split shifts), **time off** list/add (date range, all-day toggle, reason, kind), conflict preview. Tenant-wide closures section (owner).
+Per specialist: profile (name, optional login link, alert number with status **Verified / Not verified / Verification pending**, a **Verify number** button that shows a one-time code and the instruction "send VERIFY <code> from this WhatsApp number to <business number> within 30 minutes"; editing the number resets it to Not verified; WhatsApp alerts only go to verified numbers), **weekly hours editor** (rows per weekday with add-interval for breaks/split shifts), **time off** list/add (date range, all-day toggle, reason, kind), conflict preview. Tenant-wide closures section (owner).
 
 ### 3.7 Settings (`/bookings/settings`) — also exposed as a Bot Studio "Bookings" section for platform admins
 Granularity, minimum notice, max advance, cancellation cutoff, auto-confirm vs approve-manually, reminder toggles and lead times, send window, staff alerts, assigned templates (links to the existing Automations assign flow).
