@@ -1,0 +1,33 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1007",
+  "revision": 5,
+  "status": "completed",
+  "summary": "No document changes since revision 4. The task is reclassified as a design / documentation task, so it is reviewed on the docs rubric (accuracy, completeness, consistency, feasibility, security and privacy, clarity, risks and decisions) instead of the code rubric. Revision 4 was approved by the reviewer with zero findings but scored 79.1, marked down only on test quality, operational reliability and performance because nothing is implemented yet.\n\nContent of the pack (unchanged): 1. Buffer range: bookings now have buffer_after_minutes and a trigger-maintained blocked_until (end_at + buffer, set by a BEFORE INSERT OR UPDATE trigger, since timestamptz + interval is STABLE and cannot be used in a generated column or exclusion constraint). blocked_during is generated as tstzrange(start_at, blocked_until, '[)'), and the gist exclusion constraint uses it.\n2. Idempotency: idempotency_key is text NOT NULL with a length check, unique per tenant, and every creation path names its key source.\n3. Verbal consent can be recorded only for customers with identity_kind = 'whatsapp'; phone-only contacts are rejected by record_consent and stay skipped until promoted.\n\nThe test strategy gained rows for the buffer range, the NOT NULL key and the phone-only consent rejection.",
+  "changes": [
+    ".samma/reports/T1007-r5.json"
+  ],
+  "tests": [
+    {
+      "command": "grep -rn -e blocked_until -e blocked_during docs/booking",
+      "passed": true,
+      "summary": "blocked_until is trigger-set and blocked_during is generated from it; the exclusion constraint in DATABASE_DESIGN and ARCHITECTURE both use blocked_during",
+      "output_tail": "7 matches: DATABASE 72, 73, 86, 87; ARCHITECTURE 103, 115; TEST_STRATEGY 13"
+    },
+    {
+      "command": "grep -rn -i 'idempotency_key' docs/booking",
+      "passed": true,
+      "summary": "Declared text not null with a length check and unique per tenant; ARCHITECTURE uses the same key",
+      "output_tail": "DATABASE 80, 86; ARCHITECTURE 73, 116"
+    },
+    {
+      "command": "grep -rn -i \"identity_kind *= *'whatsapp'\" docs/booking",
+      "passed": true,
+      "summary": "Verbal consent is limited to WhatsApp customers; phone-only contacts cannot have consent recorded",
+      "output_tail": "AUTOMATION 70; DATABASE 135, 138"
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "Documentation-only; the branch changes only docs/booking/*.md and this task's .samma reports. Checks are grep-based document consistency checks (re-run on this head, same results as revision 4). Reclassified by the owner and sent with the owner's Re-review action."
+}
