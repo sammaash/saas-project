@@ -1,0 +1,51 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1015",
+  "revision": 0,
+  "status": "completed",
+  "summary": "Bookings Phase 2b is built behind configuration.bookings.enabled (default off) and a business model other than products; with either off every new route is a plain 404 and the cards are hidden. No migration and no schema change.\n\nCalendar (/bookings): server-rendered real table, day (default) and week (one specialist) views, date picker, specialist filter, show-cancelled toggle. Rows follow the slot granularity from the earliest working start to the latest end (widened to fit any booking or time off). Blocks show time, customer first name, service and a text status badge; time off and closures are hatched; non-working hours are shaded. Times are wall-clock in the tenant timezone computed per local date, so DST days and bookings that cross midnight render correctly. On phones the grid is replaced by a day list.\n\nList (/bookings/list): reference, when, customer, service, specialist, status, source; filters for date range, status, specialist and source; search by customer name, phone digits or reference (LIKE wildcards escaped); 25 per page. Detail (/bookings/<id>): customer card, appointment, Confirm / Complete / No-show, Cancel (confirmation page with reason), Reschedule (date, specialist, free slots; the booking does not block its own slot), internal note, history timeline and the WhatsApp conversation link. All forms carry the booking version: a stale one is a 409 page 'changed by someone else, reload', never a 500.\n\nNew booking / walk-in (/bookings/new): no-JS form; customer search or create; service; specialist (first available or one); date, then slot buttons straight from get_availability; walk-in (start now). Idempotency token per form so a double click makes one booking; no booking outside working hours; no notify option. A new phone number becomes a phone-only customer (wa_id 'phone:<E.164>', never messaged) only if no WhatsApp customer has that number; otherwise that customer is used. The customer and booking are created in one transaction, so a refused booking leaves no stray contact. Customer search and new contacts are POSTed so phone numbers never appear in URLs.\n\nIntegration: customer detail 'Bookings' card, Overview 'Today's bookings' card, inbox header 'Upcoming booking' chip. Subnav is Calendar, List, Services, Team, Settings. Owner and staff can both view, create, confirm, cancel, reschedule and complete (D-4). The core only applies the cancellation cut-off to customer-side actors, so the dashboard service layer now refuses staff inside the cut-off while the owner can override it. Small core additions in saas/bookings.py: search_bookings (filtered, paginated), time_off_between, and an optional exclude_booking_id on get_availability (used by reschedule). Tests, screenshot script pages and docs (BOOKING_DASHBOARD_DESIGN.md section 7, roadmap) are updated.",
+  "changes": [
+    "saas/bookings.py",
+    "platform_admin/services/bookings.py",
+    "platform_admin/routes/tenant_dashboard.py",
+    "platform_admin/static/app.css",
+    "platform_admin/templates/tenant/_bookings_macros.html",
+    "platform_admin/templates/tenant/bookings_calendar.html",
+    "platform_admin/templates/tenant/bookings_list.html",
+    "platform_admin/templates/tenant/bookings_detail.html",
+    "platform_admin/templates/tenant/bookings_cancel.html",
+    "platform_admin/templates/tenant/bookings_reschedule.html",
+    "platform_admin/templates/tenant/bookings_new.html",
+    "platform_admin/templates/tenant/enquiry_detail.html",
+    "platform_admin/templates/tenant/overview.html",
+    "platform_admin/templates/tenant/inbox.html",
+    "scripts/ui_screenshots.py",
+    "tests/test_bookings_workspace.py",
+    "tests/test_bookings_dashboard.py",
+    "docs/booking/BOOKING_DASHBOARD_DESIGN.md",
+    "docs/booking/BOOKING_IMPLEMENTATION_ROADMAP.md"
+  ],
+  "tests": [
+    {
+      "command": "python -m unittest tests.test_bookings_db tests.test_bookings_unit tests.test_bookings_dashboard tests.test_bookings_workspace (PostgreSQL 16, migrations + seed applied)",
+      "passed": true,
+      "summary": "234 passed (67 of them new, in tests/test_bookings_workspace.py)",
+      "output_tail": "Ran 234 tests in 82.671s\n\nOK"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p \"test_*.py\" (PostgreSQL 16)",
+      "passed": true,
+      "summary": "2986 ran, 19 skipped, 6 errors; every error is a test that starts its own throwaway PostgreSQL cluster with initdb, which cannot run as root in this sandbox: not run (environment). Everything else passed.",
+      "output_tail": "Ran 2986 tests in 622.424s\n\nFAILED (errors=6, skipped=19)\nERROR: setUpClass (test_migration_0058_path.Migration0058PathPg16Tests)\nERROR: setUpClass (test_migration_0059_path.Migration0059PathPg16Tests)\nERROR: test_saas_migration_runner.VariantAForwardMigrationTests (2 tests), VariantBLedgerRejectionTests, ZeroThirtySevenGuardTests (initdb: cannot be run as root)"
+    },
+    {
+      "command": "python scripts/ui_screenshots.py (local dashboard, disposable database, Chromium, desktop/tablet/android/iphone)",
+      "passed": true,
+      "summary": "297 captures, 0 with problems (no HTTP errors, console/CSP errors or horizontal scroll), including the new calendar (empty, busy day, week), list, detail, cancel, reschedule and new-booking-with-slots pages",
+      "output_tail": "iphone  drawer                       ok\n\n297 captures, 0 with problems."
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "No migration was needed or written. CI should run PG16/17/18; the PG16 path tests that need initdb (migration 0058/0059 path tests and the migration-runner variant tests) were 'not run (environment)' here, and PG17/18 were not run. Behaviour notes for the reviewer: (1) the core's cancellation cut-off only applies to customer-side actors, so the rule 'staff may not, owner may override' is enforced in platform_admin/services/bookings.py (_staff_cutoff_guard) for cancel and reschedule. (2) Slot buttons come from get_availability and therefore follow minimum-notice and maximum-advance rules; walk-in (start now) books the current minute for staff sources, within working hours. (3) Free-text customer search matches the stored name only. Follow-ups: merge of a phone-only customer into a WhatsApp customer on first inbound message (inbound path, later phase); WhatsApp messages, reminders and consent (Phase 3); AI booking (Phase 4); Insights (Phase 5); optional bookings.js (current-time line, auto-refresh) and click-an-empty-cell to prefill a booking."
+}
