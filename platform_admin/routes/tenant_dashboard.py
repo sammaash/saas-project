@@ -1417,6 +1417,9 @@ def bookings_list(tenant_id):
 
 
 # ----- New booking / walk-in
+_NEW_GET_FIELDS = ("service_id", "staff_id", "date")
+
+
 def _render_new(form, error=None, status=200):
     settings = context().settings
     choices = bookings_service.new_booking_choices(settings, g.tenant_id)
@@ -1458,7 +1461,10 @@ def _render_new(form, error=None, status=200):
 @member_required
 @bookings_required
 def bookings_new(tenant_id):
-    return _render_new(request.args if request.args.get("service_id") else {})
+    # Only non-personal prefill travels in the URL (service, specialist, date for the slot list);
+    # customer search, new contact details and notes are accepted from the POSTed form only, so a
+    # phone number or name can never end up in a URL, a browser history or an access log.
+    return _render_new({k: request.args[k] for k in _NEW_GET_FIELDS if request.args.get(k)})
 
 
 def _new_form() -> dict:

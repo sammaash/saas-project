@@ -34,6 +34,10 @@
       <a class="button secondary small" href="{{ url_for('tenant_dashboard.bookings_home', tenant_id=g.tenant_id, view=data.view, date=data.next_date.isoformat(), staff=data.staff_id or none, cancelled='1' if data.show_cancelled else none) }}">Next {{ 'week' if week else 'day' }} &rarr;</a>
     </nav>
 
+    {% if data.truncated %}
+    <div class="callout" role="status">{{ icon('info') }}<p>This {{ 'week' if week else 'day' }} has more entries than the calendar can show at once, so some may be missing. Choose one specialist, or use the List to see every booking.</p></div>
+    {% endif %}
+
     {% if not data.has_staff %}
     <div class="card empty-state">
       {{ icon('calendar') }}

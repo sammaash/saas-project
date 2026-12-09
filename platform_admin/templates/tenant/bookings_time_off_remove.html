@@ -15,7 +15,7 @@
       {{ csrf() }}
       <p><strong>{{ label }}</strong>{% if staff %} &middot; {{ staff.display_name }}{% endif %}</p>
       <p>{{ entry.reason or 'No reason given.' }}</p>
-      <p class="muted">{{ 'Nobody' if not staff else 'This specialist' }} can be booked during this time again. Existing bookings are not changed. This cannot be undone.</p>
+      <p class="muted">{{ 'Customers' if not staff else 'This specialist' }} can be booked during this time again. Existing bookings are not changed. This cannot be undone.</p>
       <button type="submit">Remove</button>
       <a class="button secondary" href="{{ url_for('tenant_dashboard.bookings_time_off_edit', tenant_id=g.tenant_id, entry_id=entry.id) }}">Keep it</a>
     </form>
