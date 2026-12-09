@@ -49,3 +49,7 @@ check has failed, so activation is one click plus the last-4 confirmation: the c
 check live (including both Meta reads) and, if one fails, refuses with the reason (HTTP 409) and
 shows the panel. **Check with Meta** (`POST /tenants/<id>/whatsapp/<channel_id>/check`, one
 channel, read-only) is an optional preview of that live read. It is never authoritative.
+
+What the Activate button means: "run every check live now and activate only if they all pass".
+An enabled button is not a promise that Meta is ready; the Meta lines stay provisional ("Not
+checked") until the click (or a preview) reads Meta, and the page says so next to the button.

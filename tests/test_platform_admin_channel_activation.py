@@ -381,6 +381,9 @@ class PageRenderTests(ActivationTestCase):
         self.assertEqual(self.fake.calls, [])
         self.assertIn("Check with Meta", page)
         self.assertIn("Not checked", page)
+        # Review r3: the copy must say the Meta checks are provisional until Activate runs them live.
+        self.assertIn("only activates if every check passes", page)
+        self.assertIn("provisional until you press Activate", page)
         self.assertRegex(page, r'<button type="submit" >Activate channel</button>')
 
     def test_a_failed_account_check_disables_the_button_on_page_view(self):

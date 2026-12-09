@@ -49,7 +49,7 @@
   <p class="muted">{{ r.error if r else 'Readiness could not be checked.' }}</p>
   {% else %}
   {% set live = not (r.checks | selectattr('status', 'equalto', 'unchecked') | list) %}
-  <p class="muted">{{ 'Checked just now, on the server, including a live read of Meta.' if live else 'Account checks are fresh; Meta is read when you press "Check with Meta" or Activate.' }} Nothing is written to Meta.</p>
+  <p class="muted">{{ 'Checked just now, on the server, including a live read of Meta.' if live else 'Account checks are fresh. The Meta checks are provisional until you press Activate (or preview them with "Check with Meta").' }} Nothing is written to Meta.</p>
   <ul class="checklist">
     {% for k in r.checks if k.status != 'warn' %}
     <li class="check-{{ k.status }}"><strong>{{ 'Ready' if k.status == 'pass' else ('Not checked' if k.status == 'unchecked' else 'Blocked') }}</strong> &middot; {{ k.message }}</li>
@@ -71,7 +71,7 @@
       <input name="confirm_last4" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off" required {{ '' if r.can_submit else 'disabled' }}></label>
     <button type="submit" {{ '' if r.can_submit else 'disabled' }}>Activate channel</button>
     {% if not r.can_submit %}<span class="muted">Fix the blocked items above to enable activation.</span>
-    {% elif not live %}<span class="muted">Activating reads Meta again and reports any blocker; "Check with Meta" previews that read.</span>{% endif %}
+    {% elif not live %}<span class="muted">Activate first checks Meta live and only activates if every check passes; if anything is blocked, nothing changes and the blockers are listed here.</span>{% endif %}
   </form>
   {% endif %}
 </section>
