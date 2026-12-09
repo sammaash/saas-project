@@ -1,0 +1,20 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1009",
+  "revision": 3,
+  "status": "completed",
+  "summary": "Fixed the lifecycle-metadata bug: set_status now clears completed_at on any non-completed target status, so completed -> no_show leaves no stale completed_at (no_show -> completed sets it again). The test_status_transitions DB test now asserts completed_at is NULL after no_show, set after the owner correction to completed, and NULL again after correcting back to no_show.\n\nAudit wrapper: audit.record writes over a separate platform connection, so the previous docstring overstated atomicity. The docstring in platform_admin/services/bookings.py now states the real, one-directional guarantee: a booking change never commits without its audit event (audit failure rolls the change back; covered by the existing real-DB test test_audit_failure_rolls_the_change_back), but an audit event could exist for a change whose final commit failed. I did not change behaviour.\n\nPG17 proof: not supplied. PostgreSQL 17 binaries cannot be installed in this sandbox (only PG16 in apt; the PGDG apt host is blocked by the network policy).",
+  "changes": ["saas/bookings.py", "platform_admin/services/bookings.py", "tests/test_bookings_db.py", ".samma/reports/T1009-r3.json"],
+  "tests": [
+    {"command": "runuser -u postgres -- pytest -q tests/test_bookings_db.py tests/test_bookings_unit.py tests/test_migration_0058_path.py (SAAS_REQUIRE_PG16_REGRESSION=1)", "passed": true, "summary": "119 passed, 12 skipped (PG17/PG18 variants), 97 subtests passed", "output_tail": "119 passed, 12 skipped, 1 warning, 97 subtests passed in 26.68s"},
+    {"command": "runuser -u postgres -- pytest -q tests (full suite, local PG16 migrated with run_migrations.py --include-local --seed)", "passed": true, "summary": "2830 passed, 166 skipped, 0 failures", "output_tail": "2830 passed, 166 skipped, 2051 subtests passed in 460.51s (0:07:40)"}
+  ],
+  "findings_addressed": [
+    {"title": "Required PG17 non-superuser migration proof is still not supplied", "action": "partially_fixed", "reason": "Cannot be produced here: no PG17 binaries are installable in this sandbox. The PG16 non-superuser role-emulation run passes. CI must run tests/test_migration_0058_path.py with SAAS_REQUIRE_PG17_REGRESSION=1 to supply the PG17 proof; no migration defect is known."},
+    {"title": "completed -> no_show correction leaves completed_at populated", "action": "fixed", "reason": "set_status clears completed_at for any non-completed target status; DB test covers completed -> no_show and no_show -> completed."},
+    {"title": "Audit wrapper atomicity is not proven by the code shown", "action": "fixed", "reason": "audit.record uses a separate platform connection, so a single transaction is not possible without changing audit.record. Docstring corrected to the real guarantee (no change without audit; audit-without-change only if the final commit fails). Existing real-DB test proves audit failure rolls the change back."},
+    {"title": "Independent review did not pass", "action": "partially_fixed", "reason": "Both code findings fixed; the PG17 proof depends on CI."}
+  ],
+  "blocked_reason": "",
+  "notes": "PG17 proof remains outstanding and must come from CI with SAAS_REQUIRE_PG17_REGRESSION=1. ui-screenshots was not run locally. No migration changes in this revision."
+}
