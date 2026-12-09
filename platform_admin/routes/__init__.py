@@ -33,6 +33,7 @@ from ..services import operational_alerts as operational_alerts_service
 from ..services import catalogue_import as catalogue_import_service
 from ..services import bot_config as bot_config_service
 from ..services import channels as channel_service
+from ..services import channel_activation as activation_service
 from ..services import customers as customer_service
 from ..services import conversation_control
 from ..services import quotation_followups
@@ -3946,9 +3947,22 @@ def quotation_download(tenant_id, quotation_id):
 
 
 # ----------------------------------------------------------------- whatsapp
-def _render_whatsapp(tenant: dict):
-    channels = channel_service.list_channels(context().settings, tenant["id"])
-    return render_template("tenant_whatsapp.html", tenant=tenant, channels=channels, tab="whatsapp")
+def _render_whatsapp(tenant: dict, status: int = 200):
+    settings = context().settings
+    channels = channel_service.list_channels(settings, tenant["id"])
+    readiness = {}
+    for channel in channels:
+        if channel["status"] == "active":
+            continue
+        try:
+            report = activation_service.evaluate(settings, g.admin_id, tenant["id"], str(channel["id"]))
+        except ServiceError as error:
+            report = {"error": error.message}
+        readiness[str(channel["id"])] = report
+    return render_template(
+        "tenant_whatsapp.html", tenant=tenant, channels=channels, tab="whatsapp",
+        readiness=readiness, activation_policy=settings.channel_activation,
+    ), status
 
 
 @admin_bp.get("/tenants/<tenant_id>/whatsapp")
@@ -3972,6 +3986,21 @@ def channel_update(tenant_id, channel_id):
     return _act("admin.tenant_whatsapp", tenant["id"], "Channel saved.",
                 lambda: channel_service.update_channel(
                     context().settings, g.admin_id, tenant["id"], channel_id, _form()))
+
+
+@admin_bp.post("/tenants/<tenant_id>/whatsapp/<channel_id>/activate")
+@admin_required
+def channel_activate(tenant_id, channel_id):
+    tenant = _tenant(tenant_id)
+    try:
+        activation_service.activate(
+            context().settings, g.admin_id, tenant["id"], channel_id,
+            request.form.get("confirm_last4", ""))
+    except ServiceError as error:
+        flash(error.message, "error")
+        return _render_whatsapp(tenant, error.status)
+    flash("Channel activated. It now receives customer messages.", "ok")
+    return redirect(url_for("admin.tenant_whatsapp", tenant_id=tenant["id"]))
 
 
 @admin_bp.post("/tenants/<tenant_id>/whatsapp/<channel_id>/status")
