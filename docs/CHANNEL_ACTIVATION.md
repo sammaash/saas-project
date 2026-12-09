@@ -16,7 +16,7 @@ independent (operator/CLI and the legacy status route); the new button never rea
 **Production setting:** `PLATFORM_CHANNEL_ACTIVATION=checked`, leave
 `PLATFORM_ALLOW_ACTIVE_CHANNELS=0`. No other change, no redeploy cycle per client.
 
-## Readiness checks (server side, run fresh on page load and again at click time)
+## Readiness checks (server side, run fresh at click time; on page load only the non-Meta checks run)
 
 Blocking:
 
@@ -43,8 +43,9 @@ available and runs no checks.
 
 ## Page views do not read Meta
 
-Opening the WhatsApp tab runs only the account, channel, token and signup checks. The two Meta
-checks show "Not checked" and the Activate button stays disabled. The admin presses **Check with
-Meta** (`POST /tenants/<id>/whatsapp/<channel_id>/check`, one channel, read-only) to run the live
-read and enable the button. Clicking Activate always re-runs every check live, so the check button
-is a convenience and never authoritative.
+Opening the WhatsApp tab runs only the non-Meta checks (account, channel, number, token, signup).
+The two Meta checks show "Not checked". The Activate button is enabled as soon as no blocking
+check has failed, so activation is one click plus the last-4 confirmation: the click re-runs every
+check live (including both Meta reads) and, if one fails, refuses with the reason (HTTP 409) and
+shows the panel. **Check with Meta** (`POST /tenants/<id>/whatsapp/<channel_id>/check`, one
+channel, read-only) is an optional preview of that live read. It is never authoritative.

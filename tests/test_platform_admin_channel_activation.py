@@ -375,12 +375,19 @@ class CheckedActivationTests(ActivationTestCase):
 
 
 class PageRenderTests(ActivationTestCase):
-    def test_viewing_the_tab_never_reads_meta_and_blocks_activation_until_checked(self):
+    def test_viewing_the_tab_never_reads_meta_but_offers_one_click_activation(self):
         self.make_ready()
         page = self.page(f"/tenants/{self.tenant}/whatsapp")
         self.assertEqual(self.fake.calls, [])
         self.assertIn("Check with Meta", page)
         self.assertIn("Not checked", page)
+        self.assertRegex(page, r'<button type="submit" >Activate channel</button>')
+
+    def test_a_failed_account_check_disables_the_button_on_page_view(self):
+        self.store_token(revoked=True)
+        self.mark_embedded_signup("ready")
+        page = self.page(f"/tenants/{self.tenant}/whatsapp")
+        self.assertEqual(self.fake.calls, [])
         self.assertRegex(page, r'<button type="submit" disabled>Activate channel</button>')
 
     def test_a_failed_activation_response_does_not_read_meta_for_the_panel(self):

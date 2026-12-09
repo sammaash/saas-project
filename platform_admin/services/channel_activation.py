@@ -178,6 +178,9 @@ def evaluate(settings: Settings, admin_id: str, tenant_id: str, channel_id: str,
     warnings_checks = [_check("warning", WARN, text, blocking=False) for text in warnings]
     all_checks = checks + warnings_checks
     ready = all(c["status"] == PASS for c in all_checks if c["blocking"])
+    # One-click: the button is offered when nothing blocking has FAILED (Meta checks that were
+    # not read on a page view are "unchecked"); the click itself re-runs every check live.
+    can_submit = all(c["status"] in (PASS, UNCHECKED) for c in all_checks if c["blocking"])
     return {
         "policy": settings.channel_activation,
         "channel": channel,
@@ -185,6 +188,7 @@ def evaluate(settings: Settings, admin_id: str, tenant_id: str, channel_id: str,
         "warnings": warnings,
         "ready": ready,
         "can_activate": ready and settings.channel_activation == "checked",
+        "can_submit": can_submit and settings.channel_activation == "checked",
     }
 
 
@@ -272,7 +276,9 @@ def activate(settings: Settings, admin_id: str, tenant_id: str, channel_id: str,
     channel = report["channel"]
     if not report["ready"]:
         first = next(c for c in report["checks"] if c["blocking"] and c["status"] != PASS)
-        raise v.ServiceError(f"Not ready to activate: {first['message']}", 409)
+        error = v.ServiceError(f"Not ready to activate: {first['message']}", 409)
+        error.report = report  # the live result, so the page can show every blocker after the click
+        raise error
     expected = last4(channel["display_phone_number"])
     if not re.fullmatch(r"[0-9]{4}", (confirm_last4 or "").strip()) or (confirm_last4 or "").strip() != expected:
         raise v.ServiceError("The last 4 digits do not match this channel's business number.", 400)

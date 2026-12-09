@@ -3947,7 +3947,8 @@ def quotation_download(tenant_id, quotation_id):
 
 
 # ----------------------------------------------------------------- whatsapp
-def _render_whatsapp(tenant: dict, status: int = 200, live_channel: str | None = None):
+def _render_whatsapp(tenant: dict, status: int = 200, live_channel: str | None = None,
+                     reports: dict | None = None):
     """Render the tab. Page views never read Meta; only the explicit per-channel
     "Check with Meta" action (``live_channel``) does, so the page does not depend on Meta's
     latency. Click-time activation always re-checks live."""
@@ -3956,6 +3957,9 @@ def _render_whatsapp(tenant: dict, status: int = 200, live_channel: str | None =
     readiness = {}
     for channel in channels:
         if channel["status"] == "active":
+            continue
+        if reports and str(channel["id"]) in reports:
+            readiness[str(channel["id"])] = reports[str(channel["id"])]
             continue
         try:
             report = activation_service.evaluate(
@@ -4017,7 +4021,9 @@ def channel_activate(tenant_id, channel_id):
             request.form.get("confirm_last4", ""))
     except ServiceError as error:
         flash(error.message, "error")
-        return _render_whatsapp(tenant, error.status)
+        report = getattr(error, "report", None)
+        reports = {str(report["channel"]["id"]): report} if report else None
+        return _render_whatsapp(tenant, error.status, reports=reports)
     flash("Channel activated. It now receives customer messages.", "ok")
     return redirect(url_for("admin.tenant_whatsapp", tenant_id=tenant["id"]))
 
