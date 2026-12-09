@@ -854,7 +854,8 @@ def calendar_data(settings: Settings, tenant_id: str, *, day: date | None, view:
         if not show_cancelled:
             rows = [r for r in rows if r["status"] != "cancelled"]
         _decorate(cursor, rows)
-        off_rows = core.time_off_between(tenant_id, range_start, range_end, cursor=cursor)
+        off_rows = core.time_off_between(tenant_id, range_start, range_end, staff_id=chosen,
+                                         limit=CALENDAR_ROW_LIMIT, cursor=cursor)
         truncated = truncated or len(off_rows) >= CALENDAR_ROW_LIMIT
 
         if view == "week":

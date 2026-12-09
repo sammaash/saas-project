@@ -1188,18 +1188,23 @@ def search_bookings(
 
 
 def time_off_between(
-    tenant_id: str, start: datetime, end: datetime, *, cursor: Any = None, url: str | None = None,
+    tenant_id: str, start: datetime, end: datetime, *, staff_id: str | None = None,
+    limit: int = 1000, cursor: Any = None, url: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Every time-off entry (specialist ones and tenant-wide closures) overlapping ``[start, end)``."""
+    """Time-off entries overlapping ``[start, end)``: every specialist's plus tenant-wide closures,
+    or, with ``staff_id``, only that specialist's entries plus the closures."""
     start, end = _aware_utc(start, "start"), _aware_utc(end, "end")
     if end <= start or end - start > timedelta(days=MAX_RANGE_DAYS + 2):
         raise InvalidInput("range must be positive and at most 64 days")
+    staff_id = _uuid(staff_id, "staff_id") if staff_id else None
+    limit = max(1, min(int(limit), 1000))
     with _translated(), _session(tenant_id, cursor, url) as cur:
         _require_enabled(cur)
         cur.execute(
             "select id, staff_id, start_at, end_at, kind, reason from public.booking_time_off "
             "where tenant_id = app.current_tenant_id() and start_at < %s and end_at > %s "
-            "order by start_at, id limit 1000", (end, start))
+            "and (%s::uuid is null or staff_id is null or staff_id = %s::uuid) "
+            "order by start_at, id limit %s", (end, start, staff_id, staff_id, limit))
         return _rows(cur)
 
 

@@ -227,6 +227,20 @@ class CalendarTests(WorkspaceCase):
             self.assertNotIn(notice, page)
             self.assertIn("Brian", page)
 
+    def test_other_specialists_time_off_does_not_fill_the_limit_for_one_specialist(self):
+        self.book(at(MON8, 10), staff="s2", customer=self.customer2)
+        for hour in (9, 12):
+            self.call(b.add_time_off, staff_id=self.s1, start_at=at(MON8, hour),
+                      end_at=at(MON8, hour + 1), kind="leave")
+        day = f"date=2027-03-{MON8:02d}"
+        notice = "more entries than the calendar can show"
+        with patch.object(bookings_service, "CALENDAR_ROW_LIMIT", 2):
+            self.assertIn(notice, self.html(self.get(f"?{day}")))        # 2 time-off rows (Sam)
+            page = self.html(self.get(f"?{day}&staff={self.s2}"))         # Tina: 1 booking, no time off
+            self.assertNotIn(notice, page)
+            self.assertIn("Brian", page)
+            self.assertNotIn("Leave", page)
+
     def test_bad_query_values_never_cause_an_error(self):
         for query in ("?date=garbage", "?view=month", "?staff=not-a-uuid", f"?staff={uuid.uuid4()}",
                       "?view=week&date=2027-13-45"):
