@@ -1,0 +1,29 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1009",
+ "revision": 5,
+ "status": "completed",
+ "summary": "Owner-approved revision 5 (written outside a Claude session; sent with the owner's Re-review action).\n\nReview r4 (major, D-12): booking_staff_verified_check used 'wa_verified_number = wa_number'. With wa_number NULL that comparison is NULL and a PostgreSQL CHECK passes on NULL, so a row could hold a verified number (and, via the alerts check, receive alerts) with no current number. Fixed in migration 0058 (unmerged, edited in place):\n- booking_staff_verified_check now uses 'wa_verified_number is null or wa_verified_number is not distinct from wa_number' (still also requires wa_verified_number and wa_verified_at to be null together).\n- booking_staff_alerts_verified_check now requires 'not receives_alerts or (wa_number is not null and wa_verified_number is not null and wa_verified_number = wa_number and wa_verified_at is not null)'.\nThe existing number-change trigger already clears verification and switches alerts off when the number changes, including to NULL.\n\nNew DB tests: insert with wa_number NULL plus a verified number is refused, with and without receives_alerts; clearing the number clears verification and alerts; a raw update setting a verified number while the number is NULL is refused; the valid case (current number verified to exactly that number, alerts on) succeeds.\n\nTest evidence: the repository CI workflow (PostgreSQL 16/17/18 installed, SAAS_REQUIRE_PG16/17/18_REGRESSION=1) passed on this exact commit, including the 0058 migration-path tests on all three versions and ui-screenshots.",
+ "changes": [
+  "db/migrations/0058_bookings_core.sql",
+  "tests/test_bookings_db.py",
+  ".samma/reports/T1009-r5.json"
+ ],
+ "tests": [
+  {
+   "command": "GitHub Actions saas-isolation.yml (workflow_dispatch) on afceefc - https://github.com/sammaash/saas-project/actions/runs/48345266118",
+   "passed": true,
+   "summary": "isolation-tests: success; ui-screenshots: success; PostgreSQL 16/17/18 required",
+   "output_tail": "Phase 1 isolation/structural: Ran 273 OK; platform admin: Ran 159 OK; PG17 non-superuser migration step: Ran 12 OK; complete repository suite (includes test_bookings_db and test_migration_0058_path Pg16/Pg17/Pg18): Ran 2989 tests OK (skipped=2). ui-screenshots: success"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Staff verification constraint allows a verified alert number when wa_number is NULL",
+   "action": "fixed",
+   "reason": "NULL-safe comparison (IS NOT DISTINCT FROM) in booking_staff_verified_check, and the alerts check requires a current number verified to exactly that number with its timestamp; DB tests for the NULL-number insert/update cases and the valid case; CI green."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "Revision 4's report also listed an earlier CI run on fec4b22 that failed one PostgreSQL 18-only test assertion (pg_constraint NOT NULL rows); that test was fixed in b523003 and has passed in every CI run since, including this one. No application code changed in r5; migration 0058 constraints and DB tests only."
+}
