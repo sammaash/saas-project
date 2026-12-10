@@ -1,0 +1,56 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1017",
+ "revision": 1,
+ "status": "completed",
+ "summary": "Addressed all review findings. (1) Slot grounding no longer treats business_hours as evidence for offered appointment times: hours ground a day/time only in a sentence that is about opening/closing and offers nothing to book. 'Monday at 09:00 is available/free/I can offer' with no same-turn check_availability result is replaced. (2) Relative dates (today, tonight, tomorrow, this/next weekday, this weekend, next week) are now detected and accepted only when a booking tool returned dates in this turn (or in an opening-hours statement). (3) BOOKING_PROMPT is now included whenever bookings are enabled, including playground/safe-test mode. Bookings-off prompts are unchanged (golden test still passes).",
+ "changes": [
+  "saas/quality/grounding.py",
+  "saas/bot.py",
+  "tests/test_booking_tools.py"
+ ],
+ "tests": [
+  {
+   "command": "pytest tests -q (local, no PostgreSQL)",
+   "passed": true,
+   "summary": "1501 passed; PostgreSQL-dependent tests skipped/errored locally for lack of a database and covered by CI",
+   "output_tail": "1501 passed, 1847 skipped, 23 errors (all PostgreSQL fixtures unavailable locally)"
+  },
+  {
+   "command": "pytest tests/test_booking_tools.py -q",
+   "passed": true,
+   "summary": "69 passed, 12 skipped (DB)",
+   "output_tail": "69 passed, 12 skipped"
+  },
+  {
+   "command": "GitHub CI on commit 6c53c8c: isolation-tests (PostgreSQL 16/17/18) and ui-screenshots",
+   "passed": true,
+   "summary": "both success: https://github.com/sammaash/saas-project/actions/runs/48568992858",
+   "output_tail": "isolation-tests success; ui-screenshots success"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Slot grounding guard allows unverified appointment times from business hours",
+   "action": "fixed",
+   "reason": "Hours ground only opening-hours sentences with no offer words; negative tests added."
+  },
+  {
+   "title": "Slot grounding does not recognize relative date mentions",
+   "action": "fixed",
+   "reason": "Relative date regex added; requires same-turn booking dates; tests for today/tomorrow/next Monday/this weekend."
+  },
+  {
+   "title": "Booking prompt block is omitted in safe_test/playground mode even when booking tools are enabled",
+   "action": "fixed",
+   "reason": "Prompt now gated on bookings only; playground test added."
+  },
+  {
+   "title": "Independent review did not pass",
+   "action": "fixed",
+   "reason": "All listed major findings fixed."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "Relative dates are checked only for presence of booking dates this turn, not resolved to a calendar day; weekday and day/month checks still catch wrong specific days. Migration 0062 remains unapplied."
+}
