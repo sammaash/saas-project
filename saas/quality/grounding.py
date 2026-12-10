@@ -37,7 +37,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from ..tool_policy import BOOKING_READ_TOOLS
 from .knowledge import KnowledgeItem
-from .text import (MONEY_RE, _CLAUSE_BREAK_RE, _canonical as _canon, clock_times, money_amounts,
+from .text import (MONEY_RE, TIME_24_RE, TIME_RE, _CLAUSE_BREAK_RE, _canonical as _canon, clock_times, money_amounts,
                    negated_before, normalise, percentages, plain_quotes)
 
 UNCERTAINTY_TEXT = (
@@ -535,6 +535,139 @@ def _is_hours_statement(sentence: str) -> bool:
     return bool(_HOURS_SENTENCE_RE.search(sentence)) and not _OFFER_RE.search(sentence)
 
 
+@dataclass(frozen=True)
+class _SlotInstance:
+    day: date
+    time: str
+    staff: str | None
+
+
+def _slot_instances(tool_results: Sequence[Mapping[str, Any]]) -> list[_SlotInstance]:
+    """Every concrete appointment this turn's booking tools returned: each object with a ``start_local``
+    (offered slots, ``next_available``, the customer's own bookings), as (day, time, staff) together."""
+    found: list[_SlotInstance] = []
+
+    def walk(node: Any) -> None:
+        if isinstance(node, Mapping):
+            start = node.get("start_local")
+            match = _ISO_RE.match(start) if isinstance(start, str) else None
+            if match and match.group(4) is not None:
+                try:
+                    day = date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
+                except ValueError:
+                    day = None
+                if day is not None:
+                    staff = node.get("staff_name")
+                    found.append(_SlotInstance(day, f"{match.group(4)}:{match.group(5)}",
+                                               str(staff).strip().lower() if staff else None))
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, (list, tuple)):
+            for value in node:
+                walk(value)
+
+    for entry in tool_results or ():
+        if entry.get("tool") in BOOKING_READ_TOOLS and entry.get("ok"):
+            walk(entry.get("data"))
+    return found
+
+
+def _date_groups(sentence: str, today: date | None) -> list[tuple[int, int, Any]]:
+    """Date mentions in ``sentence`` as (start, end, predicate(day) -> bool). Adjacent mentions
+    ("Monday 14 December", "Monday, the 14th of December") form one group that must all hold."""
+    spans: list[tuple[int, int, Any]] = []
+    for m in _WEEKDAY_RE.finditer(sentence):
+        index = _WEEKDAYS.index(m.group(1).lower())
+        spans.append((m.start(), m.end(), lambda d, i=index: d.weekday() == i))
+    for regex, month_group, day_group in ((_DAY_MONTH_RE, 2, 1), (_MONTH_DAY_RE, 1, 2)):
+        for m in regex.finditer(sentence):
+            pair = (_MONTHS[m.group(month_group).lower()], int(m.group(day_group)))
+            spans.append((m.start(), m.end(), lambda d, p=pair: (d.month, d.day) == p))
+    for m in _SLASH_DATE_RE.finditer(sentence):
+        pair = (int(m.group(2)), int(m.group(1)))
+        spans.append((m.start(), m.end(), lambda d, p=pair: (d.month, d.day) == p))
+    for m in _ISO_RE.finditer(sentence):
+        try:
+            exact = date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            continue
+        spans.append((m.start(), m.start() + 10, lambda d, e=exact: d == e))
+    for m in _RELATIVE_DATE_RE.finditer(sentence):
+        wanted = _relative_days(m.group(0), today) if today is not None else set()
+        if isinstance(wanted, int):
+            spans.append((m.start(), m.end(), lambda d, w=wanted: d.month == w))
+        else:
+            spans.append((m.start(), m.end(), lambda d, w=wanted: (d.month, d.day) in w))
+    spans.sort(key=lambda s: (s[0], s[1]))
+    groups: list[list[Any]] = []
+    for start, end, pred in spans:
+        if groups and (start < groups[-1][1]
+                       or re.fullmatch(r"[\s,]*(?:the\s+)?", sentence[groups[-1][1]:start], re.I)):
+            groups[-1][1] = max(groups[-1][1], end)
+            groups[-1][2].append(pred)
+        else:
+            groups.append([start, end, [pred]])
+    return [(s, e, (lambda d, ps=tuple(preds): all(p(d) for p in ps))) for s, e, preds in groups]
+
+
+_CLAUSE_EDGE_RE = re.compile(r"[,;:]|\b(?:and|or|but|while|however)\b", re.I)
+_NEGATIVE_RE = re.compile(
+    r"\b(not|no|nothing|none|isn't|aren't|unavailable|closed|full(?:y booked)?|booked up|taken|"
+    r"can't|cannot|don't|doesn't|won't)\b", re.I)
+
+
+def _clause(sentence: str, start: int, end: int) -> str:
+    left = max((m.end() for m in _CLAUSE_EDGE_RE.finditer(sentence, 0, start)), default=0)
+    right = next((m.start() for m in _CLAUSE_EDGE_RE.finditer(sentence, end)), len(sentence))
+    return sentence[left:right]
+
+
+def _slot_combination_findings(sentence: str, slots: list[_SlotInstance], names: set[str],
+                               today: date | None) -> list[Finding]:
+    """A date and time offered together must be ONE returned appointment (and, with a team member
+    named alongside, theirs). Each time binds to the nearest date written before it (else the first
+    after it). A date offered on its own ("Sunday is free") must be a day with a returned appointment.
+    Negative clauses ("nothing on Sunday", "Monday is fully booked") are left to the per-fact checks."""
+    findings: list[Finding] = []
+    groups = _date_groups(sentence, today)
+    if not groups:
+        return findings
+    bound: set[int] = set()
+    times = [(m.start(), m.end(), clock_times(m.group(0)))
+             for regex in (TIME_RE, TIME_24_RE) for m in regex.finditer(sentence)]
+    for start, end, canonical in times:
+        if not canonical:
+            continue
+        before = [i for i, g in enumerate(groups) if g[1] <= start]
+        after = [i for i, g in enumerate(groups) if g[0] >= end]
+        index = before[-1] if before else (after[0] if after else None)
+        if index is None:
+            continue
+        bound.add(index)
+        clause = _clause(sentence, start, end)
+        if _NEGATIVE_RE.search(clause):
+            continue
+        named = {n for n in names if re.search(r"(?<![\w])" + re.escape(n) + r"(?![\w])", clause, re.I)}
+        pred = groups[index][2]
+        for value in sorted(canonical):
+            if not any(s.time == value and pred(s.day)
+                       and (not named or s.staff is None or s.staff in named) for s in slots):
+                findings.append(Finding(
+                    "ungrounded_slot", sentence[:200],
+                    f"{sentence[groups[index][0]:groups[index][1]]} at {value} is not a slot this turn's "
+                    "booking results returned"))
+    for index, (start, end, pred) in enumerate(groups):
+        if index in bound:
+            continue
+        clause = _clause(sentence, start, end)
+        if _OFFER_RE.search(clause) and not _NEGATIVE_RE.search(clause) \
+                and not any(pred(s.day) for s in slots):
+            findings.append(Finding(
+                "ungrounded_slot", sentence[:200],
+                f"{sentence[start:end]} has no slot in this turn's booking results"))
+    return findings
+
+
 def check_booking_slots(
     reply: str,
     *,
@@ -548,6 +681,8 @@ def check_booking_slots(
     nothing to book; they never ground an offered or stated appointment time. No findings = grounded."""
     reply = plain_quotes(reply)
     facts = booking_facts(tool_results)
+    slots = _slot_instances(tool_results)
+    staff_lower = {str(n).strip().lower() for n in staff_names if str(n or "").strip()}
     hours_text = json.dumps(business_hours, default=str) if business_hours else ""
     hours_weekdays, hours_days = _date_mentions(hours_text)
     hours_times = clock_times(hours_text) | _hours_from_json(business_hours)
@@ -579,6 +714,8 @@ def check_booking_slots(
         for t in sorted(clock_times(sentence) - allowed_times):
             result.findings.append(Finding(
                 "ungrounded_time", sentence[:200], f"{t} is not in this turn's booking results"))
+        if not hours_ok:
+            result.findings.extend(_slot_combination_findings(sentence, slots, staff_lower, today))
     names = {str(n).strip() for n in staff_names if str(n or "").strip()}
     for name in sorted(names, key=str.lower):
         pattern = re.compile(r"(?<![\w])" + re.escape(name) + r"(?![\w])", re.I)

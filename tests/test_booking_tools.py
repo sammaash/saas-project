@@ -539,6 +539,46 @@ class ReplyGateTests(TestCase):
         # without a known date a relative phrase cannot be resolved, so it is not grounded
         self.assertFalse(grounding.check_booking_slots("Tomorrow at 09:00.", tool_results=(self.RESULT,)).passed)
 
+    @staticmethod
+    def _slot(start, staff=None):
+        return {"slot_token": "t", "start_local": start, "time_label": start[11:], "staff_name": staff}
+
+    def test_a_date_and_time_must_be_one_returned_slot_not_a_recombination(self):
+        """Review r3: facts from different slots (or a checked-but-closed day) cannot be recombined."""
+        two_days = {"tool": "check_availability", "ok": True, "data": {
+            "dates_checked": ["Monday 14 December", "Tuesday 15 December"],
+            "slots": [self._slot("2026-12-14T09:00", "Amina"), self._slot("2026-12-15T14:30", "Brian")]}}
+        for reply in ("Monday at 09:00 or Tuesday at 14:30.", "I can offer 09:00 on Monday 14 December.",
+                      "Tuesday 15 December at 2:30pm with Brian works."):
+            self.assertTrue(self.guard(reply, results=(two_days,)).passed, reply)
+        for reply in ("Tuesday at 09:00 is available.", "Monday at 14:30 works.",
+                      "Monday at 14:30 or Tuesday at 09:00.", "15/12 at 09:00 then.",
+                      "Tuesday at 14:30 with Amina."):
+            result = self.guard(reply, results=(two_days,))
+            self.assertFalse(result.passed, reply)
+            self.assertIn("ungrounded_slot", [f.kind for f in result.findings], reply)
+
+    def test_a_checked_closed_day_never_grounds_an_offer(self):
+        closed = {"tool": "check_availability", "ok": True, "data": {
+            "dates_checked": ["Sunday 13 December"], "slots": [], "truncated": False,
+            "no_availability": True, "next_available": self._slot("2026-12-14T09:00", "Amina")}}
+        for reply in ("Sunday 13 December at 09:00 is available.", "Sunday at 09:00 works.",
+                      "Sunday 13 December is free."):
+            self.assertFalse(self.guard(reply, results=(closed,)).passed, reply)
+        for reply in ("We have nothing on Sunday 13 December; the next opening is Monday 14 December at 09:00.",
+                      "Sunday 13 December is fully booked, but Monday at 09:00 with Amina is free.",
+                      "Monday 14 December at 09:00 is the next available time."):
+            self.assertTrue(self.guard(reply, results=(closed,)).passed, reply)
+
+    def test_the_customers_own_booking_grounds_its_own_date_and_time_only(self):
+        mine = {"tool": "get_my_bookings", "ok": True, "data": {"scope": "upcoming", "bookings": [
+            {"booking_id": "b", "reference": "BK-1", "service": "Haircut", "start_local": "2026-12-14T09:00",
+             "date_label": "Monday 14 December", "time_label": "09:00", "staff_name": "Amina",
+             "status": "confirmed"}]}}
+        self.assertTrue(self.guard("Your booking BK-1 is on Monday 14 December at 09:00 with Amina.",
+                                   results=(mine,)).passed)
+        self.assertFalse(self.guard("Your booking is on Monday 14 December at 10:00.", results=(mine,)).passed)
+
     def test_booking_results_do_not_switch_off_the_discount_guard(self):
         reply = "I can offer 20% off at 09:00."
         for results in ((), (self.RESULT,)):
