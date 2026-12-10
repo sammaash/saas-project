@@ -214,7 +214,8 @@ class OutputCheck:
 
 
 def check_customer_text(
-    text: str | None, *, allow_promises: bool = False, bookings: bool = False
+    text: str | None, *, allow_promises: bool = False, bookings: bool = False,
+    allow_booking_claims: bool = False,
 ) -> OutputCheck:
     """Decide whether ``text`` may be shown to a customer.
 
@@ -224,6 +225,12 @@ def check_customer_text(
 
     Reasons: ``empty``, ``raw_tool_call``, ``raw_tool_result``, ``tool_arguments``,
     ``internal_identifier``, ``tool_error``, ``unbacked_claim``, ``unbacked_promise``.
+
+    ``allow_booking_claims`` (Bookings Phase 4b-1) is True ONLY for text the deterministic booking
+    flow itself produced from a booking row it just read back: only that text may say a booking is
+    made or confirmed. Model text never gets it. It lifts the booking-claim patterns and nothing
+    else: the generic false-completion patterns, internal identifiers and every other check still
+    apply.
     """
     value = (text or "").strip()
     if not value:
@@ -241,7 +248,7 @@ def check_customer_text(
     for pattern in _FALSE_COMPLETIONS:
         if pattern.search(value):
             return OutputCheck(False, "unbacked_claim")
-    if bookings:
+    if bookings and not allow_booking_claims:
         for pattern in _BOOKING_CLAIMS:
             if pattern.search(value):
                 return OutputCheck(False, "unbacked_claim")
@@ -255,10 +262,12 @@ def check_customer_text(
 
 
 def safe_customer_text(
-    text: str | None, *, allow_promises: bool = False, bookings: bool = False
+    text: str | None, *, allow_promises: bool = False, bookings: bool = False,
+    allow_booking_claims: bool = False,
 ) -> tuple[str, str | None]:
     """``(text_to_send, blocked_reason)``: the original text, or the fallback and why."""
-    result = check_customer_text(text, allow_promises=allow_promises, bookings=bookings)
+    result = check_customer_text(text, allow_promises=allow_promises, bookings=bookings,
+                                 allow_booking_claims=allow_booking_claims)
     if result.safe:
         return (text or "").strip(), None
     return FALLBACK_TEXT, result.reason

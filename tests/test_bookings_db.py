@@ -204,7 +204,10 @@ class FlagOffTests(BookingsDbCase):
         core_ok = {root / "saas" / "bookings.py", root / "platform_admin" / "services" / "bookings.py",
                    root / "platform_admin" / "services" / "booking_reminders.py",
                    root / "platform_admin" / "services" / "booking_staff_alerts.py",
-                   root / "saas" / "booking_tools.py"}
+                   root / "saas" / "booking_tools.py",
+                   # Phase 4b-1: the deterministic booking flow and its evaluation sandbox.
+                   root / "platform_admin" / "services" / "booking_flow.py",
+                   root / "platform_admin" / "services" / "booking_flow_sandbox.py"}
         wrapper_ok = core_ok | {root / "platform_admin" / "routes" / "__init__.py",
                                 root / "platform_admin" / "routes" / "tenant_dashboard.py"}
         offenders = []

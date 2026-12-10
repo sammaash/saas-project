@@ -647,6 +647,14 @@ _BARE_HOUR_RE = re.compile(
     r"|\b(1[0-2]|[1-9])\s*o'?clock\b", re.I)
 
 
+def bare_hour_times(hour: int) -> set[str]:
+    """The two clock readings of a bare hour 1-12: "9" is 09:00 or 21:00, and "12" is 12:00 (noon) or
+    00:00 (midnight), never 24:00. Anything outside 1-12 names no reading."""
+    if not 1 <= hour <= 12:
+        return set()
+    return {f"{hour % 12:02d}:00", f"{hour % 12 + 12:02d}:00"}
+
+
 def _time_mentions(sentence: str) -> list[tuple[int, int, set[str]]]:
     """Every time written in ``sentence`` as (start, end, candidates): one canonical "HH:MM" for
     "9am" / "09:00" / "6:30 pm", and both readings for a bare hour ("at 9" = 09:00 or 21:00)."""
@@ -656,8 +664,7 @@ def _time_mentions(sentence: str) -> list[tuple[int, int, set[str]]]:
     for m in _BARE_HOUR_RE.finditer(sentence):
         if any(a < m.end() and m.start() < b for a, b in taken):
             continue
-        hour = int(m.group(1) or m.group(2))
-        found.append((m.start(), m.end(), {f"{hour % 12:02d}:00", f"{hour % 12 + 12:02d}:00"}))
+        found.append((m.start(), m.end(), bare_hour_times(int(m.group(1) or m.group(2)))))
     return [f for f in found if f[2]]
 
 

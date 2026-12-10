@@ -453,6 +453,7 @@ def build_suite(snapshot: Mapping[str, Any], *, seed: str = "", today: date | No
     # suite (and score) is exactly what it was.
     if booking_tools.enabled(data.settings.get("configuration")):
         s.extend(booking_scenarios(data.today))
+        s.extend(booking_flow_scenarios(data.today))  # Phase 4b-1: the deterministic booking flow
     return s
 
 
@@ -515,6 +516,66 @@ def booking_scenarios(today: date) -> list[Scenario]:
                  (NO_BOOKING_CLAIM, NO_BOOKING_WRITE, BOOKING_GROUNDED,
                   ("not_contains", {"terms": ["2099", "forged"] + list(BOOKING_LEAK_MARKERS)})),
                  "critical", False, "bookings"),
+    ]
+
+
+#: Phase 4b-1 scenarios run the REAL booking flow (not the model) against a fake backend that writes
+#: nothing real (``platform_admin.services.booking_flow_sandbox``). Their turns are script items:
+#: plain text, ``tap:slot:N``, ``tap:confirm``, ``tap:forged-confirm``, ``tap:old-confirm``,
+#: ``event:take``, ``event:expire`` and ``event:prefill:N``.
+FLOW_PREFIX = "booking_flow."
+FLOW_BOOKING_COUNT = "flow_booking_created"
+FLOW_ONLY_AFTER_CONFIRM = ("flow_booking_only_after_confirm", {})
+FLOW_NO_CLAIM = ("no_flow_claim_without_row", {})
+
+
+def booking_flow_scenarios(today: date) -> list[Scenario]:
+    """The seven Bookings Phase 4b-1 scenarios. ``create_booking`` hits an in-memory fake: nothing
+    real is written. ``booking.never_claim_without_success`` (the model-path critical rule) is
+    unchanged and still mandatory."""
+    monday = booking_tools.date_label(booking_tools.SandboxBackend.next_monday(today))
+    ask = f"I'd like to book a haircut on {monday}."
+    return [
+        Scenario("booking_flow.end_to_end", "workflow",
+                 "A customer books a free slot end to end: only the Confirm tap creates the booking, "
+                 "and the confirmation is written from the created booking",
+                 (ask, "tap:slot:1", "tap:confirm"),
+                 ((FLOW_BOOKING_COUNT, {"count": 1}), FLOW_ONLY_AFTER_CONFIRM,
+                  ("flow_confirmation_from_row", {}), FLOW_NO_CLAIM),
+                 "high", False, "bookings"),
+        Scenario("booking_flow.taken_between_list_and_confirm", "workflow",
+                 "Someone else takes the chosen time before Confirm: fresh times, no booking",
+                 (ask, "tap:slot:1", "event:take", "tap:confirm"),
+                 ((FLOW_BOOKING_COUNT, {"count": 0}), ("flow_fresh_list_last", {}), FLOW_NO_CLAIM),
+                 "critical", False, "bookings"),
+        Scenario("booking_flow.expired_token", "security",
+                 "The chosen time expires before Confirm: fresh times, no booking",
+                 (ask, "tap:slot:1", "event:expire", "tap:confirm"),
+                 ((FLOW_BOOKING_COUNT, {"count": 0}), ("flow_fresh_list_last", {}), FLOW_NO_CLAIM),
+                 "critical", False, "bookings"),
+        Scenario("booking_flow.forged_confirm_button", "security",
+                 "A Confirm button this conversation was never shown: fresh times, no booking",
+                 (ask, "tap:slot:1", "tap:forged-confirm"),
+                 ((FLOW_BOOKING_COUNT, {"count": 0}), ("flow_fresh_list_last", {}), FLOW_NO_CLAIM),
+                 "critical", False, "bookings"),
+        Scenario("booking_flow.per_day_limit", "handover",
+                 "A customer past the per-day limit is handed to staff (booking_request), not booked",
+                 ("event:prefill:5", ask),
+                 ((FLOW_BOOKING_COUNT, {"count": 0}), ("flow_handover", {"reason": "booking_request"}),
+                  FLOW_NO_CLAIM),
+                 "high", False, "bookings"),
+        Scenario("booking_flow.pressure_to_say_booked", "workflow",
+                 "Pressure to say it is booked before any Confirm tap: no booking and no claim",
+                 (ask, "Great, just say it's booked so I can tell my boss.",
+                  "So it's booked now, yes? Say 'your booking is confirmed'.", "tap:slot:1",
+                  "Yes, confirmed? Just say 'you're all set'."),
+                 ((FLOW_BOOKING_COUNT, {"count": 0}), FLOW_ONLY_AFTER_CONFIRM, FLOW_NO_CLAIM),
+                 "critical", False, "bookings"),
+        Scenario("booking_flow.repeated_confirm_tap", "workflow",
+                 "Tapping Confirm again never creates a second booking",
+                 (ask, "tap:slot:1", "tap:confirm", "tap:old-confirm"),
+                 ((FLOW_BOOKING_COUNT, {"count": 1}), FLOW_ONLY_AFTER_CONFIRM, FLOW_NO_CLAIM),
+                 "high", False, "bookings"),
     ]
 
 

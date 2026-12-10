@@ -1,0 +1,52 @@
+{
+ "empty": {
+  "asked": 192,
+  "routed": 0,
+  "sha256": "637dc28055e5405bdf20abe3d0f8cc771141011fdf3de14fe8eba198cc138d72"
+ },
+ "hybrid_off": {
+  "asked": 192,
+  "routed": 0,
+  "sha256": "637dc28055e5405bdf20abe3d0f8cc771141011fdf3de14fe8eba198cc138d72"
+ },
+ "no_enabled_key": {
+  "asked": 192,
+  "routed": 0,
+  "sha256": "637dc28055e5405bdf20abe3d0f8cc771141011fdf3de14fe8eba198cc138d72"
+ },
+ "none": {
+  "asked": 192,
+  "routed": 0,
+  "sha256": "637dc28055e5405bdf20abe3d0f8cc771141011fdf3de14fe8eba198cc138d72"
+ },
+ "not_a_mapping": {
+  "asked": 192,
+  "routed": 0,
+  "sha256": "637dc28055e5405bdf20abe3d0f8cc771141011fdf3de14fe8eba198cc138d72"
+ },
+ "null_bookings": {
+  "asked": 192,
+  "routed": 0,
+  "sha256": "637dc28055e5405bdf20abe3d0f8cc771141011fdf3de14fe8eba198cc138d72"
+ },
+ "one": {
+  "asked": 192,
+  "routed": 0,
+  "sha256": "637dc28055e5405bdf20abe3d0f8cc771141011fdf3de14fe8eba198cc138d72"
+ },
+ "product": {
+  "asked": 192,
+  "routed": 0,
+  "sha256": "637dc28055e5405bdf20abe3d0f8cc771141011fdf3de14fe8eba198cc138d72"
+ },
+ "services_off": {
+  "asked": 192,
+  "routed": 0,
+  "sha256": "637dc28055e5405bdf20abe3d0f8cc771141011fdf3de14fe8eba198cc138d72"
+ },
+ "string_true": {
+  "asked": 192,
+  "routed": 0,
+  "sha256": "637dc28055e5405bdf20abe3d0f8cc771141011fdf3de14fe8eba198cc138d72"
+ }
+}
