@@ -402,8 +402,10 @@ class StaffSendingTests(StaffSenderCase):
 
         def number_changed():
             with superuser() as cur:
-                cur.execute("update public.booking_staff set wa_number = '+254700000099' "
-                            "where id = %s", (self.s2,))
+                # a number that always differs from the verified one (staff_wa is random)
+                changed = "+254700000098" if self.staff_wa == "+254700000099" else "+254700000099"
+                cur.execute("update public.booking_staff set wa_number = %s where id = %s",
+                            (changed, self.s2))
 
         def unverified():
             with superuser() as cur:
