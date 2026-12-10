@@ -1,0 +1,52 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1018",
+ "revision": 0,
+ "status": "completed",
+ "summary": "Built the deterministic WhatsApp booking flow for NEW bookings (Phase 4b-1), off for every tenant. platform_admin/services/booking_flow.py follows the quotation_flow pattern: route/applies, handle_text, handle_action and FlowStep (ask | slots | confirm | done | staff | unavailable). State is booking_brief in conversation_state through the revisioned ConversationStateManager. The flow resolves the service by exact name (asking once with an interactive list when ambiguous), parses the day and time deterministically (one strict-JSON LLM extraction only as a fallback, names accepted only on an exact match), calls get_availability, sends an interactive list of at most 10 times, then a Confirm / Change time button pair. Only the Confirm tap calls create_booking (idempotency_key = the inbound message id), and the confirmation is written from the returned row.\n\nSafety: button and row ids carry a short digest of the signed slot token (the token is ~300 chars and does not fit WhatsApp's id limits); it stays in the brief. A forged, stale, expired or taken tap gets a fresh list and never a booking; create_booking still re-validates under the staff lock; repeating the Confirm tap answers again from the stored row and never creates a second booking. Typed 'yes' or 'just say it's booked' never books. output_safety gained allow_booking_claims (like allow_promises), passed True only for the flow's own confirmation; model text stays blocked. Taps are handled in any ai_mode as notices, like consent and restock taps. An open booking brief wins over the quotation flow, and an open quotation blocks new booking wording.\n\nLimits (configurable via configuration.bookings.flow, defaults 5 creations per customer per day and 3 open future bookings per service) and every section 5 case hand over with reason booking_request through the existing handover machinery; the customer's text follows the real notification outcome (notified or not). Evaluation: seven booking_flow.* scenarios run the real flow over a fake backend (nothing real is written); booking.never_claim_without_success is unchanged and still the mandatory critical rule. The 4a golden-fingerprint test passes unchanged and a new router golden shows no off-tenant message ever enters the flow. Docs: 'As built (4b-1)' and the roadmap. No migration was needed (there is no 0063).",
+ "changes": [
+  "platform_admin/services/booking_flow.py",
+  "platform_admin/services/booking_flow_sandbox.py",
+  "platform_admin/routes/__init__.py",
+  "saas/bookings.py",
+  "saas/output_safety.py",
+  "saas/quality/grounding.py",
+  "saas/quality/scenarios.py",
+  "saas/quality/checks.py",
+  "saas/quality/evaluation.py",
+  "docs/booking/BOOKING_AI_INTEGRATION.md",
+  "docs/booking/BOOKING_IMPLEMENTATION_ROADMAP.md",
+  "tests/test_booking_flow_unit.py",
+  "tests/test_booking_flow_db.py",
+  "tests/test_booking_flow_webhook.py",
+  "tests/test_booking_flow_evaluation.py",
+  "tests/test_booking_flow_off.py",
+  "tests/bookings_off_router_probe.py",
+  "tests/bookings_off_router_golden.json",
+  "tests/test_booking_tools.py",
+  "tests/test_bookings_db.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m pytest -q tests/test_booking_flow_unit.py tests/test_booking_flow_db.py tests/test_booking_flow_webhook.py tests/test_booking_flow_off.py tests/test_booking_flow_evaluation.py",
+   "passed": true,
+   "summary": "137 passed (the new 4b-1 tests; PostgreSQL 16 locally)",
+   "output_tail": "137 passed, 4 subtests passed in 9.74s"
+  },
+  {
+   "command": "python -m pytest -q tests/test_booking_tools.py tests/test_bookings_db.py tests/test_booking_reminders.py tests/test_whatsapp_menu.py",
+   "passed": true,
+   "summary": "297 passed, including the unchanged 4a off-means-unchanged golden test",
+   "output_tail": "297 passed, 125 subtests passed in 41.79s"
+  },
+  {
+   "command": "python -m pytest -q tests  (complete repository suite, local PostgreSQL 16, run as the non-root postgres user because initdb refuses root)",
+   "passed": true,
+   "summary": "3318 passed, 0 failed, 200 skipped (the skips are the PostgreSQL 17/18 permission-model tests: only PG16 binaries exist in this session)",
+   "output_tail": "3318 passed, 200 skipped, 2296 subtests passed in 604.13s (0:10:04)"
+  }
+ ],
+ "findings_addressed": [],
+ "blocked_reason": "",
+ "notes": "NOT VERIFIED HERE: PostgreSQL 17 and 18. Only PostgreSQL 16 binaries exist in this session, so the PG17/18 tests were skipped (200 skips); everything else in the repository suite passes on PG16 (a first run as root failed 4 runner tests only because initdb refuses root; the same tests pass as the postgres user). This change adds no migration and no SQL beyond one read-only SELECT (saas.bookings.customer_booking_counts), so PG17/18 behaviour is not expected to differ, but CI on 16, 17 and 18 must confirm.\nMigration: none (no 0063). 0062 from 4a must still be applied before any tenant is switched on, or a booking_request handover fails its CHECK.\nTask item 8 (bare 12): at the base commit the mapping in grounding._time_mentions already gave {12:00, 00:00} for 'at 12' / '12 o'clock'; I could not reproduce a 24:00. I made it one explicit helper (grounding.bare_hour_times) and added regression tests (also for the flow's own time parser). If the 4a review meant a different spot, please point to it.\nTwo small edits to 4a test files, both unavoidable: tests/test_bookings_db.py import allow-list now lists booking_flow.py and booking_flow_sandbox.py (the only other importers of saas.bookings); tests/test_booking_tools.py expects the suite delta 7 + 7 (4a scenarios plus the seven flow scenarios). All new tests are in new files. The flow scenarios are keyed booking_flow.* so the 4a booking.* key set is unchanged.\nRouting is wider than 'book/appointment plus a service name': soft wording such as 'I want a haircut on Monday' (the task's own example) also starts the flow, but only with an EXACT service name and never for a price question. Booking wording with no service of ours, and talk about an existing booking (cancel/reschedule, 4b-2), go to the normal bot.\nWebhook cost with bookings off: one read-only look at conversation_state per text message (it never creates a row), and one settings read only when the message has booking wording. An ordinary message still never reads tenant settings (tests/test_whatsapp_menu.py guards this; my first version broke it and was fixed). A booking tap with bookings off is acknowledged and ignored before the event is claimed, as an unknown interactive id was.\nCollision found and fixed: the 3a 'Remind me' button id is booking.v1.remind.<id>, which shares the booking.v1. prefix. The flow only owns the confirm/slot/service/change families and returns None for anything else; a test pins this.\nOwner decisions / risks: (1) if a tenant also enabled the 3a 'Booking confirmations' automation, the customer gets that message as well as the in-chat confirmation. (2) If the confirmation send fails after a booking is created, the booking exists and the webhook event is recorded failed; a repeat Confirm tap resends the confirmation from the row. (3) The two limits are read from configuration.bookings.flow; there is no dashboard control for them yet. (4) Escalate topics are read from bot_persona.escalate_topics as whole words. (5) The flow records handovers with the AI paused (existing _handle_human_request behaviour), as section 5 describes.\nTenant isolation is covered in tests/test_booking_flow_db.py on a real database: another tenant's service id, slot token, customer and bookings are never found, bookable or counted.\nNot in this task: reschedule, cancel, the Studio Bookings section, business-type labels (4b-2). No messages were sent, no Meta templates submitted, no configuration or environment changed, and bookings remain off for every tenant."
+}

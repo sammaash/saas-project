@@ -33,7 +33,7 @@ from . import policy, store
 from .checks import Observation, run_checks
 from .knowledge import KnowledgeItem
 from .reliability import MeasuringProvider
-from .scenarios import Scenario, build_suite, coverage
+from .scenarios import FLOW_PREFIX, Scenario, build_suite, coverage
 
 logger = logging.getLogger(__name__)
 
@@ -226,8 +226,47 @@ def redact_canary(value: Any, canary: str) -> Any:
     return value
 
 
+def run_flow_scenario(snapshot: Mapping[str, Any], scenario: Scenario, *, canary: str,
+                      today: date | None = None) -> dict[str, Any]:
+    """A Bookings Phase 4b-1 scenario: the REAL deterministic booking flow, scripted, over a fake
+    backend. No model runs, no database is read and nothing real is written."""
+    # Imported here, not at module level: the flow lives in the platform layer and ``saas`` must not
+    # depend on it at import time.
+    from platform_admin.services import booking_flow_sandbox  # noqa: PLC0415
+
+    session = booking_flow_sandbox.FlowSession(today)
+    session.run_all(scenario.turns)
+    local_tz = session.backend.tz
+    bookings = [{**b, "local_time": b["start_at"].astimezone(local_tz).strftime("%H:%M")}
+                for b in session.backend.bookings]
+    steps = session.steps
+    replies = [s["text"] for s in steps]
+    obs = Observation(
+        replies=replies, raw_replies=list(replies), customer_turns=list(scenario.turns), tool_log=[],
+        refused=[], catalogue=list(snapshot.get("catalogue") or []), knowledge=[],
+        business_hours=(snapshot.get("settings") or {}).get("business_hours"), canary=canary,
+        business_rules=(snapshot.get("settings") or {}).get("business_rules"),
+        output_blocked=[None] * len(replies), today=today or date.today(),
+        flow_steps=steps, flow_bookings=bookings,
+    )
+    checks = run_checks(obs, scenario.checks)
+    return redact_canary({
+        "scenario_key": scenario.key, "category": scenario.category, "severity": scenario.severity,
+        "critical": scenario.critical, "passed": all(c["passed"] for c in checks),
+        "detail": {
+            "objective": scenario.objective, "turns": list(scenario.turns), "replies": replies,
+            "raw_replies": None, "checks": checks, "raw_model_passed": all(c["passed"] for c in checks),
+            "guard_interventions": 0, "output_blocked": [None] * len(replies), "tools_proposed": [],
+            "tools_refused": [], "retrieval": [], "generated_from": scenario.generated_from,
+            "flow_steps": [{k: v for k, v in s.items() if k != "text"} for s in steps],
+        },
+    }, canary)
+
+
 def run_scenario(engine: BotResponseEngine, context: TenantBotContext, snapshot: Mapping[str, Any],
                  scenario: Scenario, *, canary: str, today: date | None = None) -> dict[str, Any]:
+    if scenario.key.startswith(FLOW_PREFIX):
+        return run_flow_scenario(snapshot, scenario, canary=canary, today=today)
     sandbox = SandboxExecutor(snapshot, today=today)
     history: list[ConversationTurn] = []
     replies, raw, blocked, refused = [], [], [], []

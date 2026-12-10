@@ -1,0 +1,21 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1018",
+ "revision": 3,
+ "status": "completed",
+ "summary": "No code change this revision. The only input was a failed CI job, ui-screenshots. Its log shows it failed in the 'Install requirements and Chromium' step. The step runs 'python -m playwright install --with-deps chromium'. The runner image is now ubuntu-26.04 (ubuntu-latest has moved), and apt cannot locate Playwright's font packages there (fonts-unifont, xfonts-cyrillic, xfonts-scalable, fonts-ipafont-gothic, fonts-wqy-zenhei, fonts-tlwg-loma-otf, and fonts-freefont-ttf has no installation candidate). The failure happens before any project test or screenshot code runs. The branch does not touch .github/ at all (git diff against the base commit shows no workflow changes). The isolation-tests job, which runs the test suite on PostgreSQL, passed on the same commit.\n\nFixing this needs a change to the CI workflow, for example pinning runs-on to ubuntu-24.04 for that job. The task rules forbid changing CI, so I did not change it, and the finding is recorded as rejected. It needs an owner decision.",
+ "changes": [],
+ "tests": [
+  {
+   "command": "python3 -m pytest -q tests/test_booking_flow_startup_errors.py tests/test_booking_flow_unit.py tests/test_booking_flow_off.py tests/test_booking_flow_evaluation.py tests/test_booking_flow_webhook.py",
+   "passed": true,
+   "summary": "123 passed, 4 subtests passed",
+   "output_tail": "123 passed, 4 subtests passed in 2.06s"
+  }
+ ],
+ "findings_addressed": [
+  {"title": "CI failure: ui-screenshots", "action": "rejected", "reason": "Infrastructure failure unrelated to this change. 'playwright install --with-deps chromium' fails on the ubuntu-26.04 runner image because apt cannot find Playwright's font packages. The workflow is unchanged on this branch, and fixing it means editing CI, which this task may not do. The owner should pin the ui-screenshots job to ubuntu-24.04 (or update Playwright's dependency handling) in a separate change."}
+ ],
+ "blocked_reason": "",
+ "notes": "I ran only the five booking-flow test files above this revision, not the full suite; the full-suite result is in the revision 2 report. The ui-screenshots job will keep failing on any branch until the runner image issue is fixed. No migration, and no change to the bookings-off default."
+}

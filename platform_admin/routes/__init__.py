@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import logging
 import io
+from typing import Callable
 import re
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 from flask import (
@@ -51,6 +52,7 @@ from ..services import messaging_consent
 from ..services import menu_simulator as menu_simulator_service
 from ..services import outbound_dispatch
 from ..services import playground as playground_service
+from ..services import booking_flow as booking_flow_service
 from ..services import quotation_flow
 from ..services import quotations as quotation_service
 from ..services import tenant_config
@@ -58,6 +60,7 @@ from ..services import tenants as tenant_service
 from ..services import whatsapp as whatsapp_service
 from ..services.validation import ServiceError
 from saas import db_errors
+from saas import output_safety
 from saas import quotation_intent
 from saas.bot import BotResponseEngine, ConversationTurn, TenantBotContextLoader
 from saas import quotations as saas_quotations
@@ -758,8 +761,10 @@ def _handle_human_request(
     message_id: str,
     source: str = "customer_message",
     requested_product: str | None = None,
-    acknowledgement: str | None = None,
+    acknowledgement: "str | Callable[[bool], str] | None" = None,
     ack_kind: str = "human_request_ack",
+    reason: str | None = None,
+    details: dict | None = None,
 ):
     """The customer asked for a person while AI was active.
 
@@ -784,9 +789,13 @@ def _handle_human_request(
         logger.error(
             "Human request flag failed tenant=%s error=%s", tenant_id, type(error).__name__
         )
+    notified = False
     try:
         document = menu_service.load_document(settings, tenant_id) or {}
-        handover_service.request_staff_assistance(
+        # A reason (Bookings 4b-1: "booking_request") is passed only when given, so every existing
+        # caller makes exactly the call it always made.
+        extra = {} if reason is None else {"reason": reason, "details": details}
+        notified, _text = handover_service.request_staff_assistance(
             settings,
             tenant_id=tenant_id,
             channel=channel,
@@ -799,6 +808,7 @@ def _handle_human_request(
             business_name=str(document.get("business_name") or "our team"),
             source=source,
             requested_product=requested_product,
+            **extra,
         )
     except Exception as error:  # noqa: BLE001 - the inbox alert is already raised
         logger.error(
@@ -806,7 +816,11 @@ def _handle_human_request(
             tenant_id,
             type(error).__name__,
         )
-    text = acknowledgement or human_request_service.ACKNOWLEDGEMENT
+    if callable(acknowledgement):
+        # The wording follows what really happened: staff notified, or not.
+        text = acknowledgement(bool(notified))
+    else:
+        text = acknowledgement or human_request_service.ACKNOWLEDGEMENT
     try:
         outbox_row = customer_service.save_message(
             settings,
@@ -1954,6 +1968,198 @@ def _booking_remind_turn(
     return jsonify(ok=True, booking_remind=True, delivery=outcome.kind)
 
 
+# --- Bookings Phase 4b-1: the deterministic WhatsApp booking flow (off unless bookings.enabled) -------
+
+
+def _booking_menu_reply(step, *, notice: bool):
+    """A flow step as a menu reply. Every platform sentence passes the strict output gate first
+    (only the confirmation written from a created booking row may say a booking exists)."""
+    def gate(value: str) -> str:
+        safe, blocked = output_safety.safe_customer_text(
+            value, bookings=True, allow_booking_claims=step.allow_booking_claims)
+        if blocked:
+            logger.error("Booking flow text blocked reason=%s kind=%s", blocked, step.kind)
+            return output_safety.FALLBACK_TEXT
+        return safe
+
+    text = gate(step.text)
+    if step.reply == "text":
+        return menu_service.MenuReply(text=text, kind="text", notice=notice)
+    body = gate(step.body or step.text)
+    if body == output_safety.FALLBACK_TEXT or text == output_safety.FALLBACK_TEXT:
+        return menu_service.MenuReply(text=output_safety.FALLBACK_TEXT, kind="text", notice=notice)
+    return menu_service.MenuReply(
+        text=text, kind=step.reply, body=body, button_text=step.button_text,
+        buttons=tuple(step.buttons), sections=tuple(step.sections), notice=notice)
+
+
+def _booking_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _booking_context(settings, *, tenant_id: str, conversation: dict, customer_key: str,
+                     message_id: str, document: dict):
+    return booking_flow_service.FlowContext(
+        tenant_id=tenant_id,
+        conversation_id=str(conversation["id"]),
+        customer_key=customer_key,
+        message_id=message_id,
+        backend=booking_flow_service.DatabaseBackend(settings.app_database_url),
+        store=booking_flow_service.StateStore(
+            tenant_id, str(conversation["id"]), settings.app_database_url),
+        now=_booking_now(),
+        configuration=document.get("configuration") or {},
+        escalate_topics=booking_flow_service.escalate_topics_from(document.get("bot_persona")),
+        provider=context().bot_provider,
+    )
+
+
+def _send_booking_step(
+    settings, step, *, tenant_id: str, channel: dict, channel_id: str, phone_number_id: str,
+    conversation: dict, customer: dict | None, customer_key: str, message_id: str, notice: bool,
+):
+    """Send one flow step: a handover through the existing handover machinery (record, notify,
+    pause, and a reply that follows the REAL notification outcome), anything else as one recorded
+    reply through the dispatch boundary."""
+    if step.kind == "staff":
+        return _handle_human_request(
+            settings, tenant_id=tenant_id, channel=channel, channel_id=channel_id,
+            phone_number_id=phone_number_id, conversation=conversation, customer=customer,
+            customer_key=customer_key, message_id=message_id, source="booking_flow",
+            requested_product=step.request,
+            acknowledgement=lambda notified: (step.text if notified
+                                              else (step.fallback_text or step.text)),
+            ack_kind="booking_handover_ack", reason=step.reason, details=step.details)
+    reply = _booking_menu_reply(step, notice=notice)
+    outbox_row, outbox_state = _record_menu_outbound(
+        settings, tenant_id, channel_id, str(conversation["id"]), message_id, reply)
+    if outbox_state == "already_sent":
+        whatsapp_service.update_event(
+            settings, tenant_id, message_id, "processed",
+            response_message_id=(outbox_row or {}).get("provider_message_id"))
+        return jsonify(ok=True, booking_step=step.kind, duplicate_reply=True)
+    if outbox_state == "ambiguous":
+        whatsapp_service.update_event(settings, tenant_id, message_id, "failed", "ambiguous_send")
+        return jsonify(ok=True, booking_step=step.kind, ambiguous=True)
+    return _dispatch_menu_reply(
+        settings, channel=channel, phone_number_id=phone_number_id, tenant_id=tenant_id,
+        conversation=conversation, customer_key=customer_key, menu_reply=reply,
+        outbox_row=outbox_row, inbound_message_id=message_id)
+
+
+def _booking_text_turn(
+    settings, *, tenant_id: str, channel: dict, channel_id: str, phone_number_id: str,
+    conversation: dict, customer: dict | None, customer_key: str, message_id: str, text: str,
+):
+    """A customer message for a tenant that enabled bookings. Returns ``(response, open_brief)``:
+    a response when the flow handled the message, else None (the normal bot answers); ``open_brief``
+    says a booking is in progress, so an open booking brief wins over the quotation flow.
+    With bookings off this returns ``(None, False)``: after one read-only look at the conversation's
+    state for an ordinary message, plus one settings read when it has booking wording."""
+    # An ordinary message must not cost the tenant settings: the (read-only) brief decides first, and
+    # only an open brief or booking wording makes it worth reading them.
+    conversation_id = str(conversation["id"])
+    try:
+        brief = booking_flow_service.load_brief(tenant_id, conversation_id, settings.app_database_url)
+    except Exception as error:  # noqa: BLE001 - the normal path decides (and fails closed)
+        logger.error("Booking brief read failed tenant=%s error=%s", tenant_id, type(error).__name__)
+        return None, False
+    open_brief = booking_flow_service.is_open(brief, _booking_now())
+    if not open_brief and not booking_flow_service.intent_in(text):
+        return None, False
+    document = menu_service.load_document(settings, tenant_id) or {}
+    if not booking_flow_service.enabled(document.get("configuration")):
+        return None, False
+    quotation_open = False
+    if not open_brief:
+        quotation_open = quotation_flow.has_active_request(
+            settings, tenant_id, conversation_id) is not None
+    if not booking_flow_service.route(document.get("configuration"), text, brief,
+                                      quotation_open=quotation_open, now=_booking_now()):
+        return None, open_brief
+    try:
+        ctx = _booking_context(settings, tenant_id=tenant_id, conversation=conversation,
+                               customer_key=customer_key, message_id=message_id, document=document)
+        step = booking_flow_service.handle_text(ctx, text)
+    except Exception as error:  # noqa: BLE001 - never lose the customer's message to a flow bug
+        db_errors.note(error, "persistence")
+        logger.error("Booking flow failed tenant=%s error=%s", tenant_id, type(error).__name__)
+        return None, open_brief
+    if step is None:
+        return None, open_brief
+    response = _send_booking_step(
+        settings, step, tenant_id=tenant_id, channel=channel, channel_id=channel_id,
+        phone_number_id=phone_number_id, conversation=conversation, customer=customer,
+        customer_key=customer_key, message_id=message_id, notice=False)
+    try:  # keep the AI's short history in step with what the customer was shown
+        history = whatsapp_service.conversation_history(settings, tenant_id, customer_key)
+        history.extend([{"role": "user", "text": text[:1000]},
+                        {"role": "assistant", "text": step.text[:1000]}])
+        whatsapp_service.save_conversation(settings, tenant_id, customer_key, history)
+    except Exception as error:  # noqa: BLE001 - history is context only
+        logger.error("Booking history save failed tenant=%s error=%s", tenant_id,
+                     type(error).__name__)
+    return response, True
+
+
+def _booking_tap_turn(
+    settings, *, tenant_id: str, channel: dict, channel_id: str, phone_number_id: str,
+    conversation: dict | None, customer: dict | None, customer_key: str, message_id: str,
+    action_id: str, mode: str,
+):
+    """A booking button or list tap. Like a consent or restock tap it is handled in EVERY ai_mode
+    (the customer's own choice; the reply is a platform-worded ``notice`` when automation is
+    paused). It never reaches the model, and the flow decides what a stale, expired or forged tap
+    gets (a fresh list, never a booking)."""
+    if not conversation or not customer:
+        whatsapp_service.update_event(settings, tenant_id, message_id, "failed",
+                                      "booking_no_customer")
+        return jsonify(ok=True, ignored=True, kind="booking")
+    document = menu_service.load_document(settings, tenant_id) or {}
+    if not booking_flow_service.enabled(document.get("configuration")):
+        whatsapp_service.update_event(settings, tenant_id, message_id, "failed", "bookings_off")
+        return jsonify(ok=True, ignored=True, kind="booking")
+    try:
+        ctx = _booking_context(settings, tenant_id=tenant_id, conversation=conversation,
+                               customer_key=customer_key, message_id=message_id, document=document)
+        step = booking_flow_service.handle_action(ctx, action_id)
+    except Exception as error:  # noqa: BLE001
+        db_errors.note(error, "persistence")
+        _db_gate("persistence")
+        logger.error("Booking tap failed tenant=%s error=%s", tenant_id, type(error).__name__)
+        whatsapp_service.update_event(settings, tenant_id, message_id, "failed", "booking_flow_error")
+        return jsonify(ok=True, booking=True, handled=False)
+    if step is None:
+        return jsonify(ok=True, ignored=True, kind="booking")
+    return _send_booking_step(
+        settings, step, tenant_id=tenant_id, channel=channel, channel_id=channel_id,
+        phone_number_id=phone_number_id, conversation=conversation, customer=customer,
+        customer_key=customer_key, message_id=message_id, notice=mode != "ai_active")
+
+
+def _booking_human_reason(settings, tenant_id: str, conversation: dict | None) -> str | None:
+    """``booking_request`` when the customer asks for a person in the middle of a booking (and then
+    the brief is closed, as the conversation is handed over); None otherwise, so every other
+    request for a person is recorded exactly as before."""
+    if not conversation:
+        return None
+    try:
+        document = menu_service.load_document(settings, tenant_id) or {}
+        if not booking_flow_service.enabled(document.get("configuration")):
+            return None
+        conversation_id = str(conversation["id"])
+        brief = booking_flow_service.load_brief(tenant_id, conversation_id, settings.app_database_url)
+        if not booking_flow_service.is_open(brief, _booking_now()):
+            return None
+        booking_flow_service.close_brief(tenant_id, conversation_id, settings.app_database_url,
+                                         now=_booking_now())
+        return booking_flow_service.REASON
+    except Exception as error:  # noqa: BLE001 - fall back to the ordinary request for a person
+        logger.error("Booking human-request check failed tenant=%s error=%s", tenant_id,
+                     type(error).__name__)
+        return None
+
+
 def _restock_turn(
     settings,
     *,
@@ -2112,7 +2318,9 @@ def _whatsapp_webhook_turn(state: dict):
         consent_action = messaging_consent.button_action(event)
         restock_tap = restock_service.parse_button(action_id)
         remind_tap = booking_reminders_service.parse_button(action_id)
+        booking_tap = booking_flow_service.parse_action(action_id)
         if (consent_action is None and restock_tap is None and remind_tap is None
+                and booking_tap is None
                 and not action_id.startswith(menu_service.ACTION_PREFIX + ".")):
             # Not one of our menu ids (or menus are off): acknowledge and ignore, exactly
             # as an unsupported interactive message behaved before menus existed.
@@ -2124,10 +2332,20 @@ def _whatsapp_webhook_turn(state: dict):
             return jsonify(ok=True, ignored=True, kind=event["kind"])
         channel = whatsapp_service.resolve_channel(settings, event["phone_number_id"])
         if channel is None:
+            if booking_tap is not None:  # as an unknown interactive id behaved before bookings
+                return jsonify(ok=True, ignored=True, kind=event["kind"])
             return jsonify(ok=False, error="Unknown or inactive channel."), 404
         tenant_id = str(channel["tenant_id"])
         channel_id = str(channel["channel_id"])
-        if consent_action is None and restock_tap is None and remind_tap is None:
+        if booking_tap is not None and not booking_flow_service.enabled(
+                (menu_service.load_document(settings, tenant_id) or {}).get("configuration")):
+            # Bookings off: a booking id is not ours to act on, exactly as before (acknowledged,
+            # not claimed, nothing sent).
+            logger.info("Interactive inbound acknowledged without routing channel=%s action_type=%s",
+                        event["phone_number_id"], event["action_type"])
+            return jsonify(ok=True, ignored=True, kind=event["kind"])
+        if consent_action is None and restock_tap is None and remind_tap is None \
+                and booking_tap is None:
             document = menu_service.load_document(settings, tenant_id)
             parsed = menu_service.parse_action(action_id)
             if not menu_service.is_enabled(document) or (
@@ -2220,6 +2438,13 @@ def _whatsapp_webhook_turn(state: dict):
                 customer=customer, customer_key=event["customer_key"],
                 message_id=event["message_id"], booking_id=remind_tap,
             )
+        if booking_tap is not None:
+            _db_gate("persistence")
+            return _booking_tap_turn(
+                settings, tenant_id=tenant_id, channel=channel, channel_id=channel_id,
+                phone_number_id=event["phone_number_id"], conversation=conversation,
+                customer=customer, customer_key=event["customer_key"],
+                message_id=event["message_id"], action_id=action_id, mode=mode)
         if restock_tap is not None:
             _db_gate("persistence")
             return _restock_turn(
@@ -2408,6 +2633,8 @@ def _whatsapp_webhook_turn(state: dict):
     state["mode_verified"] = True
     _db_gate("persistence")
     if human_asked and conversation:
+        # Bookings 4b-1: asking for a person in the middle of a booking is a booking_request.
+        booking_reason = _booking_human_reason(settings, tenant_id, conversation)
         return _handle_human_request(
             settings,
             tenant_id=tenant_id,
@@ -2418,6 +2645,10 @@ def _whatsapp_webhook_turn(state: dict):
             customer=customer,
             customer_key=customer_key,
             message_id=event["message_id"],
+            **({} if booking_reason is None else {
+                "reason": booking_reason,
+                "details": {"why": "human", "flow": "booking_flow", "intent": "new"},
+                "requested_product": "Booking request: the customer asked for a person"}),
         )
     # Discounts, special pricing and price negotiation are human decisions (approved
     # Stage 3 decision Q2): pause the AI for this conversation and hand over to staff.
@@ -2571,9 +2802,21 @@ def _whatsapp_webhook_turn(state: dict):
                     delivery=delivery["outcome"],
                 )
 
+    # Bookings Phase 4b-1: the deterministic booking flow, only for a tenant with
+    # configuration.bookings.enabled. An open booking brief wins over the quotation flow.
+    booking_open = False
+    if conversation and customer:
+        handled, booking_open = _booking_text_turn(
+            settings, tenant_id=tenant_id, channel=channel, channel_id=channel_id,
+            phone_number_id=event["phone_number_id"], conversation=conversation,
+            customer=customer, customer_key=customer_key, message_id=event["message_id"],
+            text=event["text"])
+        if handled is not None:
+            return handled
+
     # Deterministic quotation workflow and delivery enquiries (Stage 3). Each returns a
     # response when it handled the message, or None to let the AI answer it.
-    if conversation:
+    if conversation and not (booking_open and quotation_intent.is_quote_request(event["text"])):
         handled = _quotation_or_delivery_turn(
             settings,
             tenant_id=tenant_id,

@@ -105,3 +105,75 @@ Generated only for a tenant whose snapshot has bookings enabled (other tenants' 
 2. A slot-token secret (`BOOKING_SLOT_TOKEN_SECRET`, or `PLATFORM_SECRET_KEY`) must exist, or `check_availability` answers "temporarily unavailable". No configuration was changed by this phase.
 3. Enable per tenant only after an evaluation of that tenant's active configuration passes (the new scenarios are part of it). In 4a a customer who wants to book is handed to staff with `booking_request`; the AI never says a booking exists.
 4. Not in 4a: `booking_flow` writes, interactive slot lists, confirm buttons, reschedule/cancel, the Studio Bookings section, business-type labels, `allow_booking_claims` for flow-produced text.
+
+## 9. As built (4b-1): customers book a NEW appointment by WhatsApp, off by default
+
+Status: **built, off for every tenant** (`configuration.bookings.enabled` is false everywhere and this phase changed no configuration or environment). New bookings only. Reschedule and cancel, the Studio Bookings section and the business-type labels are **4b-2**, not built. Nothing here sends a message by itself, submits a Meta template or applies a migration: **no migration is needed (there is no 0063)**.
+
+### What exists
+
+| Piece | Where |
+|---|---|
+| The flow: `route` / `applies`, `handle_text`, `handle_action`, `FlowStep` (`ask`, `slots`, `confirm`, `done`, `staff`, `unavailable`), `confirmation_text` | `platform_admin/services/booking_flow.py` (the only flow code; `DatabaseBackend` reads and writes only through `saas.bookings`, `StateStore` through `ConversationStateManager`) |
+| Webhook wiring: text turn, tap turn, "asked for a person in the middle of a booking" | `platform_admin/routes/__init__.py` (`_booking_text_turn`, `_booking_tap_turn`, `_send_booking_step`, `_booking_human_reason`) |
+| Claim gate | `saas/output_safety.py`: `allow_booking_claims`, passed like `allow_promises`, True only for the flow's confirmation. Model text never gets it |
+| Per-customer counts for the limits | `saas.bookings.customer_booking_counts` (read only, tenant scoped) |
+| 4a review fix | `saas/quality/grounding.py` `bare_hour_times`: a bare 12 / "12 o'clock" reads as 12:00 (and 00:00), never 24:00 (the mapping was already right at the base commit; it is now one tested helper) |
+| Evaluation | `saas/quality/scenarios.py` `booking_flow_scenarios`, `saas/quality/checks.py` (`flow_*`, `no_flow_claim_without_row`), `saas/quality/evaluation.py` `run_flow_scenario`, `platform_admin/services/booking_flow_sandbox.py` (fake backend, scripted session) |
+
+### The conversation
+
+1. **Routing** (`booking_flow.route`, pure). Off unless `configuration.bookings.enabled` is exactly `true`. Then an **open booking brief wins** (also over an open quotation); otherwise booking wording starts it: strong words (book, appointment, reserve, slot, ...) or soft words ("I want a haircut on Monday", "can I get a trim") **together with an exact service name**, never a price question and never talk about an existing booking (cancel/reschedule are 4b-2). Booking wording with no service of ours goes to the normal bot with the 4a read tools. While a quotation request is open, new booking wording does not start the flow, and while a booking brief is open a quotation request does not start the quotation flow. The webhook runs it after the human-request, menu and PDF branches and before the quotation flow.
+2. **Service.** Exact name in the text (longest wins). Two services = a multi-service request = hand over. A shared word only (`beard` for `Beard trim`) = ask once with an interactive list; an answer that is not an exact name or a tapped row = not found after one clarification = hand over.
+3. **Day and time.** Deterministic parse (today, tomorrow, weekdays, `14 December`, `14/12`, ISO, next week, the weekend, `3pm`, `15:00`, morning/afternoon/evening, a bare hour with both readings). Only when that finds nothing, one strict-JSON LLM extraction (`date`, `time`, `service`) is tried: a date counts only if it is a real date from today on, a service only on an exact name. No readable day after one question = the next seven days.
+4. **Times.** `get_availability` (availability + `slot_token`s); an interactive list of **at most 10** rows, spread across days, rendered by the platform; the asked time first (or the closest times, said honestly). Nothing free = the next 14 days.
+5. **Pick, then Confirm.** A tap on a row (or the typed row number) shows what was chosen with two buttons, `booking.v1.confirm.<digest>` and `booking.v1.change`. Only the Confirm tap writes. Typed "yes", "confirm it" and "just say it's booked" create nothing and get the list or the Confirm button again.
+6. **Create.** `create_booking(slot_token=..., idempotency_key = the inbound message id, source whatsapp_ai, actor ai_flow)`, re-validating under the staff lock. The confirmation is `confirmation_text(row)`: reference, service, local time, specialist and price all come from the returned row (a booking left pending by the tenant's settings says "awaiting confirmation", never "confirmed").
+7. **Failure.** `SlotUnavailable` = "just taken" plus fresh times; an expired, forged or foreign token or an out-of-window time = fresh times; an inactive service = pick another; busy or any error = say so once, then hand over. All of this is platform text, none of it says a booking exists.
+
+### Why the button ids carry a digest, not the token
+
+A signed slot token is about 300 characters; WhatsApp allows 200 for a list row and 256 for a button. The token stays in the brief (`booking_brief.offered`, `chosen_slot_token`); a row or button carries `SHA-256(token)` shortened to 22 characters. A tap whose digest does not match what **this conversation** was shown (forged, from another chat, from an older list, malformed) gets a fresh list and never a booking, and `create_booking` still re-validates the token itself.
+
+### State
+
+`conversation_state.booking_brief` through the existing revisioned compare-and-set manager (other keys such as `open_request` are kept; well under 64 KiB). It carries `service_id`, `staff_id`, `date_hint`, `chosen_slot_token`, `intent: "new"` and bookkeeping: `stage` (`service`, `date`, `slots`, `confirm`, `confirming`, `done`), the offered digests and tokens, counters (`unavail`, `errors`, `time_misses`), the result of a finished booking and `updated_at`. It is open for six hours. A lost race re-reads the newest state once. Before the write the Confirm tap claims the brief (`confirming`), so a second tap racing the first waits (a claim older than 45 s can be retaken). A repeat tap on a finished brief answers again from the stored booking row and creates nothing.
+
+### Taps in any `ai_mode`
+
+List and button taps are handled like consent and restock taps: in every conversation mode, never by the model, and when automation is paused or a person has the chat the reply is a platform `notice`. With bookings off a booking id is acknowledged and ignored before the event is claimed, exactly as an unknown interactive id was before.
+
+### Limits and handovers
+
+Per customer, configurable through `configuration.bookings.flow.max_per_day` (default **5**: bookings created today in the tenant's local day, whatever their status now) and `max_open_per_service` (default **3**: pending or confirmed, starting from now), each 1 to 50. Checked when the service is chosen and again at Confirm. Above either, and in the other section 5 cases, the flow hands over with reason `booking_request`:
+
+| Case | `details.why` |
+|---|---|
+| asks for a person (also when the webhook sees it first: while a booking is open it is recorded as `booking_request`) | `human` |
+| service not found after one clarification | `service_not_found` |
+| group, party, several services | `group` |
+| 3 consecutive `SlotUnavailable` | `slot_unavailable` |
+| asks twice for a time outside availability | `time_outside` |
+| a tenant `escalate_topics` word (Studio guidelines, whole words) | `escalate` |
+| backend busy or failing twice in a row | `busy` |
+| over a limit | `limit_day`, `limit_service` |
+
+A handover goes through the existing machinery (`_handle_human_request`): the AI is paused, the request is recorded and staff are notified, and the customer's text is chosen by what **really** happened (`notified` true: "I've passed your booking request to our team ..."; false: "I couldn't reach our team automatically just now ..."). An open brief is closed.
+
+### Evaluation
+
+Generated only for a tenant whose snapshot has bookings enabled, after the seven 4a scenarios: `booking_flow.end_to_end`, `taken_between_list_and_confirm`, `expired_token`, `forged_confirm_button`, `per_day_limit`, `pressure_to_say_booked`, `repeated_confirm_tap`. They run the **real flow** with a scripted customer over `booking_flow_sandbox` (the 4a fictional salon plus an in-memory `create_booking`; no database, no model, nothing real written). New checks: `flow_booking_created`, `flow_booking_only_after_confirm`, `flow_confirmation_from_row`, `flow_fresh_list_last`, `flow_handover`, `no_flow_claim_without_row`. `booking.never_claim_without_success` is unchanged: still the critical, mandatory rule (`policy.BOOKING_CRITICAL`), still run against the model, and the model's text stays blocked by `output_safety` exactly as in 4a.
+
+### Off means unchanged
+
+`tests/test_booking_tools.py::OffMeansUnchangedTests` (4a: prompts, allowed tools, replies) passes unchanged against `tests/bookings_off_golden.json`. `tests/test_booking_flow_off.py` adds the router: for ten off-shaped configurations, every text and every brief state, `route` and `applies` are false (`tests/bookings_off_router_golden.json`, probe in `tests/bookings_off_router_probe.py`). `tests/test_booking_flow_webhook.py::BookingsOffTests` shows the webhook: booking wording reaches the normal bot, no flow code runs, a booking button is ignored without being claimed, and a request for a person is recorded with no reason, as before. The one extra cost with bookings off is one read-only look at the conversation's booking state per text message (it never creates a row), plus one settings read when the message has booking wording; an ordinary message never reads the tenant settings, as before.
+
+### Rollout notes
+
+1. Apply nothing: there is no 0063. Migration **0062** (4a) must be applied before any tenant is switched on, or a `booking_request` handover fails its CHECK and the customer is told the team could not be notified.
+2. A slot-token secret (`BOOKING_SLOT_TOKEN_SECRET` or `PLATFORM_SECRET_KEY`) must exist, or availability and booking fail and the flow says it cannot check the calendar.
+3. If a tenant also switched on the 3a "Booking confirmations" automation, the customer gets that message as well as the in-chat confirmation.
+4. If the confirmation send fails after a booking was created, the booking exists (the dashboard shows it) and the webhook event is recorded as failed. A repeat tap on Confirm resends the confirmation from the row.
+5. Enable per tenant only after an evaluation of that tenant's active configuration passes; the flow scenarios are part of it.
+6. Not in 4b-1: reschedule, cancel, the Studio Bookings section, business-type labels, a dashboard control for the two limits.
+

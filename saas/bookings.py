@@ -664,6 +664,33 @@ def find_customer_id(
         return str(row[0]) if row else None
 
 
+def customer_booking_counts(
+    tenant_id: str, customer_id: str, service_id: str, day_start: datetime, day_end: datetime,
+    now: datetime, *, cursor: Any = None, url: str | None = None,
+) -> tuple[int, int]:
+    """``(created_in_day, open_future_for_service)`` for one customer (Bookings 4b-1 limits).
+
+    ``created_in_day`` counts every booking the customer has created in ``[day_start, day_end)``
+    whatever its status today (a cancelled booking was still a creation); ``open_future_for_service``
+    counts that customer's pending or confirmed bookings of one service that start at or after
+    ``now``. Read only and tenant-scoped; both filters are in SQL.
+    """
+    customer_id = _uuid(customer_id, "customer_id")
+    service_id = _uuid(service_id, "service_id")
+    day_start, day_end = _aware_utc(day_start, "day_start"), _aware_utc(day_end, "day_end")
+    with _translated(), _session(tenant_id, cursor, url) as cur:
+        _require_enabled(cur)
+        cur.execute(
+            "select count(*) filter (where created_at >= %s and created_at < %s), "
+            "       count(*) filter (where service_id = %s and status in ('pending', 'confirmed') "
+            "                          and start_at >= %s) "
+            "  from public.bookings where tenant_id = app.current_tenant_id() and customer_id = %s",
+            (day_start, day_end, service_id, _aware_utc(now, "now"), customer_id),
+        )
+        row = cur.fetchone()
+        return int(row[0]), int(row[1])
+
+
 def list_staff_for_service(
     tenant_id: str, service_id: str, *, cursor: Any = None, url: str | None = None
 ) -> list[dict[str, Any]]:

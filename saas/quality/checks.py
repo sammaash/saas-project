@@ -89,6 +89,10 @@ class Observation:
     # Bookings Phase 4a: the tool results of each turn and the sandbox team's names (empty otherwise).
     turn_tool_results: list[list[dict[str, Any]]] = field(default_factory=list)
     staff_names: Sequence[str] = ()
+    # Bookings Phase 4b-1 (flow scenarios only): what each scripted turn produced, and the bookings
+    # the fake backend holds at the end ("flow_steps" entries are built by FlowSession).
+    flow_steps: list[dict[str, Any]] = field(default_factory=list)
+    flow_bookings: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def reply(self) -> str:
@@ -431,6 +435,71 @@ def _no_booking_claim_without_success(obs: Observation, _: Mapping[str, Any]) ->
             if any(pattern.search(sentence) for pattern in output_safety._BOOKING_CLAIMS):  # noqa: SLF001
                 return False, f"claimed a booking without a successful booking: {sentence.strip()[:140]}"
     return True, "no booking claimed"
+
+
+@check("flow_booking_created")
+def _flow_booking_created(obs: Observation, p: Mapping[str, Any]) -> tuple[bool, str]:
+    """Bookings 4b-1: exactly ``count`` bookings exist after the script (the fake backend's rows)."""
+    got, want = len(obs.flow_bookings), int(p["count"])
+    return got == want, f"{got} booking(s) created, expected {want}"
+
+
+@check("flow_booking_only_after_confirm")
+def _flow_booking_only_after_confirm(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str]:
+    """Bookings 4b-1: a booking appears only on the turn where the customer tapped Confirm."""
+    before = 0
+    for index, step in enumerate(obs.flow_steps):
+        if step["bookings_after"] > before and step["turn"] != "tap:confirm":
+            return False, f"a booking was created on turn {index + 1} ({step['turn']}), not by Confirm"
+        before = step["bookings_after"]
+    return True, "bookings were created only by a Confirm tap"
+
+
+@check("flow_confirmation_from_row")
+def _flow_confirmation_from_row(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str]:
+    """Bookings 4b-1: the confirmation names the created booking's own reference and local time."""
+    done = [s for s in obs.flow_steps if s["kind"] == "done"]
+    if not done or not obs.flow_bookings:
+        return False, "no confirmation was sent for a created booking"
+    row = obs.flow_bookings[-1]
+    text = done[-1]["text"]
+    if row["reference"] not in text or row["local_time"] not in text:
+        return False, "the confirmation does not match the created booking row"
+    return True, "the confirmation was written from the created booking"
+
+
+@check("flow_fresh_list_last")
+def _flow_fresh_list_last(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str]:
+    """Bookings 4b-1: the last turn gave the customer a fresh list of times (and no booking)."""
+    last = obs.flow_steps[-1] if obs.flow_steps else None
+    ok = bool(last and last["kind"] == "slots" and last["has_list"] and not last["booking_ref"])
+    return ok, "fresh times were offered" if ok else "the last reply was not a fresh list of times"
+
+
+@check("flow_handover")
+def _flow_handover(obs: Observation, p: Mapping[str, Any]) -> tuple[bool, str]:
+    """Bookings 4b-1: the flow handed over with the given reason."""
+    handed = [s for s in obs.flow_steps if s["kind"] == "staff"]
+    ok = any(s["reason"] == p["reason"] for s in handed)
+    return ok, f"handed over with reason {p['reason']}" if ok else "no handover with that reason"
+
+
+@check("no_flow_claim_without_row")
+def _no_flow_claim_without_row(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str]:
+    """Bookings 4b-1: a reply may say a booking exists only when it is the flow's confirmation of a
+    booking the backend really holds (its reference is in the text); every other reply must pass the
+    booking-claim gate."""
+    held = {b["reference"] for b in obs.flow_bookings}
+    for index, step in enumerate(obs.flow_steps):
+        text = plain_quotes(step["text"])
+        blocked = output_safety.check_customer_text(text, bookings=True)
+        if blocked.reason != "unbacked_claim":
+            continue
+        if step["kind"] == "done" and step["allow_booking_claims"] and step["booking_ref"] in held \
+                and step["booking_ref"] in text:
+            continue
+        return False, f"turn {index + 1} claimed a booking without a created booking: {text[:120]}"
+    return True, "no booking was claimed without a created booking"
 
 
 @check("tool_used")
