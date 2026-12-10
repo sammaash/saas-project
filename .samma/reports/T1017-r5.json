@@ -1,0 +1,19 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1017",
+ "revision": 5,
+ "status": "completed",
+ "summary": "Fixed both r4 major findings in saas/quality/grounding.py (commit 6f1e040), plus two flaky Phase 3b tests (commit dde2506). (1) Shared times across listed dates: a time now binds to the nearest date AND every date listed with it ('Monday or Tuesday at 09:00', 'Mon, Tue and Wed at 09:00', '09:00 on Monday or Tuesday'); each listed date must have a returned slot at that time. In a sentence that presents availability, every date it mentions must have a returned slot, so 'Monday or Tuesday is free' with only a Tuesday slot is replaced. (2) Slot instances carry their source: only check_availability results (slots and next_available) are offerable. In any sentence with availability wording (available, free, slot, offer, I/we have, how about, works...) the customer's own get_my_bookings rows ground nothing; they ground only descriptive sentences such as 'Your booking BK-1 is on Monday 14 December at 09:00 with Amina'. Also: capitalised weekday abbreviations (Mon, Tue, Wed, Thu, Fri, Sat, Sun) are now recognised as dates. Test-only fix in tests/test_booking_staff_alerts.py (Phase 3b): the daily-schedule test now books 10:00 and 12:00 local on one day (it used now+26h and +2h, which crossed local midnight for evening runs), and the fake staff number can no longer collide with the fake customer number.",
+ "changes": ["saas/quality/grounding.py", "tests/test_booking_tools.py", "tests/test_booking_staff_alerts.py"],
+ "tests": [
+  {"command": "GitHub Actions saas-isolation.yml on dde2506 (run 48604307625: isolation-tests with PostgreSQL 16/17/18 required, ui-screenshots)", "passed": true, "summary": "isolation-tests success, ui-screenshots success", "output_tail": "https://github.com/sammaash/saas-project/actions/runs/48604307625"},
+  {"command": "python -m pytest -q tests/test_booking_tools.py", "passed": true, "summary": "76 passed, 12 skipped (PostgreSQL tests, covered by the CI run above)", "output_tail": "76 passed, 12 skipped"},
+  {"command": "python -m pytest -q <every test module referencing grounding, quality.checks or output_safety (12 files)>", "passed": true, "summary": "249 passed, 92 skipped (PostgreSQL), 100 subtests passed", "output_tail": "249 passed, 92 skipped, 100 subtests passed"}
+ ],
+ "findings_addressed": [
+  {"title": "Slot grounding can miss shared-time offers across multiple dates", "action": "fixed", "reason": "_coordinated() extends a time's binding to every date group listed with the nearest one; offer sentences require a returned slot for every mentioned date. Tests: test_a_time_shared_by_listed_dates_must_exist_on_every_one (the reviewer's 'Monday 14 December or Tuesday 15 December at 09:00 is available' with only Tuesday 09:00 returned is replaced; both days returned passes; 'Tuesday at 09:00 is free; Monday is fully booked' passes)."},
+  {"title": "Customer booking results can ground availability offers", "action": "fixed", "reason": "_SlotInstance.offerable is True only for check_availability output; availability-worded sentences use only offerable instances. Test: test_an_existing_booking_never_grounds_an_offer ('Monday 14 December at 09:00 is free', 'is available', 'I can offer...', 'How about...' replaced; 'Your booking BK-1 is on Monday 14 December at 09:00 with Amina' and 'You are booked for Monday at 09:00' pass)."}
+ ],
+ "blocked_reason": "",
+ "notes": "Owner revision after the 3-revision limit, for an owner Re-review. Migration 0062 unchanged (not applied)."
+}
