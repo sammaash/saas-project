@@ -49,6 +49,9 @@ ALERT_MAX_LATE = timedelta(hours=2)
 #: The morning schedule is sent until this long after 07:30, then dropped.
 DIGEST_MAX_LATE = timedelta(hours=3)
 SCHEDULE_CHARS = 600
+#: Reasons recorded as ``stopped`` (the work no longer applies). Everything else is ``skipped``
+#: (it applied but could not be sent: opted_out, too_late, number_not_verified, empty_day,
+#: template_unavailable), the same split as the customer sender.
 STOP_REASONS = frozenset({"bookings_off", "staff_alerts_off", "alerts_off", "staff_inactive",
                           "number_changed", "booking_cancelled", "booking_closed", "rescheduled",
                           "appointment_passed", "not_assigned"})
@@ -147,10 +150,15 @@ def _day_bookings(cursor: Any, staff_id: str, day: date, tz: Any) -> list[dict[s
             for r in cursor.fetchall()]
 
 
+def _one_line(value: Any, limit: int) -> str:
+    """Template parameters may not contain line breaks, tabs or long runs of spaces (Meta)."""
+    return " ".join(str(value or "").split())[:limit]
+
+
 def schedule_text(entries: list[dict[str, Any]], tz: Any, limit: int = SCHEDULE_CHARS) -> str:
     """One line (template parameters may not contain line breaks): ``9:00 AM Haircut (Amina);
     ...``, cut with ``+N more`` so it never exceeds ``limit`` characters."""
-    parts = [f"{format_time(e['start_at'], tz)} {str(e['service_name'] or 'Appointment')[:40]} "
+    parts = [f"{format_time(e['start_at'], tz)} {_one_line(e['service_name'], 40) or 'Appointment'} "
              f"({automations.first_name(e['customer_name'], 'customer')})" for e in entries]
     text = ""
     for index, part in enumerate(parts):
@@ -276,13 +284,14 @@ def send_batch(settings: Settings, tenant_id: str, *, send_template: Callable[..
 
 def _values(cursor: Any, table: _Table, row: dict[str, Any], staff: dict[str, Any], tz: Any,
             business: str) -> tuple[dict[str, str], int | None]:
-    values = {"staff_name": str(staff["display_name"])[:60], "business_name": business}
+    values = {"staff_name": _one_line(staff["display_name"], 60),
+              "business_name": _one_line(business, 120)}
     if table is _ALERTS:
         booking = _booking(cursor, str(row["booking_id"]))
         assert booking is not None
         values.update({
             "customer_name": automations.first_name(booking["customer_name"], "a customer"),
-            "service_name": str(booking["service_name"] or "appointment")[:80],
+            "service_name": _one_line(booking["service_name"], 80) or "appointment",
             "appointment_date": format_date(booking["start_at"], tz),
             "appointment_time": format_time(booking["start_at"], tz),
             "booking_reference": str(booking["reference"]),

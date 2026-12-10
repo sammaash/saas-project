@@ -80,6 +80,9 @@ class UnitTests(unittest.TestCase):
         self.assertLessEqual(len(short), 70)
         self.assertRegex(short, r"; \+\d more$")
         self.assertEqual(staff_sender.schedule_text(entries[:1], NAIROBI, limit=5), "+1 more")
+        messy = [{"start_at": at(MON8, 9), "service_name": "Hair\ncut\t  colour",
+                  "customer_name": "Amina\nTest"}]
+        self.assertEqual(staff_sender.schedule_text(messy, NAIROBI), "9:00 AM Hair cut colour (Amina)")
 
     def test_every_staff_reason_has_an_owner_label_and_starters_are_valid(self):
         reasons = set(staff_sender.STOP_REASONS) | {"number_not_verified", "too_late", "opted_out",
@@ -259,10 +262,17 @@ class SchedulingTests(StaffDbCase):
             self.call(b.update_settings, {"staff_alerts": {"enabled": "yes",
                                                            "new_booking_template_id": None,
                                                            "daily_template_id": None}})
+        with self.assertRaises(b.InvalidInput):                   # both templates needed
+            self.call(b.update_settings, {"staff_alerts": {
+                "enabled": True, "new_booking_template_id": str(uuid.uuid4()),
+                "daily_template_id": None}})
+        with self.assertRaises(b.InvalidInput):                   # not this tenant's templates
+            self.call(b.update_settings, {"staff_alerts": {
+                "enabled": True, "new_booking_template_id": str(uuid.uuid4()),
+                "daily_template_id": str(uuid.uuid4())}})
         saved = self.call(b.update_settings, {"staff_alerts": {
-            "enabled": True, "new_booking_template_id": str(uuid.uuid4()),
-            "daily_template_id": None}})
-        self.assertTrue(saved["staff_alerts"])
+            "enabled": False, "new_booking_template_id": None, "daily_template_id": None}})
+        self.assertFalse(saved["staff_alerts"])
 
 
 # ======================================================================================== sending

@@ -1914,6 +1914,9 @@ def update_settings(tenant_id: str, values: dict[str, Any], *, cursor: Any = Non
             clean[key] = {"enabled": value["enabled"],
                           **{k: (_uuid(value[k], k) if value[k] else None)
                              for k in ("new_booking_template_id", "daily_template_id")}}
+            if value["enabled"] and not (clean[key]["new_booking_template_id"]
+                                         and clean[key]["daily_template_id"]):
+                raise InvalidInput("staff alerts need both templates before they are switched on")
             continue
         if key == "send_window":
             window = value if isinstance(value, dict) and set(value) == {"start", "end"} else {}
@@ -1934,6 +1937,16 @@ def update_settings(tenant_id: str, values: dict[str, Any], *, cursor: Any = Non
         clean[key] = value
     with _translated(), _session(tenant_id, cursor, url) as cur:
         _require_enabled(cur)
+        alerts = clean.get("staff_alerts")
+        chosen = [t for t in (alerts or {}).values() if isinstance(t, str)]
+        if chosen:
+            # Only this tenant's own UTILITY templates (the sender re-checks approval at send time).
+            cur.execute("select count(*) from public.whatsapp_templates where tenant_id = "
+                        "app.current_tenant_id() and id = any(%s::uuid[]) and status <> "
+                        "'archived_local' and coalesce(meta_category, category) = 'UTILITY'",
+                        (chosen,))
+            if cur.fetchone()[0] != len(set(chosen)):
+                raise InvalidInput("staff alert templates must be this business's UTILITY templates")
         cur.execute("select timezone, configuration from public.tenant_settings "
                     "where tenant_id = app.current_tenant_id() for update")
         row = cur.fetchone()
