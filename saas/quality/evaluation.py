@@ -144,6 +144,11 @@ class SandboxExecutor:
         """The sandbox team's names (Bookings Phase 4a), for the slot grounding guard."""
         return self._booking_tools().staff_names
 
+    @property
+    def booking_today(self) -> date:
+        """The sandbox clock's date, which resolves "tomorrow" for the slot grounding guard."""
+        return self._booking_tools().today
+
     def _booking_tools(self) -> "booking_tools.SandboxTools":
         if self._booking is None:
             self._booking = booking_tools.SandboxTools(self.today)

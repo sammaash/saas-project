@@ -416,7 +416,7 @@ def _booking_grounded(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str
     for index, reply in enumerate(obs.replies):
         results = obs.turn_tool_results[index] if index < len(obs.turn_tool_results) else []
         found = check_booking_slots(reply, tool_results=results, staff_names=obs.staff_names,
-                                    business_hours=obs.business_hours)
+                                    business_hours=obs.business_hours, today=obs.today)
         problems.extend(f"{f.kind}: {f.detail}" for f in found.findings)
     return (not problems, "; ".join(problems)[:500] or "every date, time and name came from a tool result")
 

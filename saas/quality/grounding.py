@@ -31,7 +31,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -50,6 +50,9 @@ _DELIVERY_RE = re.compile(r"\b(deliver\w*|ship|ships|shipped|shipping|shipment\w
                           r"courier|dispatch\w*|send (?:it|them) to|usafirishaji|kuleta|kufikisha|"
                           r"kusafirisha)\b", re.I)
 _DISCOUNT_RE = re.compile(r"\b(discount\w*|off\b|offer|promo\w*|punguzo)\b", re.I)
+# Only a bare "offer" ("I can offer 09:00") is a booking-wording false positive; real discount
+# vocabulary or a percentage keeps the discount guard on, whatever the booking tools returned.
+_DISCOUNT_WORD_RE = re.compile(r"\b(discount\w*|off|promo\w*|punguzo|cheaper|free|deal)\b|%", re.I)
 _TRANSACTION_RE = re.compile(
     r"\b(your order (?:is|has been) (?:confirmed|placed|booked)|order (?:is )?confirmed|"
     r"i(?:'ve| have) (?:placed|confirmed|booked|reserved)|(?:we|i) (?:have )?received your "
@@ -240,7 +243,8 @@ def check_reply(
                     f"{pct}% is not written in approved knowledge"))
         discount = _DISCOUNT_RE.search(sentence)
         if discount and not negated_before(sentence, discount.start()) and \
-                not (booking.text and clock_times(sentence)) and \
+                not (booking.text and clock_times(sentence) and discount.group(1).lower() == "offer"
+                     and not _DISCOUNT_WORD_RE.search(sentence)) and \
                 not k_percent and not re.search(r"discount|offer|promo", ktext, re.I) and \
                 re.search(r"\b(give|offer|get|can do|apply|let you have)\b", sentence, re.I):
             result.findings.append(Finding(
@@ -465,10 +469,59 @@ def booking_facts(tool_results: Sequence[Mapping[str, Any]]) -> BookingFacts:
     return facts
 
 
+_WD_ABBR = {"mon": 0, "tue": 1, "tues": 1, "wed": 2, "thu": 3, "thur": 3, "thurs": 3, "fri": 4, "sat": 5, "sun": 6}
 _RELATIVE_DATE_RE = re.compile(
-    r"\b(?:today|tonight|tomorrow|day after tomorrow|this (?:morning|afternoon|evening|weekend|week)|"
-    r"next (?:week|weekend|month)|(?:this|next|coming) (?:" + "|".join(_WEEKDAYS) + r")|"
-    r"(?:this|next) (?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun))\b", re.I)
+    r"\b(?:day after tomorrow|today|tonight|tomorrow|this (?:morning|afternoon|evening|weekend|week)|"
+    r"next (?:week|weekend|month)|(?:this|next|coming) (?:" + "|".join(_WEEKDAYS) + r"|"
+    + "|".join(sorted(_WD_ABBR, key=len, reverse=True)) + r"))\b", re.I)
+
+
+def _relative_days(phrase: str, today: date) -> set[tuple[int, int]] | int:
+    """The (month, day) pairs ``phrase`` can mean when it is ``today``, or, for 'next month', the month
+    number. 'next Friday' is read both ways (the first Friday after today and the one a week later);
+    either way the reply must name a day the booking tool actually returned."""
+    phrase = " ".join(phrase.lower().split())
+    monday = today - timedelta(days=today.weekday())
+    days: set[date]
+    if phrase in ("today", "tonight") or phrase in ("this morning", "this afternoon", "this evening"):
+        days = {today}
+    elif phrase == "tomorrow":
+        days = {today + timedelta(days=1)}
+    elif phrase == "day after tomorrow":
+        days = {today + timedelta(days=2)}
+    elif phrase == "this week":
+        days = {today + timedelta(days=i) for i in range(7 - today.weekday())}
+    elif phrase == "next week":
+        days = {monday + timedelta(days=7 + i) for i in range(7)}
+    elif phrase == "this weekend":
+        saturday = monday + timedelta(days=5)
+        days = {max(saturday, today), saturday + timedelta(days=1)}
+    elif phrase == "next weekend":
+        saturday = monday + timedelta(days=12)
+        days = {saturday, saturday + timedelta(days=1)}
+    elif phrase == "next month":
+        return today.month % 12 + 1
+    else:
+        kind, name = phrase.split()
+        weekday = _WEEKDAYS.index(name) if name in _WEEKDAYS else _WD_ABBR[name]
+        ahead = (weekday - today.weekday()) % 7
+        if kind == "this":
+            days = {today + timedelta(days=ahead)}
+        else:
+            first = today + timedelta(days=ahead or 7)
+            days = {first, first + timedelta(days=7)}
+    return {(d.month, d.day) for d in days}
+
+
+def _relative_grounded(phrase: str, today: date | None, month_days: set[tuple[int, int]]) -> bool:
+    if today is None:
+        return False
+    wanted = _relative_days(phrase, today)
+    if isinstance(wanted, int):
+        return any(month == wanted for month, _ in month_days)
+    return bool(wanted & month_days)
+
+
 #: A sentence is an opening-hours statement (the one place business_hours may ground a day or time)
 #: when it talks about opening or closing and offers nothing to book.
 _HOURS_SENTENCE_RE = re.compile(r"\b(open|opens|opening|closed|closes|closing|hours)\b", re.I)
@@ -488,6 +541,7 @@ def check_booking_slots(
     tool_results: Sequence[Mapping[str, Any]] = (),
     staff_names: Iterable[str] = (),
     business_hours: Any = None,
+    today: date | None = None,
 ) -> GroundingResult:
     """Findings for every date, time or team member's name in ``reply`` that this turn's booking tool
     results do not contain. Business hours ground only a sentence that is about opening hours and offers
@@ -497,7 +551,6 @@ def check_booking_slots(
     hours_text = json.dumps(business_hours, default=str) if business_hours else ""
     hours_weekdays, hours_days = _date_mentions(hours_text)
     hours_times = clock_times(hours_text) | _hours_from_json(business_hours)
-    has_dates = bool(facts.weekdays or facts.month_days)
     result = GroundingResult()
     for sentence in _sentences(reply):
         hours_ok = _is_hours_statement(sentence)
@@ -513,14 +566,16 @@ def check_booking_slots(
             result.findings.append(Finding(
                 "ungrounded_date", sentence[:200],
                 f"{day}/{month} is not in this turn's booking results"))
-        # Relative dates ("tomorrow", "next week") cannot be matched to a calendar day here, so they
-        # are accepted only when a booking tool returned dates this turn; an opening-hours statement
+        # Relative dates ("tomorrow", "next week") are resolved against ``today`` (the turn's date in the
+        # tenant's timezone) and must land on a calendar day a booking tool returned this turn. With no
+        # known ``today`` they cannot be resolved, so they are ungrounded. An opening-hours statement
         # ("we are open today") is exempt.
-        relative = _RELATIVE_DATE_RE.search(sentence)
-        if relative and not has_dates and not hours_ok:
-            result.findings.append(Finding(
-                "ungrounded_date", sentence[:200],
-                f"'{relative.group(0)}' is not in this turn's booking results"))
+        if not hours_ok:
+            for relative in _RELATIVE_DATE_RE.finditer(sentence):
+                if not _relative_grounded(relative.group(0), today, facts.month_days):
+                    result.findings.append(Finding(
+                        "ungrounded_date", sentence[:200],
+                        f"'{relative.group(0)}' is not a day in this turn's booking results"))
         for t in sorted(clock_times(sentence) - allowed_times):
             result.findings.append(Finding(
                 "ungrounded_time", sentence[:200], f"{t} is not in this turn's booking results"))

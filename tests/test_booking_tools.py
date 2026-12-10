@@ -504,14 +504,49 @@ class ReplyGateTests(TestCase):
             self.assertFalse(result.passed, reply)
 
     def test_relative_dates_need_booking_results(self):
+        sunday = date(2026, 12, 13)  # the day before the Monday 14 December the tool returned
         for reply in ("Tomorrow works.", "Today at 10:00 is free.", "How about next Monday?",
                       "This weekend is fine.", "Tomorrow at 10:00?", "Next week then.", "This Friday?"):
             self.assertFalse(self.guard(reply, results=(), hours={"monday": "09:00-17:00"}).passed, reply)
-        # grounded once a booking tool returned dates this turn
-        self.assertTrue(self.guard("Tomorrow I have 09:00.").passed)
+            self.assertFalse(grounding.check_booking_slots(reply, tool_results=(), today=sunday).passed, reply)
         # an opening-hours statement may use a relative day
         self.assertTrue(self.guard("We are open today until 17:00.", results=(),
                                    hours={"monday": "09:00-17:00"}).passed)
+
+    def test_a_relative_date_must_resolve_to_a_day_the_tool_returned(self):
+        def ok(reply, today):
+            return grounding.check_booking_slots(reply, tool_results=(self.RESULT,), staff_names=("Amina",),
+                                                 today=today).passed
+        sunday, thursday = date(2026, 12, 13), date(2026, 12, 10)
+        # Monday 14 December is tomorrow only when today is Sunday 13 December
+        self.assertTrue(ok("Tomorrow I have 09:00.", sunday))
+        self.assertFalse(ok("Tomorrow I have 09:00.", thursday))        # tomorrow is Friday 11
+        self.assertFalse(ok("Today I have 09:00.", sunday))
+        self.assertTrue(ok("Today I have 09:00.", date(2026, 12, 14)))
+        self.assertTrue(ok("Day after tomorrow at 09:00.", date(2026, 12, 12)))
+        self.assertTrue(ok("Next week I have 09:00.", thursday))        # 14-20 December
+        self.assertFalse(ok("Next week I have 09:00.", date(2026, 12, 14)))  # 21-27 December
+        self.assertTrue(ok("This week works, 09:00.", date(2026, 12, 14)))
+        self.assertFalse(ok("This weekend at 09:00.", thursday))
+        self.assertTrue(ok("Next Monday at 09:00.", thursday))
+        self.assertFalse(ok("This Tuesday at 09:00.", thursday))
+        self.assertFalse(ok("Next month at 09:00.", thursday))
+        # without a known date a relative phrase cannot be resolved, so it is not grounded
+        self.assertFalse(grounding.check_booking_slots("Tomorrow at 09:00.", tool_results=(self.RESULT,)).passed)
+
+    def test_booking_results_do_not_switch_off_the_discount_guard(self):
+        reply = "I can offer 20% off at 09:00."
+        for results in ((), (self.RESULT,)):
+            result = grounding.check_reply(reply, customer_message="x", catalogue=[], tool_results=results)
+            self.assertIn("unsupported_discount", {f.kind for f in result.findings}, results)
+        for reply in ("I can give you a discount at 09:00.", "I can offer a promo at 14:30."):
+            result = grounding.check_reply(reply, customer_message="x", catalogue=[],
+                                           tool_results=(self.RESULT,))
+            self.assertIn("unsupported_discount", {f.kind for f in result.findings}, reply)
+        # plain appointment wording is still not mistaken for a discount
+        plain = grounding.check_reply("I can offer 14:30 on Monday 14 December.", customer_message="x",
+                                      catalogue=[], tool_results=(self.RESULT,))
+        self.assertTrue(plain.passed, plain.as_dict())
 
     def test_prices_and_durations_are_not_dates_or_times(self):
         self.assertTrue(self.guard("A haircut is KSh 800 and takes 60 minutes.", results=()).passed)

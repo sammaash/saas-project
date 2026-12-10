@@ -1041,6 +1041,7 @@ class BotResponseEngine:
                 tool_results=turn_results,
                 staff_names=_booking_staff_names(tool_context, tool_executor),
                 business_hours=context.settings.get("business_hours"),
+                today=_booking_today(tool_executor, context),
             )
             if grounding_result is None:
                 grounding_result = slot_result
@@ -1096,6 +1097,20 @@ def _booking_staff_names(tool_context: Any, tool_executor: Any) -> tuple[str, ..
     if tool_executor is not None:
         return tuple(getattr(tool_executor, "booking_staff_names", ()) or ())
     return _booking_tools.staff_names(tool_context.tenant_id, tool_context.database_url)
+
+
+def _booking_today(tool_executor: Any, context: TenantBotContext) -> Any:
+    """This turn's calendar date in the tenant's timezone (the sandbox clock in an evaluation); it
+    resolves relative dates such as "tomorrow" for the slot grounding guard."""
+    if tool_executor is not None and getattr(tool_executor, "booking_today", None) is not None:
+        return tool_executor.booking_today
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+    try:
+        zone = ZoneInfo(str(context.settings.get("timezone") or "Africa/Nairobi"))
+    except Exception:  # noqa: BLE001 -- unknown zone: fall back to the platform default
+        zone = ZoneInfo("Africa/Nairobi")
+    return datetime.now(timezone.utc).astimezone(zone).date()
 
 
 def _quality_settings(context: TenantBotContext) -> dict[str, Any]:
