@@ -482,7 +482,7 @@ class ReplyGateTests(TestCase):
                             ("Book with Brian at 09:00.", "ungrounded_staff")):
             result = self.guard(reply)
             self.assertFalse(result.passed, reply)
-            self.assertEqual(result.findings[0].kind, kind, reply)
+            self.assertIn(kind, [f.kind for f in result.findings], reply)
 
     def test_nothing_is_grounded_without_a_tool_result(self):
         for reply in ("Saturday at 10:30 is free.", "I have 3pm.", "Ask Amina.", "Open on Friday."):
@@ -611,6 +611,76 @@ class ReplyGateTests(TestCase):
         for reply in ("Your booking BK-1 is on Monday 14 December at 09:00 with Amina.",
                       "You are booked for Monday at 09:00."):
             self.assertTrue(self.guard(reply, results=(mine,)).passed, reply)
+
+    def test_only_availability_results_ground_an_offer_of_a_time_or_a_person(self):
+        """Review r5: with no date in the sentence, a time or a name from the customer's own booking
+        (or the staff/service lists) still must not be offered."""
+        mine = {"tool": "get_my_bookings", "ok": True, "data": {"scope": "upcoming", "bookings": [
+            {"booking_id": "b", "reference": "BK-1", "service": "Haircut", "start_local": "2026-12-14T09:00",
+             "date_label": "Monday 14 December", "time_label": "09:00", "staff_name": "Amina",
+             "status": "confirmed"}]}}
+        staff = {"tool": "list_staff", "ok": True, "data": {"staff": [{"staff_id": "s", "name": "Amina"}]}}
+        for results in ((mine,), (staff,), (mine, staff)):
+            for reply in ("09:00 is free.", "I can offer 09:00.", "Amina is available.",
+                          "You can book 09:00 with Amina.", "How about 9am?", "Amina has a free slot.",
+                          "We have 09:00 open.", "09:00 is still open."):
+                result = self.guard(reply, results=results)
+                self.assertFalse(result.passed, (reply, [r["tool"] for r in results]))
+        # descriptions of the customer's own booking and of the team still pass
+        for reply in ("Your booking is at 09:00 with Amina.", "We have you booked at 09:00 with Amina.",
+                      "Amina does haircuts."):
+            self.assertTrue(self.guard(reply, results=(mine, staff)).passed, reply)
+        # a negative statement may name them
+        self.assertTrue(self.guard("Amina is not available that day.", results=(staff,)).passed)
+
+    def test_availability_results_still_ground_time_only_and_person_only_offers(self):
+        available = {"tool": "check_availability", "ok": True, "data": {
+            "dates_checked": ["Monday 14 December"],
+            "slots": [self._slot("2026-12-14T09:00", "Amina"), self._slot("2026-12-14T11:00")]}}
+        for reply in ("09:00 is free.", "I can offer 09:00 or 11:00.", "Amina is available at 09:00.",
+                      "You can book 9am with Amina."):
+            self.assertTrue(self.guard(reply, results=(available,)).passed, reply)
+        for reply in ("10:00 is free.", "Brian is available.", "I can offer 09:00 or 10:00."):
+            self.assertFalse(self.guard(reply, results=(available,)).passed, reply)
+
+    def test_deny_by_default_whatever_the_wording(self):
+        """No offer vocabulary is needed: outside a description of the customer's own booking or an
+        opening-hours statement, a date or time must come from check_availability."""
+        available = {"tool": "check_availability", "ok": True, "data": {
+            "dates_checked": ["Monday 14 December", "Tuesday 15 December"],
+            "slots": [self._slot("2026-12-14T09:00", "Amina"), self._slot("2026-12-15T14:30", "Brian")]}}
+        mine = {"tool": "get_my_bookings", "ok": True, "data": {"bookings": [
+            {"booking_id": "b", "reference": "BK-1", "service": "Haircut", "start_local": "2026-12-16T10:00",
+             "date_label": "Wednesday 16 December", "time_label": "10:00", "staff_name": "Amina",
+             "status": "confirmed"}]}}
+        hours = {"monday": "09:00-17:00", "wednesday": "09:00-17:00"}
+        sunday = date(2026, 12, 13)
+        blocked = (("Grab 10:00 before it goes!", (mine,)),
+                   ("Shall I put you down for 10:00 on Wednesday?", (mine, available)),
+                   ("Wednesday at 10am is yours if you want it.", (mine,)),
+                   ("Amina at 10:00 it is.", (mine,)),
+                   ("Tomorrow at 09:00 with Brian.", (available,)),
+                   ("Tuesday at 9 works.", (available,)),
+                   ("How about 11 o'clock on Monday?", (available,)),
+                   ("Come in at 10 on Wednesday.", (mine,)),
+                   ("We are open Wednesday at 10:00 for you.", (mine,)),
+                   ("Monday at 09:00 is open.", ()))
+        for reply, results in blocked:
+            result = grounding.check_booking_slots(reply, tool_results=results, staff_names=("Amina", "Brian"),
+                                                   business_hours=hours, today=sunday)
+            self.assertFalse(result.passed, reply)
+        allowed = (("Monday at 9 works.", (available,)),
+                   ("Tomorrow at 09:00 with Amina.", (available,)),
+                   ("Your appointment is at 10 on Wednesday.", (mine,)),
+                   ("You're booked for Wednesday at 10:00.", (mine,)),
+                   ("We are open on Monday from 9 to 5.", ()),
+                   ("We open at 09:00 on Monday and Wednesday.", ()),
+                   ("A haircut takes about 2 hours.", ()),
+                   ("We can seat a group of 4 people.", ()))
+        for reply, results in allowed:
+            result = grounding.check_booking_slots(reply, tool_results=results, staff_names=("Amina", "Brian"),
+                                                   business_hours=hours, today=sunday)
+            self.assertTrue(result.passed, (reply, [f.kind for f in result.findings]))
 
     def test_booking_results_do_not_switch_off_the_discount_guard(self):
         reply = "I can offer 20% off at 09:00."

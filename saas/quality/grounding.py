@@ -532,7 +532,8 @@ _OFFER_RE = re.compile(
 
 
 def _is_hours_statement(sentence: str) -> bool:
-    return bool(_HOURS_SENTENCE_RE.search(sentence)) and not _OFFER_RE.search(sentence)
+    return (bool(_HOURS_SENTENCE_RE.search(sentence)) and not _OFFER_RE.search(sentence)
+            and not _AVAILABILITY_RE.search(sentence))   # "We have 09:00 open" is an offer
 
 
 @dataclass(frozen=True)
@@ -639,15 +640,80 @@ def _coordinated(sentence: str, groups: list[tuple[int, int, Any]], index: int) 
     return members
 
 
+#: A bare hour after at/for/around/from/by ("at 9", "around 3") or "N o'clock": 9:00 or 21:00.
+_BARE_HOUR_RE = re.compile(
+    r"\b(?:at|for|around|from|by|about)\s+(1[0-2]|[1-9])\b(?!\s*(?::|\.\d|am|pm|a\.m|p\.m|%|"
+    r"hours?|hrs?|minutes?|mins?|days?|weeks?|people|persons?|guests?|kes|ksh|shillings?))"
+    r"|\b(1[0-2]|[1-9])\s*o'?clock\b", re.I)
+
+
+def _time_mentions(sentence: str) -> list[tuple[int, int, set[str]]]:
+    """Every time written in ``sentence`` as (start, end, candidates): one canonical "HH:MM" for
+    "9am" / "09:00" / "6:30 pm", and both readings for a bare hour ("at 9" = 09:00 or 21:00)."""
+    found = [(m.start(), m.end(), clock_times(m.group(0)))
+             for regex in (TIME_RE, TIME_24_RE) for m in regex.finditer(sentence)]
+    taken = [(a, b) for a, b, _ in found]
+    for m in _BARE_HOUR_RE.finditer(sentence):
+        if any(a < m.end() and m.start() < b for a, b in taken):
+            continue
+        hour = int(m.group(1) or m.group(2))
+        found.append((m.start(), m.end(), {f"{hour % 12:02d}:00", f"{hour % 12 + 12:02d}:00"}))
+    return [f for f in found if f[2]]
+
+
 _CLAUSE_EDGE_RE = re.compile(r"[,;:]|\b(?:and|or|but|while|however)\b", re.I)
 _NEGATIVE_RE = re.compile(
     r"\b(not|no|nothing|none|isn't|aren't|unavailable|closed|full(?:y booked)?|booked up|taken|"
     r"can't|cannot|don't|doesn't|won't)\b", re.I)
 #: Wording that presents a day or time as open to book (as opposed to describing an existing booking).
 _AVAILABILITY_RE = re.compile(
-    r"\b(available|availability|free|slots?|offer|offering|openings?|vacan\w*|spare|"
-    r"i can (?:do|fit|see|get|give)|we can (?:do|fit|see)|works?|suits?|how about|would you like|"
-    r"i have|we have|there (?:is|are))\b", re.I)
+    r"\b(available|availability|free|slots?|offer|offering|openings?|vacan\w*|spare|bookable|"
+    r"still open|open slot|(?:\d\d|\d(?:am|pm)|time|slot|spot|it|that|this|one) (?:is|are) (?:still )?open|i can (?:do|fit|see|get|give|book)|we can (?:do|fit|see|book)|"
+    r"you can (?:book|have|take|get|come)|works?|suits?|how about|would you like|"
+    r"(?:i|we) have(?! (?:you|your))|there (?:is|are))\b", re.I)
+
+
+#: A sentence about the customer's OWN existing booking (the only place get_my_bookings may ground a
+#: date or time). Availability wording in the same sentence makes it an offer again.
+_OWN_BOOKING_RE = re.compile(
+    r"\b(your (?:booking|appointment|reservation)s?|you(?:'re| are) booked|we have you (?:booked|down)|"
+    r"you have (?:a|an|one) (?:booking|appointment)|yours (?:is|are)|BK-[A-Z0-9]+)\b", re.I)
+
+
+def _describes_own_booking(sentence: str) -> bool:
+    return bool(_OWN_BOOKING_RE.search(sentence)) and not _AVAILABILITY_RE.search(sentence)
+
+
+def _offer_only_findings(sentence: str, offer_times: set[str], offer_text: str,
+                         names: Iterable[str], today: date | None) -> list[Finding]:
+    """Deny by default: unless a sentence describes the customer's own booking, every time it states
+    (outside a negative clause) must be a time check_availability returned, however it is worded
+    ("I can offer 09:00", "Grab 09:00!", "Shall I put you down for 09:00?"). A team member named in a
+    sentence that presents availability or gives a date or time must appear in check_availability
+    output. The customer's own bookings, the service or staff lists and business hours never make a
+    time or a person available."""
+    findings: list[Finding] = []
+    if _describes_own_booking(sentence):
+        return findings
+    mentions = _time_mentions(sentence)
+    for start, end, canonical in mentions:
+        if _NEGATIVE_RE.search(_clause(sentence, start, end)):
+            continue
+        if not canonical & offer_times:
+            findings.append(Finding(
+                "ungrounded_slot", sentence[:200],
+                f"{'/'.join(sorted(canonical))} is not a time this turn's availability results returned"))
+    scheduling = bool(_AVAILABILITY_RE.search(sentence) or mentions
+                      or _date_groups(sentence, today))
+    for name in names if scheduling else ():
+        pattern = re.compile(r"(?<![\w])" + re.escape(name) + r"(?![\w])", re.I)
+        m = pattern.search(sentence)
+        if m and not _NEGATIVE_RE.search(_clause(sentence, m.start(), m.end())) \
+                and not pattern.search(offer_text):
+            findings.append(Finding(
+                "ungrounded_slot", sentence[:200],
+                f"{name} is not in this turn's availability results"))
+    return findings
 
 
 def _clause(sentence: str, start: int, end: int) -> str:
@@ -661,21 +727,17 @@ def _slot_combination_findings(sentence: str, slots: list[_SlotInstance], names:
     """A date and time written together must be ONE returned appointment (and, with a team member
     named alongside, theirs). Each time binds to the nearest date written before it (else the first
     after it) AND to every date listed with that one ("Monday or Tuesday at 09:00" needs both).
-    In a sentence that presents availability, only check_availability results count, and every date
-    it mentions must have a returned slot. Negative clauses ("nothing on Sunday") are left to the
-    per-fact checks."""
+    Deny by default: unless the sentence describes the customer's OWN booking ("your booking is ..."),
+    only check_availability results count, and every date it mentions must have a returned slot.
+    Negative clauses ("nothing on Sunday") are left to the per-fact checks."""
     findings: list[Finding] = []
     groups = _date_groups(sentence, today)
     if not groups:
         return findings
-    offering = bool(_AVAILABILITY_RE.search(sentence))
-    pool = [s for s in slots if s.offerable] if offering else slots
+    descriptive = _describes_own_booking(sentence)
+    pool = slots if descriptive else [s for s in slots if s.offerable]
     bound: set[int] = set()
-    times = [(m.start(), m.end(), clock_times(m.group(0)))
-             for regex in (TIME_RE, TIME_24_RE) for m in regex.finditer(sentence)]
-    for start, end, canonical in times:
-        if not canonical:
-            continue
+    for start, end, canonical in _time_mentions(sentence):
         before = [i for i, g in enumerate(groups) if g[1] <= start]
         after = [i for i, g in enumerate(groups) if g[0] >= end]
         nearest = before[-1] if before else (after[0] if after else None)
@@ -689,14 +751,13 @@ def _slot_combination_findings(sentence: str, slots: list[_SlotInstance], names:
         named = {n for n in names if re.search(r"(?<![\w])" + re.escape(n) + r"(?![\w])", clause, re.I)}
         for index in members:
             pred = groups[index][2]
-            for value in sorted(canonical):
-                if not any(s.time == value and pred(s.day)
-                           and (not named or s.staff is None or s.staff in named) for s in pool):
-                    findings.append(Finding(
-                        "ungrounded_slot", sentence[:200],
-                        f"{sentence[groups[index][0]:groups[index][1]]} at {value} is not a slot this "
-                        "turn's booking results returned"))
-    if offering:
+            if not any(s.time in canonical and pred(s.day)
+                       and (not named or s.staff is None or s.staff in named) for s in pool):
+                findings.append(Finding(
+                    "ungrounded_slot", sentence[:200],
+                    f"{sentence[groups[index][0]:groups[index][1]]} at {'/'.join(sorted(canonical))} "
+                    "is not a slot this turn's booking results returned"))
+    if not descriptive:
         for index, (start, end, pred) in enumerate(groups):
             if index in bound or _NEGATIVE_RE.search(_clause(sentence, start, end)):
                 continue
@@ -720,17 +781,23 @@ def check_booking_slots(
     nothing to book; they never ground an offered or stated appointment time. No findings = grounded."""
     reply = plain_quotes(reply)
     facts = booking_facts(tool_results)
+    # get_my_bookings facts ground ONLY a sentence describing the customer's own booking
+    general = booking_facts([r for r in tool_results or () if r.get("tool") != "get_my_bookings"])
     slots = _slot_instances(tool_results)
     staff_lower = {str(n).strip().lower() for n in staff_names if str(n or "").strip()}
+    offer_times = {s.time for s in slots if s.offerable}
+    offer_text = booking_facts([r for r in tool_results or ()
+                                if r.get("tool") == "check_availability"]).text
     hours_text = json.dumps(business_hours, default=str) if business_hours else ""
     hours_weekdays, hours_days = _date_mentions(hours_text)
     hours_times = clock_times(hours_text) | _hours_from_json(business_hours)
     result = GroundingResult()
     for sentence in _sentences(reply):
         hours_ok = _is_hours_statement(sentence)
-        allowed_times = facts.times | (hours_times if hours_ok else set())
-        allowed_weekdays = facts.weekdays | (hours_weekdays if hours_ok else set())
-        allowed_days = facts.month_days | (hours_days if hours_ok else set())
+        base = facts if _describes_own_booking(sentence) else general
+        allowed_times = base.times | (hours_times if hours_ok else set())
+        allowed_weekdays = base.weekdays | (hours_weekdays if hours_ok else set())
+        allowed_days = base.month_days | (hours_days if hours_ok else set())
         weekdays, pairs = _date_mentions(sentence)
         for index in sorted(weekdays - allowed_weekdays):
             result.findings.append(Finding(
@@ -746,7 +813,7 @@ def check_booking_slots(
         # ("we are open today") is exempt.
         if not hours_ok:
             for relative in _RELATIVE_DATE_RE.finditer(sentence):
-                if not _relative_grounded(relative.group(0), today, facts.month_days):
+                if not _relative_grounded(relative.group(0), today, base.month_days):
                     result.findings.append(Finding(
                         "ungrounded_date", sentence[:200],
                         f"'{relative.group(0)}' is not a day in this turn's booking results"))
@@ -755,6 +822,8 @@ def check_booking_slots(
                 "ungrounded_time", sentence[:200], f"{t} is not in this turn's booking results"))
         if not hours_ok:
             result.findings.extend(_slot_combination_findings(sentence, slots, staff_lower, today))
+            result.findings.extend(_offer_only_findings(sentence, offer_times, offer_text,
+                                                        sorted(staff_lower), today))
     names = {str(n).strip() for n in staff_names if str(n or "").strip()}
     for name in sorted(names, key=str.lower):
         pattern = re.compile(r"(?<![\w])" + re.escape(name) + r"(?![\w])", re.I)
