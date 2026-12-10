@@ -301,7 +301,7 @@ def send_batch(settings: Settings, tenant_id: str, *, send_text: Callable[..., s
     """Up to ``limit`` (default ``BATCH``) due booking messages for this tenant (stops at the
     first idle)."""
     results: list[Result] = []
-    for _ in range(max(1, BATCH if limit is None else limit)):
+    for _ in range(BATCH if limit is None else max(0, limit)):
         try:
             result = send_next(settings, tenant_id, send_text=send_text,
                                send_template=send_template, send_buttons=send_buttons,
