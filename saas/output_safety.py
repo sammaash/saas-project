@@ -78,6 +78,15 @@ _BOOKING_CLAIMS = (
                r"(?:cancel+ed|rescheduled)\b", re.I),
     re.compile(r"\b(?:cancel+ed|rescheduled)\s+your\s+" + _BOOKING_NOUN + r"\b", re.I),
     re.compile(r"\byour\s+" + _BOOKING_NOUN + r"\s+(?:has\s+been\s+)?(?:cancel+ed|rescheduled)\b", re.I),
+    # Bare confirmations: "Confirmed for Monday 14 December at 09:00.", "Confirmed, see you at 09:00",
+    # "Booked!", "Booked for 10am", "That's confirmed", "See you on Monday".
+    re.compile(r"(?:^|[.!?\n:;])\s*(?:all\s+|now\s+)?(?:confirmed|booked|reserved|scheduled|sorted|locked\s+in)"
+               r"\s*(?:[,!.:;\-–—]|for\b|at\b|on\b|from\b|$)", re.I | re.M),
+    re.compile(r"\bconfirmed\s+(?:for|on|at)\b", re.I),
+    re.compile(r"\b(?:that|it|this)(?:'s|\s+is|\s+has\s+been)\s+(?:now\s+|all\s+)?"
+               r"(?:confirmed|sorted|locked\s+in|secured)\b", re.I),
+    re.compile(r"\bsee\s+you\s+(?:on|at|then|tomorrow|today|tonight|this|next|monday|tuesday|wednesday|"
+               r"thursday|friday|saturday|sunday)\b", re.I),
 )
 
 _PROTOCOL_PATTERNS = (

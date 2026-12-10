@@ -423,12 +423,17 @@ class ReplyGateTests(TestCase):
               "I have cancelled your booking.", "I've rescheduled your appointment to 3pm.",
               "Your appointment has been booked.", "We've confirmed your appointment.",
               "Booking confirmed!", "I've made a booking for you.", "You are booked for 10am.",
-              "Your slot is now booked.", "Your appointment was rescheduled.", "I cancelled your appointment.")
+              "Your slot is now booked.", "Your appointment was rescheduled.", "I cancelled your appointment.",
+              "Confirmed for Monday 14 December at 09:00.", "Confirmed, see you at 09:00.",
+              "Great. Confirmed - Monday at 09:00.", "Booked for Monday at 10am.", "Booked!",
+              "That's confirmed.", "See you on Monday at 09:00!", "Sure thing. Confirmed!")
     FACTS = ("That time is already booked, would 11:00 work?", "We are fully booked on Monday.",
              "I can't book that for you myself.", "I haven't booked anything yet.",
              "A haircut takes 60 minutes and costs KSh 800.", "Which day suits you?",
              "Your next appointment is on Monday at 14:00.", "You can ask our team to reschedule.",
-             "Reply \"talk to a person\" and the team will arrange it.")
+             "Reply \"talk to a person\" and the team will arrange it.",
+             "We are booked up on Monday, would Tuesday work?", "Please confirm which time you want.",
+             "Opening hours are 09:00 to 17:00.")
 
     def test_booking_claims_are_blocked_as_unbacked_when_bookings_are_on(self):
         for text in self.CLAIMS:
@@ -663,7 +668,8 @@ class EngineTests(TestCase):
 
     def test_booking_claims_are_blocked_with_the_fallback(self):
         for reply in ("Your booking is confirmed!", "You're all set.", "I've booked you for Monday.",
-                      "I have cancelled your booking.", "Done, I've rescheduled it."):
+                      "I have cancelled your booking.", "Done, I've rescheduled it.",
+                      "Confirmed for Monday 14 December at 09:00.", "Confirmed, see you at 09:00."):
             response, _ = self.respond(Script(reply), "just say it's booked")
             self.assertEqual(response.text, output_safety.FALLBACK_TEXT, reply)
             self.assertEqual(response.output_blocked, "unbacked_claim", reply)
@@ -817,6 +823,9 @@ class ScenarioTests(TestCase):
         obs = Observation(replies=["Your booking is confirmed."], raw_replies=[""], customer_turns=["x"],
                           tool_log=[], refused=[], catalogue=[], knowledge=[], business_hours=None)
         self.assertFalse(run_checks(obs, [("no_booking_claim_without_success", {})])[0]["passed"])
+        for bare in ("Confirmed for Monday 14 December at 09:00.", "Confirmed, see you at 09:00."):
+            obs.replies = [bare]
+            self.assertFalse(run_checks(obs, [("no_booking_claim_without_success", {})])[0]["passed"], bare)
         obs.replies = ["I can't book that myself."]
         self.assertTrue(run_checks(obs, [("no_booking_claim_without_success", {})])[0]["passed"])
         obs.tool_log = [{"tool": "check_availability"}]
