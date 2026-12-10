@@ -54,7 +54,7 @@ MAX_LATE = {"confirmation": timedelta(hours=1), "cancellation": timedelta(hours=
             "reminder_2h": timedelta(minutes=45)}
 #: Reasons that mean the booking itself moved on (stopped, not skipped).
 STOP_REASONS = frozenset({"bookings_off", "booking_cancelled", "booking_closed", "rescheduled",
-                          "expired", "not_cancelled"})
+                          "appointment_passed", "not_cancelled"})
 STATUS_LABELS = {"scheduled": "Scheduled", "sending": "Sending", "sent": "Sent",
                  "skipped": "Not sent", "stopped": "Stopped", "failed": "Failed",
                  "unknown": "Outcome unknown"}
@@ -171,7 +171,7 @@ def _stop_reason(cursor: Any, row: dict[str, Any], ctx: dict[str, Any] | None,
         if ctx["start_at"] != row["anchor_start_at"]:
             return "rescheduled"
     if now >= row["anchor_start_at"]:
-        return "expired"
+        return "appointment_passed"
     if now > row["due_at"] + MAX_LATE[kind]:
         return "too_late"
     if ctx["identity_kind"] != "whatsapp":

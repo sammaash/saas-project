@@ -83,6 +83,7 @@ class KindMapTests(unittest.TestCase):
         missing = sorted(r for r in reasons if r not in am.REASON_LABELS)
         self.assertEqual(missing, [])
         self.assertEqual(am.REASON_LABELS["superseded"], "The customer asked for a newer quotation")
+        self.assertEqual(am.REASON_LABELS["expired"], "Nothing was sent within 90 days")
 
 
 class SendWindowTests(unittest.TestCase):
@@ -258,6 +259,24 @@ class SchedulingTests(ReminderDbCase):
         # never two live reminders for one start
         live = [(r["kind"], r["anchor"]) for r in rows if r["status"] == "scheduled"]
         self.assertEqual(len(live), len(set(live)))
+
+    def test_moving_back_to_an_earlier_start_schedules_its_messages_again(self):
+        self.enable(*self.ALL)
+        booking = self.book(at(MON8, 10))
+        bid = str(booking["id"])
+        for target in (at(MON8 + 1, 14), at(MON8, 10), at(MON8 + 1, 14)):
+            self.call(b.reschedule_booking, bid, target, None, OWNER, now=NOW)
+            live = {(r["kind"], r["anchor"]) for r in self.reminder_rows(bid) if r["status"] == "scheduled"}
+            self.assertEqual(live, {("reschedule", target), ("reminder_24h", target),
+                                    ("reminder_2h", target)}, target)
+        # a reminder already SENT for a start is never scheduled again for that start
+        with superuser() as cur:
+            cur.execute("update public.booking_reminders set status = 'sent', settled_at = now() "
+                        "where booking_id = %s and status = 'scheduled'", (bid,))
+        self.call(b.reschedule_booking, bid, at(MON8, 10), None, OWNER, now=NOW)
+        self.call(b.reschedule_booking, bid, at(MON8 + 1, 14), None, OWNER, now=NOW)
+        live = {r["kind"] for r in self.reminder_rows(bid) if r["status"] == "scheduled"}
+        self.assertEqual(live, {"reschedule"})
 
     def test_cancelling_stops_everything_and_tells_the_customer_unless_they_cancelled(self):
         self.enable(*self.ALL)
@@ -560,7 +579,7 @@ class SendingTests(SenderCase):
             "update public.booking_reminders set due_at = now() - interval '2 hours' "
             "where booking_id = %s returning 1", (bk,)), expected=("skipped", "too_late"))
         past = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=5)
-        case("started", start=past, expected=("stopped", "expired"))
+        case("started", start=past, expected=("stopped", "appointment_passed"))
         for name, rid, expected in cases:
             with self.subTest(name=name):
                 self.assertEqual(self.state(rid)[:2], expected)

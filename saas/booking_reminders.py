@@ -162,12 +162,25 @@ def booking_event(cursor: Any, booking_id: str, event: str, detail: dict[str, An
 
 
 def _insert(cursor: Any, booking: dict[str, Any], kind: str, due: datetime | None) -> bool:
-    """One customer row (idempotent). ``due=None`` means now (database clock)."""
+    """One customer row (idempotent). ``due=None`` means now (database clock).
+
+    A row already scheduled or sending for the same (booking, kind, start) is left alone, so a
+    replayed hook adds nothing. A row for this start that is no longer live becomes current again
+    when the booking returns to that start (moved A -> B -> A): one that was stopped or skipped is
+    re-scheduled (it was never sent), and a reschedule notice is re-scheduled even if it was sent,
+    because every move is news to the customer. A reminder that was SENT for this start is never
+    sent again (never two reminders for one start)."""
     cursor.execute(
         "insert into public.booking_reminders (tenant_id, booking_id, kind, customer_id, "
         "anchor_start_at, due_at) values (app.current_tenant_id(), %s, %s, %s, %s, "
         "coalesce(%s, now())) on conflict (tenant_id, booking_id, kind, anchor_start_at, "
-        "(coalesce(staff_id, '00000000-0000-0000-0000-000000000000'::uuid))) do nothing "
+        "(coalesce(staff_id, '00000000-0000-0000-0000-000000000000'::uuid))) do update set "
+        "status = 'scheduled', reason = null, due_at = excluded.due_at, attempted_at = null, "
+        "settled_at = null, message_id = null, template_id = null, error_code = null, "
+        "wa_number_snapshot = null, customer_id = excluded.customer_id, updated_at = now() "
+        "where public.booking_reminders.status in ('stopped', 'skipped') "
+        "or (public.booking_reminders.kind = 'reschedule' "
+        "    and public.booking_reminders.status not in ('scheduled', 'sending')) "
         "returning id, due_at",
         (booking["id"], kind, booking["customer_id"], booking["start_at"], due))
     row = cursor.fetchone()

@@ -115,7 +115,7 @@ REASON_LABELS = {
     "not_confirmed": "The booking is not confirmed",
     "not_cancelled": "The booking is no longer cancelled",
     "rescheduled": "The booking was moved to another time",
-    "expired": "The appointment time had passed",
+    "appointment_passed": "The appointment time had passed",
     "too_late": "It was too late to send it",
     "outside_send_window": "It would have been outside your sending hours",
     "phone_only_contact": "This customer has not messaged you on WhatsApp",
