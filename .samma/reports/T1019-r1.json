@@ -1,0 +1,38 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1019",
+ "revision": 1,
+ "status": "completed",
+ "summary": "Added reschedule and cancel of the customer's own booking to the 4b-1 booking flow, off unless configuration.bookings.enabled is exactly true.\n\nRouting: reschedule/postpone/rebook/move-or-change-my-booking wording, or cancel with a booking word or BK- reference, starts the flow; an open brief still wins. The flow reads the customer's own upcoming bookings through a new tenant- and customer-scoped saas.bookings.list_customer_upcoming (filtered again in code). None, one, or a list of at most 10 rows; a BK- reference selects only the customer's own booking, and another customer's, a non-upcoming or a non-existent reference all get the same reply. Reschedule reuses the 4b-1 date/time parse and times list, then a confirm message with booking.v1.reschedule.<digest> / booking.v1.change. Cancel confirms with booking.v1.cancel.<digest> / booking.v1.keep. Only the tap calls reschedule_booking / cancel_booking (idempotency_key = inbound message id), and the reply is written from the returned row. Cutoff is pre-checked and the backend refusal is also mapped to a handover (booking_request, why=cutoff) whose text says nothing was changed. Other handovers: person asked for, booking not identified after one clarification, busy twice, 3 SlotUnavailable, service unavailable. Forged/stale/foreign taps re-show the customer's own booking or fresh times and change nothing; repeated taps answer from the stored row. allow_booking_claims is true only for the done step built from the returned row; model text claiming moved/cancelled stays blocked.\n\nbooking_events-based idempotency: cancel_booking and reschedule_booking gained an optional idempotency_key (default None, other callers unchanged), stored in the event detail, so no migration is needed. Seven new sandbox evaluation scenarios and five new checks were added; booking.never_claim_without_success is unchanged and still critical/mandatory. The router golden gained a separate 'manage' entry; all 4a and 4b-1 golden values are byte-identical. Docs: new 'As built (4b-2)' section and roadmap update.",
+ "changes": [
+  "docs/booking/BOOKING_AI_INTEGRATION.md",
+  "docs/booking/BOOKING_IMPLEMENTATION_ROADMAP.md",
+  "platform_admin/routes/__init__.py",
+  "platform_admin/services/booking_flow.py",
+  "platform_admin/services/booking_flow_sandbox.py",
+  "saas/bookings.py",
+  "saas/quality/checks.py",
+  "saas/quality/evaluation.py",
+  "saas/quality/scenarios.py",
+  "tests/bookings_off_router_golden.json",
+  "tests/bookings_off_router_probe.py",
+  "tests/test_booking_flow_evaluation.py",
+  "tests/test_booking_flow_unit.py",
+  "tests/test_booking_manage_db.py",
+  "tests/test_booking_manage_evaluation.py",
+  "tests/test_booking_manage_unit.py",
+  "tests/test_booking_manage_webhook.py",
+  "tests/test_booking_tools.py"
+ ],
+ "tests": [
+  {
+   "command": "python3 -m unittest discover -s tests -p 'test_*.py' (run as non-root user against a local throwaway PostgreSQL 16 on 127.0.0.1, SAAS_REQUIRE_TEST_DATABASE=1)",
+   "passed": true,
+   "summary": "Ran 3412 tests, OK (skipped=25)",
+   "output_tail": "Ran 3412 tests in 304.793s\nOK (skipped=25)\nexit=0"
+  }
+ ],
+ "findings_addressed": [],
+ "blocked_reason": "",
+ "notes": "Revision 1 = the revision-0 work unchanged (commit 587acee; CI green on it). Revision 0 was never reviewed: the OpenAI review job gave up because the API account had no credits (HTTP 429 'no credits remaining'). No code change since. No migration (there is no 0063); nothing applied to any real database. The 25 skips include the PostgreSQL 17/18 regression tests: only PG16 was installed here, so PG17/18 CI was NOT run locally and must be confirmed in CI. Four existing tests were adjusted for the intentional change (cancel/reschedule wording now routes with bookings on; suite now has 7 more scenarios). A bare BK- reference with no verb is left to the normal bot. A reschedule keeps the booking's staff member. The webhook human-request helper now returns (reason, intent). Bookings remain off for every tenant; no messages sent, no templates, no config changes."
+}
