@@ -445,6 +445,21 @@ class StaffSendingTests(StaffSenderCase):
                 self.assertEqual(self.alert_state(row)[:2], expected)
                 self.assertEqual(self.sent, [])
 
+    def test_a_template_changed_after_the_claim_is_not_sent(self):
+        row = self.alert_row(self.booking())
+        other = self.template(self.NEW_BODY + " Thanks.")
+
+        def switch(*_args, **_kwargs):                # runs between the claim and the send
+            self.new_tpl, old = other, self.new_tpl
+            self.config()
+            self.new_tpl = old
+            return "Samma Test"
+
+        with patch.object(staff_sender.automations, "business_name", side_effect=switch):
+            self.assertEqual(self.send_staff().reason, "template_unavailable")
+        self.assertEqual(self.alert_state(row)[:2], ("skipped", "template_unavailable"))
+        self.assertEqual(self.sent, [])
+
     def test_a_booking_cancelled_or_moved_before_the_send(self):
         booking = self.booking()
         row = self.alert_row(booking)
