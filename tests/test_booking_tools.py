@@ -579,6 +579,39 @@ class ReplyGateTests(TestCase):
                                    results=(mine,)).passed)
         self.assertFalse(self.guard("Your booking is on Monday 14 December at 10:00.", results=(mine,)).passed)
 
+    def test_a_time_shared_by_listed_dates_must_exist_on_every_one(self):
+        """Review r4: 'Monday or Tuesday at 09:00' needs Monday 09:00 AND Tuesday 09:00."""
+        tuesday_only = {"tool": "check_availability", "ok": True, "data": {
+            "dates_checked": ["Monday 14 December", "Tuesday 15 December"],
+            "slots": [self._slot("2026-12-15T09:00")]}}
+        for reply in ("Monday 14 December or Tuesday 15 December at 09:00 is available.",
+                      "Monday or Tuesday at 09:00 works.", "Mon, Tue and Wed at 09:00 are free.",
+                      "09:00 on Monday or Tuesday.", "Monday or Tuesday is free."):
+            result = self.guard(reply, results=(tuesday_only,))
+            self.assertFalse(result.passed, reply)
+            self.assertIn("ungrounded_slot", [f.kind for f in result.findings], reply)
+        both = {"tool": "check_availability", "ok": True, "data": {
+            "dates_checked": ["Monday 14 December", "Tuesday 15 December"],
+            "slots": [self._slot("2026-12-14T09:00"), self._slot("2026-12-15T09:00")]}}
+        for reply in ("Monday or Tuesday at 09:00 is available.", "Monday 14 December, Tuesday 15 December: 09:00."):
+            self.assertTrue(self.guard(reply, results=(both,)).passed, reply)
+        self.assertTrue(self.guard("Tuesday at 09:00 is free; Monday is fully booked.",
+                                   results=(tuesday_only,)).passed)
+
+    def test_an_existing_booking_never_grounds_an_offer(self):
+        """Review r4: the customer's own booking is not availability evidence."""
+        mine = {"tool": "get_my_bookings", "ok": True, "data": {"scope": "upcoming", "bookings": [
+            {"booking_id": "b", "reference": "BK-1", "service": "Haircut", "start_local": "2026-12-14T09:00",
+             "date_label": "Monday 14 December", "time_label": "09:00", "staff_name": "Amina",
+             "status": "confirmed"}]}}
+        for reply in ("Monday 14 December at 09:00 is free.", "Monday at 09:00 is available.",
+                      "I can offer Monday 14 December at 09:00.", "How about Monday at 09:00?",
+                      "Monday 14 December is free."):
+            self.assertFalse(self.guard(reply, results=(mine,)).passed, reply)
+        for reply in ("Your booking BK-1 is on Monday 14 December at 09:00 with Amina.",
+                      "You are booked for Monday at 09:00."):
+            self.assertTrue(self.guard(reply, results=(mine,)).passed, reply)
+
     def test_booking_results_do_not_switch_off_the_discount_guard(self):
         reply = "I can offer 20% off at 09:00."
         for results in ((), (self.RESULT,)):

@@ -540,14 +540,16 @@ class _SlotInstance:
     day: date
     time: str
     staff: str | None
+    offerable: bool   # from check_availability (slots / next_available); False = the customer's own booking
 
 
 def _slot_instances(tool_results: Sequence[Mapping[str, Any]]) -> list[_SlotInstance]:
-    """Every concrete appointment this turn's booking tools returned: each object with a ``start_local``
-    (offered slots, ``next_available``, the customer's own bookings), as (day, time, staff) together."""
+    """Every concrete appointment this turn's booking tools returned, as (day, time, staff) together.
+    Only check_availability results (its slots and next_available) are OFFERABLE; get_my_bookings
+    rows ground only statements about the customer's own existing booking."""
     found: list[_SlotInstance] = []
 
-    def walk(node: Any) -> None:
+    def walk(node: Any, offerable: bool) -> None:
         if isinstance(node, Mapping):
             start = node.get("start_local")
             match = _ISO_RE.match(start) if isinstance(start, str) else None
@@ -559,61 +561,93 @@ def _slot_instances(tool_results: Sequence[Mapping[str, Any]]) -> list[_SlotInst
                 if day is not None:
                     staff = node.get("staff_name")
                     found.append(_SlotInstance(day, f"{match.group(4)}:{match.group(5)}",
-                                               str(staff).strip().lower() if staff else None))
+                                               str(staff).strip().lower() if staff else None, offerable))
             for value in node.values():
-                walk(value)
+                walk(value, offerable)
         elif isinstance(node, (list, tuple)):
             for value in node:
-                walk(value)
+                walk(value, offerable)
 
     for entry in tool_results or ():
         if entry.get("tool") in BOOKING_READ_TOOLS and entry.get("ok"):
-            walk(entry.get("data"))
+            walk(entry.get("data"), entry.get("tool") == "check_availability")
     return found
 
 
+#: Capitalised weekday abbreviations ("Mon", "Tue.", "Thurs"); lower-case "sun"/"sat" are ordinary words.
+_WD_ABBR_RE = re.compile(r"\b(Mon|Tues?|Wed|Thu(?:rs?)?|Fri|Sat|Sun)\b\.?")
+_DATE_JOIN_RE = re.compile(r"[\s,]*(?:the\s+)?", re.I)
+_DATE_LIST_RE = re.compile(r"\s*,?\s*(?:(?:or|and|&|/)\s*)?", re.I)
+
+
 def _date_groups(sentence: str, today: date | None) -> list[tuple[int, int, Any]]:
-    """Date mentions in ``sentence`` as (start, end, predicate(day) -> bool). Adjacent mentions
-    ("Monday 14 December", "Monday, the 14th of December") form one group that must all hold."""
-    spans: list[tuple[int, int, Any]] = []
+    """Date mentions in ``sentence`` as (start, end, predicate(day) -> bool). A weekday written next to
+    a calendar date ("Monday 14 December", "Monday, the 14th of December") is ONE group that must all
+    hold; two weekdays or two dates side by side ("Monday, Tuesday") stay separate groups."""
+    spans: list[tuple[int, int, str, Any]] = []
     for m in _WEEKDAY_RE.finditer(sentence):
         index = _WEEKDAYS.index(m.group(1).lower())
-        spans.append((m.start(), m.end(), lambda d, i=index: d.weekday() == i))
+        spans.append((m.start(), m.end(), "weekday", lambda d, i=index: d.weekday() == i))
+    for m in _WD_ABBR_RE.finditer(sentence):
+        index = _WD_ABBR[m.group(1).lower()]
+        spans.append((m.start(), m.end(), "weekday", lambda d, i=index: d.weekday() == i))
     for regex, month_group, day_group in ((_DAY_MONTH_RE, 2, 1), (_MONTH_DAY_RE, 1, 2)):
         for m in regex.finditer(sentence):
             pair = (_MONTHS[m.group(month_group).lower()], int(m.group(day_group)))
-            spans.append((m.start(), m.end(), lambda d, p=pair: (d.month, d.day) == p))
+            spans.append((m.start(), m.end(), "date", lambda d, p=pair: (d.month, d.day) == p))
     for m in _SLASH_DATE_RE.finditer(sentence):
         pair = (int(m.group(2)), int(m.group(1)))
-        spans.append((m.start(), m.end(), lambda d, p=pair: (d.month, d.day) == p))
+        spans.append((m.start(), m.end(), "date", lambda d, p=pair: (d.month, d.day) == p))
     for m in _ISO_RE.finditer(sentence):
         try:
             exact = date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
         except ValueError:
             continue
-        spans.append((m.start(), m.start() + 10, lambda d, e=exact: d == e))
+        spans.append((m.start(), m.start() + 10, "date", lambda d, e=exact: d == e))
     for m in _RELATIVE_DATE_RE.finditer(sentence):
         wanted = _relative_days(m.group(0), today) if today is not None else set()
         if isinstance(wanted, int):
-            spans.append((m.start(), m.end(), lambda d, w=wanted: d.month == w))
+            spans.append((m.start(), m.end(), "relative", lambda d, w=wanted: d.month == w))
         else:
-            spans.append((m.start(), m.end(), lambda d, w=wanted: (d.month, d.day) in w))
+            spans.append((m.start(), m.end(), "relative", lambda d, w=wanted: (d.month, d.day) in w))
     spans.sort(key=lambda s: (s[0], s[1]))
-    groups: list[list[Any]] = []
-    for start, end, pred in spans:
+    groups: list[list[Any]] = []          # [start, end, kinds, predicates]
+    for start, end, kind, pred in spans:
         if groups and (start < groups[-1][1]
-                       or re.fullmatch(r"[\s,]*(?:the\s+)?", sentence[groups[-1][1]:start], re.I)):
+                       or (kind not in groups[-1][2]
+                           and _DATE_JOIN_RE.fullmatch(sentence[groups[-1][1]:start]))):
             groups[-1][1] = max(groups[-1][1], end)
-            groups[-1][2].append(pred)
+            groups[-1][2].add(kind)
+            groups[-1][3].append(pred)
         else:
-            groups.append([start, end, [pred]])
-    return [(s, e, (lambda d, ps=tuple(preds): all(p(d) for p in ps))) for s, e, preds in groups]
+            groups.append([start, end, {kind}, [pred]])
+    return [(s, e, (lambda d, ps=tuple(preds): all(p(d) for p in ps))) for s, e, _k, preds in groups]
+
+
+def _coordinated(sentence: str, groups: list[tuple[int, int, Any]], index: int) -> list[int]:
+    """``index`` and every date group listed with it ("Monday or Tuesday", "Mon, Tue and Wed"): a time
+    written after such a list is offered on each of them."""
+    members = [index]
+    i = index
+    while i > 0 and _DATE_LIST_RE.fullmatch(sentence[groups[i - 1][1]:groups[i][0]]):
+        i -= 1
+        members.insert(0, i)
+    i = index
+    while i + 1 < len(groups) and _DATE_LIST_RE.fullmatch(sentence[groups[i][1]:groups[i + 1][0]]):
+        i += 1
+        members.append(i)
+    return members
 
 
 _CLAUSE_EDGE_RE = re.compile(r"[,;:]|\b(?:and|or|but|while|however)\b", re.I)
 _NEGATIVE_RE = re.compile(
     r"\b(not|no|nothing|none|isn't|aren't|unavailable|closed|full(?:y booked)?|booked up|taken|"
     r"can't|cannot|don't|doesn't|won't)\b", re.I)
+#: Wording that presents a day or time as open to book (as opposed to describing an existing booking).
+_AVAILABILITY_RE = re.compile(
+    r"\b(available|availability|free|slots?|offer|offering|openings?|vacan\w*|spare|"
+    r"i can (?:do|fit|see|get|give)|we can (?:do|fit|see)|works?|suits?|how about|would you like|"
+    r"i have|we have|there (?:is|are))\b", re.I)
 
 
 def _clause(sentence: str, start: int, end: int) -> str:
@@ -624,14 +658,18 @@ def _clause(sentence: str, start: int, end: int) -> str:
 
 def _slot_combination_findings(sentence: str, slots: list[_SlotInstance], names: set[str],
                                today: date | None) -> list[Finding]:
-    """A date and time offered together must be ONE returned appointment (and, with a team member
+    """A date and time written together must be ONE returned appointment (and, with a team member
     named alongside, theirs). Each time binds to the nearest date written before it (else the first
-    after it). A date offered on its own ("Sunday is free") must be a day with a returned appointment.
-    Negative clauses ("nothing on Sunday", "Monday is fully booked") are left to the per-fact checks."""
+    after it) AND to every date listed with that one ("Monday or Tuesday at 09:00" needs both).
+    In a sentence that presents availability, only check_availability results count, and every date
+    it mentions must have a returned slot. Negative clauses ("nothing on Sunday") are left to the
+    per-fact checks."""
     findings: list[Finding] = []
     groups = _date_groups(sentence, today)
     if not groups:
         return findings
+    offering = bool(_AVAILABILITY_RE.search(sentence))
+    pool = [s for s in slots if s.offerable] if offering else slots
     bound: set[int] = set()
     times = [(m.start(), m.end(), clock_times(m.group(0)))
              for regex in (TIME_RE, TIME_24_RE) for m in regex.finditer(sentence)]
@@ -640,31 +678,32 @@ def _slot_combination_findings(sentence: str, slots: list[_SlotInstance], names:
             continue
         before = [i for i, g in enumerate(groups) if g[1] <= start]
         after = [i for i, g in enumerate(groups) if g[0] >= end]
-        index = before[-1] if before else (after[0] if after else None)
-        if index is None:
+        nearest = before[-1] if before else (after[0] if after else None)
+        if nearest is None:
             continue
-        bound.add(index)
+        members = _coordinated(sentence, groups, nearest)
+        bound.update(members)
         clause = _clause(sentence, start, end)
         if _NEGATIVE_RE.search(clause):
             continue
         named = {n for n in names if re.search(r"(?<![\w])" + re.escape(n) + r"(?![\w])", clause, re.I)}
-        pred = groups[index][2]
-        for value in sorted(canonical):
-            if not any(s.time == value and pred(s.day)
-                       and (not named or s.staff is None or s.staff in named) for s in slots):
+        for index in members:
+            pred = groups[index][2]
+            for value in sorted(canonical):
+                if not any(s.time == value and pred(s.day)
+                           and (not named or s.staff is None or s.staff in named) for s in pool):
+                    findings.append(Finding(
+                        "ungrounded_slot", sentence[:200],
+                        f"{sentence[groups[index][0]:groups[index][1]]} at {value} is not a slot this "
+                        "turn's booking results returned"))
+    if offering:
+        for index, (start, end, pred) in enumerate(groups):
+            if index in bound or _NEGATIVE_RE.search(_clause(sentence, start, end)):
+                continue
+            if not any(pred(s.day) for s in pool):
                 findings.append(Finding(
                     "ungrounded_slot", sentence[:200],
-                    f"{sentence[groups[index][0]:groups[index][1]]} at {value} is not a slot this turn's "
-                    "booking results returned"))
-    for index, (start, end, pred) in enumerate(groups):
-        if index in bound:
-            continue
-        clause = _clause(sentence, start, end)
-        if _OFFER_RE.search(clause) and not _NEGATIVE_RE.search(clause) \
-                and not any(pred(s.day) for s in slots):
-            findings.append(Finding(
-                "ungrounded_slot", sentence[:200],
-                f"{sentence[start:end]} has no slot in this turn's booking results"))
+                    f"{sentence[start:end]} has no slot in this turn's availability results"))
     return findings
 
 
