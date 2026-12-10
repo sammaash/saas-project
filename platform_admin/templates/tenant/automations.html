@@ -4,7 +4,8 @@
 <h1>Automations</h1>
 <p class="muted">Samma follows up on quotations and tells customers when a product they asked for is
 available again, so nobody has to remember. Every message respects the customer's choices: anyone
-who replied STOP is never messaged, and nothing is sent while staff are handling the chat.</p>
+who replied STOP is never messaged, and follow-ups and restock messages are not sent while staff are
+handling the chat.</p>
 
 {% if not data.schema %}
 <div class="card"><p>Automations are not enabled on this server yet.</p></div>
@@ -111,5 +112,56 @@ but no automated message goes out until the platform operator switches the autom
   </table>
   {% else %}<p class="muted">No customers are waiting for a product.</p>{% endif %}
 </div>
+
+{% if bookings_visible %}
+<div class="card" id="booking-messages">
+  <h2>Booking messages</h2>
+  <p class="muted">Samma can confirm bookings, tell customers when a booking is cancelled or moved,
+  and remind them 24 hours and 2 hours before their appointment. Inside the customer's 24-hour
+  window a normal message is sent; otherwise the approved template you choose below is used.
+  Reminders go only to customers who said yes (they tap "Remind me" on their confirmation, or you
+  record their consent). Customers you added by phone who have never messaged you on WhatsApp
+  receive nothing. Reminders are sent only within your sending hours (Bookings &rarr; Settings).
+  These messages are still sent while staff are handling the chat, because the customer expects them.</p>
+  {% for kind in booking_kinds %}
+  {% set item = data[kind] %}
+  <section class="automation-kind">
+    <h3>{{ kind_labels[kind] }} <span class="badge {{ 'ok' if item.state == 'Ready' else ('bad' if item.state == 'Paused due to an issue' else 'draft') }}">{{ item.state }}</span></h3>
+    {% if item.attention %}<p class="flash error">{{ item.attention }}</p>{% endif %}
+    {% if is_owner %}
+    <form method="post" action="{{ url_for('tenant_dashboard.automations_settings', tenant_id=g.tenant_id, kind=kind) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label class="check"><input type="checkbox" name="enabled" value="1" {{ 'checked' if item.enabled }}> Send {{ use_labels[kind] }}</label>
+      <button type="submit" class="small">Save</button>
+    </form>
+    {% endif %}
+    {% with item=item, kind=kind %}{% include "tenant/_automation_template.html" %}{% endwith %}
+  </section>
+  {% endfor %}
+  <h3>Recent booking messages</h3>
+  {% set bc = data.booking_counts %}
+  <p>Scheduled: {{ bc.get('scheduled', 0) + bc.get('sending', 0) }} &middot;
+  Sent: {{ bc.get('sent', 0) }} &middot;
+  Not sent or stopped: {{ bc.get('skipped', 0) + bc.get('stopped', 0) }} &middot;
+  Failed: {{ bc.get('failed', 0) + bc.get('unknown', 0) }}</p>
+  {% if data.booking_messages %}
+  <table>
+    <thead><tr><th>Booking</th><th>Customer</th><th>Message</th><th>Status</th><th>Reason</th><th>When</th></tr></thead>
+    <tbody>
+    {% for m in data.booking_messages %}
+      <tr>
+        <td>{{ m.reference }}</td>
+        <td>{{ (m.customer_name or 'Customer').split()[0] }}</td>
+        <td>{{ booking_message_labels.get(m.kind, m.kind) }}</td>
+        <td>{{ booking_status_labels.get(m.status, m.status) }}</td>
+        <td>{{ reasons.get(m.reason, m.reason or '') }}</td>
+        <td>{{ fmt_time(m.settled_at or m.due_at) }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p class="muted">No booking messages yet.</p>{% endif %}
+</div>
+{% endif %}
 {% endif %}
 {% endblock %}

@@ -24,8 +24,18 @@
         <label class="check"><input type="radio" name="approval" value="auto" {{ 'checked' if approval == 'auto' }}> Confirm automatically</label>
         <label class="check"><input type="radio" name="approval" value="manual" {{ 'checked' if approval == 'manual' }}> I approve each booking myself</label>
       </fieldset>
+      <fieldset>
+        <legend>Sending hours for reminders</legend>
+        <p class="hint">Booking reminders are only sent between these times. Confirmations and
+        cancellation or reschedule notices are sent straight away.</p>
+        <label>From <input type="time" name="send_window_start" required
+               value="{{ f.get('send_window_start') or data.send_window_start }}"></label>
+        <label>Until <input type="time" name="send_window_end" required
+               value="{{ f.get('send_window_end') or data.send_window_end }}"></label>
+      </fieldset>
       <button type="submit">Save settings</button>
-      <p class="muted">Times use your business timezone: {{ data.timezone }}. Reminders are not part of this release.</p>
+      <p class="muted">Times use your business timezone: {{ data.timezone }}. Which messages are sent
+      is chosen on the <a href="{{ url_for('tenant_dashboard.automations', tenant_id=g.tenant_id) }}#booking-messages">Automations</a> page.</p>
     </form>
   </div>
 </div>

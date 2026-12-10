@@ -23,7 +23,7 @@ Meta reviews every template before it can be used.</p>
         <td>{{ t.updated_at.strftime('%Y-%m-%d %H:%M') }}</td>
         {% if assigned is not none %}
         <td>
-          {% for kind in assigned.get(t.id|string, []) %}<span class="badge approved">Used for {{ automation_labels[kind] }}</span> {% endfor %}
+          {% for kind in assigned.get(t.id|string, []) %}<span class="badge approved">Used for {{ all_automation_labels.get(kind, kind) }}</span> {% endfor %}
           {% if is_owner and t.status == 'approved' %}
             {% for kind, label in automation_labels.items() if kind not in assigned.get(t.id|string, []) %}
             <a class="button secondary small" href="{{ url_for('tenant_dashboard.automations_assign_confirm', tenant_id=g.tenant_id, kind=kind, template_id=t.id) }}">Use for {{ label }}</a>

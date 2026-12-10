@@ -69,6 +69,23 @@
       </form>
     </section>
 
+    {% if messages %}
+    <section class="card" aria-label="Messages to the customer">
+      <h2>Messages to the customer</h2>
+      <table>
+        <thead><tr><th>Message</th><th>Status</th><th>Reason</th><th>When</th></tr></thead>
+        <tbody>
+        {% for m in messages %}
+          <tr><td>{{ message_labels.get(m.kind, m.kind) }}</td>
+              <td>{{ message_status_labels.get(m.status, m.status) }}</td>
+              <td>{{ reason_labels.get(m.reason, m.reason or '') }}</td>
+              <td>{{ when(m.settled_at or m.due_at) }}</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </section>
+    {% endif %}
+
     <section class="card" aria-label="History">
       <h2>History</h2>
       <ol class="timeline">

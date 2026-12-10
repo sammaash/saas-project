@@ -832,6 +832,14 @@ def record_consent(settings: Settings, tenant_id: str, user_id: str, customer_id
     if not 3 <= len(source) <= 300:
         raise ServiceError("Say how the customer gave or withdrew consent (3-300 characters).", 400)
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        # Bookings D-3 / D-10: a phone-only contact (added by staff, never messaged us on
+        # WhatsApp) cannot have consent recorded; it is asked for after their first message.
+        cursor.execute("select identity_kind from public.customers where id = %s "
+                       "and tenant_id = app.current_tenant_id()", (customer_id,))
+        found = cursor.fetchone()
+        if found is not None and found[0] != "whatsapp":
+            raise ServiceError("This contact has not messaged you on WhatsApp yet, so consent "
+                               "cannot be recorded for them.", 409)
         cursor.execute(
             "insert into public.customer_messaging_consents (tenant_id, customer_id, category, status, "
             "source, recorded_by) values (app.current_tenant_id(), %s, %s, %s, %s, %s)",
@@ -965,6 +973,76 @@ STARTERS: dict[str, dict[str, Any]] = {
                       {"name": "offer_details", "example": "10% off all orders above 2,000", "description": "The offer"}],
     },
 }
+
+_BOOKING_EXAMPLES = {
+    "customer_name": ("Amina", "Customer's first name"),
+    "business_name": ("Amani Salon", "Your business name"),
+    "service_name": ("Haircut", "Service booked"),
+    "staff_name": ("Tina", "Specialist"),
+    "appointment_date": ("Sat 14 Dec", "Appointment date"),
+    "appointment_time": ("2:30 PM", "Appointment time"),
+    "booking_reference": ("BK-7Q2M4X", "Booking reference"),
+}
+
+
+def _booking_variables(*names: str) -> list[dict[str, str]]:
+    return [{"name": n, "example": _BOOKING_EXAMPLES[n][0], "description": _BOOKING_EXAMPLES[n][1]}
+            for n in names]
+
+
+#: Bookings Phase 3a starters (offered only to tenants whose Bookings area is on). They follow up
+#: a specific booking and promote nothing, so they are UTILITY. Sent only to customers who opted in.
+BOOKING_STARTERS: dict[str, dict[str, Any]] = {
+    "booking_confirmation": {
+        "label": "Booking confirmation",
+        "name": "booking_confirmation",
+        "category": "UTILITY",
+        "header_text": None,
+        "body_text": ("Hello {{customer_name}}, your booking at {{business_name}} is confirmed: "
+                      "{{service_name}} on {{appointment_date}} at {{appointment_time}}. "
+                      "Your reference is {{booking_reference}}. Reply here if you need to change it."),
+        "footer_text": None,
+        "variables": _booking_variables("customer_name", "business_name", "service_name",
+                                        "appointment_date", "appointment_time", "booking_reference"),
+    },
+    "booking_reminder": {
+        "label": "Booking reminder",
+        "name": "booking_reminder",
+        "category": "UTILITY",
+        "header_text": None,
+        "body_text": ("Hello {{customer_name}}, this is a reminder of your {{service_name}} "
+                      "appointment at {{business_name}} on {{appointment_date}} at "
+                      "{{appointment_time}}. Reply here if you need to change it."),
+        "footer_text": None,
+        "variables": _booking_variables("customer_name", "service_name", "business_name",
+                                        "appointment_date", "appointment_time"),
+    },
+    "booking_cancelled": {
+        "label": "Booking cancelled",
+        "name": "booking_cancelled",
+        "category": "UTILITY",
+        "header_text": None,
+        "body_text": ("Hello {{customer_name}}, your {{service_name}} booking on {{appointment_date}} "
+                      "at {{appointment_time}} (reference {{booking_reference}}) has been cancelled. "
+                      "Reply here if you would like to book another time."),
+        "footer_text": None,
+        "variables": _booking_variables("customer_name", "service_name", "appointment_date",
+                                        "appointment_time", "booking_reference"),
+    },
+    "booking_rescheduled": {
+        "label": "Booking moved",
+        "name": "booking_rescheduled",
+        "category": "UTILITY",
+        "header_text": None,
+        "body_text": ("Hello {{customer_name}}, your {{service_name}} booking has moved to "
+                      "{{appointment_date}} at {{appointment_time}}. Your reference is still "
+                      "{{booking_reference}}. Reply here if this time does not suit you."),
+        "footer_text": None,
+        "variables": _booking_variables("customer_name", "service_name", "appointment_date",
+                                        "appointment_time", "booking_reference"),
+    },
+}
+
 
 DRAFT_PROMPT = """You draft WhatsApp Business message templates for a small business.
 Return ONLY a JSON object with keys: name, header_text, body_text, footer_text, variables.

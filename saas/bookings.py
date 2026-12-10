@@ -49,7 +49,7 @@ from decimal import Decimal
 from typing import Any, Iterator, Sequence
 from uuid import UUID
 
-from . import db_errors
+from . import booking_reminders, db_errors
 from .tenant_context import tenant_transaction
 
 UTC = timezone.utc
@@ -200,6 +200,8 @@ class BookingSettings:
     max_advance_days: int = DEFAULT_MAX_ADVANCE_DAYS
     cancellation_cutoff_hours: int = DEFAULT_CANCELLATION_CUTOFF_HOURS
     auto_confirm: bool = True
+    #: Reminder send window, minutes after local midnight (Phase 3a, inclusive).
+    send_window: tuple[int, int] = booking_reminders.DEFAULT_WINDOW
 
     @property
     def tzinfo(self) -> zoneinfo.ZoneInfo:
@@ -279,6 +281,7 @@ def parse_settings(configuration: Any, timezone_name: str | None) -> BookingSett
             section.get("cancellation_cutoff_hours"), DEFAULT_CANCELLATION_CUTOFF_HOURS,
             *SETTINGS_BOUNDS["cancellation_cutoff_hours"]),
         auto_confirm=section.get("auto_confirm") is not False,
+        send_window=booking_reminders.parse_window(configuration),
     )
 
 
@@ -1069,6 +1072,8 @@ def _insert_booking(
         _event(cursor, str(booking["id"]), "created", actor, detail)
         if status == "confirmed":
             _event(cursor, str(booking["id"]), "confirmed", actor, {"auto": True})
+            booking_reminders.run_safely(cursor, booking_reminders.on_confirmed, booking,
+                                         settings.tzinfo, settings.send_window, _now(None))
         return booking
     raise BookingError("could not allocate a booking reference")
 
@@ -1259,6 +1264,8 @@ def cancel_booking(
         updated = _one(cur)
         _event(cur, booking_id, "cancelled", actor,
                {"by": actor.cancelled_by_type, "start_at": _iso(row["start_at"])})
+        booking_reminders.run_safely(cur, booking_reminders.on_cancelled, updated,
+                                     by_customer=actor.is_customer_side)
         return updated  # type: ignore[return-value]
 
 
@@ -1296,6 +1303,13 @@ def set_status(
         updated = _one(cur)
         _event(cur, booking_id, "confirmed" if new_status == "confirmed" else "status_changed",
                actor, {"from": old, "to": new_status})
+        if new_status == "confirmed":
+            settings = load_settings(cur)
+            booking_reminders.run_safely(cur, booking_reminders.on_confirmed, updated,
+                                         settings.tzinfo, settings.send_window, current)
+        else:
+            booking_reminders.run_safely(cur, booking_reminders.stop_pending, booking_id,
+                                         "booking_closed")
         return updated  # type: ignore[return-value]
 
 
@@ -1347,6 +1361,8 @@ def reschedule_booking(
         _event(cur, booking_id, "rescheduled", actor, {
             "from_start_at": _iso(row["start_at"]), "to_start_at": _iso(new_start_at),
             "from_staff_id": str(row["staff_id"]), "to_staff_id": target_staff})
+        booking_reminders.run_safely(cur, booking_reminders.on_rescheduled, updated,
+                                     settings.tzinfo, settings.send_window, current)
         return updated  # type: ignore[return-value]
 
 
@@ -1760,11 +1776,19 @@ def update_settings(tenant_id: str, values: dict[str, Any], *, cursor: Any = Non
     default, which must never hide a wrong value the owner typed). Returns the settings as
     ``parse_settings`` reads them back.
     """
-    allowed = set(SETTINGS_BOUNDS) | {"auto_confirm"}
+    allowed = set(SETTINGS_BOUNDS) | {"auto_confirm", "send_window"}
     if not isinstance(values, dict) or set(values) - allowed:
         raise InvalidInput("unknown booking setting")
     clean: dict[str, Any] = {}
     for key, value in values.items():
+        if key == "send_window":
+            window = value if isinstance(value, dict) and set(value) == {"start", "end"} else {}
+            start = booking_reminders._minutes(window.get("start"))  # noqa: SLF001
+            end = booking_reminders._minutes(window.get("end"))  # noqa: SLF001
+            if start is None or end is None or end - start < 60:
+                raise InvalidInput("send_window must be HH:MM times at least one hour apart")
+            clean[key] = {"start": window["start"], "end": window["end"]}
+            continue
         if key == "auto_confirm":
             if not isinstance(value, bool):
                 raise InvalidInput("auto_confirm must be true or false")

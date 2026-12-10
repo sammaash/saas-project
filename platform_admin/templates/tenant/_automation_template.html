@@ -18,6 +18,6 @@
 {% endif %}
 {% else %}
 <p class="muted">No template chosen. Open <a href="{{ url_for('tenant_dashboard.templates', tenant_id=g.tenant_id) }}">Message templates</a>
-and click "Use for {{ 'quotation reminders' if kind == 'quotation_followup' else 'restock notifications' }}" on a template Meta has approved.
+and click "Use for {{ use_labels[kind] }}" on a template Meta has approved.
 It may use: {% for name in variables[kind] %}<code>{{ '{{' }}{{ name }}{{ '}}' }}</code>{{ ', ' if not loop.last }}{% endfor %}.</p>
 {% endif %}

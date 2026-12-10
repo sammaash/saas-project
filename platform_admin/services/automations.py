@@ -33,9 +33,34 @@ from .validation import ServiceError
 
 logger = logging.getLogger(__name__)
 
-KINDS = ("quotation_followup", "restock")
-KIND_LABELS = {"quotation_followup": "Quotation follow-ups", "restock": "Restock notifications"}
-USE_LABELS = {"quotation_followup": "quotation reminders", "restock": "restock notifications"}
+BASE_KINDS = ("quotation_followup", "restock")
+#: Bookings Phase 3a (0060): customer booking messages. Shown only to tenants whose Bookings
+#: area is on; the work rows live in booking_reminders (saas/booking_reminders.py).
+BOOKING_KINDS = ("booking_confirmation", "booking_reminder_24h", "booking_reminder_2h",
+                 "booking_cancellation", "booking_reschedule")
+KINDS = BASE_KINDS + BOOKING_KINDS
+KIND_LABELS = {"quotation_followup": "Quotation follow-ups", "restock": "Restock notifications",
+               "booking_confirmation": "Booking confirmations",
+               "booking_reminder_24h": "24-hour booking reminders",
+               "booking_reminder_2h": "2-hour booking reminders",
+               "booking_cancellation": "Booking cancellation notices",
+               "booking_reschedule": "Booking reschedule notices"}
+USE_LABELS = {"quotation_followup": "quotation reminders", "restock": "restock notifications",
+              "booking_confirmation": "booking confirmations",
+              "booking_reminder_24h": "24-hour booking reminders",
+              "booking_reminder_2h": "2-hour booking reminders",
+              "booking_cancellation": "booking cancellations",
+              "booking_reschedule": "booking reschedules"}
+_BOOKING_VARIABLES = {
+    "customer_name": "the customer's first name",
+    "business_name": "your business name",
+    "service_name": "the service booked",
+    "staff_name": "the specialist's name",
+    "appointment_date": "the appointment date, e.g. Sat 14 Dec",
+    "appointment_time": "the appointment time, e.g. 2:30 PM",
+    "booking_reference": "the booking reference",
+    "cancellation_cutoff": "how late a booking can be changed, e.g. 2 hours",
+}
 
 #: Placeholders each automation can fill from its own records.
 VARIABLES: dict[str, dict[str, str]] = {
@@ -51,6 +76,7 @@ VARIABLES: dict[str, dict[str, str]] = {
         "product_name": "the product's name",
         "business_name": "your business name",
     },
+    **{kind: dict(_BOOKING_VARIABLES) for kind in BOOKING_KINDS},
 }
 
 DEFAULTS = {"enabled": False, "template_id": None, "first_delay_minutes": 180,
@@ -82,6 +108,18 @@ REASON_LABELS = {
     "expired": "Nothing was sent within 90 days",
     "quiet_hours": "Waiting until 08:00",
     "prepare_failed": "The message could not be prepared",
+    # Bookings (0060)
+    "bookings_off": "Bookings are switched off",
+    "booking_cancelled": "The booking was cancelled",
+    "booking_closed": "The booking was completed or marked no-show",
+    "not_confirmed": "The booking is not confirmed",
+    "not_cancelled": "The booking is no longer cancelled",
+    "rescheduled": "The booking was moved to another time",
+    "expired": "The appointment time had passed",
+    "too_late": "It was too late to send it",
+    "outside_send_window": "It would have been outside your sending hours",
+    "phone_only_contact": "This customer has not messaged you on WhatsApp",
+    "no_conversation": "There is no WhatsApp conversation with this customer",
 }
 
 
@@ -400,7 +438,24 @@ def overview(settings: Settings, tenant_id: str) -> dict[str, Any]:
                                              "available"), r, strict=True))
                                    for r in cursor.fetchall()]
     result["restock"]["state"] = restock_state(result["restock"])
+    for kind in BOOKING_KINDS:
+        result[kind]["state"] = restock_state(result[kind])
+    result["booking_messages"], result["booking_counts"] = _booking_activity(settings, tenant_id)
     return result
+
+
+def _booking_activity(settings: Settings, tenant_id: str) -> tuple[list[dict[str, Any]],
+                                                                   dict[str, int]]:
+    """Latest booking messages and counts (0060); empty when the table is not there."""
+    from . import booking_reminders  # noqa: PLC0415 - avoid an import cycle
+
+    try:
+        with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+            return booking_reminders.recent(cursor), booking_reminders.counts(cursor)
+    except Exception as error:  # noqa: BLE001
+        if not _schema_missing(error):
+            raise
+        return [], {}
 
 
 def restock_state(item: dict[str, Any]) -> str:

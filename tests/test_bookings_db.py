@@ -96,7 +96,11 @@ class BookingsDbCase(SaasDatabaseTestCase):
 
     def _wipe(self, cur, tenants=None):
         for tenant in tenants or (TENANT_ONE_ID, TENANT_TWO_ID):
-            for table in ("booking_events", "bookings", "booking_time_off", "booking_working_hours",
+            cur.execute("delete from public.automation_events where tenant_id = %s "
+                        "and kind like 'booking%%'", (tenant,))
+            cur.execute("delete from public.messaging_automations where tenant_id = %s "
+                        "and kind like 'booking%%'", (tenant,))
+            for table in ("booking_reminders", "booking_events", "bookings", "booking_time_off", "booking_working_hours",
                           "booking_service_staff", "booking_services", "booking_staff"):
                 cur.execute(f"delete from public.{table} where tenant_id = %s", (tenant,))
 

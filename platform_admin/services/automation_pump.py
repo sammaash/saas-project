@@ -14,10 +14,11 @@ from __future__ import annotations
 
 import logging
 import threading
+from dataclasses import dataclass
 from typing import Any, Callable
 
 from ..config import Settings
-from . import outbound_dispatch, quotation_followups, restock
+from . import booking_reminders, outbound_dispatch, quotation_followups, restock
 from . import whatsapp as whatsapp_service
 
 logger = logging.getLogger(__name__)
@@ -49,22 +50,37 @@ def due_tenants(settings: Settings) -> list[str]:
         conn.close()
 
 
+@dataclass(frozen=True)
+class PassError:
+    """A module's pass failed for one tenant (the pump's own result, not a module's)."""
+    subject_id: None
+    outcome: str
+    reason: str | None = None
+
+
 def run_once(settings: Settings, *, send_text: Callable[..., str] | None = None,
              send_template: Callable[..., str] | None = None,
+             send_buttons: Callable[..., str] | None = None,
              dispatch: Callable[..., Any] | None = None) -> list[Any]:
-    """One pass: at most one follow-up and one restock notification per due tenant."""
+    """One pass per due tenant: at most one follow-up, one restock notification and a bounded
+    batch of booking messages (``booking_reminders.BATCH``)."""
     kwargs = {"send_text": send_text or whatsapp_service.send_text,
               "send_template": send_template or whatsapp_service.send_template,
               "dispatch": dispatch or outbound_dispatch.dispatch_reply}
+    buttons = send_buttons or whatsapp_service.send_buttons
     results: list[Any] = []
     for tenant_id in due_tenants(settings):
-        for module in (quotation_followups, restock):
+        for module in (quotation_followups, restock, booking_reminders):
             try:
-                results.append(module.send_next(settings, tenant_id, **kwargs))
+                if module is booking_reminders:
+                    results.extend(booking_reminders.send_batch(settings, tenant_id,
+                                                                send_buttons=buttons, **kwargs))
+                else:
+                    results.append(module.send_next(settings, tenant_id, **kwargs))
             except Exception as error:  # noqa: BLE001 - one tenant never stops the others
                 logger.error("Automation pass failed tenant=%s module=%s error=%s", tenant_id,
                              module.__name__.rsplit(".", 1)[-1], type(error).__name__)
-                results.append(quotation_followups.Result(None, "error", type(error).__name__))
+                results.append(PassError(None, "error", type(error).__name__))
     return results
 
 
