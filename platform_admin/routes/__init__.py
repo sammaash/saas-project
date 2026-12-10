@@ -40,6 +40,7 @@ from ..services import conversation_control
 from ..services import quotation_followups
 from ..services import restock as restock_service
 from ..services import booking_reminders as booking_reminders_service
+from ..services import automations as automations_service
 from ..services import degraded as degraded_service
 from ..services import handover as handover_service
 from ..services import human_request as human_request_service
@@ -2037,6 +2038,41 @@ def _restock_turn(
     return jsonify(ok=True, restock=action, delivery=outcome.kind)
 
 
+def _staff_verify_turn(settings, *, channel, tenant_id: str, event: dict, code: str):
+    """Answer a specialist's ``VERIFY <code>`` (Bookings Phase 3b, D-12), or None when the
+    number has no pending code here (then it is an ordinary customer message).
+
+    Nothing is stored as a customer message; the outcome is audited without the number or code.
+    The reply is free-form text: the specialist has just messaged the business."""
+    try:
+        outcome, staff = bookings_admin_service.handle_verify_message(
+            settings, tenant_id, "+" + str(event["customer_key"]).lstrip("+"), code)
+    except Exception as error:  # noqa: BLE001 - fail closed: no reply, no customer turn
+        db_errors.note(error, "persistence")
+        logger.error("Staff number verification failed tenant=%s error=%s", tenant_id,
+                     type(error).__name__)
+        whatsapp_service.update_event(settings, tenant_id, event["message_id"], "failed",
+                                      "staff_verify_failed")
+        return jsonify(ok=True, staff_verify="error")
+    if outcome == "none":
+        return None
+    text = bookings_admin_service.VERIFY_REPLIES[outcome].format(
+        name=automations_service.first_name((staff or {}).get("display_name"), "there"),
+        business=automations_service.business_name(settings, tenant_id))
+    try:
+        wamid = whatsapp_service.send_text(
+            settings, phone_number_id=event["phone_number_id"], tenant_id=tenant_id,
+            credentials_ref=channel.get("credentials_ref"), recipient=event["customer_key"],
+            text=text)
+    except Exception as error:  # noqa: BLE001 - the verification itself is already saved
+        logger.error("Staff verification reply failed tenant=%s error=%s", tenant_id,
+                     type(error).__name__)
+        wamid = None
+    whatsapp_service.update_event(settings, tenant_id, event["message_id"], "processed",
+                                  response_message_id=wamid)
+    return jsonify(ok=True, staff_verify=outcome)
+
+
 def _whatsapp_webhook_turn(state: dict):
     settings = context().settings
     raw_body = request.get_data(cache=True)
@@ -2282,6 +2318,16 @@ def _whatsapp_webhook_turn(state: dict):
     tenant_id = str(channel["tenant_id"])
     channel_id = str(channel["channel_id"])
     customer_key = event["customer_key"]
+
+    # --- Bookings Phase 3b: a specialist verifying their number ------------------
+    # "VERIFY 123456" from a number with a pending code is handled here, BEFORE any customer
+    # record, conversation or AI turn exists for it; anything else continues as usual.
+    verify_code = bookings_admin_service.parse_verify(event.get("text"))
+    if verify_code is not None:
+        handled = _staff_verify_turn(settings, channel=channel, tenant_id=tenant_id,
+                                     event=event, code=verify_code)
+        if handled is not None:
+            return handled
 
     # --- tenant-isolated customer / conversation / message persistence -------
     # These writes are non-fatal: a persistence problem must not prevent a

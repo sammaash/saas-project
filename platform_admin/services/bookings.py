@@ -396,6 +396,68 @@ def number_status(staff: dict[str, Any]) -> str:
     return "Not verified"
 
 
+def request_verification(settings: Settings, admin_id: str, tenant_id: str,
+                         staff_id: str) -> str:
+    """A new code for the specialist's number; shown once to the owner (only its hash is kept)."""
+    staff_id = v.uuid_value(staff_id, "Staff")
+
+    def work(cursor: Any) -> str:
+        code = core.start_verification(tenant_id, staff_id, cursor=cursor)
+        _audit(cursor, admin_id, tenant_id, "bookings.staff_verify_requested", "booking_staff",
+               staff_id, {"expires_minutes": core.VERIFY_MINUTES})
+        return code
+
+    return _run(settings, tenant_id, work)
+
+
+def save_staff_alerts(settings: Settings, admin_id: str, tenant_id: str, staff_id: str,
+                      form: Any) -> None:
+    staff_id = v.uuid_value(staff_id, "Staff")
+    receives = form.get("receives_alerts") in ("1", "on", "true")
+    scope = str(form.get("alert_scope") or "assigned_only")
+    if scope not in core.ALERT_SCOPES:
+        raise ServiceError("Choose which bookings this specialist hears about.")
+
+    def work(cursor: Any) -> None:
+        core.set_staff_alerts(tenant_id, staff_id, receives_alerts=receives, alert_scope=scope,
+                              cursor=cursor)
+        _audit(cursor, admin_id, tenant_id, "bookings.staff_alerts_saved", "booking_staff",
+               staff_id, {"receives_alerts": receives, "alert_scope": scope})
+
+    _run(settings, tenant_id, work)
+
+
+def handle_verify_message(settings: Settings, tenant_id: str, number: str,
+                          code: str) -> tuple[str, dict[str, Any] | None]:
+    """A ``VERIFY <code>`` WhatsApp message from ``number`` (+E.164); see ``core.verify_number``.
+    Audited (outcome only: never the number or the code)."""
+    def work(cursor: Any) -> tuple[str, dict[str, Any] | None]:
+        outcome, staff = core.verify_number(tenant_id, number, code, cursor=cursor)
+        if staff is not None:
+            cursor.execute(
+                "insert into public.audit_log (tenant_id, actor_user_id, actor_type, action, "
+                "entity_type, entity_id, metadata) values (app.current_tenant_id(), null, "
+                "'system', %s, 'booking_staff', %s, %s::jsonb)",
+                (f"bookings.staff_verify_{outcome}", staff["id"],
+                 json.dumps({"outcome": outcome})))
+        return outcome, staff
+
+    return _run(settings, tenant_id, work)
+
+
+#: The webhook's only door to the verification parser (it never imports ``saas.bookings``).
+parse_verify = core.parse_verify
+
+VERIFY_REPLIES = {
+    "verified": "Thank you, {name}. This number is now verified for booking alerts from "
+                "{business}. The owner can switch your alerts on.",
+    "wrong_code": "That code is not right. Please check it and send VERIFY followed by the "
+                  "6-digit code again.",
+    "locked": "That code has been tried too many times. Ask for a new code in the dashboard.",
+    "expired": "That code has expired. Ask for a new code in the dashboard.",
+}
+
+
 def own_staff(settings: Settings, tenant_id: str, user_id: str) -> dict[str, Any] | None:
     return _run(settings, tenant_id, lambda cur: core.staff_for_user(tenant_id, user_id, cursor=cur))
 
@@ -539,8 +601,11 @@ def staff_detail(settings: Settings, tenant_id: str, staff_id: str, today: date,
     staff_id = v.uuid_value(staff_id, "Staff")
 
     def work(cursor: Any) -> dict[str, Any]:
+        from . import booking_staff_alerts  # noqa: PLC0415 - avoid an import cycle
+
         staff = core.get_staff(tenant_id, staff_id, cursor=cursor)
         staff["number_status"] = number_status(staff)
+        staff["messages"] = booking_staff_alerts.for_staff(cursor, staff_id)
         schedule = core.list_schedule(tenant_id, staff_id, today, cursor=cursor)
         current = [r for r in schedule
                    if (r["effective_from"] is None or r["effective_from"] <= today)]
@@ -688,12 +753,46 @@ _SETTINGS_FIELDS = (
 )
 
 
+def _utility_templates(cursor: Any) -> list[dict[str, Any]]:
+    """The tenant's UTILITY templates (staff alerts may only use these). Empty before 0055."""
+    cursor.execute("savepoint staff_templates_read")
+    try:
+        cursor.execute(
+            "select id, name, status from public.whatsapp_templates "
+            "where tenant_id = app.current_tenant_id() and status <> 'archived_local' "
+            "and coalesce(meta_category, category) = 'UTILITY' order by name, id")
+        rows = cursor.fetchall()
+    except Exception as error:  # noqa: BLE001
+        cursor.execute("rollback to savepoint staff_templates_read")
+        if reminder_core._schema_missing(error):  # noqa: SLF001
+            return []
+        raise
+    cursor.execute("release savepoint staff_templates_read")
+    from . import message_templates  # noqa: PLC0415 - avoid an import cycle
+
+    return [{"id": str(r[0]), "name": r[1],
+             "status": message_templates.STATUS_LABELS.get(r[2], str(r[2]))} for r in rows]
+
+
 def get_booking_settings(settings: Settings, tenant_id: str) -> dict[str, Any]:
     """The rules exactly as ``parse_settings`` reads them back (defaults filled in)."""
-    parsed = _run(settings, tenant_id, lambda cur: core.load_settings(cur))
+    def work(cursor: Any) -> tuple[Any, Any, list[dict[str, Any]]]:
+        parsed = core.load_settings(cursor)
+        cursor.execute("select configuration from public.tenant_settings "
+                       "where tenant_id = app.current_tenant_id()")
+        found = cursor.fetchone()
+        return parsed, (found[0] if found else {}), _utility_templates(cursor)
+
+    parsed, configuration, staff_templates = _run(settings, tenant_id, work)
+    section = configuration.get("bookings") if isinstance(configuration, dict) else None
+    alerts = section.get("staff_alerts") if isinstance(section, dict) else None
+    alerts = alerts if isinstance(alerts, dict) else {}
     return {**parsed.__dict__, "bounds": core.SETTINGS_BOUNDS, "fields": _SETTINGS_FIELDS,
             "send_window_start": reminder_core.format_minutes(parsed.send_window[0]),
-            "send_window_end": reminder_core.format_minutes(parsed.send_window[1])}
+            "send_window_end": reminder_core.format_minutes(parsed.send_window[1]),
+            "staff_new_booking_template": str(alerts.get("new_booking_template_id") or ""),
+            "staff_daily_template": str(alerts.get("daily_template_id") or ""),
+            "staff_templates": staff_templates}
 
 
 def save_booking_settings(settings: Settings, admin_id: str, tenant_id: str, form: Any) -> None:
@@ -721,8 +820,25 @@ def save_booking_settings(settings: Settings, admin_id: str, tenant_id: str, for
         if end - start < 60:
             raise ServiceError("Sending hours must end at least one hour after they start.")
         values["send_window"] = {"start": window_start, "end": window_end}
+    if form.get("staff_alerts_form"):
+        chosen = {}
+        for key, field in (("new_booking_template_id", "staff_new_booking_template"),
+                           ("daily_template_id", "staff_daily_template")):
+            raw = str(form.get(field) or "").strip()
+            chosen[key] = v.uuid_value(raw, "Template") if raw else None
+        enabled = form.get("staff_alerts_enabled") in ("1", "on", "true")
+        if enabled and not all(chosen.values()):
+            raise ServiceError("Choose a template for both staff messages before switching "
+                               "staff alerts on.")
+        values["staff_alerts"] = {"enabled": enabled, **chosen}
 
     def work(cursor: Any) -> None:
+        if "staff_alerts" in values:
+            allowed = {t["id"] for t in _utility_templates(cursor)}
+            for template_id in (values["staff_alerts"]["new_booking_template_id"],
+                                values["staff_alerts"]["daily_template_id"]):
+                if template_id and template_id not in allowed:
+                    raise ServiceError("Choose one of your UTILITY templates for staff messages.")
         core.update_settings(tenant_id, values, cursor=cursor)
         _audit(cursor, admin_id, tenant_id, "bookings.settings_saved", "tenant_settings",
                tenant_id, values)

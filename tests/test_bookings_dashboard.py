@@ -377,8 +377,10 @@ class TeamTests(DashboardCase):
         self.assertEqual(row, ("Neema Test", "+254700000011", TENANT_ONE_STAFF_USER_ID, 3, False, None))
         page = self.html(self.get(f"/team/{staff_id}"))
         self.assertIn("Not verified", page)
+        # Phase 3b: an unverified number gets the VERIFY instructions; the alerts switch
+        # appears only once the number is verified.
         self.assertNotIn("receives_alerts", page)
-        self.assertNotIn("VERIFY", page)
+        self.assertIn("VERIFY", page)
         self.assertIn("Neema Test", self.html(self.get("/team")))
         self.assertEqual(self.post(f"/team/{staff_id}/deactivate").status_code, 302)
         self.assertEqual(self.rows("select is_active from public.booking_staff where id = %s",

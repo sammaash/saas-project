@@ -18,7 +18,8 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from ..config import Settings
-from . import booking_reminders, outbound_dispatch, quotation_followups, restock
+from . import booking_reminders, booking_staff_alerts, outbound_dispatch
+from . import quotation_followups, restock
 from . import whatsapp as whatsapp_service
 
 logger = logging.getLogger(__name__)
@@ -70,11 +71,14 @@ def run_once(settings: Settings, *, send_text: Callable[..., str] | None = None,
     buttons = send_buttons or whatsapp_service.send_buttons
     results: list[Any] = []
     for tenant_id in due_tenants(settings):
-        for module in (quotation_followups, restock, booking_reminders):
+        for module in (quotation_followups, restock, booking_reminders, booking_staff_alerts):
             try:
                 if module is booking_reminders:
                     results.extend(booking_reminders.send_batch(settings, tenant_id,
                                                                 send_buttons=buttons, **kwargs))
+                elif module is booking_staff_alerts:
+                    results.extend(booking_staff_alerts.send_batch(
+                        settings, tenant_id, send_template=kwargs["send_template"]))
                 else:
                     results.append(module.send_next(settings, tenant_id, **kwargs))
             except Exception as error:  # noqa: BLE001 - one tenant never stops the others

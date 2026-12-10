@@ -79,6 +79,28 @@ VARIABLES: dict[str, dict[str, str]] = {
     **{kind: dict(_BOOKING_VARIABLES) for kind in BOOKING_KINDS},
 }
 
+#: Bookings Phase 3b (0061): staff messages. Settings (``configuration.bookings.staff_alerts``),
+#: not owner automations: never rows in messaging_automations. Placeholders their templates can use.
+STAFF_KINDS = ("booking_staff_new_booking", "booking_staff_daily")
+STAFF_VARIABLES: dict[str, dict[str, str]] = {
+    "booking_staff_new_booking": {
+        "staff_name": "the specialist's name",
+        "business_name": "your business name",
+        "customer_name": "the customer's first name",
+        "service_name": "the service booked",
+        "appointment_date": "the appointment date, e.g. Sat 14 Dec",
+        "appointment_time": "the appointment time, e.g. 2:30 PM",
+        "booking_reference": "the booking reference",
+    },
+    "booking_staff_daily": {
+        "staff_name": "the specialist's name",
+        "business_name": "your business name",
+        "appointment_date": "the day, e.g. Sat 14 Dec",
+        "booking_count": "how many bookings that day",
+        "schedule": "the day's bookings on one line, e.g. 9:00 AM Haircut (Amina); ...",
+    },
+}
+
 DEFAULTS = {"enabled": False, "template_id": None, "first_delay_minutes": 180,
             "second_enabled": True, "second_delay_minutes": 2880, "attention": None}
 FIRST_DELAY_HOURS = (1, 20)
@@ -120,6 +142,14 @@ REASON_LABELS = {
     "outside_send_window": "It would have been outside your sending hours",
     "phone_only_contact": "This customer has not messaged you on WhatsApp",
     "no_conversation": "There is no WhatsApp conversation with this customer",
+    # Bookings staff messages (0061)
+    "staff_alerts_off": "Staff alerts are switched off",
+    "alerts_off": "Alerts are off for this specialist",
+    "staff_inactive": "The specialist is inactive",
+    "number_changed": "The specialist's number changed",
+    "number_not_verified": "The specialist's number is not verified",
+    "not_assigned": "The booking moved to another specialist",
+    "empty_day": "No bookings that day",
 }
 
 
@@ -227,7 +257,7 @@ def template_problems(template: dict[str, Any], kind: str,
         problems.append("It belongs to a WhatsApp number this business no longer uses.")
     names = set(templates.placeholders(template.get("header_text"))
                 + templates.placeholders(template.get("body_text")))
-    unknown = sorted(names - set(VARIABLES[kind]))
+    unknown = sorted(names - set(VARIABLES.get(kind) or STAFF_VARIABLES.get(kind) or {}))
     if unknown:
         problems.append("It uses placeholders this automation cannot fill: "
                         + ", ".join("{{" + n + "}}" for n in unknown) + ".")
