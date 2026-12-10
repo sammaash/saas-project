@@ -1,0 +1,39 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1018",
+ "revision": 2,
+ "status": "completed",
+ "summary": "Fixed the major review finding. A backend failure before any brief existed (the first reads of a new 'book a haircut' request: services, basics, customer, counts) returned the unavailable text without saving state, so consecutive startup failures never reached the busy handover. Now _backend_failed with no brief calls _startup_failed, which stores a small 'start_error' marker brief with an error count and timestamp. The marker is not an open stage, so it never routes the flow and is replaced by the real brief once a request starts. A second failure within 10 minutes hands over with reason booking_request and details.why='busy', using the existing real-outcome text/fallback_text, and drops the marker. An older failure does not count. Nothing else changed.",
+ "changes": [
+  "platform_admin/services/booking_flow.py",
+  "tests/test_booking_flow_startup_errors.py"
+ ],
+ "tests": [
+  {
+   "command": "python3 -m pytest -q tests/test_booking_flow_startup_errors.py tests/test_booking_flow_unit.py tests/test_booking_flow_off.py tests/test_booking_flow_evaluation.py tests/test_booking_flow_webhook.py",
+   "passed": true,
+   "summary": "all passed (new file: 4 tests for two startup failures handing over, marker never open or routed, success in between, stale failure not counted)",
+   "output_tail": ""
+  },
+  {
+   "command": "python3 -m pytest -q tests",
+   "passed": false,
+   "summary": "1634 passed, 1865 skipped, 23 errors. The 23 errors are all Migration00xxPathPg16 tests that need a PostgreSQL server, which this session does not have (they are not affected by this change); the 1865 skips are the PostgreSQL-dependent tests. PostgreSQL 16/17/18 CI was not run here.",
+   "output_tail": "1634 passed, 1865 skipped, 23 errors, 833 subtests passed in 55.21s"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Initial backend failures are never escalated after two errors",
+   "action": "fixed",
+   "reason": "A start_error marker brief now counts consecutive startup failures; the second hands over with booking_request/busy. Tests added."
+  },
+  {
+   "title": "Independent review did not pass",
+   "action": "fixed",
+   "reason": "Only the single major finding was listed; it is fixed."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "No migration. Nothing sent. Bookings stay off by default, and the golden fingerprint tests are unchanged and pass in the non-database run. The Postgres-backed tests and CI on PG 16/17/18 still need to run in CI; the 23 local errors come only from there being no database server."
+}
