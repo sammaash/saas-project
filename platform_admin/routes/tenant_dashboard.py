@@ -45,6 +45,7 @@ from ..services import (
     bot_quality_owner as quality_service,
     automation_pump,
     automations as automations_service,
+    booking_reminders as booking_reminders_service,
     broadcast_pump,
     bookings as bookings_service,
     broadcasts as broadcasts_service,
@@ -752,6 +753,20 @@ def _business_name(settings) -> str:
     return ((profile or {}).get("tenant") or {}).get("name") or "the business"
 
 
+def _starters() -> dict:
+    """Template starters; the booking ones only while the tenant's Bookings area is on."""
+    if _bookings_state(g.tenant_id, fresh=True)["visible"]:
+        return {**templates_service.STARTERS, **templates_service.BOOKING_STARTERS}
+    return dict(templates_service.STARTERS)
+
+
+def _automation_use_labels() -> dict:
+    """"Use for ..." choices on the templates page; booking kinds only with Bookings on."""
+    show_bookings = _bookings_state(g.tenant_id, fresh=True)["visible"]
+    return {kind: label for kind, label in automations_service.USE_LABELS.items()
+            if show_bookings or kind not in automations_service.BOOKING_KINDS}
+
+
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/templates")
 @member_required
 def templates(tenant_id):
@@ -760,7 +775,8 @@ def templates(tenant_id):
     return render_template("tenant/templates.html", schema=listing["schema"],
                            templates=listing["templates"], labels=templates_service.STATUS_LABELS,
                            assigned=automations_service.assignments(settings, g.tenant_id),
-                           automation_labels=automations_service.USE_LABELS,
+                           automation_labels=_automation_use_labels(),
+                           all_automation_labels=automations_service.USE_LABELS,
                            is_owner=g.get("tenant_role") == "owner")
 
 
@@ -779,7 +795,7 @@ def templates_new(tenant_id):
             flash("Draft saved. Validate it next.")
             return _template_redirect(new_id)
         if action == "starter":
-            starter = templates_service.STARTERS.get(request.form.get("starter") or "")
+            starter = _starters().get(request.form.get("starter") or "")
             if starter:
                 draft = {**draft, **{k: v for k, v in starter.items() if k != "label"}}
         elif action == "ai":
@@ -796,7 +812,7 @@ def templates_new(tenant_id):
             draft.get("header_text"), draft.get("body_text"), draft.get("footer_text"))
     return render_template(
         "tenant/template_edit.html", template=draft, channels=own_channels,
-        languages=templates_service.LANGUAGES, starters=templates_service.STARTERS,
+        languages=templates_service.LANGUAGES, starters=_starters(),
         category_reason=category_reason, editing=False,
         validation=templates_service.validate(draft) if draft.get("body_text") else None,
         preview=templates_service.render_preview(draft),
@@ -1176,6 +1192,12 @@ def automations(tenant_id):
         variables=automations_service.VARIABLES,
         sender_enabled=automation_pump.enabled(settings),
         templates_labels=templates_service.STATUS_LABELS,
+        use_labels=automations_service.USE_LABELS,
+        kind_labels=automations_service.KIND_LABELS,
+        booking_kinds=automations_service.BOOKING_KINDS,
+        booking_message_labels=booking_reminders_service.KIND_LABELS,
+        booking_status_labels=booking_reminders_service.STATUS_LABELS,
+        bookings_visible=_bookings_state(g.tenant_id, fresh=True)["visible"],
         is_owner=g.get("tenant_role") == "owner")
 
 
@@ -1503,7 +1525,10 @@ def _render_detail(booking_id, error=None, status=200):
     data = bookings_service.booking_detail(context().settings, g.tenant_id, str(booking_id),
                                            g.tenant_role, now=_utcnow())
     return render_template("tenant/bookings_detail.html", error=error,
-                           when=_when_formatter(data["tz"]), active_tab="calendar", **data), status
+                           when=_when_formatter(data["tz"]), active_tab="calendar",
+                           message_labels=booking_reminders_service.KIND_LABELS,
+                           message_status_labels=booking_reminders_service.STATUS_LABELS,
+                           reason_labels=automations_service.REASON_LABELS, **data), status
 
 
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bookings/<uuid:booking_id>")

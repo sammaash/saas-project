@@ -151,6 +151,9 @@ TENANT_SCOPED_TABLES: tuple[tuple[str, str], ...] = (
     ("booking_time_off", "tenant_id"),
     ("bookings", "tenant_id"),
     ("booking_events", "tenant_id"),
+    # Migration 0060: booking messages work table (backend only; no DELETE grant; the
+    # provisioner reads due work only through app.automation_due_tenants()).
+    ("booking_reminders", "tenant_id"),
 )
 
 # Tables that the `authenticated` dashboard role holds no grant on at all, so a dashboard
@@ -222,6 +225,8 @@ AUTHENTICATED_INACCESSIBLE_TABLES = frozenset(
         "booking_time_off",
         "bookings",
         "booking_events",
+        # 0060: app_backend only.
+        "booking_reminders",
     }
 )
 

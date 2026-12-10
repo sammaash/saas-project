@@ -49,7 +49,7 @@ _REPLY_SQL = """
       where m.tenant_id = app.current_tenant_id() and m.direction = 'inbound'
         and c.customer_id = %s and c.channel_id = %s and m.created_at > %s
         and not (m.message_type = 'interactive'
-                 and coalesce(m.payload ->> 'action_id', '') ~ '^(consent|restock)\\.'))
+                 and coalesce(m.payload ->> 'action_id', '') ~ '^(consent|restock|booking)\\.'))
 """
 
 

@@ -24,6 +24,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from saas import booking_reminders as reminder_core
 from saas import bookings as core
 from saas.tenant_admin import tenant_admin
 from saas.tenant_context import tenant_transaction
@@ -690,7 +691,9 @@ _SETTINGS_FIELDS = (
 def get_booking_settings(settings: Settings, tenant_id: str) -> dict[str, Any]:
     """The rules exactly as ``parse_settings`` reads them back (defaults filled in)."""
     parsed = _run(settings, tenant_id, lambda cur: core.load_settings(cur))
-    return {**parsed.__dict__, "bounds": core.SETTINGS_BOUNDS, "fields": _SETTINGS_FIELDS}
+    return {**parsed.__dict__, "bounds": core.SETTINGS_BOUNDS, "fields": _SETTINGS_FIELDS,
+            "send_window_start": reminder_core.format_minutes(parsed.send_window[0]),
+            "send_window_end": reminder_core.format_minutes(parsed.send_window[1])}
 
 
 def save_booking_settings(settings: Settings, admin_id: str, tenant_id: str, form: Any) -> None:
@@ -708,6 +711,16 @@ def save_booking_settings(settings: Settings, admin_id: str, tenant_id: str, for
     if mode not in ("auto", "manual"):
         raise ServiceError("Choose whether bookings are confirmed automatically or approved manually.")
     values["auto_confirm"] = mode == "auto"
+    window_start = str(form.get("send_window_start") or "").strip()
+    window_end = str(form.get("send_window_end") or "").strip()
+    if window_start or window_end:
+        start = reminder_core._minutes(window_start)  # noqa: SLF001
+        end = reminder_core._minutes(window_end)  # noqa: SLF001
+        if start is None or end is None:
+            raise ServiceError("Sending hours must be times like 07:00.")
+        if end - start < 60:
+            raise ServiceError("Sending hours must end at least one hour after they start.")
+        values["send_window"] = {"start": window_start, "end": window_end}
 
     def work(cursor: Any) -> None:
         core.update_settings(tenant_id, values, cursor=cursor)
@@ -1048,6 +1061,18 @@ def _event_text(event: dict[str, Any], tz: Any, staff: dict[str, str]) -> str:
         return text + "."
     if kind == "note_changed":
         return "Internal note changed."
+    if kind.startswith("reminder_"):
+        from . import automations, booking_reminders  # noqa: PLC0415 - avoid an import cycle
+
+        label = booking_reminders.KIND_LABELS.get(str(detail.get("kind")), "Customer message")
+        reason = automations.REASON_LABELS.get(str(detail.get("reason")), detail.get("reason"))
+        text = {"reminder_scheduled": f"{label} scheduled for {when(detail.get('due_at'))}",
+                "reminder_sent": f"{label} sent",
+                "reminder_skipped": f"{label} not sent",
+                "reminder_stopped": f"{label} stopped",
+                "reminder_failed": f"{label} failed" if detail.get("outcome") != "unknown"
+                else f"{label}: delivery unknown"}.get(kind, label)
+        return text + (f" ({reason})." if reason else ".")
     return kind.replace("_", " ").capitalize() + "."
 
 
@@ -1097,7 +1122,10 @@ def booking_detail(settings: Settings, tenant_id: str, booking_id: str, role: st
                 (str(booking["customer_id"]),))
             row = cursor.fetchone()
             conversation_id = row[0] if row else None
-        return {"booking": booking, "timeline": timeline, "tz": cfg.tzinfo,
+        from . import booking_reminders  # noqa: PLC0415 - avoid an import cycle
+
+        messages = booking_reminders.for_booking(cursor, booking_id)
+        return {"booking": booking, "timeline": timeline, "tz": cfg.tzinfo, "messages": messages,
                 "conversation_id": str(conversation_id) if conversation_id else None,
                 "actions": _allowed_actions(booking, role, now, cfg.cancellation_cutoff_hours),
                 "phone_only": booking["customer"].get("identity_kind") == "phone_only"}

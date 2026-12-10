@@ -22,6 +22,9 @@ Depends on P1. Services, Team & hours, time off, Calendar (day/week), List, Deta
 **Split:** **2a** (enable switch, navigation, Services, Team & hours, Time off, Settings; flag off) is built; **2b** (Calendar, List, Detail, New booking/walk-in, customer, overview and inbox cards) is built too, so a salon can now be run manually (still behind the flag). See `BOOKING_DASHBOARD_DESIGN.md` §6 and §7.
 
 ## Phase 3 — Customer notifications and reminders (M–L)
+
+**Split:** **3a** (built; migration 0060) customer messages: confirmation with a "Remind me" consent button, cancellation and reschedule notices, 24 h / 2 h reminders, the send window, Automations-page rows, booking-detail message list, four starter templates. Owner decisions applied: D-3 (reminders only with a UTILITY opt-in: the tap or staff-recorded consent; phone-only contacts never), D-6 (sent while staff handle the chat, `notice=True`), D-7 (immediate kinds ignore the window). Cancellation and reschedule notices are owner switches too (default off) because each needs its own template assignment. **3b** (next): staff VERIFY, staff new-booking alert, daily schedule (`booking_staff_digests`, migration 0061).
+
 Depends on P1 and production approval of 0055–0057. Migration 0059, `booking_reminders.py`, pump registration (batched), consent button, templates, Automations page rows, send-window policy. Sub-order: confirmation/cancellation/reschedule → 24 h/2 h reminders → staff new-booking alert (dashboard first, WhatsApp later). Exit: reminders delivered exactly once in staging with fake Meta.
 
 ## Phase 4 — WhatsApp AI booking (L)
