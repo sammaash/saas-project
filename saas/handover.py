@@ -36,7 +36,21 @@ STATUSES = ("pending", "notified", "in_progress", "resolved", "failed")
 
 #: Why the handover was needed. Keeping this explicit is what distinguishes an unlisted
 #: product from an existing product whose requested variant is unavailable.
-REASONS = ("unlisted_product", "unavailable_variant", "custom_order", "customer_request")
+REASONS = ("unlisted_product", "unavailable_variant", "custom_order", "customer_request",
+           "booking_request")
+
+#: Bookings Phase 4a (migration 0062 widens the table CHECK). The model may record it only for a
+#: tenant with bookings enabled (``ToolContext.bookings_enabled``); otherwise it is coerced exactly
+#: as an unknown reason always was.
+BOOKING_REQUEST = "booking_request"
+
+#: Dashboard labels for reasons that need wording; every other reason keeps showing as stored.
+REASON_LABELS = {BOOKING_REQUEST: "Booking request"}
+
+
+def reason_label(reason: Any) -> str:
+    """The dashboard text for a stored handover reason."""
+    return REASON_LABELS.get(str(reason or ""), str(reason or ""))
 
 #: Statuses a member of staff may move a request to from the dashboard.
 STAFF_STATUSES = ("pending", "in_progress", "resolved")

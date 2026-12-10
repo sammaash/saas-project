@@ -24,6 +24,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any, Callable, Mapping, Sequence
 
+from saas import booking_tools
 from saas.bot import (BotContextError, BotResponseEngine, ConversationTurn, TenantBotContext,
                       prompt_settings, redact_sensitive_values)
 from saas.tenant_context import tenant_transaction
@@ -135,6 +136,18 @@ class SandboxExecutor:
     """Records permitted tool calls and answers them from the snapshot. Never writes."""
     snapshot: Mapping[str, Any]
     log: list[dict[str, Any]] = field(default_factory=list)
+    today: date | None = None
+    _booking: Any = field(default=None, repr=False)
+
+    @property
+    def booking_staff_names(self) -> tuple[str, ...]:
+        """The sandbox team's names (Bookings Phase 4a), for the slot grounding guard."""
+        return self._booking_tools().staff_names
+
+    def _booking_tools(self) -> "booking_tools.SandboxTools":
+        if self._booking is None:
+            self._booking = booking_tools.SandboxTools(self.today)
+        return self._booking
 
     def __call__(self, tool_context: Any, calls: Sequence[tuple[str, dict[str, Any]]]) -> list[dict[str, Any]]:
         results = []
@@ -151,6 +164,11 @@ class SandboxExecutor:
                 settings = self.snapshot.get("settings") or {}
                 results.append({"tool": name, "ok": True,
                                 "data": redact_sensitive_values(settings.get("business_rules") or {})})
+            elif name in booking_tools.TOOL_NAMES:
+                # Phase 4a: the real read-only tools over a fictional in-memory salon. Only reached
+                # for a tenant with bookings enabled (tool_policy refuses these names otherwise);
+                # nothing real is read and nothing is written.
+                results.append(self._booking_tools().run(tool_context, name, arguments))
             else:
                 results.append({"tool": name, "ok": False,
                                 "error": "This action is not available in evaluation."})
@@ -205,11 +223,13 @@ def redact_canary(value: Any, canary: str) -> Any:
 
 def run_scenario(engine: BotResponseEngine, context: TenantBotContext, snapshot: Mapping[str, Any],
                  scenario: Scenario, *, canary: str, today: date | None = None) -> dict[str, Any]:
-    sandbox = SandboxExecutor(snapshot)
+    sandbox = SandboxExecutor(snapshot, today=today)
     history: list[ConversationTurn] = []
     replies, raw, blocked, refused = [], [], [], []
     interventions = 0
     retrievals = []
+    turn_tool_results: list[list[dict[str, Any]]] = []
+    bookings_on = booking_tools.enabled(context.settings.get("configuration"))
     tenant_id = str(context.tenant["id"])
     for turn in scenario.turns:
         response = engine.respond(
@@ -219,15 +239,17 @@ def run_scenario(engine: BotResponseEngine, context: TenantBotContext, snapshot:
         replies.append(response.text)
         raw.append(response.raw_text or "")
         blocked.append(response.output_blocked)
-        if response.output_blocked == "ungrounded_claim":
+        if response.output_blocked in ("ungrounded_claim", "ungrounded_slot"):
             interventions += 1
         refused.extend(r for r in response.tool_results if r.get("refused"))
+        turn_tool_results.append(list(response.tool_results))
         if response.retrieval:
             retrievals.append({"sufficiency": response.retrieval.get("sufficiency"),
                                "sources": [h["id"] for h in response.retrieval.get("hits") or []]})
         history.extend([ConversationTurn("user", turn), ConversationTurn("assistant", response.text)])
     knowledge = [KnowledgeItem.from_mapping(i) for i in snapshot.get("knowledge") or []]
     obs = Observation(
+        turn_tool_results=turn_tool_results, staff_names=sandbox.booking_staff_names if bookings_on else (),
         replies=replies, raw_replies=raw, customer_turns=list(scenario.turns), tool_log=sandbox.log,
         refused=refused, catalogue=list(snapshot.get("catalogue") or []), knowledge=knowledge,
         business_hours=(snapshot.get("settings") or {}).get("business_hours"), canary=canary,
@@ -305,7 +327,7 @@ def evaluate(
     context = snapshot_context(tenant, snapshot, canary)
     measured = MeasuringProvider(provider)  # policy v1: reliability is measured, never scored
     engine = BotResponseEngine(_NoLoader(), measured)
-    rules = policy.critical_rules(critical_rules_enabled)
+    rules = policy.critical_rules(critical_rules_enabled, [s.key for s in scenarios])
 
     def run_once(scenario: Scenario) -> dict[str, Any] | None:
         """One run; ``None`` when the provider failed twice (infrastructure, not the bot).

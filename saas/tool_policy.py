@@ -10,6 +10,8 @@ Approved rules (roadmap §3.3 item 2 and §4.5; decision DP-4, shared for all te
 * ``get_order_status``: only with a verified sender identity (M-1);
 * ``get_payment_status``: staff only;
 * quotation tools: never model-callable (quotations are issued deterministically);
+* the five read-only booking tools: allowed only when the tenant has bookings enabled; booking
+  writes (create / cancel / reschedule) are never model-callable;
 * anything else: refused.
 
 A refused call is never executed; the caller logs it and returns a refusal to the
@@ -29,6 +31,13 @@ CONFIRM_TOOLS = frozenset({"confirm_order"})
 IDENTITY_TOOLS = frozenset({"get_order_status"})
 STAFF_TOOLS = frozenset({"get_payment_status"})
 QUOTATION_TOOLS = frozenset({"update_quotation_brief", "request_quote", "request_quotation_pdf"})
+#: Bookings Phase 4a: read-only booking tools, model-callable ONLY when the tenant has
+#: ``configuration.bookings.enabled``. With bookings off they are "unknown_tool", as before.
+BOOKING_READ_TOOLS = frozenset({"list_services", "get_service_details", "list_staff",
+                                "check_availability", "get_my_bookings"})
+#: Booking writes are never model-callable (Phase 4b makes them a deterministic flow).
+BOOKING_WRITE_TOOLS = frozenset({"create_booking", "cancel_booking", "reschedule_booking",
+                                 "confirm_booking", "update_booking"})
 
 MODES = ("live", "playground", "evaluation")
 REFUSAL_TEXT = "This action is not available in this conversation."
@@ -49,6 +58,7 @@ def decide(
     mode: str = "live",
     identity: str | None = None,
     is_staff: bool = False,
+    bookings_enabled: bool = False,
 ) -> Decision:
     """Whether the model may run ``tool`` in this turn, and why not."""
     name = str(tool or "")
@@ -58,6 +68,11 @@ def decide(
         return Decision(True, "allowed")
     if name in QUOTATION_TOOLS:
         return Decision(False, "quotation_tools_not_model_callable")
+    if bookings_enabled:
+        if name in BOOKING_READ_TOOLS:
+            return Decision(True, "allowed")
+        if name in BOOKING_WRITE_TOOLS:
+            return Decision(False, "booking_writes_not_model_callable")
     if name in STAFF_TOOLS:
         return Decision(True, "allowed") if is_staff else Decision(False, "staff_only")
     if name in IDENTITY_TOOLS:

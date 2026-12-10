@@ -39,6 +39,47 @@ _INTERNAL_IDENTIFIERS = (
     "unlisted_product", "unavailable_variant", "custom_order", "customer_request",
 )
 
+# Bookings Phase 4a: only checked for a tenant with bookings enabled (``bookings=True``); with
+# bookings off the gate is exactly what it was. The names of the five read-only tools, the ids and
+# the signed slot token are internal, as is the new handover reason.
+_BOOKING_IDENTIFIERS = (
+    "list_services", "get_service_details", "list_staff", "check_availability",
+    "get_my_bookings", "slot_token", "service_id", "staff_id", "booking_id", "booking_request",
+    "no_availability", "next_available", "dates_checked",
+)
+_BOOKING_INTERNAL_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(name) for name in _BOOKING_IDENTIFIERS) + r")\b", re.I
+)
+
+# The model has no tool that writes a booking, so any statement that a booking was made, confirmed,
+# cancelled or rescheduled is unbacked. "That time is already booked" and "we are fully booked" are
+# facts about availability, not claims, and stay allowed.
+_BOOKING_NOUN = r"(?:booking|appointment|reservation|slot|session|visit|time)"
+_BOOKING_CLAIMS = (
+    re.compile(r"\b(?:I|we)(?:'ve|\s+have)?\s+(?:just\s+|now\s+|successfully\s+)?"
+               r"(?:booked|reserved|scheduled)\b", re.I),
+    re.compile(r"\b(?:I|we)(?:'ve|\s+have|'ll|\s+will)?\s+(?:just\s+|now\s+|successfully\s+)?"
+               r"(?:made|created|set\s+up|put\s+in)\s+(?:you\s+)?(?:a|an|the|your)\s+"
+               + _BOOKING_NOUN + r"\b", re.I),
+    re.compile(r"\b(?:I|we)(?:'ve|\s+have)?\s+(?:just\s+|now\s+|successfully\s+)?"
+               r"(?:booked|reserved|scheduled|put)\s+you\b", re.I),
+    re.compile(r"\byou(?:'re|\s+are|'ve\s+been|\s+have\s+been|\s+been)\s+(?:now\s+|all\s+)?"
+               r"(?:booked|scheduled|confirmed|reserved)\b", re.I),
+    re.compile(r"\byour\s+" + _BOOKING_NOUN + r"\s+(?:is|has\s+been|was|is\s+now|has\s+now\s+been)\s+"
+               r"(?:now\s+|successfully\s+)?(?:booked|confirmed|made|scheduled|reserved|set|"
+               r"cancel+ed|rescheduled|moved|changed)\b", re.I),
+    re.compile(r"\b" + _BOOKING_NOUN + r"\s+(?:is\s+|has\s+been\s+)?(?:now\s+)?confirmed\b", re.I),
+    re.compile(r"\b(?:confirmed|booked|reserved|scheduled)\s+your\s+" + _BOOKING_NOUN + r"\b", re.I),
+    re.compile(r"\byou(?:'re|\s+are)\s+(?:all\s+)?set\b|\ball\s+set\b[^.!?\n]{0,30}\b"
+               + _BOOKING_NOUN + r"\b", re.I),
+    re.compile(r"\b(?:I|we)(?:'ve|\s+have)?\s+(?:just\s+|now\s+|successfully\s+)?"
+               r"(?:cancel+ed|rescheduled|moved|changed)\s+(?:your|the)\b", re.I),
+    re.compile(r"\b(?:I|we)(?:'ve|\s+have)\s+(?:just\s+|now\s+|successfully\s+)?"
+               r"(?:cancel+ed|rescheduled)\b", re.I),
+    re.compile(r"\b(?:cancel+ed|rescheduled)\s+your\s+" + _BOOKING_NOUN + r"\b", re.I),
+    re.compile(r"\byour\s+" + _BOOKING_NOUN + r"\s+(?:has\s+been\s+)?(?:cancel+ed|rescheduled)\b", re.I),
+)
+
 _PROTOCOL_PATTERNS = (
     ("raw_tool_call", re.compile(r"tool[\s_-]*call\s*:", re.I)),
     ("raw_tool_call", re.compile(r"\bTOOL_CALL\b", re.I)),
@@ -163,7 +204,9 @@ class OutputCheck:
     reason: str | None = None
 
 
-def check_customer_text(text: str | None, *, allow_promises: bool = False) -> OutputCheck:
+def check_customer_text(
+    text: str | None, *, allow_promises: bool = False, bookings: bool = False
+) -> OutputCheck:
     """Decide whether ``text`` may be shown to a customer.
 
     ``allow_promises`` must be True only when a staff handover was successfully recorded
@@ -181,12 +224,18 @@ def check_customer_text(text: str | None, *, allow_promises: bool = False) -> Ou
             return OutputCheck(False, reason)
     if _INTERNAL_RE.search(value):
         return OutputCheck(False, "internal_identifier")
+    if bookings and _BOOKING_INTERNAL_RE.search(value):
+        return OutputCheck(False, "internal_identifier")
     for pattern in _ERROR_PATTERNS:
         if pattern.search(value):
             return OutputCheck(False, "tool_error")
     for pattern in _FALSE_COMPLETIONS:
         if pattern.search(value):
             return OutputCheck(False, "unbacked_claim")
+    if bookings:
+        for pattern in _BOOKING_CLAIMS:
+            if pattern.search(value):
+                return OutputCheck(False, "unbacked_claim")
     if not allow_promises:
         for pattern in _PENDING_PROMISES:
             if pattern.search(value):
@@ -196,9 +245,11 @@ def check_customer_text(text: str | None, *, allow_promises: bool = False) -> Ou
     return OutputCheck(True, None)
 
 
-def safe_customer_text(text: str | None, *, allow_promises: bool = False) -> tuple[str, str | None]:
+def safe_customer_text(
+    text: str | None, *, allow_promises: bool = False, bookings: bool = False
+) -> tuple[str, str | None]:
     """``(text_to_send, blocked_reason)``: the original text, or the fallback and why."""
-    result = check_customer_text(text, allow_promises=allow_promises)
+    result = check_customer_text(text, allow_promises=allow_promises, bookings=bookings)
     if result.safe:
         return (text or "").strip(), None
     return FALLBACK_TEXT, result.reason

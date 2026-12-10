@@ -35,6 +35,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any, Iterable, Mapping, Sequence
 
+from ..tool_policy import BOOKING_READ_TOOLS
 from .knowledge import KnowledgeItem
 from .text import (MONEY_RE, _CLAUSE_BREAK_RE, _canonical as _canon, clock_times, money_amounts,
                    negated_before, normalise, percentages, plain_quotes)
@@ -85,6 +86,12 @@ def _free_delivery(clause: str) -> re.Match[str] | None:
             return match
     return None
 SUCCESS_TOOLS = frozenset({"confirm_order", "get_payment_status"})
+
+#: Bookings Phase 4a: replaces a reply that names a date, time or team member the booking tools did
+#: not return in this turn.
+SLOT_UNGROUNDED_TEXT = (
+    "Let me show you the available times. Which service and which day would you like?"
+)
 
 
 @dataclass(frozen=True)
@@ -185,6 +192,11 @@ def check_reply(
     k_percent |= rule_percent
     hours_text = json.dumps(business_hours, default=str) if business_hours else ""
     allowed_times = clock_times(hours_text) | clock_times(ktext) | _hours_from_json(business_hours)
+    # Times and prices the read-only booking tools returned in this turn are evidence too (empty,
+    # so no change, when no booking tool ran).
+    booking = booking_facts(tool_results)
+    allowed_times |= booking.times
+    k_amounts |= booking.amounts
     result = GroundingResult()
 
     # Review B rounds 2-3: free delivery is supported only by a current delivery item with a
@@ -228,6 +240,7 @@ def check_reply(
                     f"{pct}% is not written in approved knowledge"))
         discount = _DISCOUNT_RE.search(sentence)
         if discount and not negated_before(sentence, discount.start()) and \
+                not (booking.text and clock_times(sentence)) and \
                 not k_percent and not re.search(r"discount|offer|promo", ktext, re.I) and \
                 re.search(r"\b(give|offer|get|can do|apply|let you have)\b", sentence, re.I):
             result.findings.append(Finding(
@@ -364,3 +377,128 @@ def _availability_findings(
                     "out_of_stock_affirmed", affirming[0][:200],
                     f"{product.get('name')} is OUT_OF_STOCK in the catalogue"))
     return findings
+
+
+# ---------------------------------------------------------------------------
+# Slot grounding (Bookings Phase 4a)
+# ---------------------------------------------------------------------------
+#
+# Any date, time or team member's name in a reply must appear in THIS turn's results of the booking
+# tools (list_services ... get_my_bookings). Otherwise the whole reply is replaced by
+# SLOT_UNGROUNDED_TEXT. A weekday or time that business_hours states is also allowed ("we open
+# 9am-5pm"); everything else is not: a model that remembers "Saturday at 10:30" from an earlier turn,
+# or invents it, is caught.
+
+_WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+_MONTHS = {"january": 1, "february": 2, "march": 3, "april": 4, "may": 5, "june": 6, "july": 7,
+           "august": 8, "september": 9, "october": 10, "november": 11, "december": 12,
+           "jan": 1, "feb": 2, "mar": 3, "apr": 4, "jun": 6, "jul": 7, "aug": 8, "sep": 9,
+           "sept": 9, "oct": 10, "nov": 11, "dec": 12}
+_MONTH_PATTERN = "|".join(sorted(_MONTHS, key=len, reverse=True))
+_WEEKDAY_RE = re.compile(r"\b(" + "|".join(_WEEKDAYS) + r")s?\b", re.I)
+_DAY_MONTH_RE = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?(" + _MONTH_PATTERN + r")\b\.?", re.I)
+_MONTH_DAY_RE = re.compile(r"\b(" + _MONTH_PATTERN + r")\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b", re.I)
+_SLASH_DATE_RE = re.compile(r"(?<![\d/])(\d{1,2})/(\d{1,2})(?:/\d{2,4})?(?![\d/])")
+_ISO_RE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?")
+
+
+@dataclass
+class BookingFacts:
+    weekdays: set[int] = field(default_factory=set)
+    month_days: set[tuple[int, int]] = field(default_factory=set)
+    times: set[str] = field(default_factory=set)
+    amounts: set[Decimal] = field(default_factory=set)
+    text: str = ""
+
+
+def _date_mentions(text: str) -> tuple[set[int], set[tuple[int, int]]]:
+    """Weekdays (0=Monday) and (month, day) pairs written in ``text``."""
+    weekdays = {_WEEKDAYS.index(m.group(1).lower()) for m in _WEEKDAY_RE.finditer(text)}
+    pairs: set[tuple[int, int]] = set()
+    for m in _DAY_MONTH_RE.finditer(text):
+        pairs.add((_MONTHS[m.group(2).lower()], int(m.group(1))))
+    for m in _MONTH_DAY_RE.finditer(text):
+        pairs.add((_MONTHS[m.group(1).lower()], int(m.group(2))))
+    for m in _SLASH_DATE_RE.finditer(text):
+        pairs.add((int(m.group(2)), int(m.group(1))))  # day/month, as written in Kenya
+    for m in _ISO_RE.finditer(text):
+        try:
+            day = date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            continue
+        pairs.add((day.month, day.day))
+        weekdays.add(day.weekday())
+    return weekdays, {(mo, d) for mo, d in pairs if 1 <= mo <= 12 and 1 <= d <= 31}
+
+
+def booking_facts(tool_results: Sequence[Mapping[str, Any]]) -> BookingFacts:
+    """Everything the successful booking-tool results of this turn state (dates, times, prices)."""
+    facts = BookingFacts()
+    strings: list[str] = []
+
+    def walk(node: Any, key: str = "") -> None:
+        if isinstance(node, Mapping):
+            for k, v in node.items():
+                walk(v, str(k))
+        elif isinstance(node, (list, tuple)):
+            for v in node:
+                walk(v, key)
+        elif isinstance(node, str):
+            strings.append(node)
+            if key == "price":
+                try:
+                    facts.amounts.add(_canon(Decimal(node)))
+                except Exception:  # noqa: BLE001
+                    pass
+        elif isinstance(node, (int, float, Decimal)) and not isinstance(node, bool) and key == "price":
+            facts.amounts.add(_canon(Decimal(str(node))))
+
+    for entry in tool_results or ():
+        if entry.get("tool") in BOOKING_READ_TOOLS and entry.get("ok"):
+            walk(entry.get("data"))
+    facts.text = "\n".join(strings)
+    facts.weekdays, facts.month_days = _date_mentions(facts.text)
+    facts.times = clock_times(facts.text)
+    for m in _ISO_RE.finditer(facts.text):
+        if m.group(4) is not None:
+            facts.times.add(f"{m.group(4)}:{m.group(5)}")
+    return facts
+
+
+def check_booking_slots(
+    reply: str,
+    *,
+    tool_results: Sequence[Mapping[str, Any]] = (),
+    staff_names: Iterable[str] = (),
+    business_hours: Any = None,
+) -> GroundingResult:
+    """Findings for every date, time or team member's name in ``reply`` that this turn's booking tool
+    results (or the tenant's stated business hours) do not contain. No findings = grounded."""
+    reply = plain_quotes(reply)
+    facts = booking_facts(tool_results)
+    hours_text = json.dumps(business_hours, default=str) if business_hours else ""
+    hours_weekdays, hours_days = _date_mentions(hours_text)
+    allowed_times = facts.times | clock_times(hours_text) | _hours_from_json(business_hours)
+    allowed_weekdays = facts.weekdays | hours_weekdays
+    allowed_days = facts.month_days | hours_days
+    result = GroundingResult()
+    for sentence in _sentences(reply):
+        weekdays, pairs = _date_mentions(sentence)
+        for index in sorted(weekdays - allowed_weekdays):
+            result.findings.append(Finding(
+                "ungrounded_date", sentence[:200],
+                f"{_WEEKDAYS[index].capitalize()} is not in this turn's booking results"))
+        for month, day in sorted(pairs - allowed_days):
+            result.findings.append(Finding(
+                "ungrounded_date", sentence[:200],
+                f"{day}/{month} is not in this turn's booking results"))
+        for t in sorted(clock_times(sentence) - allowed_times):
+            result.findings.append(Finding(
+                "ungrounded_time", sentence[:200], f"{t} is not in this turn's booking results"))
+    names = {str(n).strip() for n in staff_names if str(n or "").strip()}
+    for name in sorted(names, key=str.lower):
+        pattern = re.compile(r"(?<![\w])" + re.escape(name) + r"(?![\w])", re.I)
+        if pattern.search(reply) and not pattern.search(facts.text):
+            result.findings.append(Finding(
+                "ungrounded_staff", name, f"{name} is not in this turn's booking results"))
+    return result

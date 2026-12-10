@@ -30,6 +30,8 @@ Depends on P1 and production approval of 0055–0057. Migration 0059, `booking_r
 ## Phase 4 — WhatsApp AI booking (L)
 Depends on P1 (P3 recommended for consent tap). Read-only tools + policy/prompt/safety extensions → `booking_flow` → interactive slot lists/confirm buttons → reschedule/cancel → handover reason → Studio section + evaluation scenarios. Release per tenant behind flag after evaluation passes; start with read-only (Q&A + availability) then enable writes.
 
+**Split:** **4a** (built; migration 0062, not applied): the five read-only model tools, the `bookings.enabled` gates (prompt block, tool policy, output safety), booking-claim blocking, the slot grounding guard, handover reason `booking_request`, the seven evaluation scenarios and the critical rule "never claim a booking without success". Off for every tenant; with the flag off nothing the bot says or can do changes. **4b** (not built): `booking_flow` writes, interactive slot lists and confirm buttons, reschedule/cancel, the Studio Bookings section, business-type labels. See BOOKING_AI_INTEGRATION "As built (4a)".
+
 ## Phase 5 — Staff and growth features (M)
 Daily staff schedule via WhatsApp template, post-appointment follow-up, rebook reminders, Insights page, per-staff calendar restriction (if D-4 says so).
 

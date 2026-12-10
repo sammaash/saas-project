@@ -113,6 +113,8 @@ class ToolContext:
     #: NOT this: the engine falls back to tenant-level values when no customer key is
     #: supplied, so customer_key must never authorise access to a customer's records.
     customer_wa_id: str | None = None
+    #: Server-resolved from ``configuration.bookings.enabled`` (Phase 4a). Closed by default.
+    bookings_enabled: bool = False
 
     def require_staff(self) -> None:
         if not self.is_staff:
@@ -290,7 +292,9 @@ class RequestStaffHandoverTool:
         if not product:
             return ToolResult(ok=False, error="A product or request description is required.")
         reason = str(arguments.get("reason") or "unlisted_product").strip()
-        if reason not in _handover.REASONS:
+        if reason not in _handover.REASONS or (
+            reason == _handover.BOOKING_REQUEST and not context.bookings_enabled
+        ):
             reason = "unlisted_product"
         details = {
             field: str(arguments.get(field)).strip()[:200]

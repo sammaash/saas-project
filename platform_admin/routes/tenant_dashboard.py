@@ -388,6 +388,7 @@ def handovers(tenant_id):
     summary = handover_service.status_summary(settings, g.tenant_id, hide_simulator=True)
     return render_template(
         "tenant/handovers.html", rows=rows, summary=summary,
+        reason_label=handover_service.reason_label,
         fmt_time=_time_formatter(_tenant_zone(settings)),
     )
 

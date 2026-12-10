@@ -128,6 +128,10 @@ def reply_hands_off_to_staff(text: str, settings_document: dict[str, Any] | None
 # arrived was told staff would "confirm whether we can make it".
 PRODUCT_REASONS = frozenset({"unlisted_product", "unavailable_variant", "custom_order"})
 
+#: Dashboard wording for a stored reason (Phase 4a: ``booking_request`` shows as "Booking request";
+#: every other reason is shown as stored, as before).
+reason_label = handover_store.reason_label
+
 
 def _is_product_reason(reason: str | None) -> bool:
     # None keeps the original product wording for callers that do not pass a reason.
