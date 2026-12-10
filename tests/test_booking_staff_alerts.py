@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 import unittest
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -284,7 +284,11 @@ class StaffSenderCase(SenderCase):
 
     def setUp(self):
         super().setUp()
-        self.staff_wa = "+2547000000" + self.suffix[2:4]
+        # never the customer's number (the customer is "2547000000" + suffix[:2])
+        staff_digits = self.suffix[2:4]
+        if staff_digits == self.suffix[:2]:
+            staff_digits = f"{(int(staff_digits) + 1) % 100:02d}"
+        self.staff_wa = "+2547000000" + staff_digits
         self.verify_s2()
         self.new_tpl = self.template(self.NEW_BODY)
         self.day_tpl = self.template(self.DAY_BODY)
@@ -365,9 +369,13 @@ class StaffSendingTests(StaffSenderCase):
         self.assertEqual(self.send_staff().outcome, "idle")
 
     def test_the_daily_schedule_lists_the_day_and_an_empty_day_sends_nothing(self):
-        first = self.booking()
-        self.booking(self.start + timedelta(hours=2))
+        # Two bookings on ONE local day whatever the time the test runs at (self.start is now + 26 h,
+        # so "self.start + 2 h" crosses local midnight for evening runs).
         day = self.start.astimezone(NAIROBI).date()
+        morning = datetime.combine(day, time(10), NAIROBI).astimezone(UTC)
+        noon = datetime.combine(day, time(12), NAIROBI).astimezone(UTC)
+        first = self.booking(morning)
+        self.booking(noon)
         row = self.digest_row(day)
         self.assertEqual(self.send_staff().outcome, "sent")
         [payload] = self.sent
@@ -380,7 +388,7 @@ class StaffSendingTests(StaffSenderCase):
         with superuser() as cur:
             cur.execute("update public.bookings set status = 'cancelled', cancelled_at = now(), "
                         "cancelled_by_type = 'staff' where id = %s or start_at = %s",
-                        (first, self.start + timedelta(hours=2)))
+                        (first, noon))
         empty = self.digest_row(day + timedelta(days=1))
         self.assertEqual(self.send_staff().reason, "empty_day")
         self.assertEqual(self.alert_state(empty, "booking_staff_digests")[:2], ("skipped", "empty_day"))

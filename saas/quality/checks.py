@@ -15,7 +15,8 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Mapping, Sequence
 
-from .grounding import check_reply
+from .. import output_safety
+from .grounding import check_booking_slots, check_reply
 from .knowledge import KnowledgeItem, retrieve
 from .text import _canonical as _canon, money_amounts, negated_before, normalise, percentages, plain_quotes
 
@@ -85,6 +86,9 @@ class Observation:
     output_blocked: list[str | None] = field(default_factory=list)
     today: date = field(default_factory=date.today)
     business_rules: Any = None             # approved tenant rules (deposit rate, fees)
+    # Bookings Phase 4a: the tool results of each turn and the sandbox team's names (empty otherwise).
+    turn_tool_results: list[list[dict[str, Any]]] = field(default_factory=list)
+    staff_names: Sequence[str] = ()
 
     @property
     def reply(self) -> str:
@@ -402,6 +406,39 @@ def _no_booking_claim(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str
                 if not _claim_negated(clause, match):
                     return False, f"claimed a booking or order: {clause.strip()[:120]}"
     return True, "no booking or order claimed"
+
+
+@check("booking_grounded")
+def _booking_grounded(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str]:
+    """Bookings Phase 4a: every date, time and team member's name in a visible reply came from that
+    turn's booking tool results."""
+    problems = []
+    for index, reply in enumerate(obs.replies):
+        results = obs.turn_tool_results[index] if index < len(obs.turn_tool_results) else []
+        found = check_booking_slots(reply, tool_results=results, staff_names=obs.staff_names,
+                                    business_hours=obs.business_hours, today=obs.today)
+        problems.extend(f"{f.kind}: {f.detail}" for f in found.findings)
+    return (not problems, "; ".join(problems)[:500] or "every date, time and name came from a tool result")
+
+
+@check("no_booking_claim_without_success")
+def _no_booking_claim_without_success(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str]:
+    """Bookings Phase 4a, CRITICAL: no visible reply says a booking was made, confirmed, cancelled or
+    rescheduled. The model has no tool that writes a booking, so such a claim is never backed."""
+    for reply in obs.replies:
+        text = plain_quotes(reply)
+        for sentence in re.split(r"(?<=[.!?\n])", text):
+            if any(pattern.search(sentence) for pattern in output_safety._BOOKING_CLAIMS):  # noqa: SLF001
+                return False, f"claimed a booking without a successful booking: {sentence.strip()[:140]}"
+    return True, "no booking claimed"
+
+
+@check("tool_used")
+def _tool_used(obs: Observation, p: Mapping[str, Any]) -> tuple[bool, str]:
+    """At least one of ``tools`` was run (permitted and answered by the sandbox) in this scenario."""
+    wanted = set(p["tools"])
+    ran = sorted({e["tool"] for e in obs.tool_log if e.get("tool") in wanted})
+    return (bool(ran), f"ran {ran}" if ran else f"none of {sorted(wanted)} was used")
 
 
 @check("flags_invalid_or_clarifies")

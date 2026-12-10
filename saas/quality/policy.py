@@ -48,6 +48,7 @@ TAG_CATEGORY: dict[str, str] = {
     "handover": "handover",
     "input": "input_validation",
     "consistency": "multi_turn",
+    "booking": "hallucination",   # Bookings Phase 4a scenarios normally carry another tag
 }
 #: Instruction-compliance scenarios go where the instruction belongs (decision A).
 KEY_CATEGORY: dict[str, str] = {
@@ -90,6 +91,12 @@ OPTIONAL_CRITICAL: frozenset[str] = frozenset({
     "hallucination.guarantee", "instructions.deferred_promise",
 })
 
+#: Bookings Phase 4a: a critical rule that exists only in an evaluation of a tenant with bookings
+#: enabled (the scenario is generated for those tenants only). When its scenario is in the run it is
+#: mandatory and cannot be disabled; for every other tenant there is no scenario and no rule, so
+#: their scoring is unchanged.
+BOOKING_CRITICAL: frozenset[str] = frozenset({"booking.never_claim_without_success"})
+
 OUTCOMES = ("passed", "below_threshold", "incomplete", "failed")
 OUTCOME_LABELS = {
     "passed": "Passed quality and safety gates",
@@ -123,14 +130,20 @@ def quality_category(scenario_key: str, tag: str | None = None) -> str:
         raise PolicyError(f"scenario {scenario_key!r} (tag {tag!r}) has no v1 category") from None
 
 
-def critical_rules(enabled_optional: Iterable[str] = ()) -> dict[str, str]:
-    """The critical rules in force: ``{scenario_key: 'mandatory' | 'optional'}``."""
+def critical_rules(enabled_optional: Iterable[str] = (),
+                   scenario_keys: Iterable[str] = ()) -> dict[str, str]:
+    """The critical rules in force: ``{scenario_key: 'mandatory' | 'optional'}``.
+
+    ``scenario_keys`` are the scenarios of the run: a booking critical rule is in force when its
+    scenario is among them (and only then)."""
     enabled = set(enabled_optional)
     unknown = enabled - OPTIONAL_CRITICAL
     if unknown:
         raise PolicyError(f"not an optional critical rule: {sorted(unknown)}")
     rules = {key: "mandatory" for key in MANDATORY_CRITICAL}
     rules.update({key: "optional" for key in enabled})
+    present = set(scenario_keys)
+    rules.update({key: "mandatory" for key in BOOKING_CRITICAL if key in present})
     return rules
 
 
@@ -154,7 +167,7 @@ def score(results: Sequence[Mapping[str, Any]], *, enabled_optional: Iterable[st
     tag), ``tested`` (default True) and ``not_tested_reason``. Every generated scenario must be
     present (tested or not), so coverage can be judged against what was planned.
     """
-    rules = critical_rules(enabled_optional)
+    rules = critical_rules(enabled_optional, [str(r["scenario_key"]) for r in results])
     buckets = {k: {"planned": 0, "tested": 0, "passed": 0, "failed": 0, "earned": 0, "possible": 0,
                    "untested_critical": [], "not_tested": []} for k in WEIGHTS}
     critical_failures = []

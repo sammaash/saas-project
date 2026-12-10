@@ -1,0 +1,56 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1017",
+ "revision": 0,
+ "status": "completed",
+ "summary": "Bookings Phase 4a: five read-only model tools (list_services, get_service_details, list_staff, check_availability, get_my_bookings) in saas/booking_tools.py, reading only through saas/bookings.py (two small reads added there: get_tenant_basics, find_customer_id). Tenant and customer come only from the server-built ToolContext; unknown arguments (tenant_id, customer_id...) are refused; each tool validates its own arguments. check_availability: range <= 14 days, <= 20 slots, explicit no_availability with a next_available hint, HMAC slot_token from the existing make_slot_token (tenant, service, staff, start, 10-minute expiry).\n\nEverything is gated on configuration.bookings.enabled: tool_policy (booking writes are never model-callable), the BOOKING_PROMPT block in _system_prompt, output_safety identifiers and booking-claim blocking (unbacked_claim), and the new slot grounding guard in saas/quality/grounding.py (dates, times and team names must come from this turn's booking tool results, else the reply becomes 'Let me show you the available times...'). It runs whenever bookings are on, in live and evaluation. With bookings off, prompts, allowed tools and replies are unchanged: a golden fingerprint recorded on base commit 53a0a8d is compared in a test, for a product tenant and a services tenant.\n\nrequest_staff_handover gains reason booking_request (REASONS, label shown on the tenant Handovers page; coerced as before when bookings are off). Migration 0062 widens handover_requests_reason_check; it was NOT applied to any real database. Seven evaluation scenarios run against an in-memory sandbox salon (nothing real read or written); booking.never_claim_without_success is a mandatory critical rule whenever it is in the run. Docs: 'As built (4a)' section and roadmap updated.",
+ "changes": [
+  "saas/booking_tools.py",
+  "saas/bookings.py",
+  "saas/bot.py",
+  "saas/tool_policy.py",
+  "saas/tools.py",
+  "saas/output_safety.py",
+  "saas/handover.py",
+  "saas/quality/grounding.py",
+  "saas/quality/scenarios.py",
+  "saas/quality/checks.py",
+  "saas/quality/evaluation.py",
+  "saas/quality/policy.py",
+  "platform_admin/services/handover.py",
+  "platform_admin/routes/tenant_dashboard.py",
+  "platform_admin/templates/tenant/handovers.html",
+  "db/migrations/0062_booking_handover_reason.sql",
+  "tests/test_booking_tools.py",
+  "tests/bookings_off_probe.py",
+  "tests/bookings_off_golden.json",
+  "tests/test_migration_0062_path.py",
+  "tests/test_bookings_db.py",
+  "tests/test_s3_conversation_state.py",
+  "docs/booking/BOOKING_AI_INTEGRATION.md",
+  "docs/booking/BOOKING_IMPLEMENTATION_ROADMAP.md"
+ ],
+ "tests": [
+  {
+   "command": "GitHub Actions run 48560932693 (workflow_dispatch on branch claude/samma-t1017, commit 4632796): isolation-tests and ui-screenshots",
+   "passed": true,
+   "summary": "both jobs concluded success; the code is identical to the final commit (only the report file is added after it)",
+   "output_tail": "isolation-tests success; ui-screenshots success"
+  },
+  {
+   "command": "python -m unittest tests.test_booking_tools (local PostgreSQL 16)",
+   "passed": true,
+   "summary": "77 tests OK (off-means-unchanged, exact tool lists, tools, tenant isolation, slot tokens, guards, scenarios, handover, dashboard label)",
+   "output_tail": "Ran 77 tests ... OK"
+  },
+  {
+   "command": "python -m unittest tests.test_migration_0062_path (local PostgreSQL 16, Supabase role emulation, as non-root user)",
+   "passed": true,
+   "summary": "4 tests OK on PG16; PG17/18 skipped locally (binaries absent), run in CI",
+   "output_tail": "Ran 4 tests OK (skipped=2)"
+  }
+ ],
+ "findings_addressed": [],
+ "blocked_reason": "",
+ "notes": "1) The workflow only triggers on push to main/staging and on pull requests, so a plain branch push starts no CI; with no PR allowed I started the existing workflow with workflow_dispatch (no CI change). 2) Apply migration 0062 before switching any tenant on, otherwise a booking_request handover fails the CHECK. 3) A slot-token secret (BOOKING_SLOT_TOKEN_SECRET or PLATFORM_SECRET_KEY) must exist for check_availability. 4) Interpretation: the slot guard is enforced whenever bookings are on (live and evaluation), not for tenants with bookings off, so their evaluations are unchanged. 5) The critical rule exists only in runs that include the booking scenarios (tenants with bookings on). 6) Booking-claim and tool-name gates are separate bookings-only lists in output_safety rather than additions to _INTERNAL_IDENTIFIERS, so off stays identical. 7) In 4a a customer who wants to book is handed over with booking_request; flow writes are 4b."
+}

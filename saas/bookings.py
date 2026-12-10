@@ -635,6 +635,35 @@ def list_services(
         return _rows(cur)
 
 
+def get_tenant_basics(
+    tenant_id: str, *, cursor: Any = None, url: str | None = None
+) -> dict[str, Any]:
+    """The tenant's ``timezone`` and ``currency`` (read-only; used to word customer-facing results)."""
+    with _translated(), _session(tenant_id, cursor, url) as cur:
+        _require_enabled(cur)
+        cur.execute("select timezone, currency from public.tenant_settings "
+                    "where tenant_id = app.current_tenant_id()")
+        row = cur.fetchone()
+        if row is None:
+            raise BookingNotFound("tenant settings not found")
+        return {"timezone": row[0] or "Africa/Nairobi", "currency": row[1] or "KES"}
+
+
+def find_customer_id(
+    tenant_id: str, wa_id: str, *, cursor: Any = None, url: str | None = None
+) -> str | None:
+    """This tenant's customer id for a verified WhatsApp id, or None (never creates a customer)."""
+    value = str(wa_id or "").strip()
+    if not value or len(value) > 200:
+        return None
+    with _translated(), _session(tenant_id, cursor, url) as cur:
+        _require_enabled(cur)
+        cur.execute("select id from public.customers where tenant_id = app.current_tenant_id() "
+                    "and wa_id = %s", (value,))
+        row = cur.fetchone()
+        return str(row[0]) if row else None
+
+
 def list_staff_for_service(
     tenant_id: str, service_id: str, *, cursor: Any = None, url: str | None = None
 ) -> list[dict[str, Any]]:

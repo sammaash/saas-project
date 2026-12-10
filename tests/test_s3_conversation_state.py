@@ -436,7 +436,8 @@ class HandoverReasonTests(_DbCase):
     def test_constraint_is_validated_and_lists_six_0045_reasons_plus_0049_reason(self):
         # 0045 introduced exactly these six reasons. The suite runs on the full
         # migration chain, and 0049 adds exactly one more ('automation_unavailable',
-        # the fallback-episode reason). Pin both: the six from 0045 plus that one.
+        # the fallback-episode reason), and 0062 adds 'booking_request' (Bookings Phase 4a).
+        # Pin all of them: the six from 0045 plus those two.
         with self.tx() as (cur, _):
             cur.execute("select convalidated, pg_get_constraintdef(oid) from pg_constraint "
                         "where conrelid = 'public.handover_requests'::regclass "
@@ -444,7 +445,7 @@ class HandoverReasonTests(_DbCase):
             validated, definition = cur.fetchone()
         self.assertTrue(validated)
         self.assertEqual(sorted(re.findall(r"'(\w+)'::text", definition)),
-                         sorted(REASONS + ("automation_unavailable",)))
+                         sorted(REASONS + ("automation_unavailable", "booking_request")))
 
 
 if __name__ == "__main__":

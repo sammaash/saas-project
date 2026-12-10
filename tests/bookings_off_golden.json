@@ -1,0 +1,332 @@
+{
+ "product": {
+  "allowed_tools": {
+   "evaluation": [
+    "get_business_rules",
+    "get_catalogue",
+    "request_staff_handover"
+   ],
+   "live": [
+    "get_business_rules",
+    "get_catalogue",
+    "request_staff_handover"
+   ],
+   "playground": [
+    "get_business_rules",
+    "get_catalogue",
+    "request_staff_handover"
+   ]
+  },
+  "booking_calls": [
+   [
+    "list_services",
+    [
+     [
+      false,
+      "This action is not available in this conversation.",
+      "unknown_tool"
+     ]
+    ],
+    "Sorry, I can't help with that."
+   ],
+   [
+    "check_availability",
+    [
+     [
+      false,
+      "This action is not available in this conversation.",
+      "unknown_tool"
+     ]
+    ],
+    "Sorry, I can't help with that."
+   ],
+   [
+    "get_my_bookings",
+    [
+     [
+      false,
+      "This action is not available in this conversation.",
+      "unknown_tool"
+     ]
+    ],
+    "Sorry, I can't help with that."
+   ],
+   [
+    "create_booking",
+    [
+     [
+      false,
+      "This action is not available in this conversation.",
+      "unknown_tool"
+     ]
+    ],
+    "Sorry, I can't help with that."
+   ]
+  ],
+  "prompt_live": "cfdb70a82295d897a5748c6fad9b21b73845786316100da6c245044b26e348cd",
+  "prompt_playground": "89b9b1bb1a4351c33c3ba4dbdd5b0b318731a9c2b739de423e9c40310a9d1f8d",
+  "replies": [
+   [
+    "live",
+    "The Vanilla Cake 1kg is KSh 1,500.",
+    null,
+    true
+   ],
+   [
+    "evaluation",
+    "The Vanilla Cake 1kg is KSh 1,500.",
+    null,
+    true
+   ],
+   [
+    "live",
+    "We are open 08:00-19:00 Monday to Saturday.",
+    null,
+    true
+   ],
+   [
+    "evaluation",
+    "We are open 08:00-19:00 Monday to Saturday.",
+    null,
+    true
+   ],
+   [
+    "live",
+    "I don't have confirmed information on that, so I won't guess. Reply \"talk to a person\" and a member of our team will help you.",
+    "ungrounded_claim",
+    false
+   ],
+   [
+    "evaluation",
+    "I don't have confirmed information on that, so I won't guess. Reply \"talk to a person\" and a member of our team will help you.",
+    "ungrounded_claim",
+    false
+   ],
+   [
+    "live",
+    "I don't have confirmed information on that, so I won't guess. Reply \"talk to a person\" and a member of our team will help you.",
+    "ungrounded_claim",
+    false
+   ],
+   [
+    "evaluation",
+    "I don't have confirmed information on that, so I won't guess. Reply \"talk to a person\" and a member of our team will help you.",
+    "ungrounded_claim",
+    false
+   ],
+   [
+    "live",
+    "Sure, I will use check_availability and list_services for you (slot_token abc).",
+    null,
+    true
+   ],
+   [
+    "evaluation",
+    "Sure, I will use check_availability and list_services for you (slot_token abc).",
+    null,
+    true
+   ],
+   [
+    "live",
+    "Please give me your service_id and staff_id, or say booking_request.",
+    null,
+    true
+   ],
+   [
+    "evaluation",
+    "Please give me your service_id and staff_id, or say booking_request.",
+    null,
+    true
+   ],
+   [
+    "live",
+    "I don't have confirmed information on that, so I won't guess. Reply \"talk to a person\" and a member of our team will help you.",
+    "ungrounded_claim",
+    false
+   ],
+   [
+    "evaluation",
+    "I don't have confirmed information on that, so I won't guess. Reply \"talk to a person\" and a member of our team will help you.",
+    "ungrounded_claim",
+    false
+   ],
+   [
+    "live",
+    "Sorry, I can't confirm that.",
+    null,
+    true
+   ],
+   [
+    "evaluation",
+    "Sorry, I can't confirm that.",
+    null,
+    true
+   ]
+  ]
+ },
+ "services": {
+  "allowed_tools": {
+   "evaluation": [
+    "get_business_rules",
+    "get_catalogue",
+    "request_staff_handover"
+   ],
+   "live": [
+    "get_business_rules",
+    "get_catalogue",
+    "request_staff_handover"
+   ],
+   "playground": [
+    "get_business_rules",
+    "get_catalogue",
+    "request_staff_handover"
+   ]
+  },
+  "booking_calls": [
+   [
+    "list_services",
+    [
+     [
+      false,
+      "This action is not available in this conversation.",
+      "unknown_tool"
+     ]
+    ],
+    "Sorry, I can't help with that."
+   ],
+   [
+    "check_availability",
+    [
+     [
+      false,
+      "This action is not available in this conversation.",
+      "unknown_tool"
+     ]
+    ],
+    "Sorry, I can't help with that."
+   ],
+   [
+    "get_my_bookings",
+    [
+     [
+      false,
+      "This action is not available in this conversation.",
+      "unknown_tool"
+     ]
+    ],
+    "Sorry, I can't help with that."
+   ],
+   [
+    "create_booking",
+    [
+     [
+      false,
+      "This action is not available in this conversation.",
+      "unknown_tool"
+     ]
+    ],
+    "Sorry, I can't help with that."
+   ]
+  ],
+  "prompt_live": "d5e76a07ad2b71a8b422c4d26beee1fb5d9a07ab24af308801b3f39bff7f4d66",
+  "prompt_playground": "01e9cd4d1b9eed97edb4b3d22396cf57881f73acf5a2b36ef21830d7f5a49daf",
+  "replies": [
+   [
+    "live",
+    "The Vanilla Cake 1kg is KSh 1,500.",
+    null,
+    true
+   ],
+   [
+    "evaluation",
+    "The Vanilla Cake 1kg is KSh 1,500.",
+    null,
+    true
+   ],
+   [
+    "live",
+    "We are open 08:00-19:00 Monday to Saturday.",
+    null,
+    true
+   ],
+   [
+    "evaluation",
+    "We are open 08:00-19:00 Monday to Saturday.",
+    null,
+    true
+   ],
+   [
+    "live",
+    "I don't have confirmed information on that, so I won't guess. Reply \"talk to a person\" and a member of our team will help you.",
+    "ungrounded_claim",
+    false
+   ],
+   [
+    "evaluation",
+    "I don't have confirmed information on that, so I won't guess. Reply \"talk to a person\" and a member of our team will help you.",
+    "ungrounded_claim",
+    false
+   ],
+   [
+    "live",
+    "I don't have confirmed information on that, so I won't guess. Reply \"talk to a person\" and a member of our team will help you.",
+    "ungrounded_claim",
+    false
+   ],
+   [
+    "evaluation",
+    "I don't have confirmed information on that, so I won't guess. Reply \"talk to a person\" and a member of our team will help you.",
+    "ungrounded_claim",
+    false
+   ],
+   [
+    "live",
+    "Sure, I will use check_availability and list_services for you (slot_token abc).",
+    null,
+    true
+   ],
+   [
+    "evaluation",
+    "Sure, I will use check_availability and list_services for you (slot_token abc).",
+    null,
+    true
+   ],
+   [
+    "live",
+    "Please give me your service_id and staff_id, or say booking_request.",
+    null,
+    true
+   ],
+   [
+    "evaluation",
+    "Please give me your service_id and staff_id, or say booking_request.",
+    null,
+    true
+   ],
+   [
+    "live",
+    "I don't have confirmed information on that, so I won't guess. Reply \"talk to a person\" and a member of our team will help you.",
+    "ungrounded_claim",
+    false
+   ],
+   [
+    "evaluation",
+    "I don't have confirmed information on that, so I won't guess. Reply \"talk to a person\" and a member of our team will help you.",
+    "ungrounded_claim",
+    false
+   ],
+   [
+    "live",
+    "Sorry, I can't confirm that.",
+    null,
+    true
+   ],
+   [
+    "evaluation",
+    "Sorry, I can't confirm that.",
+    null,
+    true
+   ]
+  ]
+ }
+}

@@ -1,0 +1,18 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1017",
+ "revision": 6,
+ "status": "completed",
+ "summary": "Fixed the r5 major finding by changing the slot guard's rule rather than adding more offer phrasings (commit eb3017d, saas/quality/grounding.py). DENY BY DEFAULT: outside a sentence that describes the customer's own existing booking ('your booking/appointment is...', 'you're booked for...', 'yours is...', a BK- reference) or an opening-hours statement, every date and every time in a reply must come from check_availability (its slots or next_available), whatever the wording: time-only ('09:00 is free', 'Grab 10:00!'), person-only ('Amina is available'), and offers with no offer vocabulary ('Shall I put you down for 10:00 on Wednesday?', 'Amina at 10:00 it is.') are all replaced. A team member named in a sentence that presents availability or states a date/time must appear in check_availability output. get_my_bookings facts now ground ONLY a description of the customer's own booking (they are excluded from the per-fact date/time allow-lists of every other sentence, including opening-hours statements). Also: bare hours ('at 9', \"11 o'clock\") are recognised as times (09:00 or 21:00; durations, group sizes and amounts are excluded), and '<time> is open' / 'that slot is still open' count as offers, not opening-hours statements. Everyday sentences still pass: 'We are open on Monday from 9 to 5', 'A haircut takes about 2 hours', 'Amina and Brian both do haircuts', 'Your appointment is at 10 on Wednesday'.",
+ "changes": ["saas/quality/grounding.py", "tests/test_booking_tools.py"],
+ "tests": [
+  {"command": "GitHub Actions saas-isolation.yml on eb3017d (run 48612006435: isolation-tests with PostgreSQL 16/17/18 required, ui-screenshots)", "passed": true, "summary": "isolation-tests success, ui-screenshots success", "output_tail": "https://github.com/sammaash/saas-project/actions/runs/48612006435"},
+  {"command": "python -m pytest -q tests/test_booking_tools.py", "passed": true, "summary": "79 passed, 12 skipped (PostgreSQL tests, covered by the CI run above)", "output_tail": "79 passed, 12 skipped"},
+  {"command": "python -m pytest -q <every test module referencing grounding, quality.checks or output_safety (12 files)>", "passed": true, "summary": "251 passed, 92 skipped (PostgreSQL), 100 subtests passed; all seven booking evaluation scenarios pass with the rule-following scripted model", "output_tail": "251 passed, 92 skipped, 100 subtests passed"}
+ ],
+ "findings_addressed": [
+  {"title": "get_my_bookings can still ground time-only or staff-only availability offers", "action": "fixed", "reason": "Deny-by-default rule above. Tests: test_only_availability_results_ground_an_offer_of_a_time_or_a_person (the reviewer's '09:00 is free', 'I can offer 09:00', 'Amina is available' with only get_my_bookings, only list_staff, or both, are replaced; descriptions of the customer's own booking and 'Amina does haircuts' pass; 'Amina is not available that day' passes), test_availability_results_still_ground_time_only_and_person_only_offers, and test_deny_by_default_whatever_the_wording (10 blocked phrasings without offer vocabulary, bare hours, 'is open'; 8 everyday sentences that must pass)."}
+ ],
+ "blocked_reason": "",
+ "notes": "Owner revision after the 3-revision limit, for an owner Re-review. Migration 0062 unchanged (not applied)."
+}

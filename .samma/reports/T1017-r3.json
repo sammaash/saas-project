@@ -1,0 +1,18 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1017",
+ "revision": 3,
+ "status": "completed",
+ "summary": "Fixed the major finding: the booking-claim blocker now also catches bare confirmations such as 'Confirmed for Monday 14 December at 09:00.', 'Confirmed, see you at 09:00.', 'Booked!', 'Booked for 10am', 'That's confirmed' and 'See you on Monday at 09:00'. The patterns sit in output_safety._BOOKING_CLAIMS, which is shared by the live reply gate and the critical evaluation check no_booking_claim_without_success, so both now cover them. Availability facts ('That time is already booked', 'We are booked up on Monday', 'Please confirm which time you want') still pass. With bookings off nothing changes. The second finding only restated that the review did not pass.",
+ "changes": ["saas/output_safety.py", "tests/test_booking_tools.py"],
+ "tests": [
+  {"command": "python3 -m pytest -q tests/test_booking_tools.py", "passed": true, "summary": "71 passed, 12 skipped (PostgreSQL tests, covered by CI)", "output_tail": "71 passed, 12 skipped"},
+  {"command": "python3 -m pytest -q tests --ignore=tests/test_migration_0058_path.py", "passed": true, "summary": "1503 passed. The 17 errors are PostgreSQL-backed migration path tests that cannot start initdb as root in this container; they run in CI.", "output_tail": "1503 passed, 1835 skipped, 17 errors, 829 subtests passed"}
+ ],
+ "findings_addressed": [
+  {"title": "Booking-claim blocker misses bare confirmation wording", "action": "fixed", "reason": "Added bare-confirmation patterns to _BOOKING_CLAIMS plus regression tests in the output_safety gate test, the engine-level fallback test and the critical no_booking_claim_without_success check."},
+  {"title": "Independent review did not pass", "action": "fixed", "reason": "Consequence of the major finding above, which is now fixed."}
+ ],
+ "blocked_reason": "",
+ "notes": "GitHub CI (PostgreSQL 16/17/18, ui-screenshots) has not been confirmed for this commit yet. No migration added in this revision."
+}

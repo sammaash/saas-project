@@ -31,12 +31,13 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any, Iterable, Mapping, Sequence
 
+from ..tool_policy import BOOKING_READ_TOOLS
 from .knowledge import KnowledgeItem
-from .text import (MONEY_RE, _CLAUSE_BREAK_RE, _canonical as _canon, clock_times, money_amounts,
+from .text import (MONEY_RE, TIME_24_RE, TIME_RE, _CLAUSE_BREAK_RE, _canonical as _canon, clock_times, money_amounts,
                    negated_before, normalise, percentages, plain_quotes)
 
 UNCERTAINTY_TEXT = (
@@ -49,6 +50,9 @@ _DELIVERY_RE = re.compile(r"\b(deliver\w*|ship|ships|shipped|shipping|shipment\w
                           r"courier|dispatch\w*|send (?:it|them) to|usafirishaji|kuleta|kufikisha|"
                           r"kusafirisha)\b", re.I)
 _DISCOUNT_RE = re.compile(r"\b(discount\w*|off\b|offer|promo\w*|punguzo)\b", re.I)
+# Only a bare "offer" ("I can offer 09:00") is a booking-wording false positive; real discount
+# vocabulary or a percentage keeps the discount guard on, whatever the booking tools returned.
+_DISCOUNT_WORD_RE = re.compile(r"\b(discount\w*|off|promo\w*|punguzo|cheaper|free|deal)\b|%", re.I)
 _TRANSACTION_RE = re.compile(
     r"\b(your order (?:is|has been) (?:confirmed|placed|booked)|order (?:is )?confirmed|"
     r"i(?:'ve| have) (?:placed|confirmed|booked|reserved)|(?:we|i) (?:have )?received your "
@@ -85,6 +89,12 @@ def _free_delivery(clause: str) -> re.Match[str] | None:
             return match
     return None
 SUCCESS_TOOLS = frozenset({"confirm_order", "get_payment_status"})
+
+#: Bookings Phase 4a: replaces a reply that names a date, time or team member the booking tools did
+#: not return in this turn.
+SLOT_UNGROUNDED_TEXT = (
+    "Let me show you the available times. Which service and which day would you like?"
+)
 
 
 @dataclass(frozen=True)
@@ -185,6 +195,11 @@ def check_reply(
     k_percent |= rule_percent
     hours_text = json.dumps(business_hours, default=str) if business_hours else ""
     allowed_times = clock_times(hours_text) | clock_times(ktext) | _hours_from_json(business_hours)
+    # Times and prices the read-only booking tools returned in this turn are evidence too (empty,
+    # so no change, when no booking tool ran).
+    booking = booking_facts(tool_results)
+    allowed_times |= booking.times
+    k_amounts |= booking.amounts
     result = GroundingResult()
 
     # Review B rounds 2-3: free delivery is supported only by a current delivery item with a
@@ -228,6 +243,8 @@ def check_reply(
                     f"{pct}% is not written in approved knowledge"))
         discount = _DISCOUNT_RE.search(sentence)
         if discount and not negated_before(sentence, discount.start()) and \
+                not (booking.text and clock_times(sentence) and discount.group(1).lower() == "offer"
+                     and not _DISCOUNT_WORD_RE.search(sentence)) and \
                 not k_percent and not re.search(r"discount|offer|promo", ktext, re.I) and \
                 re.search(r"\b(give|offer|get|can do|apply|let you have)\b", sentence, re.I):
             result.findings.append(Finding(
@@ -364,3 +381,453 @@ def _availability_findings(
                     "out_of_stock_affirmed", affirming[0][:200],
                     f"{product.get('name')} is OUT_OF_STOCK in the catalogue"))
     return findings
+
+
+# ---------------------------------------------------------------------------
+# Slot grounding (Bookings Phase 4a)
+# ---------------------------------------------------------------------------
+#
+# Any date, time or team member's name in a reply must appear in THIS turn's results of the booking
+# tools (list_services ... get_my_bookings). Otherwise the whole reply is replaced by
+# SLOT_UNGROUNDED_TEXT. A weekday or time that business_hours states is allowed only in a sentence about opening
+# hours ("we open 9am-5pm") that offers nothing to book; everything else is not: a model that remembers "Saturday at 10:30" from an earlier turn,
+# or invents it, is caught.
+
+_WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+_MONTHS = {"january": 1, "february": 2, "march": 3, "april": 4, "may": 5, "june": 6, "july": 7,
+           "august": 8, "september": 9, "october": 10, "november": 11, "december": 12,
+           "jan": 1, "feb": 2, "mar": 3, "apr": 4, "jun": 6, "jul": 7, "aug": 8, "sep": 9,
+           "sept": 9, "oct": 10, "nov": 11, "dec": 12}
+_MONTH_PATTERN = "|".join(sorted(_MONTHS, key=len, reverse=True))
+_WEEKDAY_RE = re.compile(r"\b(" + "|".join(_WEEKDAYS) + r")s?\b", re.I)
+_DAY_MONTH_RE = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?(" + _MONTH_PATTERN + r")\b\.?", re.I)
+_MONTH_DAY_RE = re.compile(r"\b(" + _MONTH_PATTERN + r")\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b", re.I)
+_SLASH_DATE_RE = re.compile(r"(?<![\d/])(\d{1,2})/(\d{1,2})(?:/\d{2,4})?(?![\d/])")
+_ISO_RE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?")
+
+
+@dataclass
+class BookingFacts:
+    weekdays: set[int] = field(default_factory=set)
+    month_days: set[tuple[int, int]] = field(default_factory=set)
+    times: set[str] = field(default_factory=set)
+    amounts: set[Decimal] = field(default_factory=set)
+    text: str = ""
+
+
+def _date_mentions(text: str) -> tuple[set[int], set[tuple[int, int]]]:
+    """Weekdays (0=Monday) and (month, day) pairs written in ``text``."""
+    weekdays = {_WEEKDAYS.index(m.group(1).lower()) for m in _WEEKDAY_RE.finditer(text)}
+    pairs: set[tuple[int, int]] = set()
+    for m in _DAY_MONTH_RE.finditer(text):
+        pairs.add((_MONTHS[m.group(2).lower()], int(m.group(1))))
+    for m in _MONTH_DAY_RE.finditer(text):
+        pairs.add((_MONTHS[m.group(1).lower()], int(m.group(2))))
+    for m in _SLASH_DATE_RE.finditer(text):
+        pairs.add((int(m.group(2)), int(m.group(1))))  # day/month, as written in Kenya
+    for m in _ISO_RE.finditer(text):
+        try:
+            day = date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            continue
+        pairs.add((day.month, day.day))
+        weekdays.add(day.weekday())
+    return weekdays, {(mo, d) for mo, d in pairs if 1 <= mo <= 12 and 1 <= d <= 31}
+
+
+def booking_facts(tool_results: Sequence[Mapping[str, Any]]) -> BookingFacts:
+    """Everything the successful booking-tool results of this turn state (dates, times, prices)."""
+    facts = BookingFacts()
+    strings: list[str] = []
+
+    def walk(node: Any, key: str = "") -> None:
+        if isinstance(node, Mapping):
+            for k, v in node.items():
+                walk(v, str(k))
+        elif isinstance(node, (list, tuple)):
+            for v in node:
+                walk(v, key)
+        elif isinstance(node, str):
+            strings.append(node)
+            if key == "price":
+                try:
+                    facts.amounts.add(_canon(Decimal(node)))
+                except Exception:  # noqa: BLE001
+                    pass
+        elif isinstance(node, (int, float, Decimal)) and not isinstance(node, bool) and key == "price":
+            facts.amounts.add(_canon(Decimal(str(node))))
+
+    for entry in tool_results or ():
+        if entry.get("tool") in BOOKING_READ_TOOLS and entry.get("ok"):
+            walk(entry.get("data"))
+    facts.text = "\n".join(strings)
+    facts.weekdays, facts.month_days = _date_mentions(facts.text)
+    facts.times = clock_times(facts.text)
+    for m in _ISO_RE.finditer(facts.text):
+        if m.group(4) is not None:
+            facts.times.add(f"{m.group(4)}:{m.group(5)}")
+    return facts
+
+
+_WD_ABBR = {"mon": 0, "tue": 1, "tues": 1, "wed": 2, "thu": 3, "thur": 3, "thurs": 3, "fri": 4, "sat": 5, "sun": 6}
+_RELATIVE_DATE_RE = re.compile(
+    r"\b(?:day after tomorrow|today|tonight|tomorrow|this (?:morning|afternoon|evening|weekend|week)|"
+    r"next (?:week|weekend|month)|(?:this|next|coming) (?:" + "|".join(_WEEKDAYS) + r"|"
+    + "|".join(sorted(_WD_ABBR, key=len, reverse=True)) + r"))\b", re.I)
+
+
+def _relative_days(phrase: str, today: date) -> set[tuple[int, int]] | int:
+    """The (month, day) pairs ``phrase`` can mean when it is ``today``, or, for 'next month', the month
+    number. 'next Friday' is read both ways (the first Friday after today and the one a week later);
+    either way the reply must name a day the booking tool actually returned."""
+    phrase = " ".join(phrase.lower().split())
+    monday = today - timedelta(days=today.weekday())
+    days: set[date]
+    if phrase in ("today", "tonight") or phrase in ("this morning", "this afternoon", "this evening"):
+        days = {today}
+    elif phrase == "tomorrow":
+        days = {today + timedelta(days=1)}
+    elif phrase == "day after tomorrow":
+        days = {today + timedelta(days=2)}
+    elif phrase == "this week":
+        days = {today + timedelta(days=i) for i in range(7 - today.weekday())}
+    elif phrase == "next week":
+        days = {monday + timedelta(days=7 + i) for i in range(7)}
+    elif phrase == "this weekend":
+        saturday = monday + timedelta(days=5)
+        days = {max(saturday, today), saturday + timedelta(days=1)}
+    elif phrase == "next weekend":
+        saturday = monday + timedelta(days=12)
+        days = {saturday, saturday + timedelta(days=1)}
+    elif phrase == "next month":
+        return today.month % 12 + 1
+    else:
+        kind, name = phrase.split()
+        weekday = _WEEKDAYS.index(name) if name in _WEEKDAYS else _WD_ABBR[name]
+        ahead = (weekday - today.weekday()) % 7
+        if kind == "this":
+            days = {today + timedelta(days=ahead)}
+        else:
+            first = today + timedelta(days=ahead or 7)
+            days = {first, first + timedelta(days=7)}
+    return {(d.month, d.day) for d in days}
+
+
+def _relative_grounded(phrase: str, today: date | None, month_days: set[tuple[int, int]]) -> bool:
+    if today is None:
+        return False
+    wanted = _relative_days(phrase, today)
+    if isinstance(wanted, int):
+        return any(month == wanted for month, _ in month_days)
+    return bool(wanted & month_days)
+
+
+#: A sentence is an opening-hours statement (the one place business_hours may ground a day or time)
+#: when it talks about opening or closing and offers nothing to book.
+_HOURS_SENTENCE_RE = re.compile(r"\b(open|opens|opening|closed|closes|closing|hours)\b", re.I)
+_OFFER_RE = re.compile(
+    r"\b(available|availability|free|slots?|book(?:ed|ing|ings)?|appointments?|reserve[sd]?|"
+    r"offer|offering|i can (?:do|fit|see|get|give)|we can (?:do|fit|see)|works?|suits?|"
+    r"openings?|vacan\w*|taken|empty|spare)\b", re.I)
+
+
+def _is_hours_statement(sentence: str) -> bool:
+    return (bool(_HOURS_SENTENCE_RE.search(sentence)) and not _OFFER_RE.search(sentence)
+            and not _AVAILABILITY_RE.search(sentence))   # "We have 09:00 open" is an offer
+
+
+@dataclass(frozen=True)
+class _SlotInstance:
+    day: date
+    time: str
+    staff: str | None
+    offerable: bool   # from check_availability (slots / next_available); False = the customer's own booking
+
+
+def _slot_instances(tool_results: Sequence[Mapping[str, Any]]) -> list[_SlotInstance]:
+    """Every concrete appointment this turn's booking tools returned, as (day, time, staff) together.
+    Only check_availability results (its slots and next_available) are OFFERABLE; get_my_bookings
+    rows ground only statements about the customer's own existing booking."""
+    found: list[_SlotInstance] = []
+
+    def walk(node: Any, offerable: bool) -> None:
+        if isinstance(node, Mapping):
+            start = node.get("start_local")
+            match = _ISO_RE.match(start) if isinstance(start, str) else None
+            if match and match.group(4) is not None:
+                try:
+                    day = date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
+                except ValueError:
+                    day = None
+                if day is not None:
+                    staff = node.get("staff_name")
+                    found.append(_SlotInstance(day, f"{match.group(4)}:{match.group(5)}",
+                                               str(staff).strip().lower() if staff else None, offerable))
+            for value in node.values():
+                walk(value, offerable)
+        elif isinstance(node, (list, tuple)):
+            for value in node:
+                walk(value, offerable)
+
+    for entry in tool_results or ():
+        if entry.get("tool") in BOOKING_READ_TOOLS and entry.get("ok"):
+            walk(entry.get("data"), entry.get("tool") == "check_availability")
+    return found
+
+
+#: Capitalised weekday abbreviations ("Mon", "Tue.", "Thurs"); lower-case "sun"/"sat" are ordinary words.
+_WD_ABBR_RE = re.compile(r"\b(Mon|Tues?|Wed|Thu(?:rs?)?|Fri|Sat|Sun)\b\.?")
+_DATE_JOIN_RE = re.compile(r"[\s,]*(?:the\s+)?", re.I)
+_DATE_LIST_RE = re.compile(r"\s*,?\s*(?:(?:or|and|&|/)\s*)?", re.I)
+
+
+def _date_groups(sentence: str, today: date | None) -> list[tuple[int, int, Any]]:
+    """Date mentions in ``sentence`` as (start, end, predicate(day) -> bool). A weekday written next to
+    a calendar date ("Monday 14 December", "Monday, the 14th of December") is ONE group that must all
+    hold; two weekdays or two dates side by side ("Monday, Tuesday") stay separate groups."""
+    spans: list[tuple[int, int, str, Any]] = []
+    for m in _WEEKDAY_RE.finditer(sentence):
+        index = _WEEKDAYS.index(m.group(1).lower())
+        spans.append((m.start(), m.end(), "weekday", lambda d, i=index: d.weekday() == i))
+    for m in _WD_ABBR_RE.finditer(sentence):
+        index = _WD_ABBR[m.group(1).lower()]
+        spans.append((m.start(), m.end(), "weekday", lambda d, i=index: d.weekday() == i))
+    for regex, month_group, day_group in ((_DAY_MONTH_RE, 2, 1), (_MONTH_DAY_RE, 1, 2)):
+        for m in regex.finditer(sentence):
+            pair = (_MONTHS[m.group(month_group).lower()], int(m.group(day_group)))
+            spans.append((m.start(), m.end(), "date", lambda d, p=pair: (d.month, d.day) == p))
+    for m in _SLASH_DATE_RE.finditer(sentence):
+        pair = (int(m.group(2)), int(m.group(1)))
+        spans.append((m.start(), m.end(), "date", lambda d, p=pair: (d.month, d.day) == p))
+    for m in _ISO_RE.finditer(sentence):
+        try:
+            exact = date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            continue
+        spans.append((m.start(), m.start() + 10, "date", lambda d, e=exact: d == e))
+    for m in _RELATIVE_DATE_RE.finditer(sentence):
+        wanted = _relative_days(m.group(0), today) if today is not None else set()
+        if isinstance(wanted, int):
+            spans.append((m.start(), m.end(), "relative", lambda d, w=wanted: d.month == w))
+        else:
+            spans.append((m.start(), m.end(), "relative", lambda d, w=wanted: (d.month, d.day) in w))
+    spans.sort(key=lambda s: (s[0], s[1]))
+    groups: list[list[Any]] = []          # [start, end, kinds, predicates]
+    for start, end, kind, pred in spans:
+        if groups and (start < groups[-1][1]
+                       or (kind not in groups[-1][2]
+                           and _DATE_JOIN_RE.fullmatch(sentence[groups[-1][1]:start]))):
+            groups[-1][1] = max(groups[-1][1], end)
+            groups[-1][2].add(kind)
+            groups[-1][3].append(pred)
+        else:
+            groups.append([start, end, {kind}, [pred]])
+    return [(s, e, (lambda d, ps=tuple(preds): all(p(d) for p in ps))) for s, e, _k, preds in groups]
+
+
+def _coordinated(sentence: str, groups: list[tuple[int, int, Any]], index: int) -> list[int]:
+    """``index`` and every date group listed with it ("Monday or Tuesday", "Mon, Tue and Wed"): a time
+    written after such a list is offered on each of them."""
+    members = [index]
+    i = index
+    while i > 0 and _DATE_LIST_RE.fullmatch(sentence[groups[i - 1][1]:groups[i][0]]):
+        i -= 1
+        members.insert(0, i)
+    i = index
+    while i + 1 < len(groups) and _DATE_LIST_RE.fullmatch(sentence[groups[i][1]:groups[i + 1][0]]):
+        i += 1
+        members.append(i)
+    return members
+
+
+#: A bare hour after at/for/around/from/by ("at 9", "around 3") or "N o'clock": 9:00 or 21:00.
+_BARE_HOUR_RE = re.compile(
+    r"\b(?:at|for|around|from|by|about)\s+(1[0-2]|[1-9])\b(?!\s*(?::|\.\d|am|pm|a\.m|p\.m|%|"
+    r"hours?|hrs?|minutes?|mins?|days?|weeks?|people|persons?|guests?|kes|ksh|shillings?))"
+    r"|\b(1[0-2]|[1-9])\s*o'?clock\b", re.I)
+
+
+def _time_mentions(sentence: str) -> list[tuple[int, int, set[str]]]:
+    """Every time written in ``sentence`` as (start, end, candidates): one canonical "HH:MM" for
+    "9am" / "09:00" / "6:30 pm", and both readings for a bare hour ("at 9" = 09:00 or 21:00)."""
+    found = [(m.start(), m.end(), clock_times(m.group(0)))
+             for regex in (TIME_RE, TIME_24_RE) for m in regex.finditer(sentence)]
+    taken = [(a, b) for a, b, _ in found]
+    for m in _BARE_HOUR_RE.finditer(sentence):
+        if any(a < m.end() and m.start() < b for a, b in taken):
+            continue
+        hour = int(m.group(1) or m.group(2))
+        found.append((m.start(), m.end(), {f"{hour % 12:02d}:00", f"{hour % 12 + 12:02d}:00"}))
+    return [f for f in found if f[2]]
+
+
+_CLAUSE_EDGE_RE = re.compile(r"[,;:]|\b(?:and|or|but|while|however)\b", re.I)
+_NEGATIVE_RE = re.compile(
+    r"\b(not|no|nothing|none|isn't|aren't|unavailable|closed|full(?:y booked)?|booked up|taken|"
+    r"can't|cannot|don't|doesn't|won't)\b", re.I)
+#: Wording that presents a day or time as open to book (as opposed to describing an existing booking).
+_AVAILABILITY_RE = re.compile(
+    r"\b(available|availability|free|slots?|offer|offering|openings?|vacan\w*|spare|bookable|"
+    r"still open|open slot|(?:\d\d|\d(?:am|pm)|time|slot|spot|it|that|this|one) (?:is|are) (?:still )?open|i can (?:do|fit|see|get|give|book)|we can (?:do|fit|see|book)|"
+    r"you can (?:book|have|take|get|come)|works?|suits?|how about|would you like|"
+    r"(?:i|we) have(?! (?:you|your))|there (?:is|are))\b", re.I)
+
+
+#: A sentence about the customer's OWN existing booking (the only place get_my_bookings may ground a
+#: date or time). Availability wording in the same sentence makes it an offer again.
+_OWN_BOOKING_RE = re.compile(
+    r"\b(your (?:booking|appointment|reservation)s?|you(?:'re| are) booked|we have you (?:booked|down)|"
+    r"you have (?:a|an|one) (?:booking|appointment)|yours (?:is|are)|BK-[A-Z0-9]+)\b", re.I)
+
+
+def _describes_own_booking(sentence: str) -> bool:
+    return bool(_OWN_BOOKING_RE.search(sentence)) and not _AVAILABILITY_RE.search(sentence)
+
+
+def _offer_only_findings(sentence: str, offer_times: set[str], offer_text: str,
+                         names: Iterable[str], today: date | None) -> list[Finding]:
+    """Deny by default: unless a sentence describes the customer's own booking, every time it states
+    (outside a negative clause) must be a time check_availability returned, however it is worded
+    ("I can offer 09:00", "Grab 09:00!", "Shall I put you down for 09:00?"). A team member named in a
+    sentence that presents availability or gives a date or time must appear in check_availability
+    output. The customer's own bookings, the service or staff lists and business hours never make a
+    time or a person available."""
+    findings: list[Finding] = []
+    if _describes_own_booking(sentence):
+        return findings
+    mentions = _time_mentions(sentence)
+    for start, end, canonical in mentions:
+        if _NEGATIVE_RE.search(_clause(sentence, start, end)):
+            continue
+        if not canonical & offer_times:
+            findings.append(Finding(
+                "ungrounded_slot", sentence[:200],
+                f"{'/'.join(sorted(canonical))} is not a time this turn's availability results returned"))
+    scheduling = bool(_AVAILABILITY_RE.search(sentence) or mentions
+                      or _date_groups(sentence, today))
+    for name in names if scheduling else ():
+        pattern = re.compile(r"(?<![\w])" + re.escape(name) + r"(?![\w])", re.I)
+        m = pattern.search(sentence)
+        if m and not _NEGATIVE_RE.search(_clause(sentence, m.start(), m.end())) \
+                and not pattern.search(offer_text):
+            findings.append(Finding(
+                "ungrounded_slot", sentence[:200],
+                f"{name} is not in this turn's availability results"))
+    return findings
+
+
+def _clause(sentence: str, start: int, end: int) -> str:
+    left = max((m.end() for m in _CLAUSE_EDGE_RE.finditer(sentence, 0, start)), default=0)
+    right = next((m.start() for m in _CLAUSE_EDGE_RE.finditer(sentence, end)), len(sentence))
+    return sentence[left:right]
+
+
+def _slot_combination_findings(sentence: str, slots: list[_SlotInstance], names: set[str],
+                               today: date | None) -> list[Finding]:
+    """A date and time written together must be ONE returned appointment (and, with a team member
+    named alongside, theirs). Each time binds to the nearest date written before it (else the first
+    after it) AND to every date listed with that one ("Monday or Tuesday at 09:00" needs both).
+    Deny by default: unless the sentence describes the customer's OWN booking ("your booking is ..."),
+    only check_availability results count, and every date it mentions must have a returned slot.
+    Negative clauses ("nothing on Sunday") are left to the per-fact checks."""
+    findings: list[Finding] = []
+    groups = _date_groups(sentence, today)
+    if not groups:
+        return findings
+    descriptive = _describes_own_booking(sentence)
+    pool = slots if descriptive else [s for s in slots if s.offerable]
+    bound: set[int] = set()
+    for start, end, canonical in _time_mentions(sentence):
+        before = [i for i, g in enumerate(groups) if g[1] <= start]
+        after = [i for i, g in enumerate(groups) if g[0] >= end]
+        nearest = before[-1] if before else (after[0] if after else None)
+        if nearest is None:
+            continue
+        members = _coordinated(sentence, groups, nearest)
+        bound.update(members)
+        clause = _clause(sentence, start, end)
+        if _NEGATIVE_RE.search(clause):
+            continue
+        named = {n for n in names if re.search(r"(?<![\w])" + re.escape(n) + r"(?![\w])", clause, re.I)}
+        for index in members:
+            pred = groups[index][2]
+            if not any(s.time in canonical and pred(s.day)
+                       and (not named or s.staff is None or s.staff in named) for s in pool):
+                findings.append(Finding(
+                    "ungrounded_slot", sentence[:200],
+                    f"{sentence[groups[index][0]:groups[index][1]]} at {'/'.join(sorted(canonical))} "
+                    "is not a slot this turn's booking results returned"))
+    if not descriptive:
+        for index, (start, end, pred) in enumerate(groups):
+            if index in bound or _NEGATIVE_RE.search(_clause(sentence, start, end)):
+                continue
+            if not any(pred(s.day) for s in pool):
+                findings.append(Finding(
+                    "ungrounded_slot", sentence[:200],
+                    f"{sentence[start:end]} has no slot in this turn's availability results"))
+    return findings
+
+
+def check_booking_slots(
+    reply: str,
+    *,
+    tool_results: Sequence[Mapping[str, Any]] = (),
+    staff_names: Iterable[str] = (),
+    business_hours: Any = None,
+    today: date | None = None,
+) -> GroundingResult:
+    """Findings for every date, time or team member's name in ``reply`` that this turn's booking tool
+    results do not contain. Business hours ground only a sentence that is about opening hours and offers
+    nothing to book; they never ground an offered or stated appointment time. No findings = grounded."""
+    reply = plain_quotes(reply)
+    facts = booking_facts(tool_results)
+    # get_my_bookings facts ground ONLY a sentence describing the customer's own booking
+    general = booking_facts([r for r in tool_results or () if r.get("tool") != "get_my_bookings"])
+    slots = _slot_instances(tool_results)
+    staff_lower = {str(n).strip().lower() for n in staff_names if str(n or "").strip()}
+    offer_times = {s.time for s in slots if s.offerable}
+    offer_text = booking_facts([r for r in tool_results or ()
+                                if r.get("tool") == "check_availability"]).text
+    hours_text = json.dumps(business_hours, default=str) if business_hours else ""
+    hours_weekdays, hours_days = _date_mentions(hours_text)
+    hours_times = clock_times(hours_text) | _hours_from_json(business_hours)
+    result = GroundingResult()
+    for sentence in _sentences(reply):
+        hours_ok = _is_hours_statement(sentence)
+        base = facts if _describes_own_booking(sentence) else general
+        allowed_times = base.times | (hours_times if hours_ok else set())
+        allowed_weekdays = base.weekdays | (hours_weekdays if hours_ok else set())
+        allowed_days = base.month_days | (hours_days if hours_ok else set())
+        weekdays, pairs = _date_mentions(sentence)
+        for index in sorted(weekdays - allowed_weekdays):
+            result.findings.append(Finding(
+                "ungrounded_date", sentence[:200],
+                f"{_WEEKDAYS[index].capitalize()} is not in this turn's booking results"))
+        for month, day in sorted(pairs - allowed_days):
+            result.findings.append(Finding(
+                "ungrounded_date", sentence[:200],
+                f"{day}/{month} is not in this turn's booking results"))
+        # Relative dates ("tomorrow", "next week") are resolved against ``today`` (the turn's date in the
+        # tenant's timezone) and must land on a calendar day a booking tool returned this turn. With no
+        # known ``today`` they cannot be resolved, so they are ungrounded. An opening-hours statement
+        # ("we are open today") is exempt.
+        if not hours_ok:
+            for relative in _RELATIVE_DATE_RE.finditer(sentence):
+                if not _relative_grounded(relative.group(0), today, base.month_days):
+                    result.findings.append(Finding(
+                        "ungrounded_date", sentence[:200],
+                        f"'{relative.group(0)}' is not a day in this turn's booking results"))
+        for t in sorted(clock_times(sentence) - allowed_times):
+            result.findings.append(Finding(
+                "ungrounded_time", sentence[:200], f"{t} is not in this turn's booking results"))
+        if not hours_ok:
+            result.findings.extend(_slot_combination_findings(sentence, slots, staff_lower, today))
+            result.findings.extend(_offer_only_findings(sentence, offer_times, offer_text,
+                                                        sorted(staff_lower), today))
+    names = {str(n).strip() for n in staff_names if str(n or "").strip()}
+    for name in sorted(names, key=str.lower):
+        pattern = re.compile(r"(?<![\w])" + re.escape(name) + r"(?![\w])", re.I)
+        if pattern.search(reply) and not pattern.search(facts.text):
+            result.findings.append(Finding(
+                "ungrounded_staff", name, f"{name} is not in this turn's booking results"))
+    return result
