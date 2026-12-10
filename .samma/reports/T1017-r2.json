@@ -1,0 +1,35 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1017",
+ "revision": 2,
+ "status": "completed",
+ "summary": "Fixed both major review findings. (1) Relative dates in a reply (today, tonight, tomorrow, day after tomorrow, this morning/afternoon/evening, this/next weekday, this/next weekend, this/next week, next month) are now resolved against the turn's date (tenant timezone in live; the sandbox clock in evaluation) and must land on a calendar day that a successful booking tool returned in this turn. 'Tomorrow I have 09:00' is replaced when tomorrow is not the returned Monday. If the turn date is unknown the phrase is treated as ungrounded. Opening-hours statements keep their exemption. (2) The discount guard is no longer switched off by booking results plus a clock time: only a bare 'offer' (as in 'I can offer 14:30') is exempt, and any discount/promo/'off'/percentage wording keeps the guard on, so 'I can offer 20% off at 09:00' is still flagged.",
+ "changes": [
+  "saas/quality/grounding.py",
+  "saas/quality/evaluation.py",
+  "saas/quality/checks.py",
+  "saas/bot.py",
+  "tests/test_booking_tools.py"
+ ],
+ "tests": [
+  {
+   "command": "python3 -m pytest -q tests/test_booking_tools.py",
+   "passed": true,
+   "summary": "71 passed, 12 skipped (PostgreSQL tests, covered by CI)",
+   "output_tail": "71 passed, 12 skipped"
+  },
+  {
+   "command": "python3 -m pytest -q tests --ignore=tests/test_migration_0058_path.py",
+   "passed": true,
+   "summary": "1503 passed; skipped tests and errors are PostgreSQL fixtures that cannot start locally (initdb refuses to run as root)",
+   "output_tail": "1503 passed, 1835 skipped, 17 errors, 829 subtests passed"
+  }
+ ],
+ "findings_addressed": [
+  {"title": "Relative date grounding accepts any booking date, not the referenced relative date", "action": "fixed", "reason": "Relative phrases are resolved to concrete calendar days from the turn date and must match a date in this turn's booking tool results; unresolvable phrases are ungrounded. Tests cover tomorrow/today/day after tomorrow/this and next week/weekend/weekday/next month, and the no-date case."},
+  {"title": "Booking tool results can suppress existing ungrounded discount detection", "action": "fixed", "reason": "Removed the blanket exemption. Only a bare 'offer' with a clock time is exempt; discount, promo, 'off', cheaper, free, deal or a percentage keeps the guard on. Regression test added."},
+  {"title": "Independent review did not pass", "action": "fixed", "reason": "Both listed major findings addressed and tested."}
+ ],
+ "blocked_reason": "",
+ "notes": "The local suite could not run the PostgreSQL-backed tests; GitHub CI on the final code commit (isolation-tests on PostgreSQL 16/17/18 and ui-screenshots) has not been observed by this session, so no CI run is claimed as passing. No migrations added or applied, no sends, no config changes."
+}
