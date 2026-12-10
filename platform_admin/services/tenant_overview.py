@@ -78,11 +78,13 @@ def snapshot(settings: Settings, tenant_id: str) -> dict[str, Any]:
 
 
 def automation_states(settings: Settings, tenant_id: str) -> dict[str, bool] | None:
-    """Which automations are switched on, or None before migration 0057."""
+    """Which of the two original automations are switched on, or None before migration 0057.
+
+    Booking messages (0060) have their own card on the Automations page."""
     from . import automations  # noqa: PLC0415 - avoid an import cycle at load time
 
     if not automations.schema_ready(settings, tenant_id):
         return None
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
         return {kind: bool(automations.load(cursor, kind).get("enabled"))
-                for kind in automations.KINDS}
+                for kind in automations.BASE_KINDS}

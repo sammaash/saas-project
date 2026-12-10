@@ -190,14 +190,17 @@ class FlagOffTests(BookingsDbCase):
 
     def test_only_the_dashboard_reaches_the_bookings_service(self):
         """Phase 2a: ``saas.bookings`` is imported by its wrapper only, and the wrapper by the two
-        dashboards' route modules only (the platform-admin switch and the tenant screens)."""
+        dashboards' route modules only (the platform-admin switch and the tenant screens).
+        Phase 3a adds one reader: the booking-messages sender re-reads the bookings switch and
+        settings at send time (``bookings_enabled`` / ``parse_settings``; it never writes)."""
         root = Path(__file__).resolve().parent.parent
         core_pattern = re.compile(r"(from\s+saas\s+import\s+[^\n]*\bbookings\b|import\s+saas\.bookings|"
                                   r"from\s+saas\.bookings)")
         wrapper_pattern = re.compile(r"(from\s+\.\s*import\s+[^\n]*\bbookings\b|from\s+\.bookings|"
                                      r"services\s+import\s+[^\n]*\bbookings\b|^\s+bookings\s+as\s+\w+,)",
                                      re.MULTILINE)
-        core_ok = {root / "saas" / "bookings.py", root / "platform_admin" / "services" / "bookings.py"}
+        core_ok = {root / "saas" / "bookings.py", root / "platform_admin" / "services" / "bookings.py",
+                   root / "platform_admin" / "services" / "booking_reminders.py"}
         wrapper_ok = core_ok | {root / "platform_admin" / "routes" / "__init__.py",
                                 root / "platform_admin" / "routes" / "tenant_dashboard.py"}
         offenders = []
