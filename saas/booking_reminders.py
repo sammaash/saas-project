@@ -60,6 +60,17 @@ BOOKING_KIND_MAP: dict[str, tuple[str, str, str]] = {
 }
 WORK_KINDS = tuple(BOOKING_KIND_MAP)
 AUTOMATION_KINDS = tuple(v[0] for v in BOOKING_KIND_MAP.values())
+#: Phase 3b (0061): staff-facing kinds. Settings (``configuration.bookings.staff_alerts``), not
+#: owner automations, so they are not in messaging_automations; they audit to automation_events.
+#: The daily schedule is not a booking_reminders kind (it has booking_staff_digests, D-11).
+STAFF_KIND_MAP: dict[str, tuple[str, str, str]] = {
+    "staff_new_booking": ("booking_staff_new_booking", "booking_staff_new_booking",
+                          "New-booking alert"),
+}
+DIGEST_KIND = "booking_staff_daily"
+ALL_WORK_KINDS = WORK_KINDS + tuple(STAFF_KIND_MAP)
+#: The daily schedule is due at this tenant-local time (minutes after midnight).
+DIGEST_MINUTES = 7 * 60 + 30
 REMINDER_KINDS = ("reminder_24h", "reminder_2h")
 IMMEDIATE_KINDS = ("confirmation", "cancellation", "reschedule")
 LEADS = {"reminder_24h": timedelta(hours=24), "reminder_2h": timedelta(hours=2)}
@@ -71,7 +82,14 @@ WINDOW_BOUNDS = (0, 24 * 60 - 1)
 
 
 def automation_kind(work_kind: str) -> str:
-    return BOOKING_KIND_MAP[work_kind][0]
+    return (BOOKING_KIND_MAP.get(work_kind) or STAFF_KIND_MAP[work_kind])[0]
+
+
+def staff_alerts_enabled(configuration: Any) -> bool:
+    """``configuration.bookings.staff_alerts.enabled`` (explicit true only; default off)."""
+    section = configuration.get("bookings") if isinstance(configuration, dict) else None
+    alerts = section.get("staff_alerts") if isinstance(section, dict) else None
+    return isinstance(alerts, dict) and alerts.get("enabled") is True
 
 
 # --------------------------------------------------------------------------- send window
@@ -210,7 +228,8 @@ def _schedule_reminders(cursor: Any, booking: dict[str, Any], enabled: set[str],
             _insert(cursor, booking, kind, due)
 
 
-def stop_pending(cursor: Any, booking_id: str, reason: str, *, kinds: tuple[str, ...] = WORK_KINDS,
+def stop_pending(cursor: Any, booking_id: str, reason: str, *,
+                 kinds: tuple[str, ...] = ALL_WORK_KINDS,
                  keep_anchor: datetime | None = None) -> int:
     """Stop this booking's scheduled rows (``booking_cancelled`` / ``rescheduled`` / ``booking_closed``)."""
     cursor.execute(
@@ -249,9 +268,113 @@ def on_rescheduled(cursor: Any, booking: dict[str, Any], tz: ZoneInfo, window: t
 def on_cancelled(cursor: Any, booking: dict[str, Any], *, by_customer: bool) -> None:
     """Pending rows stop; the customer is told unless they cancelled it themselves."""
     stop_pending(cursor, str(booking["id"]), "booking_cancelled",
-                 kinds=tuple(k for k in WORK_KINDS if k != "cancellation"))
+                 kinds=tuple(k for k in ALL_WORK_KINDS if k != "cancellation"))
     if not by_customer and "cancellation" in _enabled_kinds(cursor):
         _insert(cursor, booking, "cancellation", None)
+
+
+# --------------------------------------------------------------------------- staff (Phase 3b)
+_VERIFIED = ("s.is_active and s.receives_alerts and s.wa_verified_at is not null "
+             "and s.wa_number is not null and s.wa_verified_number = s.wa_number")
+
+
+def _alert_recipients(cursor: Any, staff_id: str | None) -> list[tuple[str, str]]:
+    """(staff id, verified number) of everyone who gets a new-booking alert for this booking:
+    the assigned specialist, plus anyone who asked for all bookings (D-12: verified only)."""
+    cursor.execute(
+        "select s.id, s.wa_number from public.booking_staff s "
+        "where s.tenant_id = app.current_tenant_id() and " + _VERIFIED + " "
+        "and (s.id = %s::uuid or s.alert_scope = 'all_bookings') order by s.id", (staff_id,))
+    return [(str(r[0]), str(r[1])) for r in cursor.fetchall()]
+
+
+def _staff_event(cursor: Any, kind: str, event: str, *, subject_id: str | None,
+                 reason: str | None = None, detail: dict[str, Any] | None = None) -> None:
+    cursor.execute(
+        "insert into public.automation_events (tenant_id, kind, subject_id, event, reason, detail) "
+        "values (app.current_tenant_id(), %s, %s, %s, %s, %s)",
+        (kind, subject_id, event, reason, Jsonb(detail or {})))
+
+
+def schedule_digest(cursor: Any, staff_id: str, start_at: datetime, tz: ZoneInfo,
+                    now: datetime) -> bool:
+    """The specialist's daily schedule for the local day of ``start_at`` (idempotent).
+
+    Due 07:30 tenant time that day. Nothing is created once that moment has passed (the
+    new-booking alert covers a same-day booking) or for a specialist without verified alerts.
+    A row stopped earlier (e.g. the number changed) becomes current again."""
+    cursor.execute("select s.wa_number from public.booking_staff s where s.id = %s "
+                   "and s.tenant_id = app.current_tenant_id() and " + _VERIFIED, (staff_id,))
+    found = cursor.fetchone()
+    if found is None:
+        return False
+    day = start_at.astimezone(tz).date()
+    due = _at(day, DIGEST_MINUTES, tz)
+    if due <= now:
+        return False
+    cursor.execute(
+        "insert into public.booking_staff_digests (tenant_id, staff_id, schedule_date, "
+        "wa_number_snapshot, due_at) values (app.current_tenant_id(), %s, %s, %s, %s) "
+        "on conflict (tenant_id, staff_id, schedule_date) do update set status = 'scheduled', "
+        "reason = null, attempted_at = null, settled_at = null, template_id = null, "
+        "provider_message_id = null, error_code = null, booking_count = null, "
+        "wa_number_snapshot = excluded.wa_number_snapshot, due_at = excluded.due_at, "
+        "updated_at = now() where public.booking_staff_digests.status in ('stopped', 'skipped') "
+        "returning id", (staff_id, day, str(found[0]), due))
+    row = cursor.fetchone()
+    if row is None:
+        return False
+    _staff_event(cursor, DIGEST_KIND, "scheduled", subject_id=str(row[0]),
+                 detail={"schedule_date": day.isoformat(), "due_at": due.isoformat()})
+    return True
+
+
+def on_created(cursor: Any, booking: dict[str, Any], alerts_on: bool, tz: ZoneInfo,
+               now: datetime) -> None:
+    """A booking was made (pending or confirmed): staff alerts and the day's schedule.
+
+    Only while the owner has switched staff alerts on; only to verified numbers."""
+    if not alerts_on:
+        return
+    staff_id = str(booking["staff_id"]) if booking.get("staff_id") else None
+    for recipient, number in _alert_recipients(cursor, staff_id):
+        cursor.execute(
+            "insert into public.booking_reminders (tenant_id, booking_id, kind, recipient_type, "
+            "staff_id, customer_id, wa_number_snapshot, anchor_start_at, due_at) values "
+            "(app.current_tenant_id(), %s, 'staff_new_booking', 'staff', %s, %s, %s, %s, now()) "
+            "on conflict (tenant_id, booking_id, kind, anchor_start_at, "
+            "(coalesce(staff_id, '00000000-0000-0000-0000-000000000000'::uuid))) do nothing "
+            "returning id",
+            (booking["id"], recipient, booking["customer_id"], number, booking["start_at"]))
+        row = cursor.fetchone()
+        if row is not None:
+            _staff_event(cursor, "booking_staff_new_booking", "scheduled", subject_id=str(row[0]),
+                         detail={"booking_id": str(booking["id"])})
+    if staff_id:
+        schedule_digest(cursor, staff_id, booking["start_at"], tz, now)
+
+
+def on_moved(cursor: Any, booking: dict[str, Any], alerts_on: bool, tz: ZoneInfo,
+             now: datetime) -> None:
+    """A booking moved: the new day's schedule (the old day's is rebuilt when it is sent)."""
+    if alerts_on and booking.get("staff_id"):
+        schedule_digest(cursor, str(booking["staff_id"]), booking["start_at"], tz, now)
+
+
+def stop_staff_pending(cursor: Any, staff_id: str, reason: str) -> int:
+    """Stop everything scheduled for one specialist (their number changed: D-12, rule 3)."""
+    count = 0
+    for table, kind_sql in (("booking_reminders", "kind"), ("booking_staff_digests", None)):
+        cursor.execute(
+            f"update public.{table} set status = 'stopped', reason = %s, settled_at = now(), "
+            "updated_at = now() where tenant_id = app.current_tenant_id() and staff_id = %s "
+            f"and status = 'scheduled' returning id{', ' + kind_sql if kind_sql else ''}",
+            (reason, staff_id))
+        for found in cursor.fetchall():
+            kind = automation_kind(str(found[1])) if kind_sql else DIGEST_KIND
+            _staff_event(cursor, kind, "stopped", subject_id=str(found[0]), reason=reason)
+            count += 1
+    return count
 
 
 def _schema_missing(error: Exception) -> bool:

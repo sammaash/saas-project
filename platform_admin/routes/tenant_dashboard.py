@@ -46,6 +46,7 @@ from ..services import (
     automation_pump,
     automations as automations_service,
     booking_reminders as booking_reminders_service,
+    booking_staff_alerts as booking_staff_alerts_service,
     broadcast_pump,
     bookings as bookings_service,
     broadcasts as broadcasts_service,
@@ -1760,7 +1761,14 @@ def _render_staff_form(staff_id=None, form=None, error=None, status=200):
             datetime.now(timezone.utc))["staff"]
     members = bookings_service.member_choices(settings, g.tenant_id, str(g.tenant_user_id))
     return render_template("tenant/bookings_staff.html", staff=staff, members=members, form=form,
-                           error=error, can_edit=_is_owner(), active_tab="team"), status
+                           error=error, can_edit=_is_owner(), active_tab="team",
+                           tz=_tenant_zone(settings), **_staff_message_labels()), status
+
+
+def _staff_message_labels():
+    return {"staff_message_labels": booking_staff_alerts_service.KIND_LABELS,
+            "staff_status_labels": booking_staff_alerts_service.STATUS_LABELS,
+            "reason_labels": automations_service.REASON_LABELS}
 
 
 def _intervals(rows, form=None):
@@ -1799,6 +1807,7 @@ def _render_staff(staff_id, error=None, status=200, form=None, hours_error=None,
         time_off_error=time_off_error, time_off_form=form if time_off_error else None,
         time_off_defaults=bookings_service.time_off_fields(None, data["tz"]),
         weekdays=("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"),
+        tz=data["tz"], **_staff_message_labels(),
     ), status
 
 
@@ -1837,6 +1846,33 @@ def bookings_staff_update(tenant_id, staff_id):
         return _form_failure(error, lambda **kw: _render_staff(str(staff_id), form=request.form,
                                                                **kw))
     flash("Specialist saved. A changed WhatsApp number must be verified again.")
+    return redirect(_bk("bookings_staff_detail", staff_id=staff_id))
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/team/<uuid:staff_id>/verify")
+@bookings_owner_required
+def bookings_staff_verify(tenant_id, staff_id):
+    """Phase 3b: a one-time code the specialist sends as ``VERIFY <code>`` from their number."""
+    try:
+        code = bookings_service.request_verification(context().settings, str(g.tenant_user_id),
+                                                     g.tenant_id, str(staff_id))
+    except ServiceError as error:
+        return _form_failure(error, lambda **kw: _render_staff(str(staff_id), **kw))
+    flash(f"Verification code: {code}. Ask the specialist to send \"VERIFY {code}\" from their "
+          f"WhatsApp number to your business number within "
+          f"{bookings_service.core.VERIFY_MINUTES} minutes. The code is shown only once.")
+    return redirect(_bk("bookings_staff_detail", staff_id=staff_id))
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/team/<uuid:staff_id>/alerts")
+@bookings_owner_required
+def bookings_staff_alerts(tenant_id, staff_id):
+    try:
+        bookings_service.save_staff_alerts(context().settings, str(g.tenant_user_id),
+                                           g.tenant_id, str(staff_id), request.form)
+    except ServiceError as error:
+        return _form_failure(error, lambda **kw: _render_staff(str(staff_id), **kw))
+    flash("Alert settings saved.")
     return redirect(_bk("bookings_staff_detail", staff_id=staff_id))
 
 

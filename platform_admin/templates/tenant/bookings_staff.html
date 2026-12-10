@@ -38,10 +38,61 @@
       {% if staff and staff.wa_number %}
       <p class="muted">Number status:
         <span class="badge {{ 'ok' if staff.number_status == 'Verified' else 'pending' }}">{{ staff.number_status }}</span>
-        Alerts to this number are not available yet. Changing the number always resets it to not verified.</p>
+        Changing the number always resets it to not verified.</p>
       {% endif %}
       {% if can_edit %}<button type="submit">{{ 'Save specialist' if staff else 'Add specialist' }}</button>{% endif %}
     </form>
+
+    {% if staff %}
+    <section class="card" aria-label="WhatsApp alerts">
+      <h2>WhatsApp alerts</h2>
+      {% if not staff.wa_number and not staff.number_hidden %}
+      <p class="muted">Add a WhatsApp number above to send this specialist new-booking alerts and a
+      daily schedule.</p>
+      {% elif staff.number_status != 'Verified' %}
+      <p>Before alerts can be sent, the specialist proves the number is theirs: they send
+      <strong>VERIFY</strong> and a 6-digit code from that number to your business WhatsApp number.</p>
+      {% if staff.verify_pending %}<p class="muted"><span class="badge pending">Code sent</span>
+        Waiting for the specialist's VERIFY message.</p>{% endif %}
+      {% if can_edit and staff.is_active and staff.wa_number %}
+      <form method="post" action="{{ url_for('tenant_dashboard.bookings_staff_verify', tenant_id=g.tenant_id, staff_id=staff.id) }}">
+        {{ csrf() }}
+        <button type="submit" class="secondary">{{ 'Get a new code' if staff.verify_pending else 'Get a verification code' }}</button>
+      </form>
+      {% endif %}
+      {% else %}
+      <form method="post" action="{{ url_for('tenant_dashboard.bookings_staff_alerts', tenant_id=g.tenant_id, staff_id=staff.id) }}">
+        {{ csrf() }}
+        <fieldset class="plain" {{ 'disabled' if not can_edit }}>
+        <label class="check"><input type="checkbox" name="receives_alerts" value="1" {{ 'checked' if staff.receives_alerts }}>
+          Send WhatsApp alerts to this number</label>
+        <label>Which bookings
+          <select name="alert_scope">
+            <option value="assigned_only" {{ 'selected' if staff.alert_scope == 'assigned_only' }}>Only their own bookings</option>
+            <option value="all_bookings" {{ 'selected' if staff.alert_scope == 'all_bookings' }}>Every new booking</option>
+          </select></label>
+        </fieldset>
+        {% if can_edit %}<button type="submit">Save alerts</button>{% endif %}
+      </form>
+      <p class="muted">Alerts are sent only while staff alerts are switched on in
+        <a href="{{ url_for('tenant_dashboard.bookings_settings', tenant_id=g.tenant_id) }}">Booking settings</a>.
+        The specialist can reply STOP to stop them.</p>
+      {% endif %}
+      {% if staff.messages %}
+      <table>
+        <thead><tr><th>Message</th><th>Status</th><th>Reason</th><th>When</th></tr></thead>
+        <tbody>
+        {% for m in staff.messages %}
+          <tr><td>{{ staff_message_labels.get(m.kind, m.kind) }}{% if m.day %} ({{ m.day.isoformat() }}){% endif %}</td>
+              <td>{{ staff_status_labels.get(m.status, m.status) }}</td>
+              <td>{{ reason_labels.get(m.reason, m.reason or '') }}</td>
+              <td>{{ (m.settled_at or m.due_at).astimezone(tz).strftime('%d %b %H:%M') }}</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      {% endif %}
+    </section>
+    {% endif %}
 
     {% if staff %}
     <form method="post" class="card" action="{{ url_for('tenant_dashboard.bookings_staff_hours', tenant_id=g.tenant_id, staff_id=staff.id) }}">

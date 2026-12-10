@@ -270,7 +270,8 @@ def _owns_claim(cursor: Any, row_id: str, message_id: str, claim: datetime) -> b
 def expire_stuck(cursor: Any) -> None:
     """A claim older than STUCK_CLAIM_MINUTES: decide from the message row, never resend."""
     cursor.execute(
-        _SELECT + " where r.tenant_id = app.current_tenant_id() and r.status = 'sending' "
+        _SELECT + " where r.tenant_id = app.current_tenant_id() and r.recipient_type = 'customer' "
+        "and r.status = 'sending' "
         "and r.attempted_at < now() - make_interval(mins => %s) for update skip locked",
         (STUCK_CLAIM_MINUTES,))
     for values in cursor.fetchall():
@@ -326,6 +327,7 @@ def send_next(settings: Settings, tenant_id: str, *, send_text: Callable[..., st
         now = db_now(cursor)
         expire_stuck(cursor)
         cursor.execute(_SELECT + " where r.tenant_id = app.current_tenant_id() "
+                       "and r.recipient_type = 'customer' "
                        "and r.status = 'scheduled' and r.due_at <= now() "
                        "order by r.due_at, r.id limit 1 for update of r skip locked")
         values = cursor.fetchone()
@@ -537,7 +539,8 @@ def for_booking(cursor: Any, booking_id: str) -> list[dict[str, Any]]:
         cursor.execute(
             "select kind, status, reason, due_at, settled_at, anchor_start_at, error_code "
             "from public.booking_reminders where tenant_id = app.current_tenant_id() "
-            "and booking_id = %s order by due_at desc, kind", (booking_id,))
+            "and recipient_type = 'customer' and booking_id = %s order by due_at desc, kind",
+            (booking_id,))
         rows = cursor.fetchall()
     except Exception as error:  # noqa: BLE001
         cursor.execute("rollback to savepoint booking_messages_read")
@@ -556,7 +559,7 @@ def recent(cursor: Any, limit: int = 30) -> list[dict[str, Any]]:
         "from public.booking_reminders r "
         "join public.bookings b on b.id = r.booking_id and b.tenant_id = r.tenant_id "
         "join public.customers cu on cu.id = r.customer_id and cu.tenant_id = r.tenant_id "
-        "where r.tenant_id = app.current_tenant_id() "
+        "where r.tenant_id = app.current_tenant_id() and r.recipient_type = 'customer' "
         "order by coalesce(r.settled_at, r.due_at) desc, r.id limit %s", (limit,))
     keys = ("kind", "status", "reason", "due_at", "settled_at", "reference", "customer_name")
     return [dict(zip(keys, r, strict=True)) for r in cursor.fetchall()]
@@ -564,6 +567,7 @@ def recent(cursor: Any, limit: int = 30) -> list[dict[str, Any]]:
 
 def counts(cursor: Any) -> dict[str, int]:
     cursor.execute("select status, count(*) from public.booking_reminders "
-                   "where tenant_id = app.current_tenant_id() group by status")
+                   "where tenant_id = app.current_tenant_id() and recipient_type = 'customer' "
+                   "group by status")
     return {str(s): int(n) for s, n in cursor.fetchall()}
 

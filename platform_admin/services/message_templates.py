@@ -982,6 +982,8 @@ _BOOKING_EXAMPLES = {
     "appointment_date": ("Sat 14 Dec", "Appointment date"),
     "appointment_time": ("2:30 PM", "Appointment time"),
     "booking_reference": ("BK-7Q2M4X", "Booking reference"),
+    "booking_count": ("4", "Bookings that day"),
+    "schedule": ("9:00 AM Haircut (Amina); 11:30 AM Braids (Wanjiru)", "The day's bookings"),
 }
 
 
@@ -1040,6 +1042,32 @@ BOOKING_STARTERS: dict[str, dict[str, Any]] = {
         "footer_text": None,
         "variables": _booking_variables("customer_name", "service_name", "appointment_date",
                                         "appointment_time", "booking_reference"),
+    },
+    # Phase 3b (0061): to the business's own specialists, at their verified numbers.
+    "booking_staff_new_booking": {
+        "label": "New booking (to staff)",
+        "name": "booking_staff_new_booking",
+        "category": "UTILITY",
+        "header_text": None,
+        "body_text": ("Hello {{staff_name}}, you have a new booking at {{business_name}}: "
+                      "{{service_name}} for {{customer_name}} on {{appointment_date}} at "
+                      "{{appointment_time}}. Reference {{booking_reference}}."),
+        "footer_text": None,
+        "variables": _booking_variables("staff_name", "business_name", "service_name",
+                                        "customer_name", "appointment_date", "appointment_time",
+                                        "booking_reference"),
+    },
+    "booking_staff_daily_schedule": {
+        "label": "Daily schedule (to staff)",
+        "name": "booking_staff_daily_schedule",
+        "category": "UTILITY",
+        "header_text": None,
+        "body_text": ("Good morning {{staff_name}}, your {{business_name}} schedule for "
+                      "{{appointment_date}} has {{booking_count}} bookings: {{schedule}}. "
+                      "Check the dashboard for any changes."),
+        "footer_text": None,
+        "variables": _booking_variables("staff_name", "business_name", "appointment_date",
+                                        "booking_count", "schedule"),
     },
 }
 

@@ -202,6 +202,8 @@ class BookingSettings:
     auto_confirm: bool = True
     #: Reminder send window, minutes after local midnight (Phase 3a, inclusive).
     send_window: tuple[int, int] = booking_reminders.DEFAULT_WINDOW
+    #: Staff alerts and the daily schedule (Phase 3b, ``staff_alerts.enabled``; default off).
+    staff_alerts: bool = False
 
     @property
     def tzinfo(self) -> zoneinfo.ZoneInfo:
@@ -282,6 +284,7 @@ def parse_settings(configuration: Any, timezone_name: str | None) -> BookingSett
             *SETTINGS_BOUNDS["cancellation_cutoff_hours"]),
         auto_confirm=section.get("auto_confirm") is not False,
         send_window=booking_reminders.parse_window(configuration),
+        staff_alerts=booking_reminders.staff_alerts_enabled(configuration),
     )
 
 
@@ -1070,6 +1073,8 @@ def _insert_booking(
         detail = {"start_at": _iso(booking["start_at"]), "staff_id": str(member["id"]),
                   "service_id": str(service["id"]), "source": source}
         _event(cursor, str(booking["id"]), "created", actor, detail)
+        booking_reminders.run_safely(cursor, booking_reminders.on_created, booking,
+                                     settings.staff_alerts, settings.tzinfo, _now(None))
         if status == "confirmed":
             _event(cursor, str(booking["id"]), "confirmed", actor, {"auto": True})
             booking_reminders.run_safely(cursor, booking_reminders.on_confirmed, booking,
@@ -1363,6 +1368,8 @@ def reschedule_booking(
             "from_staff_id": str(row["staff_id"]), "to_staff_id": target_staff})
         booking_reminders.run_safely(cur, booking_reminders.on_rescheduled, updated,
                                      settings.tzinfo, settings.send_window, current)
+        booking_reminders.run_safely(cur, booking_reminders.on_moved, updated,
+                                     settings.staff_alerts, settings.tzinfo, current)
         return updated  # type: ignore[return-value]
 
 
@@ -1480,7 +1487,9 @@ def set_service_active(tenant_id: str, service_id: str, active: bool, *, cursor:
 
 
 _STAFF_COLUMNS = ("id, display_name, user_id, wa_number, wa_verified_number, wa_verified_at, "
-                  "is_active, sort_order, created_at")   # never the verification code hash
+                  "is_active, sort_order, created_at, receives_alerts, alert_scope, "
+                  "(wa_verify_code_hash is not null and wa_verify_expires_at > now()) "
+                  "as verify_pending")   # never the verification code hash itself
 
 
 def create_staff(
@@ -1550,11 +1559,15 @@ def update_staff(
     wa_number: str | None = None, sort_order: int = 0, cursor: Any = None, url: str | None = None,
 ) -> dict[str, Any]:
     """Edit a specialist. The number is written as given: the database trigger
-    ``booking_staff_number_guard`` clears verification (and alerts) whenever it changes (D-12)."""
+    ``booking_staff_number_guard`` clears verification (and alerts) whenever it changes (D-12),
+    and every alert or daily schedule still scheduled for them stops (``number_changed``)."""
     staff_id = _uuid(staff_id, "staff_id")
     user_id = _uuid(user_id, "user_id") if user_id else None
     with _translated(), _session(tenant_id, cursor, url) as cur:
         _require_enabled(cur)
+        cur.execute("select wa_number from public.booking_staff where id = %s "
+                    "and tenant_id = app.current_tenant_id() for update", (staff_id,))
+        before = cur.fetchone()
         cur.execute(
             "update public.booking_staff set display_name = %s, user_id = %s, wa_number = %s, "
             "sort_order = %s where id = %s and tenant_id = app.current_tenant_id() "
@@ -1563,6 +1576,118 @@ def update_staff(
         row = _one(cur)
         if row is None:
             raise BookingNotFound("staff member not found")
+        if before is not None and before[0] != wa_number:
+            booking_reminders.run_safely(cur, booking_reminders.stop_staff_pending, staff_id,
+                                         "number_changed")
+        return row
+
+
+# ---------------------------------------------------------------------------
+# Staff number verification and alerts (Phase 3b, decision D-12)
+# ---------------------------------------------------------------------------
+VERIFY_MINUTES = 15
+VERIFY_MAX_ATTEMPTS = 5   # matches booking_staff_verify_attempts_check (0..5)
+ALERT_SCOPES = ("assigned_only", "all_bookings")
+_VERIFY_TEXT = re.compile(r"^\s*verify\s+([0-9]{6})\s*$", re.IGNORECASE)
+
+
+def parse_verify(text: Any) -> str | None:
+    """The six-digit code of a ``VERIFY 123456`` message, else None."""
+    found = _VERIFY_TEXT.match(str(text or ""))
+    return found.group(1) if found else None
+
+
+def _code_hash(staff_id: str, code: str) -> str:
+    return hashlib.sha256(f"booking-staff-verify:{staff_id}:{code}".encode()).hexdigest()
+
+
+def start_verification(tenant_id: str, staff_id: str, *, cursor: Any = None,
+                       url: str | None = None) -> str:
+    """A new six-digit code for the specialist's current number (returned once; only its hash
+    is stored). Any earlier code stops working."""
+    staff_id = _uuid(staff_id, "staff_id")
+    code = f"{secrets.randbelow(10 ** 6):06d}"
+    with _translated(), _session(tenant_id, cursor, url) as cur:
+        _require_enabled(cur)
+        cur.execute(
+            "update public.booking_staff set wa_verify_code_hash = %s, wa_verify_attempts = 0, "
+            "wa_verify_expires_at = now() + make_interval(mins => %s) where id = %s "
+            "and tenant_id = app.current_tenant_id() and wa_number is not null and is_active "
+            "returning id", (_code_hash(staff_id, code), VERIFY_MINUTES, staff_id))
+        if cur.fetchone() is None:
+            raise InvalidInput("add a WhatsApp number to an active specialist first")
+    return code
+
+
+def verify_number(tenant_id: str, number: str, code: str, *, cursor: Any = None,
+                  url: str | None = None) -> tuple[str, dict[str, Any] | None]:
+    """A ``VERIFY <code>`` message from ``number`` (+E.164). Outcome and the specialist:
+
+    ``verified``; ``wrong_code`` (attempt counted); ``locked`` (too many attempts: the code is
+    void); ``expired``; ``none`` (no pending code for this number here, or Bookings off: the
+    message is an ordinary customer message)."""
+    with _translated(), _session(tenant_id, cursor, url) as cur:
+        if not load_settings(cur).enabled:
+            return "none", None
+        cur.execute(
+            "select id, display_name, wa_verify_code_hash, wa_verify_expires_at > now(), "
+            "wa_verify_attempts from public.booking_staff where tenant_id = app.current_tenant_id() "
+            "and wa_number = %s and wa_verify_code_hash is not null and is_active "
+            "order by id for update", (number,))
+        pending = cur.fetchall()
+        if not pending:
+            return "none", None
+        live = [r for r in pending if r[3]]
+        if not live:
+            return "expired", {"id": str(pending[0][0]), "display_name": pending[0][1]}
+        for row in live:
+            if hmac.compare_digest(str(row[2]), _code_hash(str(row[0]), code)):
+                cur.execute(
+                    "update public.booking_staff set wa_verified_number = wa_number, "
+                    "wa_verified_at = now(), wa_verify_code_hash = null, wa_verify_expires_at = null, "
+                    "wa_verify_attempts = 0 where id = %s and tenant_id = app.current_tenant_id()",
+                    (row[0],))
+                return "verified", {"id": str(row[0]), "display_name": row[1]}
+        outcome = "wrong_code"
+        for row in live:
+            attempts = int(row[4]) + 1
+            if attempts >= VERIFY_MAX_ATTEMPTS:
+                cur.execute("update public.booking_staff set wa_verify_code_hash = null, "
+                            "wa_verify_expires_at = null, wa_verify_attempts = %s where id = %s "
+                            "and tenant_id = app.current_tenant_id()",
+                            (VERIFY_MAX_ATTEMPTS, row[0]))
+                outcome = "locked"
+            else:
+                cur.execute("update public.booking_staff set wa_verify_attempts = %s where id = %s "
+                            "and tenant_id = app.current_tenant_id()", (attempts, row[0]))
+        return outcome, {"id": str(live[0][0]), "display_name": live[0][1]}
+
+
+def set_staff_alerts(tenant_id: str, staff_id: str, *, receives_alerts: bool, alert_scope: str,
+                     cursor: Any = None, url: str | None = None) -> dict[str, Any]:
+    """Switch a specialist's WhatsApp alerts. Only a verified number can receive them (the
+    database CHECK ``booking_staff_alerts_verified_check`` enforces it too)."""
+    staff_id = _uuid(staff_id, "staff_id")
+    if alert_scope not in ALERT_SCOPES:
+        raise InvalidInput("alert_scope must be assigned_only or all_bookings")
+    with _translated(), _session(tenant_id, cursor, url) as cur:
+        _require_enabled(cur)
+        cur.execute(
+            "update public.booking_staff set receives_alerts = %s, alert_scope = %s "
+            "where id = %s and tenant_id = app.current_tenant_id() and (not %s or ("
+            "wa_number is not null and wa_verified_number = wa_number and wa_verified_at is not null)) "
+            f"returning {_STAFF_COLUMNS}",
+            (receives_alerts, alert_scope, staff_id, receives_alerts))
+        row = _one(cur)
+        if row is None:
+            cur.execute("select 1 from public.booking_staff where id = %s "
+                        "and tenant_id = app.current_tenant_id()", (staff_id,))
+            if cur.fetchone() is None:
+                raise BookingNotFound("staff member not found")
+            raise InvalidInput("verify the WhatsApp number before switching alerts on")
+        if not receives_alerts:
+            booking_reminders.run_safely(cur, booking_reminders.stop_staff_pending, staff_id,
+                                         "alerts_off")
         return row
 
 
@@ -1776,11 +1901,20 @@ def update_settings(tenant_id: str, values: dict[str, Any], *, cursor: Any = Non
     default, which must never hide a wrong value the owner typed). Returns the settings as
     ``parse_settings`` reads them back.
     """
-    allowed = set(SETTINGS_BOUNDS) | {"auto_confirm", "send_window"}
+    allowed = set(SETTINGS_BOUNDS) | {"auto_confirm", "send_window", "staff_alerts"}
     if not isinstance(values, dict) or set(values) - allowed:
         raise InvalidInput("unknown booking setting")
     clean: dict[str, Any] = {}
     for key, value in values.items():
+        if key == "staff_alerts":
+            keys = {"enabled", "new_booking_template_id", "daily_template_id"}
+            if not isinstance(value, dict) or set(value) != keys or not isinstance(
+                    value["enabled"], bool):
+                raise InvalidInput("staff_alerts needs enabled and the two template ids")
+            clean[key] = {"enabled": value["enabled"],
+                          **{k: (_uuid(value[k], k) if value[k] else None)
+                             for k in ("new_booking_template_id", "daily_template_id")}}
+            continue
         if key == "send_window":
             window = value if isinstance(value, dict) and set(value) == {"start", "end"} else {}
             start = booking_reminders._minutes(window.get("start"))  # noqa: SLF001

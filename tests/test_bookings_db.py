@@ -100,7 +100,7 @@ class BookingsDbCase(SaasDatabaseTestCase):
                         "and kind like 'booking%%'", (tenant,))
             cur.execute("delete from public.messaging_automations where tenant_id = %s "
                         "and kind like 'booking%%'", (tenant,))
-            for table in ("booking_reminders", "booking_events", "bookings", "booking_time_off", "booking_working_hours",
+            for table in ("booking_reminders", "booking_staff_digests", "booking_events", "bookings", "booking_time_off", "booking_working_hours",
                           "booking_service_staff", "booking_services", "booking_staff"):
                 cur.execute(f"delete from public.{table} where tenant_id = %s", (tenant,))
 
@@ -192,7 +192,8 @@ class FlagOffTests(BookingsDbCase):
         """Phase 2a: ``saas.bookings`` is imported by its wrapper only, and the wrapper by the two
         dashboards' route modules only (the platform-admin switch and the tenant screens).
         Phase 3a adds one reader: the booking-messages sender re-reads the bookings switch and
-        settings at send time (``bookings_enabled`` / ``parse_settings``; it never writes)."""
+        settings at send time (``bookings_enabled`` / ``parse_settings``; it never writes).
+        Phase 3b adds the staff-message sender, read-only in the same way."""
         root = Path(__file__).resolve().parent.parent
         core_pattern = re.compile(r"(from\s+saas\s+import\s+[^\n]*\bbookings\b|import\s+saas\.bookings|"
                                   r"from\s+saas\.bookings)")
@@ -200,7 +201,8 @@ class FlagOffTests(BookingsDbCase):
                                      r"services\s+import\s+[^\n]*\bbookings\b|^\s+bookings\s+as\s+\w+,)",
                                      re.MULTILINE)
         core_ok = {root / "saas" / "bookings.py", root / "platform_admin" / "services" / "bookings.py",
-                   root / "platform_admin" / "services" / "booking_reminders.py"}
+                   root / "platform_admin" / "services" / "booking_reminders.py",
+                   root / "platform_admin" / "services" / "booking_staff_alerts.py"}
         wrapper_ok = core_ok | {root / "platform_admin" / "routes" / "__init__.py",
                                 root / "platform_admin" / "routes" / "tenant_dashboard.py"}
         offenders = []

@@ -33,6 +33,25 @@
         <label>Until <input type="time" name="send_window_end" required
                value="{{ f.get('send_window_end') or data.send_window_end }}"></label>
       </fieldset>
+      <fieldset>
+        <legend>Staff alerts</legend>
+        <input type="hidden" name="staff_alerts_form" value="1">
+        <p class="hint">New-booking alerts and a 07:30 daily schedule, sent on WhatsApp to specialists
+        who verified their number and have alerts on (Team page). Both use your own Meta-approved
+        UTILITY templates.</p>
+        {% set alerts_on = (f.get('staff_alerts_enabled') in ('1', 'on')) if form is not none else data.staff_alerts %}
+        <label class="check"><input type="checkbox" name="staff_alerts_enabled" value="1" {{ 'checked' if alerts_on }}> Send staff alerts</label>
+        {% for field, label in (('staff_new_booking_template', 'New-booking alert template'), ('staff_daily_template', 'Daily schedule template')) %}
+        {% set chosen = f.get(field) if form is not none else data[field] %}
+        <label>{{ label }}
+          <select name="{{ field }}">
+            <option value="">Not chosen</option>
+            {% for t in data.staff_templates %}<option value="{{ t.id }}" {{ 'selected' if chosen == t.id }}>{{ t.name }} ({{ t.status }})</option>{% endfor %}
+          </select></label>
+        {% endfor %}
+        {% if not data.staff_templates %}<p class="muted">You have no UTILITY templates yet. Start from the
+        staff starters on the <a href="{{ url_for('tenant_dashboard.templates', tenant_id=g.tenant_id) }}">Templates</a> page.</p>{% endif %}
+      </fieldset>
       <button type="submit">Save settings</button>
       <p class="muted">Times use your business timezone: {{ data.timezone }}. Which messages are sent
       is chosen on the <a href="{{ url_for('tenant_dashboard.automations', tenant_id=g.tenant_id) }}#booking-messages">Automations</a> page.</p>
