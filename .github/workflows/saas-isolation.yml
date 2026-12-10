@@ -120,7 +120,7 @@ jobs:
     # seeded database, captures the main pages at desktop and phone width, and fails on an HTTP
     # error, a wrong redirect, a browser/console error (including styles blocked by the CSP) or a
     # page wider than the phone screen. The screenshots and report are uploaded for review.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # pinned: ubuntu-latest (26.04) lacks the font packages playwright --with-deps installs
 
     services:
       postgres:
