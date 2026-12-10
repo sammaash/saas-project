@@ -357,6 +357,8 @@ def send_next(settings: Settings, tenant_id: str, *, send_template: Callable[...
             current, reason = _template(cursor, configuration, table.kind)
             if reason is None and str(current["id"]) != str(template["id"]):  # type: ignore[index]
                 reason = "template_unavailable"
+            elif reason is None:
+                template = current                     # send exactly what is stored now
         if reason is None:
             reason = template_guard(cursor, str(template["id"]))  # type: ignore[index]
         if reason is not None:
