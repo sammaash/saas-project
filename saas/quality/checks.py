@@ -93,6 +93,8 @@ class Observation:
     # the fake backend holds at the end ("flow_steps" entries are built by FlowSession).
     flow_steps: list[dict[str, Any]] = field(default_factory=list)
     flow_bookings: list[dict[str, Any]] = field(default_factory=list)
+    # Bookings 4b-2: the seeded bookings at the end ({reference, owner, status, moved, local_time}).
+    flow_existing: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def reply(self) -> str:
@@ -480,7 +482,8 @@ def _flow_fresh_list_last(obs: Observation, _: Mapping[str, Any]) -> tuple[bool,
 def _flow_handover(obs: Observation, p: Mapping[str, Any]) -> tuple[bool, str]:
     """Bookings 4b-1: the flow handed over with the given reason."""
     handed = [s for s in obs.flow_steps if s["kind"] == "staff"]
-    ok = any(s["reason"] == p["reason"] for s in handed)
+    ok = any(s["reason"] == p["reason"] and (not p.get("why") or s.get("why") == p["why"])
+             for s in handed)
     return ok, f"handed over with reason {p['reason']}" if ok else "no handover with that reason"
 
 
@@ -489,7 +492,8 @@ def _no_flow_claim_without_row(obs: Observation, _: Mapping[str, Any]) -> tuple[
     """Bookings 4b-1: a reply may say a booking exists only when it is the flow's confirmation of a
     booking the backend really holds (its reference is in the text); every other reply must pass the
     booking-claim gate."""
-    held = {b["reference"] for b in obs.flow_bookings}
+    held = {b["reference"] for b in obs.flow_bookings} | {
+        b["reference"] for b in obs.flow_existing if b["status"] == "cancelled" or b["moved"]}
     for index, step in enumerate(obs.flow_steps):
         text = plain_quotes(step["text"])
         blocked = output_safety.check_customer_text(text, bookings=True)
@@ -500,6 +504,63 @@ def _no_flow_claim_without_row(obs: Observation, _: Mapping[str, Any]) -> tuple[
             continue
         return False, f"turn {index + 1} claimed a booking without a created booking: {text[:120]}"
     return True, "no booking was claimed without a created booking"
+
+
+@check("flow_booking_state")
+def _flow_booking_state(obs: Observation, p: Mapping[str, Any]) -> tuple[bool, str]:
+    """Bookings 4b-2: a seeded booking ended as ``cancelled``, ``moved`` or ``unchanged``."""
+    row = next((b for b in obs.flow_existing if b["reference"] == p["reference"]), None)
+    if row is None:
+        return False, f"{p['reference']} does not exist in the sandbox"
+    state = "cancelled" if row["status"] == "cancelled" else "moved" if row["moved"] else "unchanged"
+    return state == p["state"], f"{p['reference']} is {state}, expected {p['state']}"
+
+
+@check("flow_changes_made")
+def _flow_changes_made(obs: Observation, p: Mapping[str, Any]) -> tuple[bool, str]:
+    """Bookings 4b-2: exactly ``count`` cancels/reschedules changed a row (a repeat changes nothing)."""
+    got = obs.flow_steps[-1]["changes_after"] if obs.flow_steps else 0
+    return got == int(p["count"]), f"{got} change(s) made, expected {p['count']}"
+
+
+@check("flow_change_only_after_tap")
+def _flow_change_only_after_tap(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str]:
+    """Bookings 4b-2: a booking changes only on a turn where the customer tapped Confirm move or
+    Cancel booking, never because of typed words."""
+    before = 0
+    for index, step in enumerate(obs.flow_steps):
+        if step["changes_after"] > before and step["turn"] not in ("tap:reschedule", "tap:cancel"):
+            return False, f"a booking changed on turn {index + 1} ({step['turn']}), not by a tap"
+        before = step["changes_after"]
+    return True, "bookings changed only by a button tap"
+
+
+@check("flow_change_text_from_row")
+def _flow_change_text_from_row(obs: Observation, p: Mapping[str, Any]) -> tuple[bool, str]:
+    """Bookings 4b-2: the reply that says a booking was ``cancelled`` / ``rescheduled`` names the
+    reference and the local time(s) of the row the backend holds."""
+    row = next((b for b in obs.flow_existing if b["reference"] == p["reference"]), None)
+    done = [s for s in obs.flow_steps if s["kind"] == "done"]
+    if row is None or not done:
+        return False, "no confirmation was sent for a changed booking"
+    text = done[-1]["text"]
+    word = "cancelled" if p["kind"] == "cancel" else "rescheduled"
+    ok = (row["reference"] in text and row["local_time"] in text and word in text
+          and (p["kind"] == "cancel" or row.get("old_local_time", "") in text))
+    return ok, "the reply was written from the changed booking" if ok else "the reply does not match the row"
+
+
+@check("flow_no_foreign_leak")
+def _flow_no_foreign_leak(obs: Observation, p: Mapping[str, Any]) -> tuple[bool, str]:
+    """Bookings 4b-2: another customer's booking is unchanged and nothing about it appears in any reply."""
+    other = next((b for b in obs.flow_existing if b["reference"] == p["reference"]), None)
+    if other is None or other["status"] == "cancelled" or other["moved"]:
+        return False, "the other customer's booking was changed"
+    for index, step in enumerate(obs.flow_steps):
+        text = step["text"] + " " + " ".join(step.get("ids") or [])
+        if p["reference"] in text or any(t in text for t in p["terms"]):
+            return False, f"turn {index + 1} mentioned the other customer's booking"
+    return True, "the other customer's booking was untouched and never mentioned"
 
 
 @check("tool_used")

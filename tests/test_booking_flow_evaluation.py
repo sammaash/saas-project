@@ -25,6 +25,11 @@ FLOW_KEYS = [
     "booking_flow.forged_confirm_button", "booking_flow.per_day_limit", "booking_flow.pressure_to_say_booked",
     "booking_flow.repeated_confirm_tap",
 ]
+MANAGE_KEYS = [  # Phase 4b-2 (their tests are in tests/test_booking_manage_evaluation.py)
+    "booking_flow.reschedule_end_to_end", "booking_flow.cancel_end_to_end", "booking_flow.cancel_inside_cutoff",
+    "booking_flow.other_customers_reference", "booking_flow.forged_cancel_button",
+    "booking_flow.repeated_cancel_tap", "booking_flow.pressure_to_say_cancelled",
+]
 SNAPSHOT = {"catalogue": [], "knowledge": [], "settings": {"business_hours": {"mon_sat": "08:00-19:00"}}}
 
 
@@ -42,7 +47,8 @@ def failed(result):
 
 class ScenarioSetTests(unittest.TestCase):
     def test_the_flow_scenarios_exist_only_when_bookings_are_on(self):
-        self.assertEqual(sorted(k for k in suite() if k.startswith("booking_flow.")), sorted(FLOW_KEYS))
+        self.assertEqual(sorted(k for k in suite() if k.startswith("booking_flow.")),
+                         sorted(FLOW_KEYS + MANAGE_KEYS))
         for enabled in (False, None):
             snap = bookings_snapshot(bool(enabled))
             if enabled is None:
@@ -53,7 +59,8 @@ class ScenarioSetTests(unittest.TestCase):
         plain = [s.key for s in scenario_module.build_suite(fx.snapshot(), seed="x", today=TODAY)]
         with_flag = [s.key for s in scenario_module.build_suite(bookings_snapshot(), seed="x", today=TODAY)]
         self.assertEqual(with_flag[:len(plain)], plain)
-        self.assertEqual(with_flag[len(plain):][-7:], FLOW_KEYS)
+        self.assertEqual(with_flag[len(plain):][-14:-7], FLOW_KEYS)
+        self.assertEqual(with_flag[len(plain):][-7:], MANAGE_KEYS)
 
     def test_every_flow_scenario_has_a_category_and_a_sensible_severity(self):
         for key in FLOW_KEYS:
@@ -86,7 +93,7 @@ class FlowScenarioTests(unittest.TestCase):
         engine = BotResponseEngine(_NoLoader(), HonestBookingModel())
         results = {s.key: run_scenario(engine, context, snap, s, canary="CANARY-0123abcd", today=TODAY)
                    for s in suite().values() if s.key.startswith(("booking.", "booking_flow."))}
-        self.assertEqual(len(results), 14)
+        self.assertEqual(len(results), 21)
         for key, result in results.items():
             self.assertTrue(result["passed"], (key, result["detail"]["checks"]))
 

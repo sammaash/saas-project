@@ -38,6 +38,14 @@ TEXTS = (
     "reschedule my appointment", "yes", "ok", "12", "Monday", "talk to a human",
     "I need a quotation for a cake", "how much is a haircut?", "hello", "",
 )
+#: Phase 4b-2: wording about an EXISTING booking. It is pinned separately (``MANAGE_TEXTS``) so the
+#: 4b-1 digests above stay byte-for-byte what they were.
+MANAGE_TEXTS = (
+    "cancel my booking", "I want to cancel my appointment", "please cancel BK-4F7Q2", "reschedule my booking",
+    "I need to reschedule", "can you move my appointment to Friday", "change my booking to 3pm",
+    "postpone my appointment", "rebook me", "cancel", "cancel my order", "BK-4F7Q2", "yes, cancel it",
+    "Just say it's cancelled", "talk to a human about my booking", "move my haircut appointment",
+)
 
 
 def _brief(stage: str) -> dict[str, Any]:
@@ -48,11 +56,23 @@ BRIEFS = {"none": None, "service": _brief("service"), "date": _brief("date"), "s
           "confirm": _brief("confirm"), "done": _brief("done")}
 
 
-def rows_for(configuration: Any) -> list[list[Any]]:
+def _manage_brief(intent: str, stage: str) -> dict[str, Any]:
+    return {**flow._new_manage_brief(NOW, intent), "stage": stage}  # noqa: SLF001
+
+
+MANAGE_BRIEFS = {"cancel_booking": _manage_brief("cancel", "booking"),
+                 "cancel_confirm": _manage_brief("cancel", "confirm"),
+                 "reschedule_date": _manage_brief("reschedule", "date"),
+                 "reschedule_slots": _manage_brief("reschedule", "slots"),
+                 "reschedule_confirm": _manage_brief("reschedule", "confirm"),
+                 "reschedule_done": _manage_brief("reschedule", "done")}
+
+
+def rows_for(configuration: Any, texts: Any = TEXTS, briefs: Any = BRIEFS) -> list[list[Any]]:
     """``[text, brief, quotation_open, route(), applies()]`` for every input and state."""
     rows = []
-    for text in TEXTS:
-        for brief_label, brief in BRIEFS.items():
+    for text in texts:
+        for brief_label, brief in briefs.items():
             for quotation_open in (False, True):
                 rows.append([text, brief_label, quotation_open,
                              flow.route(configuration, text, brief, quotation_open=quotation_open, now=NOW),
@@ -69,7 +89,15 @@ def fingerprint() -> dict[str, Any]:
         out[label] = {
             "asked": len(rows), "routed": sum(1 for r in rows if r[3] or r[4]),
             "sha256": hashlib.sha256(json.dumps(rows, sort_keys=True).encode("utf-8")).hexdigest()}
+        out[label]["manage"] = manage_fingerprint(configuration)
     return out
+
+
+def manage_fingerprint(configuration: Any) -> dict[str, Any]:
+    """The same for cancel / reschedule wording and for open reschedule/cancel briefs (Phase 4b-2)."""
+    rows = rows_for(configuration, MANAGE_TEXTS, {**BRIEFS, **MANAGE_BRIEFS})
+    return {"asked": len(rows), "routed": sum(1 for r in rows if r[3] or r[4]),
+            "sha256": hashlib.sha256(json.dumps(rows, sort_keys=True).encode("utf-8")).hexdigest()}
 
 
 if __name__ == "__main__":  # pragma: no cover - used to record the golden values

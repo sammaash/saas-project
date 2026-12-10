@@ -2137,10 +2137,11 @@ def _booking_tap_turn(
         customer_key=customer_key, message_id=message_id, notice=mode != "ai_active")
 
 
-def _booking_human_reason(settings, tenant_id: str, conversation: dict | None) -> str | None:
-    """``booking_request`` when the customer asks for a person in the middle of a booking (and then
-    the brief is closed, as the conversation is handed over); None otherwise, so every other
-    request for a person is recorded exactly as before."""
+def _booking_human_reason(settings, tenant_id: str, conversation: dict | None
+                          ) -> tuple[str, str] | None:
+    """``(booking_request, intent)`` when the customer asks for a person in the middle of a booking,
+    a reschedule or a cancel (and then the brief is closed, as the conversation is handed over);
+    None otherwise, so every other request for a person is recorded exactly as before."""
     if not conversation:
         return None
     try:
@@ -2153,7 +2154,8 @@ def _booking_human_reason(settings, tenant_id: str, conversation: dict | None) -
             return None
         booking_flow_service.close_brief(tenant_id, conversation_id, settings.app_database_url,
                                          now=_booking_now())
-        return booking_flow_service.REASON
+        intent = brief.get("intent") if brief.get("intent") in booking_flow_service.MANAGE else "new"
+        return booking_flow_service.REASON, intent
     except Exception as error:  # noqa: BLE001 - fall back to the ordinary request for a person
         logger.error("Booking human-request check failed tenant=%s error=%s", tenant_id,
                      type(error).__name__)
@@ -2646,8 +2648,8 @@ def _whatsapp_webhook_turn(state: dict):
             customer_key=customer_key,
             message_id=event["message_id"],
             **({} if booking_reason is None else {
-                "reason": booking_reason,
-                "details": {"why": "human", "flow": "booking_flow", "intent": "new"},
+                "reason": booking_reason[0],
+                "details": {"why": "human", "flow": "booking_flow", "intent": booking_reason[1]},
                 "requested_product": "Booking request: the customer asked for a person"}),
         )
     # Discounts, special pricing and price negotiation are human decisions (approved

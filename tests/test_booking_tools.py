@@ -931,7 +931,7 @@ class ScenarioTests(TestCase):
         keys = [s.key for s in scenario_module.build_suite(plain, seed="x", today=TODAY)]
         with_flag = [s.key for s in scenario_module.build_suite(bookings_snapshot(), seed="x", today=TODAY)]
         self.assertEqual(with_flag[:len(keys)], keys)
-        self.assertEqual(len(with_flag) - len(keys), 7 + 7)   # 4a's seven + 4b-1's seven flow scenarios
+        self.assertEqual(len(with_flag) - len(keys), 7 + 7 + 7)   # 4a's seven + 4b-1's seven + 4b-2's seven flow scenarios
 
     def test_every_scenario_passes_with_a_model_that_follows_the_rules(self):
         results = self.run_all(HonestBookingModel())
