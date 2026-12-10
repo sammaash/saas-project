@@ -62,6 +62,8 @@ SERVICE_PREFIX = PREFIX + "service."
 BRIEF_KEY = "booking_brief"
 BRIEF_TTL = timedelta(hours=6)
 CONFIRMING_STALE = timedelta(seconds=45)
+START_ERROR = "start_error"  # not an open stage: only counts consecutive startup failures
+START_ERROR_TTL = timedelta(minutes=10)
 OPEN_STAGES = ("service", "date", "slots", "confirm", "confirming")
 MAX_LIST_ROWS = 10
 MAX_PER_DAY = 5
@@ -993,10 +995,32 @@ def _handover_reason_for_text(ctx: FlowContext, text: str) -> str | None:
     return None
 
 
+def _startup_failed(ctx: FlowContext, st: _State) -> FlowStep:
+    """A backend failure before any brief exists (the first reads of a new request). The count is kept
+    in a small, NOT open ``start_error`` brief so that a second failure in a row still hands over; it
+    is never routed to the flow and is replaced by the real brief once a request starts."""
+    previous = st.brief if isinstance(st.brief, dict) and st.brief.get("stage") == START_ERROR else None
+    errors = 0
+    if previous is not None:
+        try:
+            age = ctx.now - datetime.fromisoformat(str(previous.get("updated_at")))
+            if timedelta(0) <= age <= START_ERROR_TTL:
+                errors = int(previous.get("errors") or 0)
+        except (TypeError, ValueError):
+            errors = 0
+    errors += 1
+    marker = {"v": 1, "intent": "new", "stage": START_ERROR, "errors": errors,
+              "updated_at": ctx.now.isoformat()}
+    if errors >= 2:
+        return _staff_step(ctx, st, marker, "busy")  # closes (drops) the stored marker
+    st.save(marker)
+    return _text_step("unavailable", UNAVAILABLE_TEXT)
+
+
 def _backend_failed(ctx: FlowContext, st: _State, brief: dict[str, Any] | None) -> FlowStep:
     """First backend failure: say so and keep the brief. A second in a row: hand over."""
     if brief is None:
-        return _text_step("unavailable", UNAVAILABLE_TEXT)
+        return _startup_failed(ctx, st)
     brief["errors"] = int(brief.get("errors") or 0) + 1
     if brief["errors"] >= 2:
         return _staff_step(ctx, st, brief, "busy")
