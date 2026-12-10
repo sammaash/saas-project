@@ -1,0 +1,15 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1016",
+  "revision": 0,
+  "status": "blocked",
+  "summary": "No code change was made. The evidence confirms that OpenAI rejected the bot request with HTTP 429, code credit_balance_exhausted, type insufficient_quota. In saas/bot.py, _raise_provider_error logs this failure and raises BotProviderError, and the playground route returns 502. That handling is the intended behaviour. The cause is the OpenAI account or project running out of credit or hitting its spend limit, which is an account setting and not a code defect. The monitor text says the same. Commit 839b10c (bookings phase 3a) does not touch the OpenAI credentials, model or retry code. The only change to saas/bot.py in this range was already present at base. Per the task rules I did not make a speculative change.\n\nOne minor, confirmed observation: _classify_error_message matches only the words rate limit, quota and insufficient_quota in the provider's message text, not the error code. OpenAI's credit_balance_exhausted message contains none of those words, so the log reads 'provider returned HTTP 429' instead of 'quota exceeded'. This does not cause the outage. It is only a diagnostic wording gap, and the code field in the same log line already shows credit_balance_exhausted. I left it unchanged because it is not the cause and the task asked for a minimal change.",
+  "changes": [".samma/reports/T1016-r0.json"],
+  "tests": [
+    {"command": "python -m pytest -q tests -k \"bot and provider\" -x", "passed": false, "summary": "Collection error: flask is not installed in this environment. No code was changed.", "output_tail": "ModuleNotFoundError: No module named 'flask' (tests/test_auth_admin.py)"},
+    {"command": "python -m pytest -q tests/test_saas_bot.py", "passed": false, "summary": "Collection error: psycopg is not installed in this environment. No code was changed.", "output_tail": "ModuleNotFoundError: No module named 'psycopg'"}
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "Owner action needed outside the code: add credit or raise the spend limit in OpenAI billing (https://platform.openai.com/settings/organization/limits) for the production API key and project. No code fix applies. The test environment also lacks flask and psycopg, so no tests could run.",
+  "notes": "To verify in production after adding credit: send a test message to a bot, or use the playground. The request should return 200 and the log should show no new 'OpenAI provider failure ... code=credit_balance_exhausted'. The monitor closes INC1018 on its own once OpenAI accepts a bot request again. Optional follow-up: have _classify_error_message also check the error code (credit_balance_exhausted, insufficient_quota) so the log message is clearer, and add a billing alert or higher spend limit in OpenAI to prevent a recurrence. INC1018 is marked as a recurrence of an earlier incident, so the billing headroom is likely too low."
+}
