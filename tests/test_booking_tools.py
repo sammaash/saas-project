@@ -495,6 +495,24 @@ class ReplyGateTests(TestCase):
         self.assertTrue(self.guard("We open 09:00 to 17:00 on Monday and Tuesday.", results=(), hours=hours).passed)
         self.assertFalse(self.guard("We open 08:00 on Wednesday.", results=(), hours=hours).passed)
 
+    def test_business_hours_never_ground_an_offered_appointment_time(self):
+        hours = {"monday": "09:00-17:00", "tuesday": "09:00-17:00"}
+        for reply in ("Monday at 09:00 is available.", "Monday at 09:00 is free.", "I can offer Monday at 09:00.",
+                      "I can do Tuesday at 09:00 for you.", "We have a slot on Monday at 09:00.",
+                      "Monday at 09:00 works."):
+            result = self.guard(reply, results=(), hours=hours)
+            self.assertFalse(result.passed, reply)
+
+    def test_relative_dates_need_booking_results(self):
+        for reply in ("Tomorrow works.", "Today at 10:00 is free.", "How about next Monday?",
+                      "This weekend is fine.", "Tomorrow at 10:00?", "Next week then.", "This Friday?"):
+            self.assertFalse(self.guard(reply, results=(), hours={"monday": "09:00-17:00"}).passed, reply)
+        # grounded once a booking tool returned dates this turn
+        self.assertTrue(self.guard("Tomorrow I have 09:00.").passed)
+        # an opening-hours statement may use a relative day
+        self.assertTrue(self.guard("We are open today until 17:00.", results=(),
+                                   hours={"monday": "09:00-17:00"}).passed)
+
     def test_prices_and_durations_are_not_dates_or_times(self):
         self.assertTrue(self.guard("A haircut is KSh 800 and takes 60 minutes.", results=()).passed)
 
@@ -545,6 +563,15 @@ class EngineTests(TestCase):
                                   safe_test_mode=False, context=context, mode="evaluation",
                                   tool_executor=sandbox_)
         return response, sandbox_
+
+    def test_prompt_block_is_in_playground_when_on(self):
+        snap = bookings_snapshot(True)
+        context = snapshot_context(fx.SYNTH_TENANT, snap, "CANARY-x")
+        provider = Script("ok")
+        BotResponseEngine(_NoLoader(), provider).respond(
+            fx.SYNTH_TENANT["id"], "hello", [], channel="playground", safe_test_mode=True,
+            context=context, mode="playground", tool_executor=SandboxExecutor(snap, today=TODAY))
+        self.assertIn(BOOKING_PROMPT, provider.requests[0].system_prompt)
 
     def test_prompt_block_only_when_on(self):
         on, off = Script("ok"), Script("ok")

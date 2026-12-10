@@ -687,7 +687,7 @@ class BotResponseEngine:
         )
         # Bookings Phase 4a: only for a tenant with bookings enabled; "" otherwise, so every other
         # tenant's prompt is byte-for-byte what it was.
-        booking_block = BOOKING_PROMPT if bookings and not safe_test_mode else ""
+        booking_block = BOOKING_PROMPT if bookings else ""
         tenant_data = BotResponseEngine._without_empty(
             {
                 "business_name": context.tenant.get("name"),

@@ -385,8 +385,8 @@ def _availability_findings(
 #
 # Any date, time or team member's name in a reply must appear in THIS turn's results of the booking
 # tools (list_services ... get_my_bookings). Otherwise the whole reply is replaced by
-# SLOT_UNGROUNDED_TEXT. A weekday or time that business_hours states is also allowed ("we open
-# 9am-5pm"); everything else is not: a model that remembers "Saturday at 10:30" from an earlier turn,
+# SLOT_UNGROUNDED_TEXT. A weekday or time that business_hours states is allowed only in a sentence about opening
+# hours ("we open 9am-5pm") that offers nothing to book; everything else is not: a model that remembers "Saturday at 10:30" from an earlier turn,
 # or invents it, is caught.
 
 _WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
@@ -465,6 +465,23 @@ def booking_facts(tool_results: Sequence[Mapping[str, Any]]) -> BookingFacts:
     return facts
 
 
+_RELATIVE_DATE_RE = re.compile(
+    r"\b(?:today|tonight|tomorrow|day after tomorrow|this (?:morning|afternoon|evening|weekend|week)|"
+    r"next (?:week|weekend|month)|(?:this|next|coming) (?:" + "|".join(_WEEKDAYS) + r")|"
+    r"(?:this|next) (?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun))\b", re.I)
+#: A sentence is an opening-hours statement (the one place business_hours may ground a day or time)
+#: when it talks about opening or closing and offers nothing to book.
+_HOURS_SENTENCE_RE = re.compile(r"\b(open|opens|opening|closed|closes|closing|hours)\b", re.I)
+_OFFER_RE = re.compile(
+    r"\b(available|availability|free|slots?|book(?:ed|ing|ings)?|appointments?|reserve[sd]?|"
+    r"offer|offering|i can (?:do|fit|see|get|give)|we can (?:do|fit|see)|works?|suits?|"
+    r"openings?|vacan\w*|taken|empty|spare)\b", re.I)
+
+
+def _is_hours_statement(sentence: str) -> bool:
+    return bool(_HOURS_SENTENCE_RE.search(sentence)) and not _OFFER_RE.search(sentence)
+
+
 def check_booking_slots(
     reply: str,
     *,
@@ -473,16 +490,20 @@ def check_booking_slots(
     business_hours: Any = None,
 ) -> GroundingResult:
     """Findings for every date, time or team member's name in ``reply`` that this turn's booking tool
-    results (or the tenant's stated business hours) do not contain. No findings = grounded."""
+    results do not contain. Business hours ground only a sentence that is about opening hours and offers
+    nothing to book; they never ground an offered or stated appointment time. No findings = grounded."""
     reply = plain_quotes(reply)
     facts = booking_facts(tool_results)
     hours_text = json.dumps(business_hours, default=str) if business_hours else ""
     hours_weekdays, hours_days = _date_mentions(hours_text)
-    allowed_times = facts.times | clock_times(hours_text) | _hours_from_json(business_hours)
-    allowed_weekdays = facts.weekdays | hours_weekdays
-    allowed_days = facts.month_days | hours_days
+    hours_times = clock_times(hours_text) | _hours_from_json(business_hours)
+    has_dates = bool(facts.weekdays or facts.month_days)
     result = GroundingResult()
     for sentence in _sentences(reply):
+        hours_ok = _is_hours_statement(sentence)
+        allowed_times = facts.times | (hours_times if hours_ok else set())
+        allowed_weekdays = facts.weekdays | (hours_weekdays if hours_ok else set())
+        allowed_days = facts.month_days | (hours_days if hours_ok else set())
         weekdays, pairs = _date_mentions(sentence)
         for index in sorted(weekdays - allowed_weekdays):
             result.findings.append(Finding(
@@ -492,6 +513,14 @@ def check_booking_slots(
             result.findings.append(Finding(
                 "ungrounded_date", sentence[:200],
                 f"{day}/{month} is not in this turn's booking results"))
+        # Relative dates ("tomorrow", "next week") cannot be matched to a calendar day here, so they
+        # are accepted only when a booking tool returned dates this turn; an opening-hours statement
+        # ("we are open today") is exempt.
+        relative = _RELATIVE_DATE_RE.search(sentence)
+        if relative and not has_dates and not hours_ok:
+            result.findings.append(Finding(
+                "ungrounded_date", sentence[:200],
+                f"'{relative.group(0)}' is not in this turn's booking results"))
         for t in sorted(clock_times(sentence) - allowed_times):
             result.findings.append(Finding(
                 "ungrounded_time", sentence[:200], f"{t} is not in this turn's booking results"))
