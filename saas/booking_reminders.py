@@ -270,6 +270,7 @@ def run_safely(cursor: Any, work: Callable[..., None], *args: Any, **kwargs: Any
         work(cursor, *args, **kwargs)
     except Exception as error:  # noqa: BLE001
         cursor.execute("rollback to savepoint booking_messages")
+        cursor.execute("release savepoint booking_messages")
         if not _schema_missing(error):
             logger.error("Booking messages not scheduled work=%s error=%s",
                          getattr(work, "__name__", "?"), type(error).__name__)

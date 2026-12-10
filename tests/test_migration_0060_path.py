@@ -135,8 +135,18 @@ class _Migration0060PathTests:
         self.assertEqual(self._q(db, "select relrowsecurity, relforcerowsecurity from pg_class where "
                                      "relname = %s and relnamespace = 'public'::regnamespace", (TABLE,)),
                          [(True, True)])
-        self.assertEqual(dict(self._grants(db)), {"app_backend": "INSERT,SELECT,UPDATE",
-                                                  "saas_platform_provisioner": "SELECT"})
+        self.assertEqual(dict(self._grants(db)), {"app_backend": "INSERT,SELECT,UPDATE"})
+        # the provisioner reads three columns only, never customer/number/message columns
+        self.assertEqual(self._q(db, "select string_agg(column_name::text, ',' order by column_name) "
+                                     "from information_schema.column_privileges where table_schema = "
+                                     "'public' and table_name = %s and grantee = "
+                                     "'saas_platform_provisioner' and privilege_type = 'SELECT'",
+                                     (TABLE,)), [("due_at,status,tenant_id",)])
+        self.assertEqual(self._q(db, "select has_column_privilege('saas_platform_provisioner', "
+                                     "'public.booking_reminders', 'wa_number_snapshot', 'select'), "
+                                     "has_column_privilege('saas_platform_provisioner', "
+                                     "'public.booking_reminders', 'customer_id', 'select')"),
+                         [(False, False)])
         self.assertEqual(sorted(r[0] for r in self._q(db, "select policyname from pg_policies where "
                                                           "tablename = %s", (TABLE,))),
                          ["booking_reminders_backend_all", "booking_reminders_provisioner_select"])

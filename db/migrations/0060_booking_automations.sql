@@ -128,7 +128,9 @@ grant select, insert, update on public.booking_reminders to app_backend;
 -- ---------------------------------------------------------------------------
 create policy booking_reminders_provisioner_select on public.booking_reminders
   for select to saas_platform_provisioner using (true);
-grant select on public.booking_reminders to saas_platform_provisioner;
+-- Column grant: the provisioner can read only what the definer function needs (no customer,
+-- number, message or error columns), unlike the whole-table grants 0057 made for its tables.
+grant select (tenant_id, status, due_at) on public.booking_reminders to saas_platform_provisioner;
 
 create or replace function app.automation_due_tenants()
 returns setof uuid
