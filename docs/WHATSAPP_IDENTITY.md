@@ -33,9 +33,11 @@ A customer who writes their own number or username in a message creates no link.
   tenant + merged customer, which is also the idempotency backstop). Ids, masked keys and counts only.
 
 Both tables have RLS enabled and forced, one `app.current_tenant_id()` policy, no grants to the
-Supabase exposed roles, and no DELETE for `app_backend`. The migration is additive, writes no row
-(**no backfill**), and replaces no function, so the 0057 provisioner wrapper is **not** needed to
-apply it. Rollback is a new forward migration that drops the two tables. The code re-checks that the tables
+Supabase exposed roles, and no DELETE for `app_backend`. The migration is additive except for ONE
+deliberate change to `broadcast_recipients` (below) that the owner explicitly approved on 2026-12-11, writes no row (**no backfill**),
+and replaces no function, so the 0057 provisioner wrapper is **not** needed to apply it. Rollback is
+a new forward migration that drops the merge-audit foreign key of `broadcast_recipients` and then the
+two tables. The code re-checks that the tables
 exist every 30 seconds (it does not cache a positive answer forever), and treats missing tables as
 "no aliases" and behaves exactly as before 0064; roll the code back together with the migration.
 
@@ -74,6 +76,10 @@ foreign id impossible).
   as `skipped` (`merged_duplicate`) so nothing is sent twice. Then the merged-away row moves too: it
   is marked with `merged_from_customer_id` (migration 0064 makes the per-broadcast unique key apply
   only to unmarked rows). Nothing stays on the inert tombstone.
+  The database keeps the relaxed key narrow: a marked row must name a merged-away customer recorded
+  in this tenant's merge audit (a deferred foreign key, checked at commit), must not name the customer
+  it now belongs to, and can never be `queued`, so the sender can never claim or send it. For every
+  unmarked row (all rows today) the one-row-per-broadcast-and-customer rule is exactly as before.
 * If both had an open conversation on a channel, one stays open (the one a human is handling, else
   the most recent) and the others are closed, not deleted. Messages are never deleted.
 * **Consent.** An opt-out (STOP) on either side wins, in every category. MARKETING consent survives

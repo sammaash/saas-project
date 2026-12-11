@@ -229,7 +229,83 @@ class _Migration0064PathTests:
             c.execute(row, (TENANT_A, broadcast, customer, None))
             with self.assertRaises(psycopg.errors.UniqueViolation):
                 c.execute(row, (TENANT_A, broadcast, customer, None))
-            c.execute(row, (TENANT_A, broadcast, customer, customer))   # a marked (merged) row may repeat
+            # a marked row may repeat the pair, but only for a recorded merge of this tenant
+            other = c.execute("insert into public.customers (tenant_id, wa_id) values (%s, %s) returning id",
+                              (TENANT_A, "254700000052")).fetchone()[0]
+            c.execute("insert into public.customer_identity_merges (tenant_id, kept_customer_id, "
+                      "merged_customer_id, kept_key_masked, merged_key_masked) values (%s, %s, %s, 'k', 'm')",
+                      (TENANT_A, customer, other))
+            c.execute(row, (TENANT_A, broadcast, customer, other))
+
+    def _marked_row_fixture(self, db: str):
+        """A tenant-A broadcast, its kept customer with an ordinary row, and a merged-away customer."""
+        kept = self._customer(db, TENANT_A, "254700000061")
+        gone = self._customer(db, TENANT_A, "254700000062")
+        with self.cluster.connect(BOOTSTRAP, db, autocommit=True) as c:
+            c.execute("insert into public.whatsapp_templates (tenant_id, channel_id, name, language, "
+                      "category, body_text, variables, status, meta_template_id, meta_status, content_hash, "
+                      "approved_hash, approved_at) select %s, id, 'm', 'en', 'UTILITY', 'Hi', '[]'::jsonb, "
+                      "'approved', '9', 'APPROVED', repeat('a', 64), repeat('a', 64), now() "
+                      "from public.tenant_channels where tenant_id = %s limit 1", (TENANT_A, TENANT_A))
+            c.execute("insert into public.broadcasts (tenant_id, channel_id, template_id, name, category) "
+                      "select %s, channel_id, id, 'm', 'UTILITY' from public.whatsapp_templates "
+                      "where tenant_id = %s and name = 'm'", (TENANT_A, TENANT_A))
+            broadcast = c.execute("select id from public.broadcasts where tenant_id = %s and name = 'm'",
+                                  (TENANT_A,)).fetchone()[0]
+            c.execute("insert into public.broadcast_recipients (tenant_id, broadcast_id, customer_id, status, "
+                      "skip_reason) values (%s, %s, %s, 'skipped', 'x')", (TENANT_A, broadcast, kept))
+        return broadcast, kept, gone
+
+    def test_c03c_a_marked_broadcast_row_needs_a_recorded_merge_and_is_never_sendable(self):
+        import psycopg  # noqa: PLC0415
+
+        db = self._fresh_db()
+        self.assertIsNone(self._install(db)[0])
+        broadcast, kept, gone = self._marked_row_fixture(db)
+        marked = ("insert into public.broadcast_recipients (tenant_id, broadcast_id, customer_id, status, "
+                  "skip_reason, merged_from_customer_id) values (%s, %s, %s, %s, %s, %s)")
+        with self.cluster.connect(BOOTSTRAP, db, autocommit=True) as c:
+            # 1. no merge recorded for that customer: refused at commit (deferred FK)
+            with self.assertRaises(psycopg.errors.ForeignKeyViolation):
+                c.execute(marked, (TENANT_A, broadcast, kept, "skipped", "x", gone))
+            # 2. a merge recorded in ANOTHER tenant does not count
+            other_tenant_customer = c.execute(
+                "insert into public.customers (tenant_id, wa_id) values (%s, '254700000063') returning id",
+                (TENANT_B,)).fetchone()[0]
+            c.execute("insert into public.customer_identity_merges (tenant_id, kept_customer_id, "
+                      "merged_customer_id, kept_key_masked, merged_key_masked) "
+                      "select %s, %s, %s, 'k', 'm'", (TENANT_B, other_tenant_customer, gone))
+            with self.assertRaises(psycopg.errors.ForeignKeyViolation):
+                c.execute(marked, (TENANT_A, broadcast, kept, "skipped", "x", gone))
+            c.execute("insert into public.customer_identity_merges (tenant_id, kept_customer_id, "
+                      "merged_customer_id, kept_key_masked, merged_key_masked) values (%s, %s, %s, 'k', 'm')",
+                      (TENANT_A, kept, gone))
+            # 3. a marked row can never be queued (so the sender never claims it)
+            with self.assertRaises(psycopg.errors.CheckViolation):
+                c.execute(marked, (TENANT_A, broadcast, kept, "queued", None, gone))
+            # 4. it cannot name the customer it belongs to
+            with self.assertRaises(psycopg.errors.CheckViolation):
+                c.execute(marked, (TENANT_A, broadcast, kept, "skipped", "x", kept))
+            # 5. with a recorded merge of this tenant it is accepted, and it cannot be re-queued later
+            row_id = c.execute(marked + " returning id", (TENANT_A, broadcast, kept, "skipped", "x", gone)).fetchone()[0]
+            with self.assertRaises(psycopg.errors.CheckViolation):
+                c.execute("update public.broadcast_recipients set status = 'queued', skip_reason = null "
+                          "where id = %s", (row_id,))
+            # 6. an ordinary (unmarked) duplicate is still refused
+            with self.assertRaises(psycopg.errors.UniqueViolation):
+                c.execute(marked, (TENANT_A, broadcast, kept, "skipped", "x", None))
+        # 7. inside one transaction the audit may come after the marked row (as the merge does)
+        db2 = self._fresh_db()
+        self.assertIsNone(self._install(db2)[0])
+        broadcast2, kept2, gone2 = self._marked_row_fixture(db2)
+        with self.cluster.connect(BOOTSTRAP, db2) as c:
+            c.execute(marked, (TENANT_A, broadcast2, kept2, "skipped", "x", gone2))
+            c.execute("insert into public.customer_identity_merges (tenant_id, kept_customer_id, "
+                      "merged_customer_id, kept_key_masked, merged_key_masked) values (%s, %s, %s, 'k', 'm')",
+                      (TENANT_A, kept2, gone2))
+            c.commit()
+        self.assertEqual(self._q(db2, "select count(*) from public.broadcast_recipients "
+                                      "where merged_from_customer_id is not null"), [(1,)])
 
     def test_c04_failure_rolls_everything_back(self):
         db = self._fresh_db()
@@ -314,6 +390,8 @@ class _Migration0064PathTests:
         before = self._q(db, SNAPSHOT)
         self.assertIsNone(self._install(db)[0])
         with self.cluster.connect(BOOTSTRAP, db, autocommit=True) as c:
+            c.execute("alter table public.broadcast_recipients "
+                      "drop constraint broadcast_recipients_merged_from_merge_fk")
             c.execute("drop table public.customer_identity_merges")
             c.execute("drop table public.customer_identity_aliases")
             c.execute("drop index public.broadcast_recipients_once")

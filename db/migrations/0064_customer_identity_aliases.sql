@@ -18,7 +18,7 @@
 -- app.current_tenant_id(); composite FKs (customer_id, tenant_id) make a cross-tenant alias
 -- impossible even if a bug passed a foreign id; Supabase default grants revoked.
 --
--- Additive, with ONE deliberate exception that needs the owner's explicit approval (see
+-- Additive, with ONE deliberate exception, explicitly approved by the owner on 2026-12-11 (see
 -- "broadcast_recipients" below). No policy or grant is changed, and no row is written (NO
 -- backfill). This migration replaces NO function, so the 0057 provisioner
 -- wrapper (temporary provisioner membership) is NOT needed to apply it.
@@ -27,7 +27,10 @@
 -- from moving a merged-away customer's already-sent/failed row when the kept customer is in the
 -- same broadcast too, which would leave history attached to the tombstone. So:
 --     + column merged_from_customer_id (nullable): set only on a row that a merge moved onto the
---       kept customer although the kept customer already had its own row in that broadcast;
+--       kept customer although the kept customer already had its own row in that broadcast.
+--       Guarded in the database: a deferred FK to the merge audit (only a recorded merge of this
+--       tenant can mark a row), a check that it differs from customer_id, and a check that a
+--       marked row is never 'queued' (so it can never be claimed or sent);
 --     the table constraint broadcast_recipients_once is replaced by a unique index of the same
 --       name that applies only where merged_from_customer_id is null. Every existing row has a
 --       null there, so the rule is exactly as strict as before for all current and new rows.
@@ -36,6 +39,8 @@
 -- ROLLBACK NOTE: nothing else depends on these tables once the application code that reads
 -- them is rolled back (the code treats a missing table as "no aliases" and behaves as before).
 -- To remove them, as a NEW forward migration (never by editing this file):
+--     alter table public.broadcast_recipients
+--       drop constraint broadcast_recipients_merged_from_merge_fk;
 --     drop table public.customer_identity_merges;
 --     drop table public.customer_identity_aliases;
 -- and, only if no merge ever moved a colliding broadcast row (select count(*) from
@@ -140,6 +145,22 @@ grant select, insert on public.customer_identity_merges to app_backend;
 alter table public.broadcast_recipients add column merged_from_customer_id uuid;
 comment on column public.broadcast_recipients.merged_from_customer_id is
   'Set when a customer merge moved this row onto the kept customer, which already had its own row in the same broadcast. Id only (the merged-away customer is an inert tombstone).';
+-- Database-side safeguards: a marked row is provably merge-created, never the customer it now
+-- belongs to, and never sendable. Together they keep the relaxed key narrowly scoped.
+alter table public.broadcast_recipients
+  -- Only a recorded merge can mark a row: the id must be a merged-away customer of the SAME
+  -- tenant in the append-only merge audit. Deferred, because the merge writes its audit row at
+  -- the end of the same transaction; checked at commit.
+  add constraint broadcast_recipients_merged_from_merge_fk
+    foreign key (tenant_id, merged_from_customer_id)
+    references public.customer_identity_merges (tenant_id, merged_customer_id)
+    deferrable initially deferred,
+  add constraint broadcast_recipients_merged_from_distinct_check
+    check (merged_from_customer_id is null or merged_from_customer_id <> customer_id),
+  -- A marked row can never be (or go back to) queued, so the sender never claims it: the
+  -- second row for one broadcast + customer can only be history or an in-flight send settling.
+  add constraint broadcast_recipients_merged_from_not_queued_check
+    check (merged_from_customer_id is null or status <> 'queued');
 alter table public.broadcast_recipients drop constraint broadcast_recipients_once;
 create unique index broadcast_recipients_once
   on public.broadcast_recipients (broadcast_id, customer_id)
