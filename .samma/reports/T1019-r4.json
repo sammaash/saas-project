@@ -1,0 +1,40 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1019",
+ "revision": 4,
+ "status": "completed",
+ "summary": "Fixed the r3 major finding (data integrity): reschedule/cancel confirm buttons are now bound to the booking state the customer was shown (commit 84e1b9d, platform_admin/services/booking_flow.py). When a booking is selected, the brief records a digest of it as shown (id, start_at, end_at, status, staff_id, service_id, updated_at); the confirm button digest includes it (with the chosen slot for a move). At the tap the customer's current row must still match: if staff moved it, changed the specialist or the status, nothing is written, the customer sees the booking as it is now with 'That booking has changed since I showed it to you, so nothing has been changed yet' and is asked again; the old button stays dead. Unchanged bookings still cancel/move on the first tap; repeated taps and the same-message replay behave as before. Everything else from revisions 0-3 is unchanged (bookings off = unchanged; 4a/4b-1 goldens unchanged).",
+ "changes": [
+  "platform_admin/services/booking_flow.py",
+  "tests/test_booking_manage_stale_state.py"
+ ],
+ "tests": [
+  {
+   "command": "GitHub Actions saas-isolation.yml on 84e1b9d (run 48729065599: isolation-tests on PostgreSQL 16/17/18, ui-screenshots)",
+   "passed": true,
+   "summary": "isolation-tests success, ui-screenshots success",
+   "output_tail": "https://github.com/sammaash/saas-project/actions/runs/48729065599"
+  },
+  {
+   "command": "python -m pytest -q tests/test_booking_manage_stale_state.py",
+   "passed": true,
+   "summary": "5 passed: cancel button stale after staff moved the booking, after a specialist or status change; move button stale after staff moved it; unchanged bookings still work on the first tap",
+   "output_tail": "5 passed"
+  },
+  {
+   "command": "python -m pytest -q tests/test_booking*.py tests/test_output_safety*.py tests/test_quality*.py",
+   "passed": true,
+   "summary": "353 passed (PostgreSQL tests skipped locally; covered by the CI run above)",
+   "output_tail": "353 passed, 11 subtests passed"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Stale confirm buttons are not bound to the booking state the customer confirmed",
+   "action": "fixed",
+   "reason": "Confirm digest includes the shown booking state; the tap re-checks the current row and treats any change as stale (no write, booking re-shown). Tests in tests/test_booking_manage_stale_state.py."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "Owner revision after the 3-revision limit, for an owner Re-review. No migration."
+}
