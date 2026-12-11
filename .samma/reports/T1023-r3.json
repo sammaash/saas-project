@@ -1,0 +1,18 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1023",
+  "revision": 3,
+  "status": "completed",
+  "summary": "Fixed the failing isolation-tests CI job. The cause was in the tests only, not in the merge code: (1) the broadcast test helper inserted 'failed' recipient rows without attempted_at, which the table check broadcast_recipients_sending_check rejects; (2) two assertions still expected the pre-r2 behaviour, where a loser's broadcast row stayed on the merged-away customer. Since r2 every loser row moves to the kept customer (marked merged_from_customer_id), so the kept customer now holds two rows. The tests now assert that. No production code or migration changed in this revision.",
+  "changes": ["tests/test_customer_identity.py"],
+  "tests": [
+    {"command": "python -m pytest -q tests/test_customer_identity.py (PostgreSQL 16, migrations applied incl. 0064)", "passed": true, "summary": "41 passed, 29 subtests passed", "output_tail": "41 passed, 29 subtests passed in 3.28s"},
+    {"command": "python -m pytest -q -p no:cacheprovider --ignore-glob='tests/test_migration_0*_path.py' --deselect tests/test_saas_migration_runner.py (with PostgreSQL 16)", "passed": true, "summary": "3556 passed, 32 skipped", "output_tail": "3556 passed, 32 skipped, 43 deselected, 2364 subtests passed in 347.85s"},
+    {"command": "python -m pytest -q tests/test_migration_0064_path.py (as non-root, PG16 only)", "passed": true, "summary": "7 passed, 14 skipped (PG 17/18 binaries not installed here)", "output_tail": "7 passed, 14 skipped"}
+  ],
+  "findings_addressed": [
+    {"title": "CI isolation-tests failure", "action": "fixed", "reason": "Two test-setup/expectation errors in tests/test_customer_identity.py corrected; verified against a real PostgreSQL 16."}
+  ],
+  "blocked_reason": "",
+  "notes": "Not run here: tests/test_saas_migration_runner.py (spawns its own clusters; fails as root in this sandbox) and the PG 17/18 cases of the 0064 path test; CI covers them. Migration 0064 unchanged since r2 and still needs owner approval and backup-first apply."
+}
