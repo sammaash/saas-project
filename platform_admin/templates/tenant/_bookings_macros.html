@@ -1,4 +1,4 @@
-{#- Bookings area: the sub-navigation (Calendar, List, Services, Team, Settings) and small shared
+{#- Bookings area: the sub-navigation (Calendar, List, Services, Team, Insights, Settings) and small shared
     pieces. Hiding Settings from staff is cosmetic: the route is owner-only on the server. -#}
 {% macro subnav(active) %}
 <nav class="subnav" aria-label="Bookings">
@@ -7,6 +7,7 @@
     ('list', 'List', 'tenant_dashboard.bookings_list', false),
     ('services', 'Services', 'tenant_dashboard.bookings_services', false),
     ('team', 'Team', 'tenant_dashboard.bookings_team', false),
+    ('insights', 'Insights', 'tenant_dashboard.bookings_insights', true),
     ('settings', 'Settings', 'tenant_dashboard.bookings_settings', true)] %}
     {% if not owner_only or g.get('tenant_role') == 'owner' %}
     <a href="{{ url_for(endpoint, tenant_id=g.tenant_id) }}" class="{{ 'active' if active == key else '' }}"{% if active == key %} aria-current="page"{% endif %}>{{ label }}</a>

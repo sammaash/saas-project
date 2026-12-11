@@ -56,11 +56,11 @@ Customer detail: "Bookings" card (upcoming + history). Inbox conversation header
 
 | Action | Owner | Staff |
 |---|---|---|
-| View calendar/list/detail | ✔ | ✔ (all calendars, v1 assumption A6) |
+| View calendar/list/detail | ✔ | ✔ (all calendars by default; only their own when `staff_see_own_only` is on, section 8.2) |
 | Create/confirm/cancel/reschedule/complete bookings | ✔ | ✔ |
 | Edit own time off | ✔ | ✔ (if linked staff profile) |
 | Edit others' hours/time off, services, team, settings, insights, templates assignment | ✔ | ✖ |
-All via `member_required`/`owner_required`; tenant id from `g.tenant_id`, never the URL body. Open decision D-4: restrict staff to own calendar.
+All via `member_required`/`owner_required`; tenant id from `g.tenant_id`, never the URL body. D-4 (restrict staff to their own calendar) is an owner setting, off by default: see section 8.2.
 
 ## 5. Constraints and implementation notes
 
@@ -118,3 +118,32 @@ Owner and staff alike: view calendar, list and detail; create, confirm, cancel, 
 * The week view shows one specialist at a time; a "all specialists, one day" week overview is a possible later view.
 * The slot buttons come from `get_availability`, so they follow the service's minimum-notice and maximum-advance rules; a walk-in (start now) is not subject to them.
 * Free-text customer search matches the stored name only (a name that exists only on a quotation is not searched).
+
+## 8. As built (5a): Insights and the optional own-calendar restriction
+
+Phase 5a is read-only. It sends no messages, adds no Meta templates, no automation kinds and nothing scheduled, and needs **no migration** (the new setting lives in `tenant_settings.configuration`). Bookings stay off for every tenant; with bookings off nothing changes for any tenant. The daily staff schedule was already delivered in 3b and is not part of 5a. Follow-up and rebook reminders are 5b.
+
+### 8.1 Insights (`/bookings/analytics`, owner only)
+* **Access:** `bookings_owner_required`: a stranger gets 403, a tenant with bookings off gets a plain 404 (owner and staff), staff get 403. The "Insights" sub-tab is shown to owners only and only where the Bookings area is visible.
+* **Range:** Today, Last 7 days (today and the six days before), Last 30 days (default) or Custom (`from` and `to`, at most 366 days, first day not after the last). Days are whole days in the business timezone (`tenant_settings.timezone`), so the boundaries are local midnights. A bad custom range returns a 400 page with a message and no numbers.
+* **Computed on demand by SQL** in `platform_admin/services/booking_insights.py`, in one tenant transaction. Every statement has both `tenant_id = app.current_tenant_id()` and an explicit `tenant_id = %s`.
+* **Definitions.** A booking belongs to the range by its start time.
+  * *Created* = every booking in the range, whatever its status; *completed* and *cancelled* are those statuses.
+  * *No-show rate* = no-show ÷ (completed + no-show); "No finished bookings yet" while there are none.
+  * *Utilisation per staff member* = booked minutes ÷ available minutes. Booked = service durations of non-cancelled bookings. Available = weekly working hours (honouring `effective_from`/`effective_to`) inside the range, minus that person's time off and business closures. A day with no hours adds nothing; with no hours at all the row says "No working hours in this period" instead of dividing by zero. A deactivated specialist appears only if they have bookings or hours in the range.
+  * *Top services* (top five), *busiest hours* (by local start hour, gaps filled, CSS bar rows with `bar-w-N` classes, no chart library) and *average lead time* (booking created to start, never negative) use non-cancelled bookings.
+  * *Source split*: WhatsApp assistant versus entered by the team (dashboard, phone, walk-in), plus an "Other (API)" row only when there is one.
+  * *Reminder delivery*: `booking_reminders` customer rows for bookings in the range, counted as sent / failed / unknown (scheduled, skipped and stopped rows are not counted).
+* **Privacy.** The page shows numbers and service and staff names only. The queries never select a customer name, phone number or booking reference.
+* **Empty states.** An empty range shows one banner and a plain sentence on each card; nothing errors.
+
+### 8.2 Optional own-calendar restriction for staff (decision D-4)
+* **Setting:** `configuration.bookings.staff_see_own_only` (boolean, default false), edited by the owner in Bookings Settings ("Who sees which calendar") and saved with the other settings (audited as `bookings.settings_saved`). The form carries a hidden marker, so a post without the checkbox (an older form) never switches it off by accident.
+* **False (default):** unchanged: every member sees every calendar.
+* **True, for a staff login:** the service layer (`platform_admin/services/bookings.py`, `Viewer`/`_scope`) limits the calendar, list, detail, every action (confirm, complete, no-show, cancel, reschedule, note) and the cards on the Overview, customer and inbox pages to bookings assigned to the staff profile linked to that login. Another staff member's booking id is a **404** for every GET and POST and changes nothing. A staff member can only create bookings for themselves ("any specialist" means themselves; naming another specialist is refused with 403) and the new-booking form offers only them; moving their own booking into another calendar is refused.
+* **Staff with no linked profile** (Team page) see no bookings, a plain note, and cannot create bookings.
+* **Owners** always see and do everything. Any role other than `owner` is treated as staff (fail closed).
+* The rule is enforced in the service layer and the queries (the staff filter is passed to the booking queries), not only in templates; the calendar and list ignore a `staff=` URL parameter for another specialist.
+
+### 8.3 Tests
+`tests/test_bookings_insights.py` (each metric on known fictional data including time off, closures, days without hours, timezone boundaries, empty ranges, range limits, 403/404, no personal data, two-tenant isolation on PostgreSQL) and `tests/test_bookings_own_calendar.py` (default off is unchanged, restricted staff cannot see or change another booking by calendar, list, detail, any action or direct URL, owners unaffected, no-profile staff see nothing, the settings form). The UI screenshot run includes the Insights page.

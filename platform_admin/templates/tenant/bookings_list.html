@@ -21,7 +21,7 @@
         <label>From <input type="date" name="from" value="{{ f['from'] }}"></label>
         <label>To <input type="date" name="to" value="{{ f.to }}"></label>
         <label>Specialist
-          <select name="staff"><option value="">Anyone</option>
+          <select name="staff">{% if not data.own_only %}<option value="">Anyone</option>{% endif %}
             {% for s in data.staff_options %}<option value="{{ s.id }}" {{ 'selected' if f.staff == s.id }}>{{ s.name }}</option>{% endfor %}
           </select></label>
         <label>Source
@@ -34,7 +34,8 @@
       <a class="button secondary" href="{{ url_for('tenant_dashboard.bookings_list', tenant_id=g.tenant_id, **{'from': ''}) }}">Reset</a>
     </form>
 
-    {% if not data.rows %}
+    {% if data.no_profile %}<div class="card empty-state" role="status">{{ icon('calendar') }}<h2>No bookings to show</h2><p>{{ data.no_profile_note }}</p></div>
+    {% elif not data.rows %}
     <div class="card empty-state">
       {{ icon('calendar') }}
       <h2>No bookings match</h2>

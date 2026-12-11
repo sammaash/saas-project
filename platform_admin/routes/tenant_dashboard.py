@@ -48,6 +48,7 @@ from ..services import (
     booking_reminders as booking_reminders_service,
     booking_staff_alerts as booking_staff_alerts_service,
     broadcast_pump,
+    booking_insights as booking_insights_service,
     bookings as bookings_service,
     broadcasts as broadcasts_service,
     quotation_followups as followups_service,
@@ -1337,6 +1338,11 @@ def bookings_owner_required(view):
     return wrapped
 
 
+def _viewer():
+    """Who is looking, for the own-calendar rule (decision D-4). Enforced in the service layer."""
+    return bookings_service.Viewer(str(g.get("tenant_role") or ""), str(g.tenant_user_id))
+
+
 def _bk(endpoint: str, **values):
     return url_for(f"tenant_dashboard.{endpoint}", tenant_id=g.tenant_id, **values)
 
@@ -1392,7 +1398,8 @@ def _try_bookings(fn, *args, **kwargs):
     if not _bookings_state(g.tenant_id)["visible"]:
         return None
     try:
-        return fn(context().settings, g.tenant_id, *args, now=_utcnow(), **kwargs)
+        return fn(context().settings, g.tenant_id, *args, now=_utcnow(), viewer=_viewer(),
+                  **kwargs)
     except Exception:  # noqa: BLE001
         logging.getLogger("platform_admin.tenant_dashboard").warning("bookings card lookup failed")
         return None
@@ -1424,7 +1431,7 @@ def bookings_home(tenant_id):
         view="week" if request.args.get("view") == "week" else "day",
         staff_id=_uuid_or_none(request.args.get("staff")),
         show_cancelled=request.args.get("cancelled") == "1", now=_utcnow(),
-        preferred_staff_id=str(mine["id"]) if mine else None)
+        preferred_staff_id=str(mine["id"]) if mine else None, viewer=_viewer())
     return render_template("tenant/bookings_calendar.html", data=data, active_tab="calendar")
 
 
@@ -1434,10 +1441,26 @@ def bookings_home(tenant_id):
 @bookings_required
 def bookings_list(tenant_id):
     data = bookings_service.list_page(context().settings, g.tenant_id, request.args,
-                                      now=_utcnow())
+                                      now=_utcnow(), viewer=_viewer())
     query = {k: v for k, v in data["filters"].items() if v}
     return render_template("tenant/bookings_list.html", data=data, query=query,
                            when=_when_formatter(data["tz"]), active_tab="list")
+
+
+# ----- Insights (Phase 5a): owner only, read-only numbers
+@tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bookings/analytics")
+@bookings_owner_required
+def bookings_insights(tenant_id):
+    settings = context().settings
+    zone = _tenant_zone(settings)
+    chosen = booking_insights_service.resolve_range(request.args, _utcnow().astimezone(zone).date())
+    data = None
+    if chosen["error"] is None:
+        data = booking_insights_service.insights(settings, g.tenant_id, chosen["first"],
+                                                 chosen["last"])
+    return render_template("tenant/bookings_insights.html", chosen=chosen, data=data,
+                           presets=booking_insights_service.PRESETS, active_tab="insights"), (
+        400 if chosen["error"] else 200)
 
 
 # ----- New booking / walk-in
@@ -1446,7 +1469,7 @@ _NEW_GET_FIELDS = ("service_id", "staff_id", "date")
 
 def _render_new(form, error=None, status=200):
     settings = context().settings
-    choices = bookings_service.new_booking_choices(settings, g.tenant_id)
+    choices = bookings_service.new_booking_choices(settings, g.tenant_id, viewer=_viewer())
     tz = choices["tz"]
     today = _utcnow().astimezone(tz).date()
     day = _date_or_none(form.get("date")) or today
@@ -1455,13 +1478,21 @@ def _render_new(form, error=None, status=200):
     staff_id = _uuid_or_none(form.get("staff_id"))
     if service is None or staff_id not in {str(m["id"]) for m in service["staff"]}:
         staff_id = None
+    own_only_problem = None
+    if choices["own_only"]:
+        # Own-calendar rule: the staff member books only themselves, never "any specialist".
+        staff_id = choices["own_staff_id"] if service and service["staff"] else None
+        if choices["no_profile"]:
+            own_only_problem = choices["no_profile_note"]
+        elif service is not None and staff_id is None:
+            own_only_problem = "You are not assigned to this service, so you cannot book it."
     customer_id = _uuid_or_none(form.get("customer_id"))
     selected = (bookings_service.customer_summary(settings, g.tenant_id, customer_id)
                 if customer_id else None)
     query = (form.get("q") or "").strip()
     matches = bookings_service.search_customers(settings, g.tenant_id, query) if query else []
-    slots, slots_error = None, None
-    if service is not None:
+    slots, slots_error = None, own_only_problem
+    if service is not None and own_only_problem is None:
         try:
             slots = bookings_service.slot_options(settings, g.tenant_id, str(service["id"]), day,
                                                   staff_id, now=_utcnow())["slots"]
@@ -1478,6 +1509,7 @@ def _render_new(form, error=None, status=200):
     return render_template(
         "tenant/bookings_new.html", values=values, services=choices["services"], service=service,
         selected=selected, matches=matches, slots=slots, slots_error=slots_error, error=error,
+        own_only=choices["own_only"],
         today=today.isoformat(), tz_name=str(tz), active_tab="new"), status
 
 
@@ -1525,7 +1557,8 @@ def bookings_create(tenant_id):
 # ----- Booking detail and actions
 def _render_detail(booking_id, error=None, status=200):
     data = bookings_service.booking_detail(context().settings, g.tenant_id, str(booking_id),
-                                           g.tenant_role, now=_utcnow())
+                                           g.tenant_role, now=_utcnow(),
+                                           user_id=str(g.tenant_user_id))
     return render_template("tenant/bookings_detail.html", error=error,
                            when=_when_formatter(data["tz"]), active_tab="calendar",
                            message_labels=booking_reminders_service.KIND_LABELS,
@@ -1576,7 +1609,8 @@ def bookings_note(tenant_id, booking_id):
 
 def _render_cancel(booking_id, error=None, status=200):
     data = bookings_service.booking_detail(context().settings, g.tenant_id, str(booking_id),
-                                           g.tenant_role, now=_utcnow())
+                                           g.tenant_role, now=_utcnow(),
+                                           user_id=str(g.tenant_user_id))
     return render_template("tenant/bookings_cancel.html", error=error,
                            when=_when_formatter(data["tz"]), active_tab="calendar", **data), status
 
@@ -1600,9 +1634,9 @@ def bookings_cancel(tenant_id, booking_id):
 def _render_reschedule(booking_id, form, error=None, status=200):
     settings = context().settings
     data = bookings_service.booking_detail(settings, g.tenant_id, str(booking_id), g.tenant_role,
-                                           now=_utcnow())
+                                           now=_utcnow(), user_id=str(g.tenant_user_id))
     booking, tz = data["booking"], data["tz"]
-    choices = bookings_service.new_booking_choices(settings, g.tenant_id)
+    choices = bookings_service.new_booking_choices(settings, g.tenant_id, viewer=_viewer())
     service = next((s for s in choices["services"] if str(s["id"]) == str(booking["service_id"])),
                    None)
     members = service["staff"] if service else []
