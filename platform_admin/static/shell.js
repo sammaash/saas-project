@@ -8,6 +8,8 @@
   var root = document.documentElement;
   var STORE_KEY = "samma.sidebar";
   var DESKTOP = window.matchMedia("(min-width: 1024px)");
+  // Chat workspace (business portal): "More" is a panel beside the rail at every width.
+  var WORKSPACE = document.body.classList.contains("has-rail");
 
   function store(value) {
     try {
@@ -45,7 +47,7 @@
     });
   }
   function openDrawer(trigger) {
-    if (!sidebar || DESKTOP.matches) { return; }
+    if (!sidebar || (DESKTOP.matches && !WORKSPACE)) { return; }
     lastFocus = trigger || document.activeElement;
     root.classList.add("nav-open");
     if (backdrop) { backdrop.hidden = false; }
@@ -183,9 +185,23 @@
       if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
     });
-    var onChange = function () { if (DESKTOP.matches) { closeDrawer(false); } };
+    var onChange = function () { if (DESKTOP.matches && !WORKSPACE) { closeDrawer(false); } };
     if (DESKTOP.addEventListener) { DESKTOP.addEventListener("change", onChange); } else if (DESKTOP.addListener) { DESKTOP.addListener(onChange); }
     document.addEventListener("submit", markBusy);
+    // Account menu (details in the rail): close on an outside click or Escape.
+    document.addEventListener("click", function (event) {
+      document.querySelectorAll("details.user-menu[open]").forEach(function (menu) {
+        if (!menu.contains(event.target)) { menu.removeAttribute("open"); }
+      });
+    });
+    document.addEventListener("keydown", function (event) {
+      if (event.key !== "Escape") { return; }
+      document.querySelectorAll("details.user-menu[open]").forEach(function (menu) {
+        menu.removeAttribute("open");
+        var summary = menu.querySelector("summary");
+        if (summary) { summary.focus(); }
+      });
+    });
     labelTables();
     registerServiceWorker();
   }

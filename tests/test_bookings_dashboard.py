@@ -212,7 +212,12 @@ class NavigationAndGateTests(DashboardCase):
         tabbar = self.nav().split('class="tabbar"')[1]
         self.assertNotIn(f'href="/t/{T1}/quotations"', tabbar)
         self.set_model("hybrid")
-        self.assertIn(f'href="/t/{T1}/quotations"', self.nav().split('class="tabbar"')[1])
+        # T1024: the phone bar is Chats, Bookings-or-Catalogue, Customers, More. Quotations are
+        # reached from the More menu for every model.
+        sidebar, tabbar = self.nav().split('class="tabbar"')
+        self.assertIn(f'href="/t/{T1}/catalogue"', tabbar)
+        self.assertNotIn(f'href="/t/{T1}/quotations"', tabbar)
+        self.assertIn(f'href="/t/{T1}/quotations"', sidebar)
 
     def test_a_signed_out_or_foreign_user_never_reaches_the_flag_check(self):
         self.login(OUTSIDER_USER_ID)

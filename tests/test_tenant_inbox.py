@@ -207,14 +207,14 @@ class RenderTests(_InboxTestCase):
         self.assertEqual(response.status_code, 200)
         body = response.get_data(as_text=True)
         for expected in ("sender-customer", "sender-assistant", "sender-staff",
-                         "Customer", "AI assistant", "Staff", "human reply", "sent"):
+                         "Customer", "Samma AI", "Staff", "human reply", "sent"):
             self.assertIn(expected, body)
 
     def test_empty_inbox_renders_the_empty_state(self):
         with self._member(), self._threads(rows=[], total=0):
             response = self.client.get(f"/t/{TENANT_A}/inbox")
         self.assertEqual(response.status_code, 200)
-        self.assertIn("No conversations", response.get_data(as_text=True))
+        self.assertIn("No messages yet", response.get_data(as_text=True))
 
     def test_long_message_bodies_render_and_are_escaped(self):
         long_text = "x" * 1500 + "<script>alert(1)</script>"
@@ -235,13 +235,13 @@ class RenderTests(_InboxTestCase):
         response = self._open_conversation()
         body = response.get_data(as_text=True)
         self.assertIn('name="viewport"', body)  # from base.html
-        self.assertIn("inbox-back", body)  # back button for the full-screen chat
-        self.assertIn("<details", body)  # collapsible customer drawer
+        self.assertIn("back-btn", body)  # back arrow for the full-screen chat on phones
+        self.assertIn("<details", body)  # resume confirmation / failure reasons
         self.assertIn("has-selection", body)
         css = (REPO / "platform_admin" / "static" / "inbox.css").read_text(
             encoding="utf-8"
         )
-        self.assertIn("@media (min-width: 721px)", css)  # mobile-first, desktop enhances
+        self.assertIn("@media (min-width: 768px)", css)  # mobile-first, desktop enhances
 
     def test_thread_list_shows_preview_status_and_sender_badge(self):
         with self._member(), self._threads(
@@ -251,8 +251,7 @@ class RenderTests(_InboxTestCase):
         body = response.get_data(as_text=True)
         self.assertIn("latest words", body)
         self.assertIn("Customer", body)
-        self.assertIn(">AI<", body)
-        self.assertIn("open", body)
+        self.assertIn("AI replying", body)  # status mark with a text label
 
 
 class PrototypeSafetyTests(_InboxTestCase):
@@ -263,7 +262,7 @@ class PrototypeSafetyTests(_InboxTestCase):
         self.assertIn('name="mode" value="paused"', body)
         self.assertIn('name="mode" value="human"', body)
         self.assertIn("Take over as human</button>", body)
-        self.assertIn("needs attention</button>", body)
+        self.assertIn("needs attention</span></button>", body)
 
     def test_resume_ai_appears_only_when_not_ai_active(self):
         active = self._open_conversation(mode="ai_active")
@@ -307,7 +306,7 @@ class PrototypeSafetyTests(_InboxTestCase):
         body = response.get_data(as_text=True)
         self.assertIn("/reply\"", body)
         self.assertIn('name="text"', body)
-        self.assertIn(">Send</button>", body)
+        self.assertIn('aria-label="Send"', body)
 
     def test_post_endpoints_are_exactly_the_control_surface(self):
         posts = {

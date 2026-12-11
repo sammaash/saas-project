@@ -1,56 +1,219 @@
-// Samma Inbox: keep the open page current without websockets.
-// Polls a change marker (no message content) every 10 s while the tab is visible.
-// When something changed it reloads the page - unless the user is typing a reply or
-// confirming "Resume AI", in which case it only shows a "New activity" link.
+// Samma Chats: live updates, composer and panels. Progressive enhancement: the page works
+// without it (every action is a normal form post) and nothing here changes a sending rule.
+//
+// Live feel: every 3 s while the tab is visible it asks the updates endpoint for a change marker
+// (no message content). When the marker changed it re-reads this same page and swaps the chat
+// list, the open conversation and the header in place, keeping the scroll position and whatever
+// is typed in the composer. Scrolled up? A "New messages" button appears instead of jumping.
+// A response that is not JSON, or 401/403, means the session ended: polling stops and the
+// session banner appears; the next action asks to log in as before.
 (function () {
   "use strict";
-  var root = document.getElementById("inbox-root");
+  var root = document.getElementById("chats");
   if (!root) return;
-  var url = root.getAttribute("data-updates-url");
-  var signature = root.getAttribute("data-signature");
-  var banner = document.getElementById("inbox-refresh");
-  var INTERVAL = 10000;
+  var INTERVAL = 3000;
   var stopped = false;
-
-  // Open on the newest message (the stream renders oldest-first).
-  var stream = document.getElementById("msg-stream");
+  var busyFetch = false;
+  var signature = root.getAttribute("data-signature");
+  var updatesUrl = root.getAttribute("data-updates-url");
+  var log = document.getElementById("msg-log");
+  var newBtn = document.getElementById("new-msgs");
   var params = new URLSearchParams(window.location.search);
-  if (stream && !params.get("before")) stream.scrollTop = stream.scrollHeight;
+  var pagedBack = !!params.get("before");
 
-  function busy() {
-    var composer = document.getElementById("composer-input");
-    if (composer && !composer.disabled && composer.value.trim() !== "") return true;
-    var resume = document.querySelector("details.resume-ai[open]");
-    if (resume) return true;
-    return false;
+  function atBottom(el) { return el.scrollHeight - el.scrollTop - el.clientHeight < 80; }
+  function toBottom() { if (log) log.scrollTop = log.scrollHeight; }
+
+  /* ---- First paint ------------------------------------------------------------ */
+  if (log && !pagedBack) toBottom();
+  if (newBtn) {
+    newBtn.addEventListener("click", function () { toBottom(); newBtn.hidden = true; });
+  }
+  if (log) {
+    log.addEventListener("scroll", function () { if (newBtn && atBottom(log)) newBtn.hidden = true; });
   }
 
-  function changed() {
-    if (busy()) {
-      if (banner) banner.hidden = false;
+  /* ---- Keyboard height: keep the composer above the on-screen keyboard -------- */
+  if (window.visualViewport) {
+    var setHeight = function () {
+      document.documentElement.style.setProperty("--vvh", window.visualViewport.height + "px");
+      if (log && document.activeElement && document.activeElement.id === "composer-input") toBottom();
+    };
+    window.visualViewport.addEventListener("resize", setHeight);
+    setHeight();
+  }
+
+  /* ---- Composer: Enter sends, Shift+Enter adds a line; the box grows ---------- */
+  var input = document.getElementById("composer-input");
+  function grow() {
+    if (!input || input.disabled) return;
+    input.style.height = "auto";
+    input.style.height = Math.min(input.scrollHeight, 144) + "px";
+  }
+  function onComposerKey(event) {
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+    event.preventDefault();
+    var box = event.target;
+    if (box.value.trim() === "" || !box.form) return;
+    if (box.form.requestSubmit) box.form.requestSubmit(); else box.form.submit();
+  }
+  if (input && !input.disabled) {
+    input.addEventListener("input", grow);
+    input.addEventListener("keydown", onComposerKey);
+    grow();
+  }
+
+  /* ---- Info panel --------------------------------------------------------------- */
+  var panel = document.getElementById("info-panel");
+  function setInfo(open) {
+    if (!panel) return;
+    panel.hidden = !open;
+    document.querySelectorAll("[data-info-toggle]").forEach(function (b) { b.setAttribute("aria-expanded", open ? "true" : "false"); });
+    if (open) { var close = panel.querySelector("[data-info-close]"); if (close) close.focus(); }
+  }
+  root.addEventListener("click", function (event) {
+    var toggle = event.target.closest("[data-info-toggle]");
+    if (toggle) { setInfo(panel ? panel.hidden : false); if (panel && panel.hidden) toggle.focus(); return; }
+    if (event.target.closest("[data-info-close]")) {
+      setInfo(false);
+      var opener = document.querySelector("[data-info-toggle]");
+      if (opener) opener.focus();
       return;
     }
-    window.location.reload();
+    var copy = event.target.closest("[data-copy]");
+    if (copy && navigator.clipboard) {
+      navigator.clipboard.writeText(copy.getAttribute("data-copy")).then(function () {
+        var label = copy.querySelector("span");
+        if (label) { label.textContent = "Copied"; window.setTimeout(function () { label.textContent = "Copy"; }, 1800); }
+      }).catch(function () { /* the number stays visible to copy by hand */ });
+    }
+  });
+
+  /* ---- Shortcuts: "/" search, Esc closes the panel, Alt+Up/Down moves between chats ---- */
+  document.addEventListener("keydown", function (event) {
+    var tag = (event.target.tagName || "").toLowerCase();
+    var typing = tag === "input" || tag === "textarea" || tag === "select" || event.target.isContentEditable;
+    if (event.key === "/" && !typing && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      var search = document.getElementById("chat-search");
+      if (search) { event.preventDefault(); search.focus(); }
+    } else if (event.key === "Escape" && panel && !panel.hidden) {
+      setInfo(false);
+    } else if (event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+      var links = Array.prototype.slice.call(document.querySelectorAll("#thread-list a.chat-row"));
+      var at = links.findIndex(function (a) { return a.getAttribute("aria-current") === "true"; });
+      var next = links[at + (event.key === "ArrowDown" ? 1 : -1)] || (at < 0 ? links[0] : null);
+      if (next) { event.preventDefault(); window.location.href = next.href; }
+    }
+  });
+
+  /* ---- Live updates --------------------------------------------------------------- */
+  function sessionEnded() {
+    stopped = true;
+    var banner = document.getElementById("session-ended");
+    if (banner) banner.hidden = false;
+  }
+
+  function setBadges(count) {
+    var n = parseInt(count, 10) || 0;
+    document.querySelectorAll("[data-unread-badge]").forEach(function (badge) {
+      badge.textContent = "";
+      badge.hidden = n <= 0;
+      if (n <= 0) return;
+      badge.appendChild(document.createTextNode(n > 99 ? "99+" : String(n)));
+      var sr = document.createElement("span");
+      sr.className = "sr-only";
+      sr.textContent = " unread";
+      badge.appendChild(sr);
+    });
+  }
+
+  function swap(fresh) {
+    // Chat list: replace the rows, keep the list's scroll position.
+    var scroller = document.getElementById("thread-scroll");
+    var keep = scroller ? scroller.scrollTop : 0;
+    // Whole-region replacement where the element type or classes can change (empty -> list).
+    var curList = document.getElementById("thread-list"), newList = fresh.getElementById("thread-list");
+    if (curList && newList && curList.outerHTML !== newList.outerHTML) curList.replaceWith(document.importNode(newList, true));
+    var count = document.getElementById("chat-count"), freshCount = fresh.getElementById("chat-count");
+    if (count && freshCount && count.innerHTML !== freshCount.innerHTML) count.innerHTML = freshCount.innerHTML;
+    var slot = document.getElementById("archived-slot"), freshSlot = fresh.getElementById("archived-slot");
+    if (slot && freshSlot && slot.innerHTML !== freshSlot.innerHTML) slot.innerHTML = freshSlot.innerHTML;
+    var chips = document.querySelector(".chips"), freshChips = fresh.querySelector(".chips");
+    if (chips && freshChips && chips.innerHTML !== freshChips.innerHTML) chips.innerHTML = freshChips.innerHTML;
+    if (scroller) scroller.scrollTop = keep;
+
+    // Header + state banner: not while a confirmation (Resume AI) is open.
+    var top = document.getElementById("conv-top"), freshTop = fresh.getElementById("conv-top");
+    if (top && freshTop && top.innerHTML !== freshTop.innerHTML && !top.querySelector("details[open]")) {
+      top.innerHTML = freshTop.innerHTML;
+    }
+
+    // Conversation: swap the messages, then restore the reading position.
+    var freshLog = fresh.getElementById("msg-log");
+    if (log && freshLog && !pagedBack && log.innerHTML !== freshLog.innerHTML) {
+      var wasBottom = atBottom(log), before = log.scrollTop;
+      var seen = {};
+      log.querySelectorAll("[data-mid]").forEach(function (el) { seen[el.getAttribute("data-mid")] = true; });
+      var arrived = false;
+      freshLog.querySelectorAll("[data-mid]").forEach(function (el) { if (!seen[el.getAttribute("data-mid")]) arrived = true; });
+      // Swap quietly (a screen reader must not re-read the whole chat), then announce only the news.
+      log.setAttribute("aria-live", "off");
+      log.innerHTML = freshLog.innerHTML;
+      window.setTimeout(function () { log.setAttribute("aria-live", "polite"); }, 50);
+      var note = document.getElementById("live-announce");
+      if (arrived && note) { note.textContent = ""; window.setTimeout(function () { note.textContent = "New message"; }, 100); }
+      if (wasBottom) { toBottom(); } else { log.scrollTop = before; if (arrived && newBtn) newBtn.hidden = false; }
+    }
+    // Conversation placeholder (no messages yet -> select a chat) and composer / 24-hour bar.
+    var ph = document.getElementById("conv-placeholder"), freshPh = fresh.getElementById("conv-placeholder");
+    if (ph && freshPh && ph.outerHTML !== freshPh.outerHTML) ph.replaceWith(document.importNode(freshPh, true));
+    var zone = document.getElementById("composer-zone"), freshZone = fresh.getElementById("composer-zone");
+    // Same kind (e.g. an open composer): keep it, so typing is never lost. A different kind
+    // (template bar <-> composer, sending on/off) is replaced whole.
+    if (zone && freshZone && zone.getAttribute("data-kind") !== freshZone.getAttribute("data-kind")) {
+      var fresher = document.importNode(freshZone, true);
+      zone.replaceWith(fresher);
+      input = document.getElementById("composer-input");
+      if (input && !input.disabled) { input.addEventListener("input", grow); input.addEventListener("keydown", onComposerKey); grow(); }
+    }
+    setBadges(fresh.getElementById("chats").getAttribute("data-unread"));
+  }
+
+  function refresh() {
+    return fetch(window.location.href, { credentials: "same-origin", headers: { Accept: "text/html" } })
+      .then(function (response) {
+        if (response.status === 401 || response.status === 403) { sessionEnded(); return null; }
+        if (!response.ok) return null;
+        return response.text();
+      })
+      .then(function (html) {
+        if (!html) return;
+        var doc = new DOMParser().parseFromString(html, "text/html");
+        var freshRoot = doc.getElementById("chats");
+        if (!freshRoot) { sessionEnded(); return; } // redirected to the sign-in page
+        signature = freshRoot.getAttribute("data-signature");
+        updatesUrl = freshRoot.getAttribute("data-updates-url") || updatesUrl;
+        swap(doc);
+      });
   }
 
   function poll() {
-    if (stopped || document.hidden) return;
-    fetch(url, { credentials: "same-origin", headers: { Accept: "application/json" } })
+    if (stopped || document.hidden || busyFetch) return;
+    busyFetch = true;
+    fetch(updatesUrl, { credentials: "same-origin", headers: { Accept: "application/json" } })
       .then(function (response) {
-        if (response.status === 401 || response.status === 403) {
-          stopped = true; // session ended: stop polling, the next click re-authenticates
-          return null;
-        }
+        if (response.status === 401 || response.status === 403) { sessionEnded(); return null; }
+        var type = response.headers.get("content-type") || "";
+        if (response.redirected || type.indexOf("json") < 0) { if (response.ok) sessionEnded(); return null; }
         return response.ok ? response.json() : null;
       })
       .then(function (data) {
-        if (data && data.signature && data.signature !== signature) changed();
+        if (data && data.signature && data.signature !== signature) return refresh();
       })
-      .catch(function () { /* transient network error: try again next tick */ });
+      .catch(function () { /* transient network error: try again next tick */ })
+      .then(function () { busyFetch = false; });
   }
 
   window.setInterval(poll, INTERVAL);
-  document.addEventListener("visibilitychange", function () {
-    if (!document.hidden) poll();
-  });
+  document.addEventListener("visibilitychange", function () { if (!document.hidden) poll(); });
 })();

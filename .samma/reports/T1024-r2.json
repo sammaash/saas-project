@@ -1,0 +1,46 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1024",
+ "revision": 2,
+ "status": "completed",
+ "summary": "Live refresh now replaces whole keyed regions instead of only innerHTML: the chat list container (so an empty inbox receiving its first message becomes a proper <ul>), the archived row (new wrapper #archived-slot), the conversation placeholder (#conv-placeholder), and the composer zone. The composer zone carries data-kind (form/window/off); it is swapped only when the kind changes, so a closed 24-hour window that reopens shows the composer, while an open composer (and anything typed in it) is never touched. The Enter-to-send handler was refactored so it is re-attached to a swapped-in composer.\n\nThe docs 'What moved where (More)' table now matches the implemented order and no longer lists Chats or the old top group.\n\nThe unread-count query performance note is not changed here: it needs benchmarking and probably an index or read-state table, i.e. a schema change that this task forbids; left for task B.",
+ "changes": [
+  "platform_admin/static/inbox.js",
+  "platform_admin/static/inbox.css",
+  "platform_admin/templates/tenant/inbox.html",
+  "docs/DASHBOARD_CHAT_WORKSPACE.md",
+  "tests/test_chat_workspace.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m pytest tests -q",
+   "passed": false,
+   "summary": "1 failed, 1793 passed, 2088 skipped, 37 errors",
+   "output_tail": "The 37 errors are Postgres-backed tests (no database in this environment). The 1 failure, ConversationTests::test_outgoing_bubbles_show_sender_tags_and_delivery_state_and_failure_reason, fails identically on the unmodified r1 commit: it expects the label 'Today' but uses real current time, and the run happened after local (Nairobi) midnight. Not caused by this change. New region/data-kind assertions pass."
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Live refresh leaves key chat UI regions stale or structurally invalid",
+   "action": "partially_fixed",
+   "reason": "List container, archived row, conversation placeholder and composer zone are now swapped as whole regions (composer kept when kind is unchanged). Regression tests are source/server-render level (region ids, data-kind, replaceWith); no browser/DOM test was added because no browser test harness exists in the project's suite."
+  },
+  {
+   "title": "Unread counts still rely on correlated message subqueries",
+   "action": "rejected",
+   "reason": "Reviewer marked this as acceptable follow-up. A real fix needs an index or read-state table (schema change), forbidden by this task's no-migration rule. Recommend benchmarking in task B."
+  },
+  {
+   "title": "Documentation still contains the old More-menu ordering",
+   "action": "fixed",
+   "reason": "Table rewritten to the implemented order; Chats removed."
+  },
+  {
+   "title": "Independent review did not pass",
+   "action": "partially_fixed",
+   "reason": "Addressed the listed findings above."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "No migration. One test fails pre-existing and time-dependent (see tests). Postgres-backed tests could not run here, so the full suite was not verified green; CI should confirm."
+}

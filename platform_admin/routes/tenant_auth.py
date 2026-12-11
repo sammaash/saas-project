@@ -131,7 +131,7 @@ def login_submit():
     if len(memberships) == 1:
         session["t_tenant_id"] = memberships[0]["tenant_id"]
         return redirect(
-            url_for("tenant_dashboard.tenant_home", tenant_id=memberships[0]["tenant_id"])
+            url_for("tenant_dashboard.inbox", tenant_id=memberships[0]["tenant_id"])
         )
     return redirect(url_for("tenant_dashboard.home"))
 
@@ -196,7 +196,7 @@ def select_tenant_submit():
     if membership is None:
         abort(403)
     session["t_tenant_id"] = raw
-    return redirect(url_for("tenant_dashboard.tenant_home", tenant_id=raw))
+    return redirect(url_for("tenant_dashboard.inbox", tenant_id=raw))
 
 # ---------------------------------------------------------------------------
 # Invitation acceptance, password setup and password reset

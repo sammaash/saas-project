@@ -34,6 +34,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import uuid
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
@@ -57,6 +58,9 @@ class Page:
     expect_path: str | None = None
     # HTTP status the page itself must answer with (403/404 checks).
     expect_status: int = 200
+    # Optional CSS selector clicked (first visible match) before the screenshot: opens the chat
+    # info panel or the "More" menu so the shot shows it.
+    click: str | None = None
 
 
 PAGES: tuple[Page, ...] = (
@@ -106,7 +110,12 @@ ADMIN_EXTRA: tuple[Page, ...] = (
 )
 BUSINESS_PAGES: tuple[Page, ...] = (
     Page("biz_select", "/t/select"),
-    Page("biz_inbox", f"{OWNER_T}/inbox"),
+    # T1024: the business dashboard opens on Chats; Overview is "Insights" in the More menu.
+    Page("biz_chats", f"{OWNER_T}/inbox"),
+    Page("biz_chats_unread", f"{OWNER_T}/inbox?view=unread"),
+    Page("biz_chats_needs_you", f"{OWNER_T}/inbox?view=needs_you"),
+    Page("biz_chats_search_empty", f"{OWNER_T}/inbox?q=zzz-no-such-chat"),
+    Page("biz_more_menu", f"{OWNER_T}/inbox", click="[data-nav-open]"),
     Page("biz_overview", f"{OWNER_T}/"),
     Page("biz_catalogue", f"{OWNER_T}/catalogue"),
     Page("biz_quotations", f"{OWNER_T}/quotations"),
@@ -136,7 +145,8 @@ BUSINESS_PAGES: tuple[Page, ...] = (
     Page("biz_bookings_insights", f"{OWNER_T}/bookings/analytics"),
     # Bookings are off for the seeded Cindy fixture: every bookings route is a plain 404.
     Page("staff_bookings_off", f"{STAFF_T}/bookings/services", expect_status=404),
-    Page("staff_inbox", f"{STAFF_T}/inbox"),
+    # The seeded Cindy fixture has no conversations: the connected, nothing-yet screen (staff view).
+    Page("staff_chats_no_messages", f"{STAFF_T}/inbox"),
     Page("staff_catalogue", f"{STAFF_T}/catalogue"),
     Page("staff_settings_denied", f"{STAFF_T}/settings", expect_status=403),
     Page("biz_not_found", f"{OWNER_T}/no-such-page", expect_status=404),
@@ -234,6 +244,14 @@ def _check(page, base_url: str, target: Page, viewport: str, out_dir: Path) -> R
         title = page.title()
         if "tenant" in title.lower():
             result.problems.append(f"page title says 'tenant': {title}")
+
+        if target.click:
+            opener = page.locator(target.click).locator("visible=true").first
+            if opener.count() == 0:
+                result.problems.append(f"nothing to click for {target.click!r}")
+            else:
+                opener.click()
+                page.wait_for_timeout(450)
 
         file_name = f"{viewport}/{target.name}.png"
         (out_dir / viewport).mkdir(parents=True, exist_ok=True)
@@ -381,6 +399,96 @@ def _seed_bookings(page, base_url: str) -> tuple[Page, ...]:
     return tuple(pages)
 
 
+#: Fictional chats for the seeded Test Bakery (only +2547000000xx numbers). Idempotent.
+_CHAT_SEED = (
+    ("254700000021", "Amina Test", "ai_active", False, "open", (
+        (180, "in", "customer", "Hi! Do you have a chocolate cake for Saturday?", None, None),
+        (178, "out", "assistant", "Yes, we do. A 1 kg chocolate cake is KES 2,800. Shall I put one aside?", "read", None),
+        (176, "in", "customer", "Yes please. Can it be delivered to Westlands?", None, None),
+        (175, "out", "assistant", "Delivery to Westlands is KES 300. What time should it arrive?", "delivered", None),
+        (12, "in", "customer", "Around 2pm please", None, None),
+        (11, "in", "customer", "And can you write 'Happy birthday Wanjiru' on it?", None, None),
+    )),
+    ("254700000022", "Brian Test", "paused", True, "open", (
+        (1500, "in", "customer", "Is my order ready? I need to speak to a person.", None, None),
+    )),
+    ("254700000023", None, "human", False, "open", (
+        (3000, "in", "customer", "Hello, I would like to change my order", None, None),
+        (2990, "out", "staff", "Hi! Of course. What would you like to change?", "delivered", None),
+        (2900, "in", "customer", "Please make it 12 cupcakes instead of 6", None, None),
+        (2880, "out", "system", "Reminder: your order is ready for collection tomorrow.", "sent", None),
+        (2870, "out", "staff", "Noted, thank you.", "failed", "Message undeliverable (test)"),
+    )),
+    ("254700000024", "Chidi Test", "ai_active", False, "closed", (
+        (4400, "in", "customer", "Thanks, received it.", None, None),
+    )),
+    ("254700000025", "Old Customer Test", "ai_active", False, "archived", (
+        (9000, "in", "customer", "Thank you!", None, None),
+    )),
+)
+
+
+def _seed_chats(owner_t: str = TEST_BAKERY) -> dict[str, str]:
+    """Add the fictional chats above to the disposable Test Bakery database, as the application
+    role for that one tenant (RLS applies). Returns {wa_id: conversation id}. Safe to repeat."""
+    import psycopg
+
+    url = os.environ.get("SAAS_DATABASE_URL", "")
+    if (urlsplit(url).hostname or "") not in LOOPBACK_HOSTS:
+        raise SystemExit("Refusing to seed chats: SAAS_DATABASE_URL is not a loopback database.")
+    ids: dict[str, str] = {}
+    with psycopg.connect(url) as conn:
+        conn.execute("select set_config('app.tenant_id', %s, true)", (owner_t,))
+        channel = conn.execute(
+            "select id from public.tenant_channels where tenant_id = app.current_tenant_id() "
+            "order by created_at limit 1").fetchone()[0]
+        for wa_id, name, mode, attention, status, messages in _CHAT_SEED:
+            customer = conn.execute(
+                "select id from public.customers where tenant_id = app.current_tenant_id() and wa_id = %s",
+                (wa_id,)).fetchone()
+            if customer:
+                row = conn.execute("select id from public.conversations where customer_id = %s", (customer[0],)).fetchone()
+                ids[wa_id] = str(row[0])
+                continue
+            customer_id = conn.execute(
+                "insert into public.customers (tenant_id, wa_id, name) values (app.current_tenant_id(), %s, %s) returning id",
+                (wa_id, name)).fetchone()[0]
+            conversation_id = conn.execute(
+                "insert into public.conversations (tenant_id, customer_id, channel_id, status, ai_mode, needs_attention, last_message_at) "
+                "values (app.current_tenant_id(), %s, %s, %s, %s, %s, now() - make_interval(mins => %s)) returning id",
+                (customer_id, channel, status, mode, attention, min(m[0] for m in messages))).fetchone()[0]
+            for minutes_ago, direction, sender, text, delivery, error in messages:
+                inbound = direction == "in"
+                provider_id = None if inbound or delivery == "failed" else f"wamid.uicheck-{uuid.uuid4().hex[:12]}"
+                conn.execute(
+                    "insert into public.messages (tenant_id, channel_id, conversation_id, direction, sender_type, "
+                    "provider_message_id, message_type, body_text, received_at, delivery_status, error_message) "
+                    "values (app.current_tenant_id(), %s, %s, %s, %s, %s, 'text', %s, now() - make_interval(mins => %s), %s, %s)",
+                    (channel, conversation_id, "inbound" if inbound else "outbound", sender,
+                     provider_id or (f"wamid.uicheck-in-{uuid.uuid4().hex[:12]}" if inbound else None),
+                     text, minutes_ago, delivery, error))
+            if mode == "human":
+                conn.execute(
+                    "insert into public.conversation_control_events (tenant_id, conversation_id, actor_type, event_type, "
+                    "previous_mode, new_mode) values (app.current_tenant_id(), %s, 'system', 'human_takeover', 'ai_active', 'human')",
+                    (conversation_id,))
+            ids[wa_id] = str(conversation_id)
+    return ids
+
+
+def _chat_pages() -> tuple[Page, ...]:
+    """Conversation screens built from the seeded chats (real ids)."""
+    ids = _seed_chats()
+    amina, brian, third = ids["254700000021"], ids["254700000022"], ids["254700000023"]
+    return (
+        Page("biz_chat_conversation", f"{OWNER_T}/inbox/{amina}"),
+        Page("biz_chat_info_panel", f"{OWNER_T}/inbox/{amina}", click="[data-info-toggle]"),
+        Page("biz_chat_needs_attention", f"{OWNER_T}/inbox/{brian}"),
+        Page("biz_chat_human_with_failure", f"{OWNER_T}/inbox/{third}"),
+        Page("biz_chats_archived", f"{OWNER_T}/inbox?status=archived"),
+    )
+
+
 def _next_monday() -> str:
     """The Monday at least a week away (the seeded specialist works Mondays 09:00-17:00)."""
     day = date.today() + timedelta(days=7)
@@ -424,21 +532,23 @@ def _seed_calendar(page, base_url: str, service_id: str) -> list[Page]:
 
 
 def _check_drawer(page, base_url: str, viewport: str) -> Result:
-    """Phone/tablet: the menu button opens the navigation drawer and Escape closes it."""
-    result = Result(Page(f"drawer", f"/t/{TEST_BAKERY}/inbox"), viewport)
+    """Chat workspace: the More button (rail on tablet, tab bar on phones) opens the menu panel
+    and Escape closes it again."""
+    result = Result(Page("more_menu_toggle", f"/t/{TEST_BAKERY}/inbox"), viewport)
     page.goto(f"{base_url}{result.page.path}", wait_until="networkidle")
     sidebar = page.locator("#sidebar")
-    page.click(".appbar [data-nav-open]")
+    opener = page.locator("[data-nav-open]").locator("visible=true").first
+    opener.click()
     page.wait_for_timeout(350)
     box = sidebar.bounding_box()
     if not box or box["x"] < -1 or not sidebar.is_visible():
-        result.problems.append("menu button did not open the navigation drawer")
-    if page.get_attribute(".appbar [data-nav-open]", "aria-expanded") != "true":
-        result.problems.append("menu button aria-expanded is not true while open")
+        result.problems.append("More button did not open the menu")
+    if opener.get_attribute("aria-expanded") != "true":
+        result.problems.append("More button aria-expanded is not true while open")
     page.keyboard.press("Escape")
     page.wait_for_timeout(350)
     if page.evaluate("() => document.documentElement.classList.contains('nav-open')"):
-        result.problems.append("Escape did not close the navigation drawer")
+        result.problems.append("Escape did not close the More menu")
     return result
 
 
@@ -628,7 +738,7 @@ def main() -> int:
                           f"{'; '.join(workspace.problems) or 'ok'}", flush=True)
                 # Business portal: the same local identity signs in there separately.
                 _sign_in(page, base_url, email, password, path="/t/login")
-                for target in BUSINESS_PAGES + _seed_bookings(page, base_url):
+                for target in BUSINESS_PAGES + _chat_pages() + _seed_bookings(page, base_url):
                     run(target)
                 if viewport != "desktop":
                     drawer = _check_drawer(page, base_url, viewport)

@@ -20,14 +20,17 @@
 {{ link(url_for('admin.members'), 'people', 'People & access', ep.startswith('admin.member')) }}
 {% endmacro %}
 
+{#- The "More" panel of the chat workspace: everything that is not a rail icon, grouped as before.
+    Hiding an item is cosmetic only: every route still enforces owner/staff on the server. -#}
 {% macro business_nav() %}
 {% set ep = request.endpoint or '' %}
 {% set t = g.get('tenant_id') %}
 {% set owner = g.get('tenant_role') == 'owner' %}
 {% set bk = bookings_nav|default({'visible': false, 'model': 'products'}) %}
 {% if t %}
-{{ link(url_for('tenant_dashboard.inbox', tenant_id=t), 'inbox', 'Inbox', ep.startswith('tenant_dashboard.inbox')) }}
-{{ link(url_for('tenant_dashboard.tenant_home', tenant_id=t), 'overview', 'Overview', ep == 'tenant_dashboard.tenant_home') }}
+{#- Order is the one the task asks for: Catalogue, Quotations, Bookings, Handovers, Customers, Message
+    templates, Automations, Broadcasts, Insights, Bot Studio, WhatsApp connection, Settings. Chats lives
+    on the rail and tab bar, so it is not repeated here. -#}
 {#- Cosmetic only: a services-only business hides Catalogue and Quotations; the routes still check. -#}
 {% if not (bk.visible and bk.model == 'services') %}
 {{ link(url_for('tenant_dashboard.catalogue', tenant_id=t), 'catalogue', 'Catalogue', ep.startswith('tenant_dashboard.catalogue')) }}
@@ -38,13 +41,14 @@
 {{ link(url_for('tenant_dashboard.handovers', tenant_id=t), 'handover', 'Handovers', ep.startswith('tenant_dashboard.handover')) }}
 {{ link(url_for('tenant_dashboard.enquiries', tenant_id=t), 'customers', 'Customers', ep.startswith('tenant_dashboard.enquir') or ep in ('tenant_dashboard.customer_detail', 'tenant_dashboard.conversation_detail')) }}
 <div class="nav-section">Messaging</div>
-{% if owner %}{{ link(url_for('tenant_dashboard.broadcasts', tenant_id=t), 'broadcast', 'Broadcasts', ep.startswith('tenant_dashboard.broadcast')) }}{% endif %}
 {{ link(url_for('tenant_dashboard.templates', tenant_id=t), 'template', 'Message templates', ep.startswith('tenant_dashboard.template')) }}
 {{ link(url_for('tenant_dashboard.automations', tenant_id=t), 'automation', 'Automations', ep.startswith('tenant_dashboard.automation')) }}
-{% if owner %}
+{% if owner %}{{ link(url_for('tenant_dashboard.broadcasts', tenant_id=t), 'broadcast', 'Broadcasts', ep.startswith('tenant_dashboard.broadcast')) }}{% endif %}
 <div class="nav-section">Your business</div>
+{{ link(url_for('tenant_dashboard.tenant_home', tenant_id=t), 'insights', 'Insights', ep == 'tenant_dashboard.tenant_home') }}
+{% if owner %}
 {{ link(url_for('tenant_dashboard.bot_quality', tenant_id=t), 'studio', 'Bot Studio', ep.startswith('tenant_dashboard.bot_quality')) }}
-{{ link(url_for('tenant_dashboard.whatsapp_connect', tenant_id=t), 'whatsapp', 'WhatsApp', ep.startswith('tenant_dashboard.whatsapp')) }}
+{{ link(url_for('tenant_dashboard.whatsapp_connect', tenant_id=t), 'connection', 'WhatsApp connection', ep.startswith('tenant_dashboard.whatsapp')) }}
 {{ link(url_for('tenant_dashboard.settings', tenant_id=t), 'settings', 'Settings', ep == 'tenant_dashboard.settings') }}
 {% endif %}
 {% else %}
@@ -52,23 +56,64 @@
 {% endif %}
 {% endmacro %}
 
-{#- Phone only (CSS): the four everyday areas plus "More", which opens the full menu. -#}
-{% macro business_tabs() %}
+{#- One rail / tab item. ``badge`` is the unread count (0 = none); it always has a text alternative. -#}
+{% macro rail_item(href, name, label, active, badge=0) %}
+<a class="rail-item{{ ' active' if active }}" href="{{ href }}"{% if active %} aria-current="page"{% endif %}>
+  {{ icon(name) }}<span class="rail-label">{{ label }}</span>
+  {% if badge %}<span class="unread-badge" data-unread-badge>{{ '99+' if badge > 99 else badge }}<span class="sr-only"> unread</span></span>{% else %}<span class="unread-badge" data-unread-badge hidden></span>{% endif %}
+</a>
+{% endmacro %}
+
+{#- Tablet and desktop: the narrow icon rail. Chats, Bookings (only when visible), Customers,
+    Broadcasts (owner) and More; the business and the user menu sit at the bottom. -#}
+{% macro business_rail(unread=0) %}
+{% set ep = request.endpoint or '' %}
+{% set t = g.get('tenant_id') %}
+{% set owner = g.get('tenant_role') == 'owner' %}
+{% set bk = bookings_nav|default({'visible': false, 'model': 'products'}) %}
+{% set name = workspace_name or 'Your business' %}
+<nav class="rail" aria-label="Main">
+  <a class="rail-brand" href="{{ url_for('tenant_dashboard.inbox', tenant_id=t) }}" aria-label="Samma Chats"><span class="brand-mark" aria-hidden="true">S</span></a>
+  <div class="rail-items">
+    {{ rail_item(url_for('tenant_dashboard.inbox', tenant_id=t), 'chat', 'Chats', ep.startswith('tenant_dashboard.inbox'), unread) }}
+    {% if bk.visible %}{{ rail_item(url_for('tenant_dashboard.bookings_home', tenant_id=t), 'calendar', 'Bookings', ep.startswith('tenant_dashboard.bookings')) }}{% endif %}
+    {{ rail_item(url_for('tenant_dashboard.enquiries', tenant_id=t), 'customers', 'Customers', ep.startswith('tenant_dashboard.enquir') or ep in ('tenant_dashboard.customer_detail', 'tenant_dashboard.conversation_detail')) }}
+    {% if owner %}{{ rail_item(url_for('tenant_dashboard.broadcasts', tenant_id=t), 'broadcast', 'Broadcasts', ep.startswith('tenant_dashboard.broadcast')) }}{% endif %}
+    <button type="button" class="rail-item" data-nav-open aria-controls="sidebar" aria-expanded="false" aria-haspopup="dialog">{{ icon('more') }}<span class="rail-label">More</span></button>
+  </div>
+  <div class="rail-foot">
+    <details class="user-menu">
+      <summary class="rail-avatar" aria-label="Account menu for {{ name }}" title="{{ name }}"><span aria-hidden="true">{{ (name[:1] or 'S')|upper }}</span></summary>
+      <div class="user-pop">
+        <p class="user-pop-name">{{ name }}</p>
+        <p class="user-pop-who">{{ session.get('t_email') or 'Signed in' }}{% if g.get('tenant_role') %} &middot; {{ g.tenant_role|capitalize }}{% endif %}</p>
+        <a class="nav-link" href="{{ url_for('tenant_auth.select_tenant') }}">{{ icon('switch') }}<span>Switch business</span></a>
+        <form method="post" action="{{ url_for('tenant_auth.logout') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button type="submit" class="nav-link as-button">{{ icon('logout') }}<span>Sign out</span></button>
+        </form>
+      </div>
+    </details>
+  </div>
+</nav>
+{% endmacro %}
+
+{#- Phone only (CSS): Chats, Bookings or Catalogue (by business model), Customers, More. -#}
+{% macro business_tabs(unread=0) %}
 {% set ep = request.endpoint or '' %}
 {% set t = g.get('tenant_id') %}
 {% set bk = bookings_nav|default({'visible': false, 'model': 'products'}) %}
-{#- Services-only businesses swap Catalogue for Bookings in the phone bar and drop Quotes. -#}
-{% set third = ('tenant_dashboard.bookings_home', 'calendar', 'Bookings', ep.startswith('tenant_dashboard.bookings'))
+{% set second = ('tenant_dashboard.bookings_home', 'calendar', 'Bookings', ep.startswith('tenant_dashboard.bookings'))
    if (bk.visible and bk.model == 'services') else
    ('tenant_dashboard.catalogue', 'catalogue', 'Catalogue', ep.startswith('tenant_dashboard.catalogue')) %}
 <nav class="tabbar" aria-label="Quick navigation">
   {% for endpoint, name, label, active in [
-      ('tenant_dashboard.inbox', 'inbox', 'Inbox', ep.startswith('tenant_dashboard.inbox')),
-      ('tenant_dashboard.tenant_home', 'overview', 'Overview', ep == 'tenant_dashboard.tenant_home'),
-      third] + ([] if (bk.visible and bk.model == 'services') else
-      [('tenant_dashboard.quotations', 'quotation', 'Quotes', ep.startswith('tenant_dashboard.quotation'))]) %}
-  <a class="tab{{ ' active' if active }}" href="{{ url_for(endpoint, tenant_id=t) }}"{% if active %} aria-current="page"{% endif %}>{{ icon(name) }}<span>{{ label }}</span></a>
+      ('tenant_dashboard.inbox', 'chat', 'Chats', ep.startswith('tenant_dashboard.inbox')),
+      second,
+      ('tenant_dashboard.enquiries', 'customers', 'Customers', ep.startswith('tenant_dashboard.enquir') or ep in ('tenant_dashboard.customer_detail', 'tenant_dashboard.conversation_detail'))] %}
+  <a class="tab{{ ' active' if active }}" href="{{ url_for(endpoint, tenant_id=t) }}"{% if active %} aria-current="page"{% endif %}>{{ icon(name) }}<span>{{ label }}</span>
+    {% if loop.first and unread %}<span class="unread-badge" data-unread-badge>{{ '99+' if unread > 99 else unread }}<span class="sr-only"> unread</span></span>{% elif loop.first %}<span class="unread-badge" data-unread-badge hidden></span>{% endif %}</a>
   {% endfor %}
-  <button type="button" class="tab" data-nav-open aria-controls="sidebar" aria-expanded="false">{{ icon('more') }}<span>More</span></button>
+  <button type="button" class="tab" data-nav-open aria-controls="sidebar" aria-expanded="false" aria-haspopup="dialog">{{ icon('more') }}<span>More</span></button>
 </nav>
 {% endmacro %}

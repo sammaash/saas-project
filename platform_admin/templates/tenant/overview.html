@@ -1,10 +1,10 @@
 {% extends "tenant/base.html" %}
-{% block title %}{{ profile.tenant.name }}{% endblock %}
+{% block title %}Insights{% endblock %}
 {% block content %}
 {% set t = g.tenant_id %}
 {% set is_owner = g.tenant_role == 'owner' %}
 <h1>{{ profile.tenant.name }}{% if profile.tenant.status != 'active' %} <span class="badge {{ profile.tenant.status }}">{{ profile.tenant.status }}</span>{% endif %}</h1>
-<p class="muted">Today at a glance.</p>
+<p class="muted">Insights: today at a glance.</p>
 
 {% if stats is none %}
 <div class="card"><p class="muted">Today's figures are unavailable right now. Refresh the page in a minute.</p></div>

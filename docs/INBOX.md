@@ -1,5 +1,10 @@
 # Samma Inbox — Phase 1 notes
 
+> **Update (T1024):** the inbox is now the **Chats** workspace, the landing page of the business
+> dashboard. Layout, states, unread rules and what moved where are in
+> [`DASHBOARD_CHAT_WORKSPACE.md`](DASHBOARD_CHAT_WORKSPACE.md). The endpoints, permissions and the
+> handover / AI-control rules described below are unchanged.
+
 Mobile-first shared customer conversation inbox at `/t/<tenant_id>/inbox`
 (and `/t/<tenant_id>/inbox/<conversation_id>`). Read-only against real tenant data;
 no demo fixtures are used anywhere.

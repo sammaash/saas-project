@@ -1,0 +1,57 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1024",
+ "revision": 0,
+ "status": "completed",
+ "summary": "The business dashboard now opens on Chats and is laid out like a messaging app: an icon rail (Chats, Bookings when visible, Customers, Broadcasts for owners, More; business avatar and account menu at the bottom), a chat list with search and filter chips (All, Unread, Needs you, AI handling, Closed, plus an Archived row), the conversation with sender tags, delivery state, day separators and event chips, a pinned composer (Enter sends) that is replaced by a 'send an approved template' bar when the 24-hour window is closed, and a read-only info panel. Phones get list -> full-screen chat with a back arrow and a Chats / Bookings-or-Catalogue / Customers / More tab bar with an unread badge. More holds everything else, grouped as before (Overview is now called Insights). Sign-in and /t/ with one business go to Chats; with several, the picker then Chats, and the last business is remembered in the session. All old URLs still work.\n\nAll empty states are in: no messages (WhatsApp not connected: owner sees Connect, staff see 'Ask the owner'; connected: number with Copy and wa.me link and a test-message tip), empty filters, empty search (escaped), and unavailable optional reads degrade quietly. Live updates poll the existing updates endpoint every 3 s while the tab is visible and swap list, badges, header and messages in place (scroll and composer text kept, 'New messages' button when scrolled up; a redirect or 401/403 stops polling and shows a session-ended banner).\n\nNo sending rule, consent, handover, AI pause/resume or webhook code was changed; same endpoints and permission checks. No migration. Samma's own teal identity and icons are used; the old WhatsApp-style greens, the wallpaper colour and the whatsapp icon were removed from app.css/icons.",
+ "changes": [
+  "platform_admin/routes/tenant_dashboard.py",
+  "platform_admin/routes/tenant_auth.py",
+  "platform_admin/services/customers.py",
+  "platform_admin/services/chat_view.py",
+  "platform_admin/templates/_layout.html",
+  "platform_admin/templates/_nav.html",
+  "platform_admin/templates/_icons.html",
+  "platform_admin/templates/tenant/inbox.html",
+  "platform_admin/templates/tenant/overview.html",
+  "platform_admin/templates/tenant/bot_quality.html",
+  "platform_admin/static/app.css",
+  "platform_admin/static/inbox.css",
+  "platform_admin/static/inbox.js",
+  "platform_admin/static/shell.js",
+  "scripts/ui_screenshots.py",
+  "docs/DASHBOARD_CHAT_WORKSPACE.md",
+  "docs/INBOX.md",
+  "screenshots/chats/*.png (desktop and phone)",
+  "tests/test_chat_workspace.py",
+  "tests/test_tenant_inbox.py",
+  "tests/test_unified_redesign.py",
+  "tests/test_tenant_auth.py",
+  "tests/test_bookings_dashboard.py",
+  "tests/test_bookings_insights.py",
+  "tests/test_bookings_workspace.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m pytest tests/test_bookings_insights.py tests/test_bookings_workspace.py tests/test_stage2_verification.py tests/test_chat_workspace.py tests/test_tenant_inbox.py -q (with test database)",
+   "passed": true,
+   "summary": "197 passed (re-run after the fixes)",
+   "output_tail": "197 passed, 44 subtests passed in 51.86s"
+  },
+  {
+   "command": "python -m pytest tests/test_tenant_inbox.py tests/test_unified_redesign.py tests/test_tenant_auth.py tests/test_inbox_handover_stage2.py tests/test_customers.py tests/test_bookings_dashboard.py tests/test_saas_migration_runner.py -q (with test database)",
+   "passed": true,
+   "summary": "passed (run in parts after the changes; migration runner 38 passed alone)",
+   "output_tail": "all selected passed"
+  },
+  {
+   "command": "python scripts/ui_screenshots.py (local dashboard on a disposable seeded PostgreSQL, Chromium, 4 widths)",
+   "passed": true,
+   "summary": "345 captures, 0 with problems (no HTTP/console/CSP errors, no sideways scroll, More menu toggle works)",
+   "output_tail": "345 captures, 0 with problems."
+  }
+ ],
+ "findings_addressed": [],
+ "blocked_reason": "",
+ "notes": "Initial full-suite run: 3643 passed, 216 skipped, 9 failed, 37 errors. The 37 errors are tests/test_migration_00{58..64}_path.py (need PostgreSQL 16/17/18 server binaries started by the tests; not available here, environmental). 4 test_saas_migration_runner failures passed when re-run alone (interference from a concurrent run on the same database). 4 real failures (Insights tab label, booking chip in info panel, state-pill markers x2) and 1 of my own were fixed afterwards. The suite was not repeated end to end after those fixes; CI will run it all.\n\nNOT re-run to completion after the last small fixes: the whole suite was not repeated end to end (the changed areas and neighbours were re-run, see above); CI will run it all. The test_migration_00xx_path tests could not run here (no PG16/17/18 server binaries) and are unrelated to this change.\n\nNo migration. Unread means 'customer messages newer than the latest outbound message'; opening a chat clears its badge on screen only. True per-user read state, labels and the staff NAME on outgoing bubbles (messages store only the sender kind, so the tag reads 'Staff') need schema changes: left for task B. Optional dark mode was not done; keyboard shortcuts (/, Esc, Alt+Up/Down) were.\n\nBehaviour changes to be aware of: the phone tab bar no longer has a Quotes tab (Quotations are in More); the composer is hidden (template bar shown) when the 24-hour window is closed, but the server still accepts POSTs exactly as before; the list shows masked numbers; Pause AI moved into the header; the legacy WhatsApp-style greens in the admin Bot Playground/Menu Simulator CSS were recoloured to teal and the unused whatsapp icon replaced (admin tools only, cosmetic). The ui-screenshots CI job now captures Chats pages with fictional seeded chats (scripts/ui_screenshots.py seeds them as the app role); the 'not connected' empty state could not be seeded in CI without a superuser/CI change, so its screenshots (screenshots/chats/) were captured locally on a throwaway database. Workflow files were not touched."
+}

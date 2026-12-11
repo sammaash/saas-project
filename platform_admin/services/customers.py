@@ -881,7 +881,26 @@ INBOX_VIEWS = {
     "attention": " and c.needs_attention",
     "human": " and not c.needs_attention and c.ai_mode <> 'ai_active'",
     "ai": " and not c.needs_attention and c.ai_mode = 'ai_active'",
+    # Chat workspace chips: "Needs you" = asked for a person OR a person is handling it;
+    # "Unread" = the customer wrote after our last outbound message (no stored read state).
+    "needs_you": " and (c.needs_attention or c.ai_mode <> 'ai_active')",
+    "unread": " and {unread_exists}",
 }
+
+#: Customer messages newer than the latest outbound message of the conversation. There is no
+#: per-user read state in the schema, so "unread" means "the customer is waiting for a reply".
+#: ``{conv}`` is the conversations alias. Read-only, tenant-scoped, uses the messages index.
+_UNREAD_COUNT_SQL = """(
+    select count(*) from public.messages um
+    where um.conversation_id = {conv}.id
+      and um.tenant_id = app.current_tenant_id()
+      and um.direction = 'inbound'
+      and um.received_at > coalesce((
+          select max(uo.received_at) from public.messages uo
+          where uo.conversation_id = {conv}.id
+            and uo.tenant_id = app.current_tenant_id()
+            and uo.direction = 'outbound'), '-infinity'::timestamptz)
+)"""
 
 
 
@@ -899,6 +918,7 @@ def inbox_threads(
     page: int = 1,
     page_size: int = 20,
     hide_simulator: bool = False,
+    exclude_archived: bool = False,
 ) -> tuple[list[dict[str, Any]], int]:
     """Conversations with customer details and last-message preview for the inbox.
 
@@ -924,8 +944,11 @@ def inbox_threads(
         if status:
             where += " and c.status = %s"
             params.append(status)
+        if exclude_archived and not status:
+            where += " and c.status <> 'archived'"
         if view:
-            where += INBOX_VIEWS[view]
+            where += INBOX_VIEWS[view].format(
+                unread_exists=f"{_UNREAD_COUNT_SQL.format(conv='c')} > 0")
         if search:
             like = f"%{search.lower()}%"
             where += """ and (
@@ -962,7 +985,8 @@ def inbox_threads(
                    preview.body_text as preview_text,
                    preview.sender_type as preview_sender,
                    preview.direction as preview_direction,
-                   preview.received_at as preview_at
+                   preview.received_at as preview_at,
+                   {_UNREAD_COUNT_SQL.format(conv="c")} as unread_count
             from public.conversations c
             join public.customers cu on cu.id = c.customer_id
             left join lateral (
@@ -983,6 +1007,100 @@ def inbox_threads(
         )
         rows = [_row_to_dict(cursor, row) for row in cursor.fetchall()]
         return rows, total
+
+
+def inbox_counts(settings: Settings, tenant_id: str, *, hide_simulator: bool = True) -> dict[str, int]:
+    """Whole-inbox figures for the chat workspace (ignoring any filter): every conversation,
+    the archived ones, and how many are waiting for a reply. One read-only tenant query."""
+    simulator = SIMULATOR_CUSTOMER_FILTER.format(alias="cu.") if hide_simulator else ""
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        cursor.execute(
+            f"""
+            select count(*),
+                   count(*) filter (where c.status = 'archived'),
+                   count(*) filter (where c.status <> 'archived'
+                                    and {_UNREAD_COUNT_SQL.format(conv="c")} > 0)
+            from public.conversations c
+            join public.customers cu on cu.id = c.customer_id
+            where c.tenant_id = app.current_tenant_id(){simulator}
+            """
+        )
+        total, archived, unread = cursor.fetchone()
+    return {"total": int(total), "archived": int(archived), "unread": int(unread)}
+
+
+def recent_records(
+    settings: Settings, tenant_id: str, wa_id: str, *, limit: int = 3
+) -> dict[str, list[dict[str, Any]]]:
+    """The customer's latest orders and quotations for the chat info panel (read-only).
+
+    Matched by the customer's WhatsApp id inside the tenant; each list degrades to empty on its
+    own, so one unreadable table never hides the other. Orders carry no id: the dashboard has no
+    order detail page yet, so the panel lists them without a link.
+    """
+    limit = max(1, min(int(limit), 10))
+    out: dict[str, list[dict[str, Any]]] = {"orders": [], "quotations": []}
+    queries = (
+        ("orders", "select order_number, status, total, currency, created_at "
+                   "from public.orders where tenant_id = app.current_tenant_id() "
+                   "and whatsapp_wa_id = %s order by created_at desc limit %s"),
+        ("quotations", "select id, quotation_number, status, total, currency, created_at "
+                       "from public.quotations where tenant_id = app.current_tenant_id() "
+                       "and customer_wa_id = %s order by created_at desc limit %s"),
+    )
+    for key, sql in queries:
+        try:
+            with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+                cursor.execute(sql, (wa_id, limit))
+                out[key] = [_row_to_dict(cursor, row) for row in cursor.fetchall()]
+        except Exception:  # noqa: BLE001 - optional panel; never log customer data
+            logger.warning("chat info panel: could not read %s", key)
+    return out
+
+
+def channel_summary(settings: Settings, tenant_id: str) -> list[dict[str, Any]]:
+    """The business's WhatsApp channels (status and display number only), oldest first.
+
+    Read-only and tenant-scoped; used by the Chats empty state to tell "not connected" from
+    "connected, waiting for the first message". No credentials or identifiers are returned.
+    """
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        cursor.execute(
+            "select status, display_phone_number from public.tenant_channels "
+            "where tenant_id = app.current_tenant_id() order by created_at"
+        )
+        return [{"status": row[0], "display_phone_number": row[1]} for row in cursor.fetchall()]
+
+
+#: Wording of the audit events shown as centred chips in the conversation.
+EVENT_CHIP_LABELS = {
+    "human_takeover": "A person took over this chat",
+    "ai_resumed": "Samma AI resumed",
+    "ai_paused": "Samma AI paused",
+    "needs_attention_set": "Customer asked for a person",
+    "needs_attention_cleared": "Attention flag cleared",
+}
+
+
+def conversation_events(
+    settings: Settings, tenant_id: str, conversation_id: str, *, limit: int = 50
+) -> list[dict[str, Any]]:
+    """Recent control events (handover, AI resumed...) of one conversation, oldest first.
+
+    Read-only; no actor identity is returned, only the event kind and its time.
+    """
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        cursor.execute(
+            """
+            select event_type, created_at from public.conversation_control_events
+            where conversation_id = %s and tenant_id = app.current_tenant_id()
+            order by created_at desc limit %s
+            """,
+            (conversation_id, max(1, min(int(limit), 200))),
+        )
+        rows = [{"event_type": r[0], "created_at": r[1]} for r in cursor.fetchall()]
+    rows.reverse()
+    return rows
 
 
 def _row_to_dict(cursor: Any, row: Any) -> dict[str, Any]:
