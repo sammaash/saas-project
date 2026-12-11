@@ -303,7 +303,9 @@ class AccessAndPrivacyTests(InsightsCase):
     def test_staff_get_403_and_no_tab(self):
         self.login(TENANT_ONE_STAFF_USER_ID)
         self.assertEqual(self.client.get(self.PATH).status_code, 403)
-        self.assertNotIn(">Insights<", self.html(self.client.get(f"/t/{T1}/bookings")))
+        # (The business Overview is also called "Insights" in the More menu since T1024, so check
+        # the bookings analytics tab by its link.)
+        self.assertNotIn(f'href="/t/{T1}/bookings/analytics"', self.html(self.client.get(f"/t/{T1}/bookings")))
 
     def test_staff_get_403_even_when_the_own_calendar_rule_is_on(self):
         self.set_config(enabled=True, staff_see_own_only=True)

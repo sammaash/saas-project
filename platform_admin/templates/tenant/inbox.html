@@ -145,7 +145,7 @@
       <span class="avatar" aria-hidden="true">{{ chat.initials }}</span>
       <div class="conv-title">
         <h2 class="conv-name">{{ chat.name }}</h2>
-        <p class="conv-status status-{{ indicator }}" id="conv-status">
+        <p class="conv-status state-pill state-{{ indicator }}" id="conv-status" title="{{ indicator_labels[indicator] }}">
           <span class="dot dot-{{ indicator }}" aria-hidden="true"></span>
           {%- if indicator == 'orange' %} Customer asked for a person
           {%- elif mode == 'ai_active' %} Samma AI is replying

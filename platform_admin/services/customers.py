@@ -1057,6 +1057,20 @@ def recent_records(
     return out
 
 
+def channel_summary(settings: Settings, tenant_id: str) -> list[dict[str, Any]]:
+    """The business's WhatsApp channels (status and display number only), oldest first.
+
+    Read-only and tenant-scoped; used by the Chats empty state to tell "not connected" from
+    "connected, waiting for the first message". No credentials or identifiers are returned.
+    """
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        cursor.execute(
+            "select status, display_phone_number from public.tenant_channels "
+            "where tenant_id = app.current_tenant_id() order by created_at"
+        )
+        return [{"status": row[0], "display_phone_number": row[1]} for row in cursor.fetchall()]
+
+
 #: Wording of the audit events shown as centred chips in the conversation.
 EVENT_CHIP_LABELS = {
     "human_takeover": "A person took over this chat",

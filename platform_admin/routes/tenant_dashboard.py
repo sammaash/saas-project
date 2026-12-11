@@ -521,10 +521,11 @@ def _safe(label: str, work, default):
 
 def _connection_state(settings) -> dict:
     """Is a WhatsApp number connected, and which one? ``connected`` is None when unknown."""
-    state = _safe("whatsapp channels", lambda: embedded_signup.overview(settings, g.tenant_id), None)
-    if state is None:
+    channels = _safe("whatsapp channels", lambda: customers_service.channel_summary(
+        settings, g.tenant_id), None)
+    if channels is None:
         return {"connected": None, "number": "", "wa_link": ""}
-    active = [c for c in state.get("channels") or [] if c.get("status") == "active"]
+    active = [c for c in channels if c.get("status") == "active"]
     if not active:
         return {"connected": False, "number": "", "wa_link": ""}
     number = str(active[0].get("display_phone_number") or "").strip()

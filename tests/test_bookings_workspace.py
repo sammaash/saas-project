@@ -825,8 +825,10 @@ class GateAndCardTests(WorkspaceCase):
         later = self.book(at(MON8 + 2, 10))
         page = self.html(self.client.get(f"/t/{T1}/inbox/{conversation}"))
         self.assertIn("Upcoming booking: Mon 08 Mar 10:00", page)
-        self.assertIn(f"/bookings/{booking['id']}", page)
-        self.assertNotIn(f"/bookings/{later['id']}", page)
+        chip = page[page.index('class="booking-chip"'):]
+        chip = chip[:chip.index("</a>")]
+        self.assertIn(f"/bookings/{booking['id']}", chip)
+        self.assertNotIn(f"/bookings/{later['id']}", chip)  # the header chip is the NEXT booking only
 
     def test_a_lookup_failure_does_not_break_the_page_it_decorates(self):
         with patch("platform_admin.services.bookings.todays_bookings", side_effect=RuntimeError("boom")):

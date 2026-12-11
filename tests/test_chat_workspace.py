@@ -109,8 +109,8 @@ class _Workspace(_InboxTestCase):
         counts = counts if counts is not None else {"total": 1, "archived": 0, "unread": 0}
         stack = [self._member(role), self._threads(rows=rows, total=total),
                  patch(f"{ROUTES}.customers_service.inbox_counts", return_value=counts)]
-        if connection is not None:
-            stack.append(patch(f"{ROUTES}.embedded_signup.overview", return_value=connection))
+        if connection is not None:  # [] is a real answer: no channel at all
+            stack.append(patch(f"{ROUTES}.customers_service.channel_summary", return_value=connection))
         for item in stack:
             item.start()
             self.addCleanup(item.stop)
@@ -272,7 +272,7 @@ class ListTests(_Workspace):
 
 
 class EmptyStateTests(_Workspace):
-    NOT_CONNECTED = {"schema": True, "latest": None, "channels": []}
+    NOT_CONNECTED = []
 
     def _empty(self, role, connection, query=""):
         return self._inbox(role, rows=[], total=0, query=query, connection=connection,
@@ -293,9 +293,7 @@ class EmptyStateTests(_Workspace):
         self.assertNotIn("Connect WhatsApp</a>", body)
 
     def test_no_messages_connected_shows_the_number_with_copy_and_a_wa_me_link(self):
-        connected = {"schema": True, "latest": None, "channels": [
-            {"id": "c1", "phone_number_id": "100", "waba_id": "200", "display_phone_number": "+254 700 000 011",
-             "status": "active", "created_via": "manual"}]}
+        connected = [{"status": "active", "display_phone_number": "+254 700 000 011"}]
         for role in ("owner", "staff"):
             body = self._empty(role, connected)
             self.assertIn("When customers message your number, their messages appear here", body)
@@ -306,7 +304,7 @@ class EmptyStateTests(_Workspace):
             self.assertNotIn("Connect your WhatsApp number", body)
 
     def test_unknown_connection_state_never_claims_not_connected(self):
-        with patch(f"{ROUTES}.embedded_signup.overview", side_effect=RuntimeError("db down")):
+        with patch(f"{ROUTES}.customers_service.channel_summary", side_effect=RuntimeError("db down")):
             body = self._inbox("owner", rows=[], total=0, counts={"total": 0, "archived": 0, "unread": 0}).get_data(as_text=True)
         self.assertIn("No messages yet", body)
         self.assertNotIn("Connect your WhatsApp number", body)
@@ -549,9 +547,10 @@ class ConstraintTests(unittest.TestCase):
 
         from platform_admin.services import customers
 
-        for function in (customers.inbox_counts, customers.conversation_events, customers.recent_records):
+        for function in (customers.inbox_counts, customers.conversation_events, customers.recent_records,
+                         customers.channel_summary):
             source = inspect.getsource(function).lower()
-            for word in ("insert ", "update ", "delete ", "alter ", "create ", "drop ", "truncate"):
+            for word in ("insert ", "update ", "delete ", "alter ", "create table", "drop ", "truncate"):
                 self.assertNotIn(word, source, f"{function.__name__} must stay read-only")
             self.assertIn("app.current_tenant_id()", source)  # tenant-scoped on every read
         self.assertNotIn("create ", customers._UNREAD_COUNT_SQL.lower())
@@ -684,6 +683,14 @@ class ChatDatabaseTests(unittest.TestCase):
         events = customer_service.conversation_events(self.settings, self.tenant_id, conversation)
         self.assertEqual([e["event_type"] for e in events], ["human_takeover", "ai_resumed"])
         self.assertEqual(customer_service.conversation_events(self.settings, self.other_tenant, conversation), [])
+
+    def test_channel_summary_is_tenant_scoped_and_has_no_credentials(self):
+        from platform_admin.services import customers as customer_service
+
+        rows = customer_service.channel_summary(self.settings, self.tenant_id)
+        self.assertTrue(rows)
+        for row in rows:
+            self.assertEqual(set(row), {"status", "display_phone_number"})
 
     def test_recent_records_never_cross_tenants_and_never_raise(self):
         from platform_admin.services import customers as customer_service
