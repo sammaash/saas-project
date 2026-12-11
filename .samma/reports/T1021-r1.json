@@ -1,0 +1,48 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1021",
+ "revision": 1,
+ "status": "completed",
+ "summary": "Revision 1 addresses both major review findings.\n\nCreated metric: the Insights 'Created' card now counts bookings by created_at inside the tenant-local date range (separate query, same dual tenant predicates), not by start_at. Completed, cancelled, no-show, utilisation, top services, busiest hours, lead time, source split and reminders still place a booking by its start time; the page note and design doc say so. Tests now cover bookings created inside the range that start outside it, and the reverse.\n\nOwn-calendar bypass: _viewer in services/bookings.py no longer treats a missing user_id as an unrestricted internal caller. Any role other than owner is checked; with staff_see_own_only on and no user id, _scope returns a restricted scope with no profile, so booking_detail returns 404 (fail closed). With the setting off behaviour is unchanged. A regression test calls booking_detail as staff without user_id.",
+ "changes": [
+  "platform_admin/services/booking_insights.py",
+  "platform_admin/services/bookings.py",
+  "platform_admin/templates/tenant/bookings_insights.html",
+  "tests/test_bookings_insights.py",
+  "tests/test_bookings_own_calendar.py",
+  "docs/booking/BOOKING_DASHBOARD_DESIGN.md"
+ ],
+ "tests": [
+  {
+   "command": "python -m unittest tests.test_bookings_insights tests.test_bookings_own_calendar",
+   "passed": true,
+   "summary": "55 tests OK",
+   "output_tail": "Ran 55 tests in 19.963s\n\nOK"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p 'test_*.py'",
+   "passed": false,
+   "summary": "3502 run, 9 errors, 25 skipped; all 9 errors are environmental: initdb refuses to run as root in this sandbox (test_migration_0058..0062_path setUpClass, 4 test_saas_migration_runner tests). No bookings, golden or isolation test failed.",
+   "output_tail": "Ran 3502 tests in 483.913s\nFAILED (errors=9, skipped=25)"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "\u201cBookings created\u201d is counted by start_at, not created_at",
+   "action": "fixed",
+   "reason": "Separate created_at-range count; tests added for both directions."
+  },
+  {
+   "title": "Staff own-calendar restriction can be bypassed by service calls that omit user_id/viewer",
+   "action": "fixed",
+   "reason": "_viewer fails closed for non-owner roles; missing user id sees nothing when the rule is on; regression test added."
+  },
+  {
+   "title": "Independent review did not pass",
+   "action": "fixed",
+   "reason": "Both listed major findings fixed; tests rerun."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "No migration. The 9 full-suite errors need initdb as a non-root user (migration-path tests); CI should run them normally. UI screenshot run not repeated locally; the only template change is the Created value and the explanatory note."
+}
