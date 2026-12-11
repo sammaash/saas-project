@@ -31,6 +31,9 @@
           <input type="number" name="min_notice_minutes" min="0" max="43200" value="{{ val('min_notice_minutes') }}"></label>
         <label>Book at most this many days ahead <span class="muted">(blank = use Settings)</span>
           <input type="number" name="max_advance_days" min="1" max="730" value="{{ val('max_advance_days') }}"></label>
+        {% set rebook_current = svc.attributes.get('rebook_after_days') if svc and svc.attributes else '' %}
+        <label>Remind customers to rebook after (days) <span class="muted">(optional, 7 to 365; blank = no rebook reminder)</span>
+          <input type="number" name="rebook_after_days" min="7" max="365" value="{{ f.get('rebook_after_days') if f.get('rebook_after_days') is not none else (rebook_current if rebook_current is not none else '') }}"></label>
         <label>Sort order <input type="number" name="sort_order" min="0" value="{{ val('sort_order', 0) }}"></label>
         {% if model == 'hybrid' %}
         <label>Linked product <span class="muted">(optional)</span>

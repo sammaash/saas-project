@@ -44,7 +44,8 @@ from tests.test_bookings_db import MON8, NOW, OWNER, BookingsDbCase, at, superus
 UTC = timezone.utc
 NAIROBI = ZoneInfo("Africa/Nairobi")
 REPO = Path(__file__).resolve().parent.parent
-MIGRATION = (REPO / "db" / "migrations" / "0060_booking_automations.sql").read_text(encoding="utf-8")
+# The latest migration that rewrote the kind CHECKs (0063 added follow-up and rebook).
+MIGRATION = (REPO / "db" / "migrations" / "0063_booking_followup_rebook.sql").read_text(encoding="utf-8")
 CUSTOMER_ACTOR = b.Actor("customer", None)
 
 
@@ -61,12 +62,19 @@ def local(day: int, hour: int, minute: int = 0, month: int = 3) -> datetime:
 # =========================================================================================== unit
 class KindMapTests(unittest.TestCase):
     def test_the_kind_map_is_the_single_source_of_truth_for_the_migration(self):
-        self.assertEqual(_check_list("booking_reminders_kind_check"), list(core.WORK_KINDS))
+        # 0063 also lists the staff kind (0061) in the work-kind CHECK and the two staff event
+        # kinds in the events CHECK; compare as sets (order is not part of the contract).
+        self.assertEqual(sorted(_check_list("booking_reminders_kind_check")),
+                         sorted(core.ALL_WORK_KINDS))
         base = ["quotation_followup", "restock"]
         self.assertEqual(_check_list("messaging_automations_kind_check"),
                          base + list(core.AUTOMATION_KINDS))
-        self.assertEqual(_check_list("automation_events_kind_check"),
-                         base + list(core.AUTOMATION_KINDS))
+        self.assertEqual(sorted(_check_list("automation_events_kind_check")),
+                         sorted(base + list(core.AUTOMATION_KINDS) + ["booking_staff_new_booking",
+                                                                      "booking_staff_daily"]))
+        for kind in ("followup", "rebook"):
+            self.assertIn(kind, core.WORK_KINDS)
+            self.assertIn(kind, core.POST_VISIT_KINDS)
         self.assertEqual(am.BOOKING_KINDS, core.AUTOMATION_KINDS)
         for kind in am.BOOKING_KINDS:
             self.assertIn(kind, am.KIND_LABELS)

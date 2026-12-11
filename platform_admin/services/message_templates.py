@@ -994,6 +994,7 @@ def _booking_variables(*names: str) -> list[dict[str, str]]:
 
 #: Bookings Phase 3a starters (offered only to tenants whose Bookings area is on). They follow up
 #: a specific booking and promote nothing, so they are UTILITY. Sent only to customers who opted in.
+#: (The Phase 5b follow-up and rebook starters at the end are the exception: MARKETING.)
 BOOKING_STARTERS: dict[str, dict[str, Any]] = {
     "booking_confirmation": {
         "label": "Booking confirmation",
@@ -1068,6 +1069,30 @@ BOOKING_STARTERS: dict[str, dict[str, Any]] = {
         "footer_text": None,
         "variables": _booking_variables("staff_name", "business_name", "appointment_date",
                                         "booking_count", "schedule"),
+    },
+    # Phase 5b (0063): marketing messages after a completed appointment. MARKETING category: sent
+    # only to customers with a recorded MARKETING opt-in, always as an approved template.
+    "booking_followup": {
+        "label": "Post-appointment follow-up",
+        "name": "booking_followup",
+        "category": "MARKETING",
+        "header_text": None,
+        "body_text": ("Hello {{customer_name}}, thank you for visiting {{business_name}} for your "
+                      "{{service_name}}. We hope you enjoyed it. Reply here if you have any "
+                      "feedback or would like to book again."),
+        "footer_text": "Reply STOP to opt out",
+        "variables": _booking_variables("customer_name", "business_name", "service_name"),
+    },
+    "booking_rebook": {
+        "label": "Rebooking reminder",
+        "name": "booking_rebook",
+        "category": "MARKETING",
+        "header_text": None,
+        "body_text": ("Hello {{customer_name}}, it has been a while since your {{service_name}} at "
+                      "{{business_name}}. Reply here when you would like to book your next "
+                      "appointment."),
+        "footer_text": "Reply STOP to opt out",
+        "variables": _booking_variables("customer_name", "service_name", "business_name"),
     },
 }
 

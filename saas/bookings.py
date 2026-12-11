@@ -158,6 +158,7 @@ TRANSITIONS = {
     "no_show": ("completed",),
     "cancelled": (),
 }
+_UNSET: Any = object()   # "argument not given" (None is a real value for some)
 MAX_RANGE_DAYS = 62
 SLOT_TOKEN_TTL_SECONDS = 600
 SLOT_TOKEN_VERSION = 1
@@ -207,6 +208,8 @@ class BookingSettings:
     #: Phase 5a (D-4): when true a staff login sees and acts only on bookings assigned to its own
     #: staff profile. Default false = every member sees every calendar. Owners are never limited.
     staff_see_own_only: bool = False
+    #: Phase 5b (0063): hours after completion the follow-up is due (1-72, default 3).
+    followup_after_hours: int = booking_reminders.DEFAULT_FOLLOWUP_HOURS
 
     @property
     def tzinfo(self) -> zoneinfo.ZoneInfo:
@@ -289,6 +292,7 @@ def parse_settings(configuration: Any, timezone_name: str | None) -> BookingSett
         send_window=booking_reminders.parse_window(configuration),
         staff_alerts=booking_reminders.staff_alerts_enabled(configuration),
         staff_see_own_only=section.get("staff_see_own_only") is True,
+        followup_after_hours=booking_reminders.followup_after_hours(configuration),
     )
 
 
@@ -1420,7 +1424,17 @@ def set_status(
                                          settings.tzinfo, settings.send_window, current)
         else:
             booking_reminders.run_safely(cur, booking_reminders.stop_pending, booking_id,
-                                         "booking_closed")
+                                         "booking_closed",
+                                         kinds=tuple(k for k in booking_reminders.ALL_WORK_KINDS
+                                                     if k not in booking_reminders.POST_VISIT_KINDS))
+            if old == "completed":
+                # A completed booking corrected to another status (Phase 5b).
+                booking_reminders.run_safely(cur, booking_reminders.on_status_corrected, booking_id)
+            if new_status == "completed":
+                settings = load_settings(cur)
+                booking_reminders.run_safely(cur, booking_reminders.on_completed, updated,
+                                             settings.tzinfo, settings.send_window, current,
+                                             settings.followup_after_hours)
         return updated  # type: ignore[return-value]
 
 
@@ -1515,18 +1529,27 @@ def create_service(
     tenant_id: str, *, name: str, duration_minutes: int, buffer_after_minutes: int = 0,
     price: Decimal | None = None, description: str | None = None, category: str | None = None,
     product_id: str | None = None, sort_order: int = 0, min_notice_minutes: int | None = None,
-    max_advance_days: int | None = None, cursor: Any = None, url: str | None = None,
+    max_advance_days: int | None = None, rebook_after_days: int | None = None,
+    cursor: Any = None, url: str | None = None,
 ) -> dict[str, Any]:
     product_id = _uuid(product_id, "product_id") if product_id else None
+    if rebook_after_days is not None:
+        low, high = booking_reminders.REBOOK_DAYS_BOUNDS
+        if (isinstance(rebook_after_days, bool) or not isinstance(rebook_after_days, int)
+                or not low <= rebook_after_days <= high):
+            raise InvalidInput(f"rebook_after_days must be a whole number from {low} to {high}")
     with _translated(), _session(tenant_id, cursor, url) as cur:
         _require_enabled(cur)
         cur.execute(
             "insert into public.booking_services (tenant_id, name, duration_minutes, "
             "buffer_after_minutes, price, description, category, product_id, sort_order, "
-            "min_notice_minutes, max_advance_days) "
-            "values (app.current_tenant_id(), %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) returning *",
+            "min_notice_minutes, max_advance_days, attributes) "
+            "values (app.current_tenant_id(), %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, "
+            "case when %s::int is null then '{}'::jsonb "
+            "     else jsonb_build_object('rebook_after_days', %s::int) end) returning *",
             (name, duration_minutes, buffer_after_minutes, price, description, category,
-             product_id, sort_order, min_notice_minutes, max_advance_days))
+             product_id, sort_order, min_notice_minutes, max_advance_days,
+             rebook_after_days, rebook_after_days))
         return _one(cur)  # type: ignore[return-value]
 
 
@@ -1543,12 +1566,19 @@ def update_service(
     buffer_after_minutes: int = 0, price: Decimal | None = None, description: str | None = None,
     category: str | None = None, product_id: str | None = None, sort_order: int = 0,
     min_notice_minutes: int | None = None, max_advance_days: int | None = None,
-    cursor: Any = None, url: str | None = None,
+    rebook_after_days: Any = _UNSET, cursor: Any = None, url: str | None = None,
 ) -> dict[str, Any]:
     """Replace the editable fields of a service. ``is_active`` changes only via archive / restore.
 
     Existing bookings keep the name, duration and price they were made with (they carry a copy).
+    ``rebook_after_days`` (Phase 5b) is stored in ``attributes`` (other keys are kept): left out =
+    unchanged, ``None`` = no rebook reminder for this service, else a whole number 7-365.
     """
+    if rebook_after_days is not _UNSET and rebook_after_days is not None:
+        low, high = booking_reminders.REBOOK_DAYS_BOUNDS
+        if (isinstance(rebook_after_days, bool) or not isinstance(rebook_after_days, int)
+                or not low <= rebook_after_days <= high):
+            raise InvalidInput(f"rebook_after_days must be a whole number from {low} to {high}")
     service_id = _uuid(service_id, "service_id")
     product_id = _uuid(product_id, "product_id") if product_id else None
     with _translated(), _session(tenant_id, cursor, url) as cur:
@@ -1556,10 +1586,16 @@ def update_service(
         cur.execute(
             "update public.booking_services set name = %s, duration_minutes = %s, "
             "buffer_after_minutes = %s, price = %s, description = %s, category = %s, "
-            "product_id = %s, sort_order = %s, min_notice_minutes = %s, max_advance_days = %s "
+            "product_id = %s, sort_order = %s, min_notice_minutes = %s, max_advance_days = %s, "
+            "attributes = case when %s then attributes else "
+            "  case when %s::int is null then attributes - 'rebook_after_days' "
+            "       else attributes || jsonb_build_object('rebook_after_days', %s::int) end end "
             "where id = %s and tenant_id = app.current_tenant_id() returning *",
             (name, duration_minutes, buffer_after_minutes, price, description, category,
-             product_id, sort_order, min_notice_minutes, max_advance_days, service_id))
+             product_id, sort_order, min_notice_minutes, max_advance_days,
+             rebook_after_days is _UNSET,
+             None if rebook_after_days is _UNSET else rebook_after_days,
+             None if rebook_after_days is _UNSET else rebook_after_days, service_id))
         row = _one(cur)
         if row is None:
             raise BookingNotFound("service not found")
@@ -2013,7 +2049,7 @@ def update_settings(tenant_id: str, values: dict[str, Any], *, cursor: Any = Non
     ``parse_settings`` reads them back.
     """
     allowed = set(SETTINGS_BOUNDS) | {"auto_confirm", "send_window", "staff_alerts",
-                                      "staff_see_own_only"}
+                                      "staff_see_own_only", "followup_after_hours"}
     if not isinstance(values, dict) or set(values) - allowed:
         raise InvalidInput("unknown booking setting")
     clean: dict[str, Any] = {}
@@ -2043,7 +2079,8 @@ def update_settings(tenant_id: str, values: dict[str, Any], *, cursor: Any = Non
                 raise InvalidInput(f"{key} must be true or false")
             clean[key] = value
             continue
-        low, high = SETTINGS_BOUNDS[key]
+        low, high = (booking_reminders.FOLLOWUP_HOURS_BOUNDS if key == "followup_after_hours"
+                     else SETTINGS_BOUNDS[key])
         if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
             raise InvalidInput(f"{key} must be a whole number from {low} to {high}")
         clean[key] = value

@@ -141,6 +141,10 @@ def _service_values(form: Any) -> dict[str, Any]:
         "max_advance_days": _opt_int(form, "max_advance_days", "Maximum days ahead", 1, 730),
         "product_id": v.optional_uuid(form.get("product_id"), "Linked product"),
     }
+    if "rebook_after_days" in form:
+        # Phase 5b: optional (blank = no rebook reminder); a form without the field leaves it as is.
+        values["rebook_after_days"] = _opt_int(form, "rebook_after_days", "Rebook reminder (days)",
+                                               *reminder_core.REBOOK_DAYS_BOUNDS)
     if not 5 <= values["duration_minutes"] <= 720:
         raise ServiceError("Duration must be between 5 and 720 minutes.")
     if values["buffer_after_minutes"] > 240:
@@ -182,9 +186,14 @@ def update_service(settings: Settings, admin_id: str, tenant_id: str, service_id
         if values.get("product_id") != (str(before["product_id"]) if before.get("product_id") else None):
             _hybrid_only(cursor, values)
         core.update_service(tenant_id, service_id, cursor=cursor, **values)
-        changed = sorted(k for k, new in values.items()
-                         if (before.get(k) if k != "product_id" else
-                             (str(before["product_id"]) if before.get("product_id") else None)) != new)
+        def was(key: str) -> Any:
+            if key == "product_id":
+                return str(before["product_id"]) if before.get("product_id") else None
+            if key == "rebook_after_days":
+                return reminder_core.rebook_after_days(before.get("attributes"))
+            return before.get(key)
+
+        changed = sorted(k for k, new in values.items() if was(k) != new)
         _audit(cursor, admin_id, tenant_id, "bookings.service_updated", "booking_service",
                service_id, {"fields": changed})
 
@@ -858,6 +867,7 @@ def get_booking_settings(settings: Settings, tenant_id: str) -> dict[str, Any]:
     alerts = section.get("staff_alerts") if isinstance(section, dict) else None
     alerts = alerts if isinstance(alerts, dict) else {}
     return {**parsed.__dict__, "bounds": core.SETTINGS_BOUNDS, "fields": _SETTINGS_FIELDS,
+            "followup_bounds": reminder_core.FOLLOWUP_HOURS_BOUNDS,
             "send_window_start": reminder_core.format_minutes(parsed.send_window[0]),
             "send_window_end": reminder_core.format_minutes(parsed.send_window[1]),
             "staff_new_booking_template": str(alerts.get("new_booking_template_id") or ""),
@@ -890,6 +900,13 @@ def save_booking_settings(settings: Settings, admin_id: str, tenant_id: str, for
         if end - start < 60:
             raise ServiceError("Sending hours must end at least one hour after they start.")
         values["send_window"] = {"start": window_start, "end": window_end}
+    raw_hours = str(form.get("followup_after_hours") or "").strip()
+    if raw_hours:
+        # Phase 5b: hours after completion the follow-up is due (only used once the owner has
+        # switched the follow-up automation on). Blank = leave as it is.
+        values["followup_after_hours"] = _opt_int(form, "followup_after_hours",
+                                                  "Follow-up delay (hours)",
+                                                  *reminder_core.FOLLOWUP_HOURS_BOUNDS)
     if form.get("staff_scope_form"):
         # A checkbox: ticked posts "1", unticked posts nothing. The hidden marker says the form
         # carried the box, so a post without it (an older form) never switches the rule off.

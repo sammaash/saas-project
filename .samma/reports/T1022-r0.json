@@ -1,0 +1,45 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1022",
+  "revision": 0,
+  "status": "completed",
+  "summary": "Bookings Phase 5b: post-appointment follow-up (kind followup / automation booking_followup) and rebook reminders (rebook / booking_rebook), both MARKETING, owner automations OFF by default, no messaging_automations row created, bookings stay off for every tenant.\n\nMigration 0063 (additive, no data change, rollback note in its header) widens booking_reminders_kind_check, messaging_automations_kind_check and automation_events_kind_check, and adds ux_booking_reminders_followup_once (one follow-up per booking, enforced by the database) and bookings_customer_service_idx. booking_reminders_kind_recipient_check (0061) is not touched: it already requires a customer row for every kind except staff_new_booking. 0063 does NOT replace app.automation_due_tenants() or any provisioner-owned function (that function already returns tenants with any due booking_reminders row), so the 0057 wrapper is not needed.\n\nScheduling (saas/booking_reminders.on_completed, called from set_status on completed, in a savepoint): follow-up due completed + configuration.bookings.followup_after_hours (default 3, 1-72), rebook due completed + booking_services.attributes.rebook_after_days (7-365; none = no rebook), both moved later into the send window. Rebook is not scheduled for an inactive service, when a later non-cancelled booking exists (already_rebooked) or when a rebook was already sent inside the interval (interval_cap). A completed booking corrected to no_show stops pending rows with reason booking_changed; re-completing revives the same row (no duplicates; a sent row is never resent).\n\nSender (platform_admin/services/booking_reminders.py, same claim/guard/pump machinery): always the assigned approved template (never free text), needs MARKETING consent (UTILITY consent is never enough), no opt-out, automation on, booking still completed, send window (waits with a recorded 'deferred' event instead of dropping), plus rebook-only service/already_rebooked/interval_cap checks. Every reason is recorded on the row, automation_events and booking_events and labelled on the Automations page and booking detail. BOOKING_KIND_MAP gains both kinds.\n\nUI: Automations page cards for both kinds, booking detail lists them with state and reason, owner-only optional 'rebook after (days)' field on the Services page (other attributes kept; blank clears), 'Follow-up delay (hours)' on Booking settings, two MARKETING starter template drafts. Docs: 'As built (5b)' with owner checklist in BOOKING_AUTOMATION_DESIGN.md, Phase 5 marked complete in the roadmap, two screenshots under docs/booking/.",
+  "changes": [
+    "db/migrations/0063_booking_followup_rebook.sql",
+    "saas/booking_reminders.py",
+    "saas/bookings.py",
+    "platform_admin/services/booking_reminders.py",
+    "platform_admin/services/automations.py",
+    "platform_admin/services/bookings.py",
+    "platform_admin/services/message_templates.py",
+    "platform_admin/routes/tenant_dashboard.py",
+    "platform_admin/templates/tenant/automations.html",
+    "platform_admin/templates/tenant/bookings_service.html",
+    "platform_admin/templates/tenant/bookings_settings.html",
+    "tests/test_booking_followup_rebook.py",
+    "tests/test_migration_0063_path.py",
+    "tests/test_booking_reminders.py",
+    "tests/test_booking_staff_alerts.py",
+    "docs/booking/BOOKING_AUTOMATION_DESIGN.md",
+    "docs/booking/BOOKING_IMPLEMENTATION_ROADMAP.md",
+    "docs/booking/5b_services_rebook_field.png",
+    "docs/booking/5b_automations_booking_messages.png"
+  ],
+  "tests": [
+    {
+      "command": "python -m unittest discover -s tests -p \"test_*.py\" (clean PostgreSQL 16 database migrated 0001-0063 with --include-local --seed; run as a non-root user because the throwaway-cluster tests cannot run initdb as root)",
+      "passed": true,
+      "summary": "3584 tests OK, 27 skipped (the PG17/PG18 regression classes, whose server binaries are not installed in this sandbox; CI runs them). Includes the bookings-off goldens, tenant isolation, all booking suites, the 0058-0063 migration path tests on PG16, and the 53 new tests plus 6 new 0063 path cases.",
+      "output_tail": "Ran 3584 tests in 532.929s\nOK (skipped=27)"
+    },
+    {
+      "command": "python scripts/ui_screenshots.py (local dev server on disposable PG16, chromium via executable_path)",
+      "passed": true,
+      "summary": "309 captures, 0 with problems; the Services page shows the new owner-only field and the Automations page the two new kinds",
+      "output_tail": "309 captures, 0 with problems."
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "1) Apply 0063 before any tenant enables booking_followup/booking_rebook. It needs no wrapper (no provisioner-owned function changed). 2) The CI jobs (isolation-tests with the PG 16/17/18 migration path tests, and ui-screenshots) have not been run by me: only the local PG16 equivalents above. PG17/18 classes were skipped locally (no server binaries here). 3) Stop vs skip: reasons in sender.STOP_REASONS give status 'stopped'; automation_off, no_marketing_consent, opted_out, template_unavailable give 'skipped' (same convention as 3a); every reason is recorded either way. 4) rebook_cap_hit counts rebook rows of OTHER bookings for the same customer+service that are sending/sent/unknown within the interval; two such rows both in 'sending' at the same moment could stop each other (a missed marketing message, never a duplicate). 5) The template category is not forced to MARKETING at assignment: MARKETING consent is required for these kinds whatever the template category; the starters are MARKETING. 6) Existing tests test_booking_reminders/test_booking_staff_alerts compared CHECK lists to the 0060/0061 text; they now read 0063 and compare as sets (the maps changed on purpose). 7) No messages sent, no Meta submissions, only fictional data; the sender was only exercised with the existing fake Meta client."
+}
