@@ -127,8 +127,8 @@ Phase 5a is read-only. It sends no messages, adds no Meta templates, no automati
 * **Access:** `bookings_owner_required`: a stranger gets 403, a tenant with bookings off gets a plain 404 (owner and staff), staff get 403. The "Insights" sub-tab is shown to owners only and only where the Bookings area is visible.
 * **Range:** Today, Last 7 days (today and the six days before), Last 30 days (default) or Custom (`from` and `to`, at most 366 days, first day not after the last). Days are whole days in the business timezone (`tenant_settings.timezone`), so the boundaries are local midnights. A bad custom range returns a 400 page with a message and no numbers.
 * **Computed on demand by SQL** in `platform_admin/services/booking_insights.py`, in one tenant transaction. Every statement has both `tenant_id = app.current_tenant_id()` and an explicit `tenant_id = %s`.
-* **Definitions.** A booking belongs to the range by its start time.
-  * *Created* = every booking in the range, whatever its status; *completed* and *cancelled* are those statuses.
+* **Definitions.** Most cards place a booking in the range by its start time.
+  * *Created* = bookings whose creation time falls in the range (whatever their status or start day); *completed* and *cancelled* are those statuses among bookings that start in the range.
   * *No-show rate* = no-show ÷ (completed + no-show); "No finished bookings yet" while there are none.
   * *Utilisation per staff member* = booked minutes ÷ available minutes. Booked = service durations of non-cancelled bookings. Available = weekly working hours (honouring `effective_from`/`effective_to`) inside the range, minus that person's time off and business closures. A day with no hours adds nothing; with no hours at all the row says "No working hours in this period" instead of dividing by zero. A deactivated specialist appears only if they have bookings or hours in the range.
   * *Top services* (top five), *busiest hours* (by local start hour, gaps filled, CSS bar rows with `bar-w-N` classes, no chart library) and *average lead time* (booking created to start, never negative) use non-cancelled bookings.
@@ -142,7 +142,7 @@ Phase 5a is read-only. It sends no messages, adds no Meta templates, no automati
 * **False (default):** unchanged: every member sees every calendar.
 * **True, for a staff login:** the service layer (`platform_admin/services/bookings.py`, `Viewer`/`_scope`) limits the calendar, list, detail, every action (confirm, complete, no-show, cancel, reschedule, note) and the cards on the Overview, customer and inbox pages to bookings assigned to the staff profile linked to that login. Another staff member's booking id is a **404** for every GET and POST and changes nothing. A staff member can only create bookings for themselves ("any specialist" means themselves; naming another specialist is refused with 403) and the new-booking form offers only them; moving their own booking into another calendar is refused.
 * **Staff with no linked profile** (Team page) see no bookings, a plain note, and cannot create bookings.
-* **Owners** always see and do everything. Any role other than `owner` is treated as staff (fail closed).
+* **Owners** always see and do everything. Any role other than `owner` is treated as staff (fail closed), even when a service call omits the user id: it then sees nothing while the rule is on.
 * The rule is enforced in the service layer and the queries (the staff filter is passed to the booking queries), not only in templates; the calendar and list ignore a `staff=` URL parameter for another specialist.
 
 ### 8.3 Tests

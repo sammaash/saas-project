@@ -212,6 +212,16 @@ class StaffRestrictedTests(OwnCalendarCase):
                          self.mine_ref)
         self.assertIsNotNone(viewer)
 
+    def test_a_staff_call_that_omits_the_user_id_fails_closed(self):
+        with self.assertRaises(ServiceError) as caught:
+            service.booking_detail(self.settings, T1, self.theirs_id, "staff", now=NOW)
+        self.assertEqual(caught.exception.status, 404)
+        with self.assertRaises(ServiceError) as caught:
+            service.booking_detail(self.settings, T1, self.mine_id, "staff", now=NOW)
+        self.assertEqual(caught.exception.status, 404)
+        self.assertEqual(service.booking_detail(self.settings, T1, self.mine_id, "owner",
+                                                now=NOW)["booking"]["reference"], self.mine_ref)
+
     def test_they_can_still_act_on_their_own_bookings(self):
         version = self.state(self.mine_id)[1]
         self.assertEqual(self.post(f"/{self.mine_id}/note", notes="mine", version=version)

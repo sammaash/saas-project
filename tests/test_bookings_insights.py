@@ -115,6 +115,14 @@ class MetricTests(InsightsCase):
     def test_counts_created_completed_cancelled_and_no_show_rate(self):
         d = self.data
         self.assertEqual((d["total"], d["completed"], d["cancelled"], d["no_show"]), (7, 2, 1, 1))
+        # "Created" is by creation time, not start: a (made on the 6th, starts on the 8th) is not
+        # created on the 8th, and the out-of-range bookings are created out of range too.
+        self.assertEqual(d["created"], 5)
+        self.assertEqual(self.result(date(2027, 3, 8), date(2027, 3, 8))["created"], 1)
+        # Created inside the range but starting after it: counted as created, not as started.
+        self.ins(at(25, 10), 60, staff="s1", created=at(9, 11))
+        later = self.result()
+        self.assertEqual((later["created"], later["total"]), (6, 7))
         self.assertEqual(d["outcomes"], 3)
         self.assertEqual(d["no_show_rate"], 33.3)            # 1 of (2 completed + 1 no-show)
 

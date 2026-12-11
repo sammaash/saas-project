@@ -980,6 +980,8 @@ def _scope(cursor: Any, tenant_id: str, viewer: Viewer | None) -> _Scope:
         return _OPEN_SCOPE
     if not core.load_settings(cursor).staff_see_own_only:
         return _OPEN_SCOPE
+    if not viewer.user_id:
+        return _Scope(True, None)
     profile = core.staff_for_user(tenant_id, v.uuid_value(viewer.user_id, "User"), cursor=cursor)
     return _Scope(True, str(profile["id"]) if profile else None)
 
@@ -998,8 +1000,11 @@ def _guard_booking(cursor: Any, tenant_id: str, viewer: Viewer | None, booking_i
 
 
 def _viewer(role: str, user_id: str | None) -> Viewer | None:
-    """No user id = an internal caller (open). A role with a user id is always checked."""
-    return Viewer(role, user_id) if user_id else None
+    """Fails closed: any role other than "owner" is checked, even with no user id (a staff call
+    that forgets the user id then sees nothing while the own-calendar rule is on)."""
+    if role == "owner":
+        return None
+    return Viewer(role, user_id or "")
 
 
 def _utc(now: datetime | None) -> datetime:

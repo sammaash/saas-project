@@ -25,7 +25,7 @@
     {{ error_box(chosen.error) }}
 
     {% if data %}
-    <p class="muted" role="note">{{ data.first.strftime('%a %d %b %Y') }}{% if data.first != data.last %} to {{ data.last.strftime('%a %d %b %Y') }}{% endif %}. A booking counts in the period it starts in.</p>
+    <p class="muted" role="note">{{ data.first.strftime('%a %d %b %Y') }}{% if data.first != data.last %} to {{ data.last.strftime('%a %d %b %Y') }}{% endif %}. Completed, cancelled and no-show bookings, utilisation and the other cards count a booking in the period it starts in; “Created” counts bookings made in the period.</p>
     {% if data.total == 0 %}
     <div class="card empty-state" role="status">
       {{ icon('calendar') }}
@@ -37,7 +37,7 @@
     <div class="card" id="insights-bookings">
       <h2>Bookings</h2>
       <dl class="kv">
-        <dt>Created</dt><dd>{{ data.total }}</dd>
+        <dt>Created</dt><dd>{{ data.created }}</dd>
         <dt>Completed</dt><dd>{{ data.completed }}</dd>
         <dt>Cancelled</dt><dd>{{ data.cancelled }}</dd>
         <dt>No-show rate</dt>

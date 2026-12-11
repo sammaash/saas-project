@@ -8,8 +8,8 @@ customer name, phone number or booking reference is selected here at all.
 Definitions (also printed on the page):
 
 * the date range is in the business timezone; a booking belongs to the range by its START time;
-* "created" is every booking in the range, whatever its status; "completed" / "cancelled" are
-  those statuses; the no-show rate is no-show / (completed + no-show), the bookings that reached
+* "created" counts bookings whose creation time falls in the range (whatever their status or start
+  day); "completed" / "cancelled" are those statuses among bookings that start in the range; the no-show rate is no-show / (completed + no-show), the bookings that reached
   an outcome (None while there are none);
 * utilisation = booked minutes / available minutes per staff member. Booked minutes are the service
   durations of non-cancelled bookings; available minutes are the weekly working hours inside the
@@ -142,6 +142,10 @@ def insights(settings: Settings, tenant_id: str, first: date, last: date) -> dic
         total, completed, cancelled, no_show = (int(n) for n in cursor.fetchone())
         outcomes = completed + no_show
 
+        cursor.execute(f"select count(*) from public.bookings where {_SCOPE} "
+                       "and created_at >= %s and created_at < %s", window)
+        created = int(cursor.fetchone()[0])
+
         cursor.execute(
             f"select service_id, max(service_name), count(*) from public.bookings "
             f"where {in_range} and {_NOT_CANCELLED} group by service_id "
@@ -211,7 +215,7 @@ def insights(settings: Settings, tenant_id: str, first: date, last: date) -> dic
             staff.append(row)
 
         return {
-            "tz_name": cfg.timezone, "first": first, "last": last, "total": total,
+            "tz_name": cfg.timezone, "first": first, "last": last, "total": total, "created": created,
             "completed": completed, "cancelled": cancelled, "no_show": no_show,
             "no_show_rate": round(no_show * 100 / outcomes, 1) if outcomes else None,
             "outcomes": outcomes, "staff": staff, "services": services, "hours": hours,
