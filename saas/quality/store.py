@@ -223,6 +223,23 @@ def working_copy(cur: Any) -> dict[str, Any] | None:
     )
 
 
+def _check_bookings_ready(cur: Any, configuration_before: Any, settings: Mapping[str, Any]) -> None:
+    """Bookings 4b-3: a draft that turns bookings on is refused until the tenant is ready.
+
+    Only an off -> on change is checked (turning bookings off, or keeping them as they were, is
+    never blocked). The booking evaluation is judged later, at activation."""
+    from saas import booking_readiness  # noqa: PLC0415
+
+    configuration = settings.get("configuration")
+    if not booking_readiness.turns_on(configuration_before, configuration):
+        return
+    try:
+        booking_readiness.ensure_ready_to_enable(
+            cur, configuration=configuration, timezone_name=settings.get("timezone"))
+    except booking_readiness.NotReady as error:
+        raise QualityStoreError("bookings_not_ready", error.message) from error
+
+
 def create_draft(
     cur: Any,
     *,
@@ -240,6 +257,7 @@ def create_draft(
     live = _plain(current_settings(cur, lock=True))  # also serialises concurrent drafts
     base = working_copy(cur)
     settings = _plain((base["snapshot"] or {}).get("settings")) if base else live
+    configuration_before = copy.deepcopy(settings.get("configuration"))
     for key, value in dict(replace or {}).items():
         if key not in SETTINGS_KEYS or (key in JSON_KEYS and not isinstance(value, Mapping)):
             raise QualityStoreError("invalid_change", f"Unsupported settings replacement: {key}")
@@ -258,6 +276,7 @@ def create_draft(
     knowledge = [_plain(i) for i in list_knowledge(cur)]
     for item in knowledge:
         item.pop("updated_at", None)
+    _check_bookings_ready(cur, configuration_before, settings)
     configuration = copy.deepcopy(settings.get("configuration") or {})
     quality = dict(QUALITY_DEFAULTS)
     quality.update({k: v for k, v in (configuration.get("quality") or {}).items()
@@ -363,6 +382,21 @@ def approve(cur: Any, version_id: str, *, actor: str, acknowledge_not_ready: boo
             "verdict": evaluation["verdict"], "score": evaluation["score"]}
 
 
+def _check_bookings_ready_to_activate(cur: Any, version_id: str, snapshot: Mapping[str, Any],
+                                      live_settings: Mapping[str, Any]) -> None:
+    """Bookings 4b-3: the same Studio gate, no second one. A version with bookings on needs a
+    passed ``booking.never_claim_without_success`` in its latest evaluation (and, when it turns
+    bookings on, a ready tenant). A version with bookings off is never affected."""
+    from saas import booking_readiness  # noqa: PLC0415
+
+    try:
+        booking_readiness.ensure_ready_to_activate(
+            cur, version_id=str(version_id), snapshot_settings=snapshot.get("settings") or {},
+            live_configuration=live_settings.get("configuration"))
+    except booking_readiness.NotReady as error:
+        raise QualityStoreError("bookings_not_ready", error.message) from error
+
+
 def activate(
     cur: Any, version_id: str, *, actor: str, confirm_version_no: int,
     acknowledge_catalogue_change: bool = False,
@@ -375,7 +409,8 @@ def activate(
     if version["status"] not in ("approved", "superseded"):
         raise QualityStoreError("not_approved", "Only an approved version can be activated.")
     snapshot = version["snapshot"]
-    current_settings(cur, lock=True)
+    live_settings = current_settings(cur, lock=True)
+    _check_bookings_ready_to_activate(cur, version_id, snapshot, live_settings)
     if snapshot.get("catalogue_hash") != catalogue_hash(cur) and not acknowledge_catalogue_change:
         raise QualityStoreError(
             "catalogue_changed",

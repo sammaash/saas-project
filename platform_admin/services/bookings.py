@@ -25,11 +25,13 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from saas import booking_reminders as reminder_core
+from saas import booking_readiness as readiness
 from saas import bookings as core
 from saas.tenant_admin import tenant_admin
 from saas.tenant_context import tenant_transaction
 
 from ..config import Settings
+from .tenants import SERVICE_BUSINESS_TYPES
 from . import audit, bot_config, customers as customers_service, validation as v
 from .validation import ServiceError
 
@@ -329,14 +331,81 @@ def add_time_off(settings: Settings, admin_id: str, tenant_id: str, form: dict[s
 
 
 # -- platform administrator: the enable switch -------------------------------------------------
+#: The rules the owner edits on the tenant dashboard (Bookings > Settings), with the default each
+#: one falls back to. Shown read-only in Studio: Studio holds behaviour, not operational data.
+def _rules_summary(configuration: Any, timezone_name: Any, reminders_on: bool) -> list[dict[str, Any]]:
+    parsed = core.parse_settings(configuration, timezone_name)
+    default_window = reminder_core.DEFAULT_WINDOW
+    rows = [
+        ("Cancellation cut-off", f"{parsed.cancellation_cutoff_hours} hours before start",
+         f"{core.DEFAULT_CANCELLATION_CUTOFF_HOURS} hours",
+         parsed.cancellation_cutoff_hours == core.DEFAULT_CANCELLATION_CUTOFF_HOURS),
+        ("Minimum notice", f"{parsed.min_notice_minutes} minutes",
+         f"{core.DEFAULT_MIN_NOTICE_MINUTES} minutes",
+         parsed.min_notice_minutes == core.DEFAULT_MIN_NOTICE_MINUTES),
+        ("Maximum advance booking", f"{parsed.max_advance_days} days",
+         f"{core.DEFAULT_MAX_ADVANCE_DAYS} days",
+         parsed.max_advance_days == core.DEFAULT_MAX_ADVANCE_DAYS),
+        ("Slot length", f"{parsed.slot_granularity_minutes} minutes",
+         f"{core.DEFAULT_GRANULARITY_MINUTES} minutes",
+         parsed.slot_granularity_minutes == core.DEFAULT_GRANULARITY_MINUTES),
+        ("Auto-confirm new bookings", "On" if parsed.auto_confirm else "Off (owner approves each)",
+         "On", parsed.auto_confirm is True),
+        ("Reminders", "On" if reminders_on else "Off", "Off", not reminders_on),
+        ("Reminder sending window",
+         f"{reminder_core.format_minutes(parsed.send_window[0])} to "
+         f"{reminder_core.format_minutes(parsed.send_window[1])}",
+         f"{reminder_core.format_minutes(default_window[0])} to "
+         f"{reminder_core.format_minutes(default_window[1])}",
+         parsed.send_window == default_window),
+        ("Staff alerts", "On" if parsed.staff_alerts else "Off", "Off", not parsed.staff_alerts),
+    ]
+    return [{"label": a, "value": b, "default": c, "is_default": d} for a, b, c, d in rows]
+
+
+def _reminders_on(cursor: Any) -> bool:
+    cursor.execute("select count(*) from public.messaging_automations "
+                   "where tenant_id = app.current_tenant_id() and enabled and kind = any(%s)",
+                   (["booking_reminder_24h", "booking_reminder_2h"],))
+    return int(cursor.fetchone()[0]) > 0
+
+
 def get_switch(settings: Settings, tenant_id: str) -> dict[str, Any]:
-    """The switch as the configuration editor shows it (a Bot Studio tenant's working copy)."""
-    stored = bot_config.editor_configuration(settings, v.uuid_value(tenant_id, "Tenant"))
-    configuration = stored.get("configuration") or {}
+    """The switch as the configuration editor shows it (a Bot Studio tenant's working copy), with
+    the read-only readiness panel and rules summary (Phase 4b-3). Reads only this tenant's rows."""
+    from saas.quality import store as quality_store  # noqa: PLC0415
+
+    from . import booking_flow, studio_drafts  # noqa: PLC0415 - avoid import cycles
+
+    tenant_id = v.uuid_value(tenant_id, "Tenant")
+    with v.translated(), tenant_admin(tenant_id, settings.app_database_url) as ta:
+        stored = studio_drafts.working(ta)
+        cursor = ta._cursor
+        configuration = stored.get("configuration") or {}
+        lines = readiness.tenant_lines(cursor, configuration=configuration,
+                                       timezone_name=stored.get("timezone"))
+        studio = stored.get("studio")
+        draft = quality_store.working_copy(cursor) if studio is not None else None
+        lines.append(readiness.evaluation_line(
+            cursor, str(draft["id"]) if draft else None, studio=studio is not None))
+        reminders = _reminders_on(cursor)
+    identity = configuration.get("identity") if isinstance(configuration.get("identity"), dict) else {}
+    business_type = identity.get("business_type")
+    # A service business type only *suggests* the services model while none was ever chosen; it never
+    # changes what is saved and never touches bookings.enabled.
+    suggested = ("services" if business_type in SERVICE_BUSINESS_TYPES
+                 and "business_model" not in configuration else None)
     return {"model": core.business_model(configuration),
             "enabled": core.bookings_enabled(configuration),
-            "studio": stored.get("studio") is not None,
-            "version": bot_config.version_of(stored)}
+            "studio": studio is not None,
+            "version": bot_config.version_of(stored),
+            "suggested_model": suggested,
+            "business_type": business_type,
+            "readiness": [{"key": x.key, "label": x.label, "ok": x.ok, "message": x.message}
+                          for x in lines],
+            "ready_to_save": all(x.ok for x in lines if x.key in readiness.TENANT_KEYS),
+            "rules": _rules_summary(configuration, stored.get("timezone"), reminders),
+            "escalation_topics": list(booking_flow.escalate_topics_from(stored.get("bot_persona")))}
 
 
 def save_switch(settings: Settings, admin_id: str, tenant_id: str, form: Any) -> bool:
