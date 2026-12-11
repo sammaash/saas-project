@@ -1,0 +1,113 @@
+{% extends "tenant/base.html" %}
+{% from "tenant/_bookings_macros.html" import subnav, error_box with context %}
+{% from "_nav.html" import icon %}
+{% block title %}Booking insights{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><h1>Insights</h1><p>How your bookings are going. Numbers only: no customer details are shown here.</p></div>
+</div>
+<div class="bookings-layout">
+  {{ subnav('insights') }}
+  <div>
+    <form method="get" class="card" aria-label="Choose a date range">
+      <div class="form-grid">
+        <label>Period
+          <select name="range">
+            {% for key, label in presets %}<option value="{{ key }}" {{ 'selected' if chosen.key == key }}>{{ label }}</option>{% endfor %}
+          </select></label>
+        <label>From <input type="date" name="from" value="{{ chosen.from_value }}"></label>
+        <label>To <input type="date" name="to" value="{{ chosen.to_value }}"></label>
+      </div>
+      <p class="hint">From and To are used for a custom range only (at most 366 days). Days follow your business timezone{% if data %}: {{ data.tz_name }}{% endif %}.</p>
+      <button type="submit">Show insights</button>
+    </form>
+
+    {{ error_box(chosen.error) }}
+
+    {% if data %}
+    <p class="muted" role="note">{{ data.first.strftime('%a %d %b %Y') }}{% if data.first != data.last %} to {{ data.last.strftime('%a %d %b %Y') }}{% endif %}. Completed, cancelled and no-show bookings, utilisation and the other cards count a booking in the period it starts in; “Created” counts bookings made in the period.</p>
+    {% if data.total == 0 %}
+    <div class="card empty-state" role="status">
+      {{ icon('calendar') }}
+      <h2>No bookings in this period</h2>
+      <p>Nothing started between these dates. Try a longer period.</p>
+    </div>
+    {% endif %}
+
+    <div class="card" id="insights-bookings">
+      <h2>Bookings</h2>
+      <dl class="kv">
+        <dt>Created</dt><dd>{{ data.created }}</dd>
+        <dt>Completed</dt><dd>{{ data.completed }}</dd>
+        <dt>Cancelled</dt><dd>{{ data.cancelled }}</dd>
+        <dt>No-show rate</dt>
+        <dd>{% if data.no_show_rate is none %}No finished bookings yet{% else %}{{ '%g'|format(data.no_show_rate) }}% <span class="muted">({{ data.no_show }} of {{ data.outcomes }} finished)</span>{% endif %}</dd>
+        <dt>Average lead time</dt>
+        <dd>{% if data.lead_label %}{{ data.lead_label }} <span class="muted">from booking to start</span>{% else %}No bookings to measure{% endif %}</dd>
+      </dl>
+    </div>
+
+    <div class="card" id="insights-utilisation">
+      <h2>Staff utilisation</h2>
+      <p class="hint">Booked time divided by working hours, with time off and closures taken out.</p>
+      {% if not data.staff %}<p class="muted">No staff with working hours or bookings in this period.</p>{% else %}
+      <div class="table-wrap"><table>
+        <thead><tr><th>Specialist</th><th>Booked</th><th>Available</th><th>Utilisation</th></tr></thead>
+        <tbody>
+        {% for s in data.staff %}
+          <tr><td>{{ s.name }}</td><td>{{ s.booked }} min</td><td>{{ s.available }} min</td>
+            <td>{% if s.percent is none %}<span class="muted">No working hours in this period</span>{% else %}{{ s.percent }}% <span class="bar {{ 'low' if s.percent < 30 else ('mid' if s.percent < 60 else '') }}" aria-hidden="true"><span class="bar-w-{{ s.width }}"></span></span>{% endif %}</td></tr>
+        {% endfor %}
+        </tbody>
+      </table></div>
+      {% endif %}
+    </div>
+
+    <div class="card" id="insights-services">
+      <h2>Top services</h2>
+      {% if not data.services %}<p class="muted">No bookings to rank yet.</p>{% else %}
+      <table><tbody>
+      {% for s in data.services %}
+        <tr><td>{{ s.name }}</td><td>{{ s.count }}</td><td><span class="bar" aria-hidden="true"><span class="bar-w-{{ s.width }}"></span></span></td></tr>
+      {% endfor %}
+      </tbody></table>
+      {% endif %}
+    </div>
+
+    <div class="card" id="insights-hours">
+      <h2>Busiest hours</h2>
+      <p class="hint">Bookings by the hour they start, in {{ data.tz_name }}.</p>
+      {% if not data.hours %}<p class="muted">No bookings to show yet.</p>{% else %}
+      <table><tbody>
+      {% for h in data.hours %}
+        <tr><td>{{ h.label }}</td><td>{{ h.count }}</td><td><span class="bar" aria-hidden="true"><span class="bar-w-{{ h.width }}"></span></span></td></tr>
+      {% endfor %}
+      </tbody></table>
+      {% endif %}
+    </div>
+
+    <div class="card" id="insights-sources">
+      <h2>Where bookings come from</h2>
+      {% if not data.total %}<p class="muted">No bookings in this period.</p>{% else %}
+      <table><tbody>
+      {% for s in data.sources %}
+        <tr><td>{{ s.label }}</td><td>{{ s.count }} ({{ s.percent }}%)</td><td><span class="bar" aria-hidden="true"><span class="bar-w-{{ s.width }}"></span></span></td></tr>
+      {% endfor %}
+      </tbody></table>
+      {% endif %}
+    </div>
+
+    <div class="card" id="insights-reminders">
+      <h2>Customer message delivery</h2>
+      {% if not data.reminders.total %}<p class="muted">No customer messages were sent for bookings in this period.</p>{% else %}
+      <dl class="kv">
+        <dt>Sent</dt><dd>{{ data.reminders.sent }}</dd>
+        <dt>Failed</dt><dd>{{ data.reminders.failed }}</dd>
+        <dt>Delivery unknown</dt><dd>{{ data.reminders.unknown }}</dd>
+      </dl>
+      {% endif %}
+    </div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

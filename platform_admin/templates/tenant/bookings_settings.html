@@ -34,6 +34,15 @@
                value="{{ f.get('send_window_end') or data.send_window_end }}"></label>
       </fieldset>
       <fieldset>
+        <legend>Who sees which calendar</legend>
+        <input type="hidden" name="staff_scope_form" value="1">
+        {% set own_only_on = (f.get('staff_see_own_only') in ('1', 'on')) if form is not none else data.staff_see_own_only %}
+        <label class="check"><input type="checkbox" name="staff_see_own_only" value="1" {{ 'checked' if own_only_on }}> Staff see only their own bookings</label>
+        <p class="hint">Off (the default): every team member sees every calendar. On: a staff login sees and
+        changes only bookings assigned to the staff profile linked to it on the Team page, and a login with
+        no linked profile sees no bookings. Owners always see everything.</p>
+      </fieldset>
+      <fieldset>
         <legend>Staff alerts</legend>
         <input type="hidden" name="staff_alerts_form" value="1">
         <p class="hint">New-booking alerts and a 07:30 daily schedule, sent on WhatsApp to specialists

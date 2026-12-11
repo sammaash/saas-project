@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -889,6 +890,10 @@ def save_booking_settings(settings: Settings, admin_id: str, tenant_id: str, for
         if end - start < 60:
             raise ServiceError("Sending hours must end at least one hour after they start.")
         values["send_window"] = {"start": window_start, "end": window_end}
+    if form.get("staff_scope_form"):
+        # A checkbox: ticked posts "1", unticked posts nothing. The hidden marker says the form
+        # carried the box, so a post without it (an older form) never switches the rule off.
+        values["staff_see_own_only"] = form.get("staff_see_own_only") in ("1", "on", "true")
     if form.get("staff_alerts_form"):
         chosen = {}
         for key, field in (("new_booking_template_id", "staff_new_booking_template"),
@@ -932,6 +937,74 @@ MANUAL_SOURCES = ("dashboard", "phone", "walk_in")
 _DEFAULT_RANGE = (8 * 60, 18 * 60)
 _ACTOR_LABELS = {"owner": "Owner", "staff": "Staff", "customer": "Customer", "system": "System",
                  "ai_flow": "AI assistant"}
+
+
+@dataclass(frozen=True)
+class Viewer:
+    """The signed-in dashboard user a booking read or action is for (Phase 5a, decision D-4)."""
+
+    role: str
+    user_id: str
+
+
+@dataclass(frozen=True)
+class _Scope:
+    """``restricted`` = the viewer may only touch bookings of ``staff_id`` (None = no profile)."""
+
+    restricted: bool = False
+    staff_id: str | None = None
+
+    def allows(self, booking: dict[str, Any]) -> bool:
+        return not self.restricted or (
+            self.staff_id is not None and str(booking["staff_id"]) == self.staff_id)
+
+    @property
+    def sees_nothing(self) -> bool:
+        return self.restricted and self.staff_id is None
+
+
+_OPEN_SCOPE = _Scope()
+_NO_PROFILE_NOTE = ("Your login is not linked to a staff profile, so there are no bookings to show "
+                    "you. Ask the owner to link it on the Team page.")
+
+
+def _scope(cursor: Any, tenant_id: str, viewer: Viewer | None) -> _Scope:
+    """Enforced here, in the service layer, for every read and action (not only in templates).
+
+    Open for owners and for ``viewer=None`` (internal callers). For any other role it is open only
+    while ``configuration.bookings.staff_see_own_only`` is off (the default); once on, it is limited
+    to the staff profile linked to the user, or to nothing when there is none. Fails closed: any
+    role other than "owner" is treated as staff.
+    """
+    if viewer is None or viewer.role == "owner":
+        return _OPEN_SCOPE
+    if not core.load_settings(cursor).staff_see_own_only:
+        return _OPEN_SCOPE
+    if not viewer.user_id:
+        return _Scope(True, None)
+    profile = core.staff_for_user(tenant_id, v.uuid_value(viewer.user_id, "User"), cursor=cursor)
+    return _Scope(True, str(profile["id"]) if profile else None)
+
+
+def _guard_booking(cursor: Any, tenant_id: str, viewer: Viewer | None, booking_id: str) -> None:
+    """404 (never 403: nothing is revealed) for another staff member's booking id."""
+    scope = _scope(cursor, tenant_id, viewer)
+    if not scope.restricted:
+        return
+    try:
+        booking = core.get_booking(tenant_id, booking_id, cursor=cursor)
+    except core.BookingNotFound:
+        raise ServiceError("Not found.", 404) from None
+    if not scope.allows(booking):
+        raise ServiceError("Not found.", 404)
+
+
+def _viewer(role: str, user_id: str | None) -> Viewer | None:
+    """Fails closed: any role other than "owner" is checked, even with no user id (a staff call
+    that forgets the user id then sees nothing while the own-calendar rule is on)."""
+    if role == "owner":
+        return None
+    return Viewer(role, user_id or "")
 
 
 def _utc(now: datetime | None) -> datetime:
@@ -1021,7 +1094,8 @@ CALENDAR_ROW_LIMIT = 1000
 
 def calendar_data(settings: Settings, tenant_id: str, *, day: date | None, view: str,
                   staff_id: str | None, show_cancelled: bool, now: datetime | None = None,
-                  preferred_staff_id: str | None = None) -> dict[str, Any]:
+                  preferred_staff_id: str | None = None, viewer: Viewer | None = None
+                  ) -> dict[str, Any]:
     """Day or week grid for the Calendar page (server-rendered table: see tenant/bookings_calendar)."""
     view = "week" if view == "week" else "day"
     now = _utc(now)
@@ -1035,25 +1109,31 @@ def calendar_data(settings: Settings, tenant_id: str, *, day: date | None, view:
                 if view == "week" else [focus])
         range_start = _day_start(tz, days[0])
         range_end = _day_start(tz, days[-1] + timedelta(days=1))
+        scope = _scope(cursor, tenant_id, viewer)
         staff_all = core.list_staff(tenant_id, cursor=cursor)
+        if scope.restricted:        # only the viewer's own profile, or nobody
+            staff_all = [s for s in staff_all if str(s["id"]) == scope.staff_id]
+        wanted = scope.staff_id if scope.restricted else staff_id
         by_id = {str(s["id"]): s for s in staff_all}
         active = [s for s in staff_all if s["is_active"]]
-        chosen = staff_id if staff_id in by_id else None
+        chosen = wanted if wanted in by_id else None
         if view == "week" and chosen is None:
             chosen = (preferred_staff_id if preferred_staff_id in by_id else
                       (str(active[0]["id"]) if active else None))
         # A booking that crossed midnight into the range starts the day before it.
         # Only the chosen specialist's bookings when one is picked (always in week view), so the
         # row limit applies per specialist rather than to the whole salon.
-        rows = core.list_bookings(tenant_id, range_start - timedelta(days=1), range_end,
-                                  staff_id=chosen, limit=CALENDAR_ROW_LIMIT, cursor=cursor)
+        rows = [] if scope.sees_nothing else core.list_bookings(
+            tenant_id, range_start - timedelta(days=1), range_end,
+            staff_id=chosen, limit=CALENDAR_ROW_LIMIT, cursor=cursor)
         truncated = len(rows) >= CALENDAR_ROW_LIMIT
         rows = [r for r in rows if r["end_at"] > range_start]
         if not show_cancelled:
             rows = [r for r in rows if r["status"] != "cancelled"]
         _decorate(cursor, rows)
-        off_rows = core.time_off_between(tenant_id, range_start, range_end, staff_id=chosen,
-                                         limit=CALENDAR_ROW_LIMIT, cursor=cursor)
+        off_rows = [] if scope.sees_nothing else core.time_off_between(
+            tenant_id, range_start, range_end, staff_id=chosen, limit=CALENDAR_ROW_LIMIT,
+            cursor=cursor)
         truncated = truncated or len(off_rows) >= CALENDAR_ROW_LIMIT
 
         if view == "week":
@@ -1173,14 +1253,16 @@ def calendar_data(settings: Settings, tenant_id: str, *, day: date | None, view:
                                 if chosen and not by_id[chosen]["is_active"] else []),
             "staff_id": chosen, "has_staff": bool(active), "show_cancelled": show_cancelled,
             "booking_count": len(shown), "truncated": truncated,
+            "own_only": scope.restricted, "no_profile": scope.sees_nothing,
+            "no_profile_note": _NO_PROFILE_NOTE,
             "week_label": f"{days[0]:%d %b} – {days[-1]:%d %b %Y}"}
 
     return _run(settings, tenant_id, work)
 
 
 # ----- list
-def list_page(settings: Settings, tenant_id: str, args: Any, *, now: datetime | None = None
-              ) -> dict[str, Any]:
+def list_page(settings: Settings, tenant_id: str, args: Any, *, now: datetime | None = None,
+              viewer: Viewer | None = None) -> dict[str, Any]:
     """The filtered, paginated List page. ``args`` is ``request.args``; bad values are ignored."""
     now = _utc(now)
 
@@ -1193,8 +1275,13 @@ def list_page(settings: Settings, tenant_id: str, args: Any, *, now: datetime | 
         status = args.get("status") if args.get("status") in STATUS_LABELS else None
         source = args.get("source") if args.get("source") in SOURCE_LABELS else None
         staff_filter = None
+        scope = _scope(cursor, tenant_id, viewer)
         staff_all = core.list_staff(tenant_id, cursor=cursor)
-        if args.get("staff") in {str(s["id"]) for s in staff_all}:
+        if scope.restricted:
+            staff_all = [s for s in staff_all if str(s["id"]) == scope.staff_id]
+        if scope.restricted and scope.staff_id:
+            staff_filter = scope.staff_id       # whatever the URL says
+        elif args.get("staff") in {str(s["id"]) for s in staff_all}:
             staff_filter = args.get("staff")
         query = (args.get("q") or "").strip()[:80]
         try:
@@ -1203,10 +1290,13 @@ def list_page(settings: Settings, tenant_id: str, args: Any, *, now: datetime | 
             page = 1
         start = _day_start(tz, date_from) if date_from else None
         end = _day_start(tz, raw_to + timedelta(days=1)) if raw_to else None
-        rows, total = core.search_bookings(
-            tenant_id, start=start, end=end, statuses=[status] if status else None,
-            staff_id=staff_filter, source=source, query=query or None,
-            limit=PAGE_SIZE, offset=(page - 1) * PAGE_SIZE, cursor=cursor)
+        if scope.sees_nothing:
+            rows, total = [], 0
+        else:
+            rows, total = core.search_bookings(
+                tenant_id, start=start, end=end, statuses=[status] if status else None,
+                staff_id=staff_filter, source=source, query=query or None,
+                limit=PAGE_SIZE, offset=(page - 1) * PAGE_SIZE, cursor=cursor)
         _decorate(cursor, rows)
         return {"rows": rows, "total": total, "page": page, "page_size": PAGE_SIZE,
                 "pages": max(1, -(-total // PAGE_SIZE)), "tz": tz, "today": today,
@@ -1215,7 +1305,9 @@ def list_page(settings: Settings, tenant_id: str, args: Any, *, now: datetime | 
                 "filters": {"from": date_from.isoformat() if date_from else "",
                             "to": raw_to.isoformat() if raw_to else "", "status": status or "",
                             "source": source or "", "staff": staff_filter or "", "q": query},
-                "status_labels": STATUS_LABELS, "source_labels": SOURCE_LABELS}
+                "status_labels": STATUS_LABELS, "source_labels": SOURCE_LABELS,
+                "own_only": scope.restricted, "no_profile": scope.sees_nothing,
+                "no_profile_note": _NO_PROFILE_NOTE}
 
     return _run(settings, tenant_id, work)
 
@@ -1282,7 +1374,9 @@ def _allowed_actions(booking: dict[str, Any], role: str, now: datetime, cutoff_h
 
 
 def booking_detail(settings: Settings, tenant_id: str, booking_id: str, role: str, *,
-                   now: datetime | None = None) -> dict[str, Any]:
+                   now: datetime | None = None, user_id: str | None = None) -> dict[str, Any]:
+    """``user_id`` is the signed-in user; with the own-calendar rule on, a staff login gets a 404
+    for any booking that is not assigned to its own staff profile."""
     booking_id = v.uuid_value(booking_id, "Booking")
     now = _utc(now)
 
@@ -1292,6 +1386,8 @@ def booking_detail(settings: Settings, tenant_id: str, booking_id: str, role: st
             booking = core.get_booking(tenant_id, booking_id, cursor=cursor)
         except core.BookingNotFound:
             raise ServiceError("Not found.", 404) from None
+        if not _scope(cursor, tenant_id, _viewer(role, user_id)).allows(booking):
+            raise ServiceError("Not found.", 404)
         _decorate(cursor, [booking])
         events = core.list_events(tenant_id, booking_id, cursor=cursor)
         cursor.execute("select id, display_name from public.booking_staff "
@@ -1350,6 +1446,7 @@ def cancel_booking(settings: Settings, admin_id: str, tenant_id: str, role: str,
     now = _utc(now)
 
     def work(cursor: Any) -> dict[str, Any]:
+        _guard_booking(cursor, tenant_id, Viewer(role, admin_id), booking_id)
         _staff_cutoff_guard(cursor, tenant_id, role, booking_id, version, now)
         booking = core.cancel_booking(tenant_id, booking_id, _actor(admin_id, role), reason,
                                       expected_version=version, now=now, cursor=cursor)
@@ -1370,6 +1467,10 @@ def reschedule_booking(settings: Settings, admin_id: str, tenant_id: str, role: 
     now = _utc(now)
 
     def work(cursor: Any) -> dict[str, Any]:
+        _guard_booking(cursor, tenant_id, Viewer(role, admin_id), booking_id)
+        scope = _scope(cursor, tenant_id, Viewer(role, admin_id))
+        if scope.restricted and staff_id and staff_id != scope.staff_id:
+            raise ServiceError("You can only move bookings within your own calendar.", 403)
         _staff_cutoff_guard(cursor, tenant_id, role, booking_id, version, now)
         booking = core.reschedule_booking(tenant_id, booking_id, start, staff_id,
                                           _actor(admin_id, role), version, now=now, cursor=cursor)
@@ -1389,6 +1490,7 @@ def set_booking_status(settings: Settings, admin_id: str, tenant_id: str, role: 
     now = _utc(now)
 
     def work(cursor: Any) -> dict[str, Any]:
+        _guard_booking(cursor, tenant_id, Viewer(role, admin_id), booking_id)
         booking = core.set_status(tenant_id, booking_id, status, _actor(admin_id, role),
                                   expected_version=version, now=now, cursor=cursor)
         _audit(cursor, admin_id, tenant_id, "bookings.booking_status_changed", "booking",
@@ -1405,6 +1507,7 @@ def save_booking_note(settings: Settings, admin_id: str, tenant_id: str, role: s
     version = _version(form)
 
     def work(cursor: Any) -> dict[str, Any]:
+        _guard_booking(cursor, tenant_id, Viewer(role, admin_id), booking_id)
         booking = core.update_notes(tenant_id, booking_id, notes, _actor(admin_id, role),
                                     expected_version=version, cursor=cursor)
         _audit(cursor, admin_id, tenant_id, "bookings.booking_note_changed", "booking",
@@ -1559,6 +1662,15 @@ def create_booking(settings: Settings, admin_id: str, tenant_id: str, role: str,
     actor = _actor(admin_id, role)
 
     def work(cursor: Any) -> dict[str, Any]:
+        nonlocal staff_id
+        scope = _scope(cursor, tenant_id, Viewer(role, admin_id))
+        if scope.restricted:
+            # A staff member only books into their own calendar: "any specialist" means themselves.
+            if scope.staff_id is None:
+                raise ServiceError(_NO_PROFILE_NOTE, 409)
+            if staff_id and staff_id != scope.staff_id:
+                raise ServiceError("You can only create bookings in your own calendar.", 403)
+            staff_id = scope.staff_id
         cid = _resolve_customer(cursor, admin_id, tenant_id, customer_id, name, phone, key or "")
         booking = core.create_booking(
             tenant_id, cid, service_id, staff_id, start, source, key or "", actor, notes,
@@ -1571,46 +1683,56 @@ def create_booking(settings: Settings, admin_id: str, tenant_id: str, role: str,
     return _run(settings, tenant_id, work)
 
 
-def new_booking_choices(settings: Settings, tenant_id: str) -> dict[str, Any]:
-    """Active services with the specialists who perform each (for the service/specialist pickers)."""
+def new_booking_choices(settings: Settings, tenant_id: str, *, viewer: Viewer | None = None
+                        ) -> dict[str, Any]:
+    """Active services with the specialists who perform each (for the service/specialist pickers).
+    Under the own-calendar rule a staff member is offered only themselves."""
     def work(cursor: Any) -> dict[str, Any]:
+        scope = _scope(cursor, tenant_id, viewer)
         services = core.list_services(tenant_id, only_active=True, cursor=cursor)
         for service in services:
-            service["staff"] = core.list_staff_for_service(tenant_id, str(service["id"]),
-                                                           cursor=cursor)
-        return {"services": services, "tz": core.load_settings(cursor).tzinfo}
+            members = core.list_staff_for_service(tenant_id, str(service["id"]), cursor=cursor)
+            service["staff"] = ([m for m in members if str(m["id"]) == scope.staff_id]
+                                if scope.restricted else members)
+        return {"services": services, "tz": core.load_settings(cursor).tzinfo,
+                "own_only": scope.restricted, "own_staff_id": scope.staff_id,
+                "no_profile": scope.sees_nothing, "no_profile_note": _NO_PROFILE_NOTE}
     return _run(settings, tenant_id, work)
 
 
 # ----- integration cards (customer page, overview, inbox)
 def customer_bookings(settings: Settings, tenant_id: str, customer_id: str, *,
-                      now: datetime | None = None) -> dict[str, Any]:
+                      now: datetime | None = None, viewer: Viewer | None = None) -> dict[str, Any]:
     customer_id = v.uuid_value(customer_id, "Customer")
     now = _utc(now)
 
     def work(cursor: Any) -> dict[str, Any]:
+        scope = _scope(cursor, tenant_id, viewer)
+        if scope.sees_nothing:
+            return {"upcoming": [], "history": [], "history_total": 0}
         upcoming, _ = core.search_bookings(
             tenant_id, customer_id=customer_id, start=now, statuses=["pending", "confirmed"],
-            limit=10, cursor=cursor)
+            staff_id=scope.staff_id, limit=10, cursor=cursor)
         history, total = core.search_bookings(
             tenant_id, customer_id=customer_id, exclude_upcoming_from=now, newest_first=True,
-            limit=10, cursor=cursor)
+            staff_id=scope.staff_id, limit=10, cursor=cursor)
         return {"upcoming": _decorate(cursor, upcoming), "history": _decorate(cursor, history),
                 "history_total": total}
 
     return _run(settings, tenant_id, work)
 
 
-def todays_bookings(settings: Settings, tenant_id: str, *, now: datetime | None = None
-                    ) -> dict[str, Any]:
+def todays_bookings(settings: Settings, tenant_id: str, *, now: datetime | None = None,
+                    viewer: Viewer | None = None) -> dict[str, Any]:
     now = _utc(now)
 
     def work(cursor: Any) -> dict[str, Any]:
         tz = core.load_settings(cursor).tzinfo
         today = now.astimezone(tz).date()
-        rows = core.list_bookings(tenant_id, _day_start(tz, today),
-                                  _day_start(tz, today + timedelta(days=1)), limit=200,
-                                  cursor=cursor)
+        scope = _scope(cursor, tenant_id, viewer)
+        rows = [] if scope.sees_nothing else core.list_bookings(
+            tenant_id, _day_start(tz, today), _day_start(tz, today + timedelta(days=1)),
+            staff_id=scope.staff_id, limit=200, cursor=cursor)
         rows = [r for r in rows if r["status"] != "cancelled"]
         return {"bookings": _decorate(cursor, rows)[:8], "count": len(rows),
                 "remaining": sum(1 for r in rows if r["end_at"] > now
@@ -1620,14 +1742,18 @@ def todays_bookings(settings: Settings, tenant_id: str, *, now: datetime | None 
 
 
 def next_booking_for_customer(settings: Settings, tenant_id: str, customer_id: str, *,
-                              now: datetime | None = None) -> dict[str, Any] | None:
+                              now: datetime | None = None, viewer: Viewer | None = None
+                              ) -> dict[str, Any] | None:
     customer_id = v.uuid_value(customer_id, "Customer")
     now = _utc(now)
 
     def work(cursor: Any) -> dict[str, Any] | None:
+        scope = _scope(cursor, tenant_id, viewer)
+        if scope.sees_nothing:
+            return None
         rows, _ = core.search_bookings(
             tenant_id, customer_id=customer_id, start=now, statuses=["pending", "confirmed"],
-            limit=1, cursor=cursor)
+            staff_id=scope.staff_id, limit=1, cursor=cursor)
         return rows[0] if rows else None
 
     return _run(settings, tenant_id, work)

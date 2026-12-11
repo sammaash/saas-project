@@ -204,6 +204,9 @@ class BookingSettings:
     send_window: tuple[int, int] = booking_reminders.DEFAULT_WINDOW
     #: Staff alerts and the daily schedule (Phase 3b, ``staff_alerts.enabled``; default off).
     staff_alerts: bool = False
+    #: Phase 5a (D-4): when true a staff login sees and acts only on bookings assigned to its own
+    #: staff profile. Default false = every member sees every calendar. Owners are never limited.
+    staff_see_own_only: bool = False
 
     @property
     def tzinfo(self) -> zoneinfo.ZoneInfo:
@@ -285,6 +288,7 @@ def parse_settings(configuration: Any, timezone_name: str | None) -> BookingSett
         auto_confirm=section.get("auto_confirm") is not False,
         send_window=booking_reminders.parse_window(configuration),
         staff_alerts=booking_reminders.staff_alerts_enabled(configuration),
+        staff_see_own_only=section.get("staff_see_own_only") is True,
     )
 
 
@@ -2008,7 +2012,8 @@ def update_settings(tenant_id: str, values: dict[str, Any], *, cursor: Any = Non
     default, which must never hide a wrong value the owner typed). Returns the settings as
     ``parse_settings`` reads them back.
     """
-    allowed = set(SETTINGS_BOUNDS) | {"auto_confirm", "send_window", "staff_alerts"}
+    allowed = set(SETTINGS_BOUNDS) | {"auto_confirm", "send_window", "staff_alerts",
+                                      "staff_see_own_only"}
     if not isinstance(values, dict) or set(values) - allowed:
         raise InvalidInput("unknown booking setting")
     clean: dict[str, Any] = {}
@@ -2033,9 +2038,9 @@ def update_settings(tenant_id: str, values: dict[str, Any], *, cursor: Any = Non
                 raise InvalidInput("send_window must be HH:MM times at least one hour apart")
             clean[key] = {"start": window["start"], "end": window["end"]}
             continue
-        if key == "auto_confirm":
+        if key in ("auto_confirm", "staff_see_own_only"):
             if not isinstance(value, bool):
-                raise InvalidInput("auto_confirm must be true or false")
+                raise InvalidInput(f"{key} must be true or false")
             clean[key] = value
             continue
         low, high = SETTINGS_BOUNDS[key]

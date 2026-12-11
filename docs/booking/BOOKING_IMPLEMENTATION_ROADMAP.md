@@ -35,6 +35,8 @@ Depends on P1 (P3 recommended for consent tap). Read-only tools + policy/prompt/
 ## Phase 5 — Staff and growth features (M)
 Daily staff schedule via WhatsApp template, post-appointment follow-up, rebook reminders, Insights page, per-staff calendar restriction (if D-4 says so).
 
+**Split:** the **daily staff schedule was delivered in Phase 3b** (not rebuilt). **5a** (built; no migration, read-only, every tenant still off): the owner-only Insights page at `/bookings/analytics` and the optional own-calendar restriction for staff (`configuration.bookings.staff_see_own_only`, default false, decision D-4). See BOOKING_DASHBOARD_DESIGN section 8 "As built (5a)". **Next: 5b** — post-appointment follow-up and rebook reminders (these send messages, so they need their own templates, automation kinds and migration).
+
 ## Phase 6 — Future extensions (not designed in detail, hooks only)
 Recurring bookings (`series_id` reserved, generate occurrences as normal rows), public online booking page (reuses `get_availability`/`create_booking` with captcha/rate limit and customer verification), deposits/payments (new `booking_payments` linking to existing payment concepts; holds with expiry), multi-location, resources (rooms/equipment), waitlist, calendar sync (ICS/Google).
 

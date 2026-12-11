@@ -59,7 +59,7 @@
               {% for s in services %}<option value="{{ s.id }}" {{ 'selected' if values.service_id == s.id|string }}>{{ s.name }} ({{ s.duration_minutes }} min)</option>{% endfor %}
             </select></label>
           <label>Specialist
-            <select name="staff_id"><option value="">First available</option>
+            <select name="staff_id"><option value="">{{ 'Me' if own_only else 'First available' }}</option>
               {% if service %}{% for m in service.staff %}<option value="{{ m.id }}" {{ 'selected' if values.staff_id == m.id|string }}>{{ m.display_name }}</option>{% endfor %}{% endif %}
             </select></label>
           <label>Date <input type="date" name="date" value="{{ values.date }}" min="{{ today }}"></label>

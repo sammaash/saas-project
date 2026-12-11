@@ -132,6 +132,8 @@ BUSINESS_PAGES: tuple[Page, ...] = (
     Page("biz_bookings_team", f"{OWNER_T}/bookings/team"),
     Page("biz_bookings_staff_new", f"{OWNER_T}/bookings/team/new"),
     Page("biz_bookings_settings", f"{OWNER_T}/bookings/settings"),
+    # Phase 5a: the owner-only Insights page (default 30 days, then a custom range with data below).
+    Page("biz_bookings_insights", f"{OWNER_T}/bookings/analytics"),
     # Bookings are off for the seeded Cindy fixture: every bookings route is a plain 404.
     Page("staff_bookings_off", f"{STAFF_T}/bookings/services", expect_status=404),
     Page("staff_inbox", f"{STAFF_T}/inbox"),
@@ -411,6 +413,7 @@ def _seed_calendar(page, base_url: str, service_id: str) -> list[Page]:
         Page("biz_bookings_calendar_day", f"{OWNER_T}/bookings?date={day}"),
         Page("biz_bookings_calendar_week", f"{OWNER_T}/bookings?view=week&date={day}"),
         Page("biz_bookings_list_day", f"{OWNER_T}/bookings/list?from={day}&to={day}"),
+        Page("biz_bookings_insights_day", f"{OWNER_T}/bookings/analytics?range=custom&from={day}&to={day}"),
         Page("biz_bookings_new_slots", f"{OWNER_T}/bookings/new?service_id={service_id}&date={day}"),
     ]
     if detail:

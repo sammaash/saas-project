@@ -20,7 +20,7 @@
       <label>Date <input type="date" name="date" value="{{ data.focus.isoformat() }}"></label>
       <label>Specialist
         <select name="staff">
-          {% if not week %}<option value="">All specialists</option>{% endif %}
+          {% if not week and not data.own_only %}<option value="">All specialists</option>{% endif %}
           {% for s in data.staff_options %}<option value="{{ s.id }}" {{ 'selected' if s.id == data.staff_id }}>{{ s.name }}</option>{% endfor %}
         </select>
       </label>
@@ -38,7 +38,8 @@
     <div class="callout" role="status">{{ icon('info') }}<p>This {{ 'week' if week else 'day' }} has more entries than the calendar can show at once, so some may be missing. Choose one specialist, or use the List to see every booking.</p></div>
     {% endif %}
 
-    {% if not data.has_staff %}
+    {% if data.no_profile %}<div class="card empty-state" role="status">{{ icon('calendar') }}<h2>No bookings to show</h2><p>{{ data.no_profile_note }}</p></div>
+    {% elif not data.has_staff %}
     <div class="card empty-state">
       {{ icon('calendar') }}
       <h2>No specialists yet</h2>
