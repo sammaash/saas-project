@@ -1,0 +1,22 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1023",
+  "revision": 4,
+  "status": "completed",
+  "summary": "Addressed the r3 major finding on migration 0064 (broadcast_recipients uniqueness relaxed without database-side safeguards). The relaxed key now has three database constraints: (1) broadcast_recipients_merged_from_merge_fk, a deferred foreign key (tenant_id, merged_from_customer_id) -> customer_identity_merges (tenant_id, merged_customer_id), so only a merge recorded in the same tenant's append-only audit can mark a row (checked at commit, because the merge writes its audit row at the end of the same transaction); (2) broadcast_recipients_merged_from_distinct_check, merged_from_customer_id <> customer_id; (3) broadcast_recipients_merged_from_not_queued_check, a marked row is never 'queued', so the sender (which only claims 'queued' rows) can never claim or send it, and it can never be re-queued. Unmarked rows (every existing row) keep the exact one-row-per-broadcast-and-customer rule. The additive-migration exception was put to the owner, who explicitly approved it on 2026-12-11; this is recorded in the migration header and docs/WHATSAPP_IDENTITY.md. The rollback note now drops the new foreign key before the merge-audit table. No application code changed: the merge already inserts its audit row in the same transaction and never leaves a marked row queued.",
+  "changes": [
+    "db/migrations/0064_customer_identity_aliases.sql",
+    "docs/WHATSAPP_IDENTITY.md",
+    "tests/test_migration_0064_path.py"
+  ],
+  "tests": [
+    {"command": "python -m pytest -q tests/test_migration_0064_path.py (real runner, non-superuser operator, PostgreSQL 16, 17 and 18)", "passed": true, "summary": "24 passed, including new C03c: marking without a recorded merge is refused at commit, a merge recorded in another tenant does not count, a marked row cannot be queued or re-queued, cannot name its own customer, an unmarked duplicate is still refused, and the audit row may follow the marked row inside one transaction; C06 rollback updated", "output_tail": "24 passed in 130.92s"},
+    {"command": "python -m pytest -q tests/test_customer_identity.py tests/test_identity_candidates_report.py (PostgreSQL 16, all migrations incl. 0064 applied with --include-local --seed)", "passed": true, "summary": "45 passed, 29 subtests: real merges with colliding broadcast rows commit under the new deferred foreign key", "output_tail": "45 passed, 29 subtests passed in 34.50s"},
+    {"command": "python -m pytest -q tests/test_automations.py tests/test_broadcasts.py tests/test_customer_identity.py tests/test_customers.py tests/test_identity_candidates_report.py tests/test_webhook_outbox_integration.py tests/test_whatsapp_bsuid.py tests/test_whatsapp_inbound_flow.py tests/test_whatsapp_outbox_and_status.py tests/test_whatsapp_webhook.py tests/test_booking_flow_webhook.py tests/test_booking_manage_webhook.py (PostgreSQL 16, same database)", "passed": true, "summary": "288 passed, 79 subtests: every broadcast, customer, identity and webhook path against the new constraints", "output_tail": "288 passed, 79 subtests passed in 222.04s"}
+  ],
+  "findings_addressed": [
+    {"title": "Broadcast recipient uniqueness is relaxed without sufficient database-side safeguards", "action": "fixed", "reason": "Added the deferred merge-audit foreign key, the distinct check and the not-queued check suggested by the reviewer, with path tests for each on PostgreSQL 16/17/18. The additive-migration exception was resolved with the owner, who explicitly approved it on 2026-12-11."}
+  ],
+  "blocked_reason": "",
+  "notes": "The complete repository suite is run by CI (isolation-tests) on this commit; locally it runs too slowly to finish, so the 12 test files that touch broadcasts, customers, identity and the WhatsApp webhook were run instead. Migration 0064 still ships only with the backup-first apply package, applied by the owner's operator before the code merges."
+}
