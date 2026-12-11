@@ -621,6 +621,7 @@ class AutomationCollisionTests(IdentityDbCase):
             self.broadcast_id = str(c.fetchone()[0])
             for customer, status in ((older, kept_status), (newer, loser_status)):
                 sent = status == "sent"
+                attempted = status in ("sent", "failed", "unknown")   # the table requires attempted_at
                 c.execute(
                     "insert into public.broadcast_recipients (tenant_id, broadcast_id, customer_id, status, "
                     "skip_reason, provider_message_id, attempted_at, sent_at) values "
@@ -628,7 +629,7 @@ class AutomationCollisionTests(IdentityDbCase):
                     (T1, self.broadcast_id, customer["id"], status,
                      "no consent" if status == "skipped" else None,
                      "wamid.collide-1" if sent else None,
-                     "2026-01-01T00:00:00Z" if sent else None,
+                     "2026-01-01T00:00:00Z" if attempted else None,
                      "2026-01-01T00:00:00Z" if sent else None))
 
     def recipients(self):
@@ -642,7 +643,8 @@ class AutomationCollisionTests(IdentityDbCase):
         kept = self.link(T1, PHONE1, B1)
         rows = self.recipients()
         on_kept = [r for r in rows if r[0] == PHONE1]
-        self.assertEqual(on_kept, [(PHONE1, "sent", None, "wamid.collide-1")])
+        # the kept row took the sent outcome; the loser's own (sent) row moved over as marked history
+        self.assertEqual(on_kept, [(PHONE1, "sent", None, "wamid.collide-1")] * 2)
         self.assertEqual(self.sql("select count(*) from public.broadcast_recipients where broadcast_id = %s",
                                   (self.broadcast_id,)), [(2,)])
         self.assertEqual(self.orphans(newer), [(0,)])
@@ -683,7 +685,9 @@ class AutomationCollisionTests(IdentityDbCase):
         self.broadcast(older, newer, "queued", "queued")
         self.link(T1, PHONE2, B2)
         statuses = sorted((r[0] == PHONE2, r[1], r[2]) for r in self.recipients())
-        self.assertEqual(statuses, [(False, "skipped", "merged_duplicate"), (True, "queued", None)])
+        # both rows now sit on the kept customer (wa_id = PHONE2): the kept one stays queued, the
+        # loser's closed duplicate moved over as marked history
+        self.assertEqual(statuses, [(True, "queued", None), (True, "skipped", "merged_duplicate")])
         self.assertEqual(self.orphans(newer), [(0,)])
 
     def product(self):
