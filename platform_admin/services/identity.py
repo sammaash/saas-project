@@ -27,6 +27,7 @@ pre-0064 behaviour.
 from __future__ import annotations
 
 import re
+import time
 from typing import Any
 
 from psycopg.types.json import Jsonb
@@ -52,7 +53,10 @@ _KEY_COLUMNS = (
     ("quotation_deliveries", "customer_wa_id"),
 )
 
-_available_cache = False
+#: How long a positive "0064 is applied" answer is trusted. Short, so a rolled-back migration
+#: stops being used within seconds even in a long-lived process.
+_AVAILABLE_TTL_SECONDS = 30.0
+_available_until = 0.0
 
 
 def mask_identifier(value: Any) -> str:
@@ -77,13 +81,15 @@ def alias_of(value: Any) -> tuple[str, str] | None:
 
 
 def available(cursor: Any) -> bool:
-    """True once migration 0064 is applied. A positive answer is cached for the process."""
-    global _available_cache
-    if _available_cache:
+    """True once migration 0064 is applied. A positive answer is trusted for a few seconds only."""
+    global _available_until
+    now = time.monotonic()
+    if now < _available_until:
         return True
     cursor.execute("select to_regclass('public.customer_identity_aliases') is not null")
-    _available_cache = bool(cursor.fetchone()[0])
-    return _available_cache
+    found = bool(cursor.fetchone()[0])
+    _available_until = now + _AVAILABLE_TTL_SECONDS if found else 0.0
+    return found
 
 
 def _lock_identity(cursor: Any) -> None:
@@ -396,8 +402,15 @@ def _close_duplicate_threads(cursor: Any, kept_id: str) -> int:
 
 
 def _move_unique_scoped(cursor: Any, kept_id: str, loser_id: str) -> dict[str, int]:
-    """Tables where the customer is part of a unique key: move what does not collide."""
-    counts: dict[str, int] = {}
+    """Automation rows whose unique key includes the customer.
+
+    Every row ends up on the kept customer, except one narrow case (see ``_fold_broadcasts``).
+    A collision is resolved deterministically, never by deleting: the more advanced state wins
+    and the other row is closed (status change only) before it moves.
+    """
+    counts = {"broadcast_recipients": 0, "restock_subscriptions": 0,
+              "broadcast_recipients_folded": 0, "restock_subscriptions_closed": 0}
+    counts["broadcast_recipients_folded"] = _fold_broadcasts(cursor, kept_id, loser_id)
     cursor.execute(
         "update public.broadcast_recipients r set customer_id = %s "
         "where r.tenant_id = app.current_tenant_id() and r.customer_id = %s "
@@ -405,16 +418,80 @@ def _move_unique_scoped(cursor: Any, kept_id: str, loser_id: str) -> dict[str, i
         "  where o.broadcast_id = r.broadcast_id and o.customer_id = %s)",
         (kept_id, loser_id, kept_id))
     counts["broadcast_recipients"] = cursor.rowcount
+    counts["restock_subscriptions_closed"] = _close_duplicate_restock(cursor, kept_id, loser_id)
     cursor.execute(
-        "update public.restock_subscriptions s set customer_id = %s "
-        "where s.tenant_id = app.current_tenant_id() and s.customer_id = %s "
-        "and (s.status not in ('offered', 'subscribed', 'sending') "
-        "  or not exists (select 1 from public.restock_subscriptions o "
-        "     where o.tenant_id = s.tenant_id and o.customer_id = %s "
-        "     and o.product_id = s.product_id and o.status in ('offered', 'subscribed', 'sending')))",
-        (kept_id, loser_id, kept_id))
+        "update public.restock_subscriptions set customer_id = %s "
+        "where tenant_id = app.current_tenant_id() and customer_id = %s", (kept_id, loser_id))
     counts["restock_subscriptions"] = cursor.rowcount
     return counts
+
+
+_RESTOCK_OPEN_RANK = {"offered": 1, "subscribed": 2, "sending": 3}
+
+
+def _close_duplicate_restock(cursor: Any, kept_id: str, loser_id: str) -> int:
+    """Both customers hold an open subscription for one product: keep the more advanced one.
+
+    The other is set to ``cancelled`` (reason ``merged_duplicate``), which leaves the partial
+    unique index, so every row can then move to the kept customer. A row that is ``sending``
+    is in flight and is never touched.
+    """
+    cursor.execute(
+        "select k.id, k.status, l.id, l.status from public.restock_subscriptions k "
+        "join public.restock_subscriptions l on l.tenant_id = k.tenant_id "
+        "and l.product_id = k.product_id "
+        "where k.tenant_id = app.current_tenant_id() and k.customer_id = %s and l.customer_id = %s "
+        "and k.status in ('offered', 'subscribed', 'sending') "
+        "and l.status in ('offered', 'subscribed', 'sending') order by k.id, l.id", (kept_id, loser_id))
+    closed = 0
+    for kept_row, kept_status, loser_row, loser_status in cursor.fetchall():
+        # ties go to the kept customer's row
+        victim = loser_row if _RESTOCK_OPEN_RANK[kept_status] >= _RESTOCK_OPEN_RANK[loser_status] else kept_row
+        victim_status = loser_status if victim == loser_row else kept_status
+        if victim_status == "sending":
+            continue
+        cursor.execute(
+            "update public.restock_subscriptions set status = 'cancelled', reason = 'merged_duplicate', "
+            "updated_at = now() where tenant_id = app.current_tenant_id() and id = %s "
+            "and status in ('offered', 'subscribed')", (victim,))
+        closed += cursor.rowcount
+    return closed
+
+
+def _fold_broadcasts(cursor: Any, kept_id: str, loser_id: str) -> int:
+    """Both customers have a row in ONE broadcast (unique per broadcast + customer).
+
+    The unique key means the loser's row cannot move. Instead its delivery outcome is carried
+    onto the kept customer's row when that row has none yet (queued or skipped), and the loser's
+    row, if still queued, is closed as ``skipped`` so nothing is sent twice. Nothing is deleted.
+    A loser row that is already terminal stays as inert history. Returns the rows folded.
+    """
+    cursor.execute(
+        "select k.id, k.status, l.id, l.status from public.broadcast_recipients k "
+        "join public.broadcast_recipients l on l.broadcast_id = k.broadcast_id "
+        "and l.tenant_id = k.tenant_id "
+        "where k.tenant_id = app.current_tenant_id() and k.customer_id = %s and l.customer_id = %s "
+        "order by k.id", (kept_id, loser_id))
+    folded = 0
+    for kept_row, kept_status, loser_row, loser_status in cursor.fetchall():
+        if loser_status in ("sent", "failed", "unknown") and kept_status in ("queued", "skipped"):
+            cursor.execute(
+                "update public.broadcast_recipients k set status = l.status, skip_reason = null, "
+                "message_id = l.message_id, provider_message_id = l.provider_message_id, "
+                "error_code = l.error_code, error_message = l.error_message, "
+                "attempted_at = l.attempted_at, sent_at = l.sent_at, updated_at = now() "
+                "from public.broadcast_recipients l where k.id = %s and l.id = %s "
+                "and k.tenant_id = app.current_tenant_id() and l.tenant_id = k.tenant_id",
+                (kept_row, loser_row))
+            folded += cursor.rowcount
+        if loser_status == "queued":
+            cursor.execute(
+                "update public.broadcast_recipients set status = 'skipped', "
+                "skip_reason = 'merged_duplicate', updated_at = now() "
+                "where tenant_id = app.current_tenant_id() and id = %s and status = 'queued'",
+                (loser_row,))
+            folded += cursor.rowcount
+    return folded
 
 
 def _move_bookings(cursor: Any, kept_id: str, loser_id: str) -> int:

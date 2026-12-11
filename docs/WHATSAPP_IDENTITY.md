@@ -35,8 +35,9 @@ A customer who writes their own number or username in a message creates no link.
 Both tables have RLS enabled and forced, one `app.current_tenant_id()` policy, no grants to the
 Supabase exposed roles, and no DELETE for `app_backend`. The migration is additive, writes no row
 (**no backfill**), and replaces no function, so the 0057 provisioner wrapper is **not** needed to
-apply it. Rollback is a new forward migration that drops the two tables; the code treats missing
-tables as "no aliases" and behaves exactly as before 0064.
+apply it. Rollback is a new forward migration that drops the two tables. The code re-checks that the tables
+exist every 30 seconds (it does not cache a positive answer forever), and treats missing tables as
+"no aliases" and behaves exactly as before 0064; roll the code back together with the migration.
 
 ## Resolution
 
@@ -61,9 +62,16 @@ foreign id impossible).
 
 * The **older** customer is kept. The other one's conversations (and so messages), orders,
   handovers, bookings (each gets a `customer_identity_merged` event, ids only), booking reminders,
-  quotation follow-ups, restock subscriptions and broadcast recipients move to it. Rows that would
-  collide with a unique key (the same broadcast, the same open restock subscription, the same open
-  handover) stay with the merged-away record rather than being lost or breaking the merge.
+  quotation follow-ups, restock subscriptions and broadcast recipients move to it. Two
+  automation tables have a unique key that includes the customer, so a collision is resolved
+  deterministically, never by deleting: if both customers hold an open restock subscription for one
+  product, the more advanced one (sending > subscribed > offered, ties to the kept customer) stays
+  open and the other is set to `cancelled` (reason `merged_duplicate`), then every subscription moves
+  to the kept customer. If both are recipients of one broadcast, the merged-away row cannot move
+  (unique per broadcast + customer): its delivery outcome is copied onto the kept customer's row when
+  that row has none yet, and a still-queued merged-away row is closed as `skipped`
+  (`merged_duplicate`) so nothing is sent twice. That one already-closed row is the only thing that
+  stays on the inert tombstone; the audit row counts it.
 * If both had an open conversation on a channel, one stays open (the one a human is handling, else
   the most recent) and the others are closed, not deleted. Messages are never deleted.
 * **Consent.** An opt-out (STOP) on either side wins, in every category. MARKETING consent survives

@@ -88,7 +88,7 @@ def _link_evidence(message: dict[str, Any], contacts: Any) -> dict[str, str] | N
 
     A link exists only when Meta itself puts BOTH identifiers on the same sender in the
     structured webhook fields: ``messages[].from`` (phone) with ``messages[].from_user_id``
-    (BSUID), and/or the sender's ``contacts[]`` entry (``wa_id`` with ``user_id``). Message
+    (BSUID), and/or the sender's ``contacts[]`` entry (``wa_id`` with ``user_id`` or ``from_user_id``). Message
     text, profile names and anything else are never read here. If two sources disagree about
     either identifier the result is None (ambiguous), never a guess.
     """
@@ -105,7 +105,8 @@ def _link_evidence(message: dict[str, Any], contacts: Any) -> dict[str, str] | N
             if not isinstance(contact, dict):
                 continue
             contact_phone = normalize_phone(contact.get("wa_id"))
-            contact_bsuid = contact.get("user_id") if is_bsuid(contact.get("user_id")) else None
+            contact_bsuid = next((c for c in (contact.get("user_id"), contact.get("from_user_id"))
+                                  if is_bsuid(c)), None)
             if not (contact_phone and contact_bsuid):
                 continue  # one identifier is no link
             # Only the sender's own contact entry counts, not another contact in the batch.

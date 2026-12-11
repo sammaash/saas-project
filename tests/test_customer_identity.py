@@ -92,6 +92,16 @@ class LinkEvidenceTests(unittest.TestCase):
         self.assertNotIn("link", whatsapp.parse_event(_payload(sender=PHONE1, contact=other)))
         self.assertNotIn("link", whatsapp.parse_event(_payload(user_id=B1, contact=other)))
 
+    def test_the_contact_level_from_user_id_is_link_evidence(self):
+        contact = {"wa_id": PHONE1, "from_user_id": B1, "profile": {"name": "Test A"}}
+        event = whatsapp.parse_event(_payload(sender=PHONE1, contact=contact))
+        self.assertEqual(event["link"], {"phone": PHONE1, "bsuid": B1})
+        event = whatsapp.parse_event(_payload(user_id=B1, contact=contact))
+        self.assertEqual(event["link"], {"phone": PHONE1, "bsuid": B1})
+        # a malformed contact-level id never links
+        bad = {"wa_id": PHONE1, "from_user_id": "us.abc"}
+        self.assertNotIn("link", whatsapp.parse_event(_payload(sender=PHONE1, contact=bad)))
+
     def test_conflicting_sources_are_ambiguous_so_no_link(self):
         conflicting = {"wa_id": PHONE1, "user_id": B2}
         self.assertNotIn("link", whatsapp.parse_event(
@@ -570,6 +580,135 @@ class MergeTests(IdentityDbCase):
                                   (kept["id"],)), [(2,)])
         self.assertEqual(self.sql("select count(distinct wa_id) from public.handover_requests where "
                                   "customer_id = %s", (kept["id"],)), [(2,)])
+
+
+class AutomationCollisionTests(IdentityDbCase):
+    """Rows whose unique key includes the customer end up on the kept customer, none are deleted."""
+
+    def setUp(self):
+        super().setUp()
+        self.broadcast_id = self.product_id = self.template_id = None
+        self.addCleanup(self._cleanup_automation)
+
+    def _cleanup_automation(self):
+        with self._admin() as conn, conn.cursor() as c:
+            if self.broadcast_id:
+                c.execute("delete from public.broadcasts where id = %s", (self.broadcast_id,))
+            if self.template_id:
+                c.execute("delete from public.whatsapp_templates where id = %s", (self.template_id,))
+            if self.product_id:
+                c.execute("delete from public.restock_subscriptions where product_id = %s", (self.product_id,))
+                c.execute("delete from public.products where id = %s", (self.product_id,))
+
+    def pair(self, phone, bsuid):
+        """(older, newer) customers; the phone customer is created first so it is kept."""
+        older = self.inbound(T1, phone, name="Test Collide")
+        newer = self.inbound(T1, bsuid, name="Test Collide")
+        return older, newer
+
+    def broadcast(self, older, newer, kept_status, loser_status):
+        with self._admin() as conn, conn.cursor() as c:
+            c.execute(
+                "insert into public.whatsapp_templates (tenant_id, channel_id, name, language, category, "
+                "body_text, variables, status, meta_template_id, meta_status, content_hash, approved_hash, "
+                "approved_at) values (%s, %s, %s, 'en', 'UTILITY', 'Hi', '[]'::jsonb, 'approved', %s, "
+                "'APPROVED', repeat('a', 64), repeat('a', 64), now()) returning id",
+                (T1, CH1, "identity_collide_test", "9" * 15))
+            self.template_id = str(c.fetchone()[0])
+            c.execute("insert into public.broadcasts (tenant_id, channel_id, template_id, name, category) "
+                      "values (%s, %s, %s, 'Identity test', 'UTILITY') returning id",
+                      (T1, CH1, self.template_id))
+            self.broadcast_id = str(c.fetchone()[0])
+            for customer, status in ((older, kept_status), (newer, loser_status)):
+                sent = status == "sent"
+                c.execute(
+                    "insert into public.broadcast_recipients (tenant_id, broadcast_id, customer_id, status, "
+                    "skip_reason, provider_message_id, attempted_at, sent_at) values "
+                    "(%s, %s, %s, %s, %s, %s, %s, %s)",
+                    (T1, self.broadcast_id, customer["id"], status,
+                     "no consent" if status == "skipped" else None,
+                     "wamid.collide-1" if sent else None,
+                     "2026-01-01T00:00:00Z" if sent else None,
+                     "2026-01-01T00:00:00Z" if sent else None))
+
+    def recipients(self):
+        return self.sql("select c.wa_id, r.status, r.skip_reason, r.provider_message_id "
+                        "from public.broadcast_recipients r join public.customers c on c.id = r.customer_id "
+                        "where r.broadcast_id = %s order by c.created_at", (self.broadcast_id,))
+
+    def test_a_queued_duplicate_is_closed_and_a_sent_outcome_moves_to_the_kept_row(self):
+        older, newer = self.pair(PHONE1, B1)
+        self.broadcast(older, newer, "queued", "sent")
+        kept = self.link(T1, PHONE1, B1)
+        rows = self.recipients()
+        on_kept = [r for r in rows if r[0] == PHONE1]
+        self.assertEqual(on_kept, [(PHONE1, "sent", None, "wamid.collide-1")])
+        self.assertEqual(self.sql("select count(*) from public.broadcast_recipients where broadcast_id = %s",
+                                  (self.broadcast_id,)), [(2,)])
+        moved = self.sql("select moved from public.customer_identity_merges where kept_customer_id = %s",
+                         (kept["id"],))[0][0]
+        self.assertEqual(moved["broadcast_recipients_folded"], 1)
+
+    def test_a_queued_duplicate_never_sends_twice(self):
+        older, newer = self.pair(PHONE2, B2)
+        self.broadcast(older, newer, "queued", "queued")
+        self.link(T1, PHONE2, B2)
+        statuses = sorted((r[0] == PHONE2, r[1], r[2]) for r in self.recipients())
+        self.assertEqual(statuses, [(False, "skipped", "merged_duplicate"), (True, "queued", None)])
+
+    def product(self):
+        self.product_id = str(self.sql("insert into public.products (tenant_id, name) values (%s, "
+                                       "'Identity test cake') returning id", (T1,))[0][0])
+        return self.product_id
+
+    def restock(self, customer, conversation, status):
+        subscribed = status in ("subscribed", "sending")
+        self.sql(
+            "insert into public.restock_subscriptions (tenant_id, customer_id, conversation_id, channel_id, "
+            "product_id, status, consented_at, evidence_message_id, attempted_at) values "
+            "(%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (T1, customer["id"], conversation, CH1, self.product_id, status,
+             "2026-01-01T00:00:00Z" if subscribed else None,
+             "wamid.restock" if subscribed else None,
+             "2026-01-01T00:00:00Z" if status == "sending" else None))
+
+    def restock_rows(self):
+        return self.sql("select c.wa_id, s.status, s.reason from public.restock_subscriptions s "
+                        "join public.customers c on c.id = s.customer_id "
+                        "where s.product_id = %s order by s.status", (self.product_id,))
+
+    def test_colliding_open_restock_subscriptions_leave_one_open_row_on_the_kept_customer(self):
+        for phone, bsuid, kept_status, loser_status, open_status in (
+                (PHONE3, B3, "offered", "subscribed", "subscribed"),
+                (PHONE4, B4, "subscribed", "offered", "subscribed"),
+                (PHONE5, B5, "subscribed", "subscribed", "subscribed")):
+            with self.subTest(kept=kept_status, loser=loser_status):
+                older, newer = self.pair(phone, bsuid)
+                self.product()
+                self.restock(older, self.conversation(T1, older["id"]), kept_status)
+                self.restock(newer, self.conversation(T1, newer["id"]), loser_status)
+                kept = self.link(T1, phone, bsuid)
+                rows = self.restock_rows()
+                self.assertEqual(len(rows), 2)
+                # every row is on the kept customer; nothing stays on the merged-away one
+                self.assertEqual({r[0] for r in rows}, {phone})
+                self.assertEqual(sorted(r[1] for r in rows), sorted(["cancelled", open_status]))
+                self.assertEqual(self.sql(
+                    "select count(*) from public.restock_subscriptions where customer_id = %s",
+                    (newer["id"],)), [(0,)])
+                self.assertEqual(str(kept["id"]), str(older["id"]))
+                self._cleanup_automation()
+                self.product_id = None
+
+    def test_a_merge_with_colliding_rows_is_idempotent(self):
+        older, newer = self.pair(PHONE6, B6)
+        self.product()
+        self.restock(older, self.conversation(T1, older["id"]), "offered")
+        self.restock(newer, self.conversation(T1, newer["id"]), "offered")
+        self.link(T1, PHONE6, B6)
+        before = self.restock_rows()
+        self.link(T1, PHONE6, B6)
+        self.assertEqual(self.restock_rows(), before)
 
 
 class TenantIsolationTests(IdentityDbCase):
