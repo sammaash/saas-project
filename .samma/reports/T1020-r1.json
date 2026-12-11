@@ -1,0 +1,18 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1020",
+  "revision": 1,
+  "status": "completed",
+  "summary": "Fixed the review finding in saas/booking_readiness.py. evaluation_line() read a single arbitrary row for booking.never_claim_without_success. bot_evaluation_results has no uniqueness per (evaluation, scenario), so repeats can produce several rows. The query now uses bool_and(passed) and bool_and(tested) over all rows of that scenario in the latest full evaluation. Activation therefore needs every row tested and passed (100%). Zero rows still means the scenario was not included.\n\nAdded a regression test with mixed pass/fail, fail/pass, pass/untested and all-pass rows for the same critical scenario. Nothing else changed, and bookings stay off by default.",
+  "changes": ["saas/booking_readiness.py", "tests/test_booking_enable_gate.py"],
+  "tests": [
+    {"command": "python -m pytest tests/test_booking_enable_gate.py -q", "passed": true, "summary": "44 passed, 25 subtests passed", "output_tail": "44 passed, 25 subtests passed in 12.06s"},
+    {"command": "python -m pytest tests -q -k \"booking or studio or quality or evaluation\"", "passed": true, "summary": "749 passed, 2920 deselected", "output_tail": "749 passed, 2920 deselected, 339 subtests passed in 82.65s"}
+  ],
+  "findings_addressed": [
+    {"title": "Activation check may not enforce 100% pass for the booking critical rule", "action": "fixed", "reason": "The query now aggregates all rows with bool_and(tested) and bool_and(passed). New test covers mixed rows."},
+    {"title": "Independent review did not pass", "action": "fixed", "reason": "The only major finding is fixed as described."}
+  ],
+  "blocked_reason": "",
+  "notes": "Ran against a local throwaway PostgreSQL 16 with migrations applied. The full test suite and the ui-screenshots job were not run locally; CI must confirm them. No migration."
+}

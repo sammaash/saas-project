@@ -52,6 +52,7 @@ def save(ta: Any, settings: Settings, admin_id: str, tenant_id: str, current: Ma
     tenant. Audited before the transaction commits. Returns the draft number, or None.
     ``current`` must come from ``working(ta, lock=True)`` in the same transaction."""
     if current.get("studio") is None:
+        _guard_live_enable(ta, current, updates)
         ta.update_settings(**updates)
         audit.record(settings, admin_id, tenant_id, live_event, "tenant_settings", tenant_id, dict(details))
         return None
@@ -63,6 +64,25 @@ def save(ta: Any, settings: Settings, admin_id: str, tenant_id: str, current: Ma
     audit.record(settings, admin_id, tenant_id, "tenant.config_drafted", "bot_config_version",
                  str(draft["id"]), {**details, "version_no": draft["version_no"]})
     return int(draft["version_no"])
+
+
+def _guard_live_enable(ta: Any, current: Mapping[str, Any], updates: Mapping[str, Any]) -> None:
+    """Bookings 4b-3: a tenant without Bot Studio versions saves live, so there is no draft to
+    evaluate. Turning bookings on that way is refused: the tenant must use Bot Studio first, so the
+    booking evaluation runs before activation. Turning bookings off is always allowed."""
+    from saas import booking_readiness  # noqa: PLC0415
+
+    after = updates.get("configuration")
+    if "configuration" not in updates or not booking_readiness.turns_on(
+            current.get("configuration"), after):
+        return
+    cur = ta._cursor
+    missing = [line for line in booking_readiness.tenant_lines(
+        cur, configuration=after, timezone_name=updates.get("timezone", current.get("timezone")))
+        if not line.ok]
+    missing.append(booking_readiness.evaluation_line(cur, None, studio=False))
+    raise v.ServiceError("Bookings cannot be turned on yet, so this change was not saved. Missing: "
+                         + booking_readiness.missing_text(missing))
 
 
 def check_version(current: Mapping[str, Any], expected: Any) -> None:

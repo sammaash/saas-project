@@ -296,13 +296,26 @@ def _ensure_pending_channel(page, base_url: str) -> None:
 
 
 def _enable_bookings(page, base_url: str) -> None:
-    """Switch Bookings on (hybrid model) for the seeded Test Bakery with the platform-admin form,
-    so the business screens below exist. Disposable database only; idempotent."""
+    """Switch Bookings on (hybrid model) for the seeded Test Bakery so the business screens exist.
+
+    Phase 4b-3: the platform-admin form no longer turns bookings on for a business that does not use
+    Bot Studio versions (the booking evaluation has to pass first), so the disposable CI database is
+    updated directly as the application role for that one tenant. The admin Bookings page is still
+    opened, so its readiness panel and rules summary are captured. Idempotent."""
+    import psycopg
+
+    url = os.environ.get("SAAS_DATABASE_URL", "")
+    host = urlsplit(url).hostname or ""
+    if host not in LOOPBACK_HOSTS:
+        raise SystemExit("Refusing to switch bookings on: SAAS_DATABASE_URL is not a loopback database.")
+    with psycopg.connect(url) as conn:
+        conn.execute("select set_config('app.tenant_id', %s, true)", (TEST_BAKERY,))
+        conn.execute(
+            "update public.tenant_settings set configuration = configuration "
+            "|| jsonb_build_object('business_model', 'hybrid') "
+            "|| jsonb_build_object('bookings', coalesce(configuration->'bookings', '{}'::jsonb) "
+            "|| jsonb_build_object('enabled', true)) where tenant_id = app.current_tenant_id()")
     page.goto(f"{base_url}/tenants/{TEST_BAKERY}/bookings", wait_until="networkidle")
-    page.select_option("select[name=business_model]", "hybrid")
-    page.check("input[name=bookings_enabled]")
-    with page.expect_navigation(wait_until="networkidle"):
-        page.click("form.card button[type=submit]")   # not the sidebar's "Sign out" form
 
 
 def _seed_bookings(page, base_url: str) -> tuple[Page, ...]:
@@ -339,6 +352,9 @@ def _seed_bookings(page, base_url: str) -> tuple[Page, ...]:
             with page.expect_navigation(wait_until="networkidle"):
                 page.click("form[action$='/staff'] button[type=submit]")
         pages.append(Page("biz_bookings_service", service))
+    if service and staff:
+        # Studio Bookings section once the business is set up: readiness lines and the rules summary.
+        pages.append(Page("business_bookings_switch_ready", f"/tenants/{TEST_BAKERY}/bookings"))
     if staff:
         page.goto(f"{base_url}{staff}", wait_until="networkidle")
         if not page.locator("input[name=start_1][value]:not([value=''])").count():

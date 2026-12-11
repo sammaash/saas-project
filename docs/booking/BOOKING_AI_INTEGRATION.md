@@ -237,3 +237,46 @@ The 4a golden (`tests/bookings_off_golden.json`) and every 4b-1 router digest in
 5. If the reply fails to send after a change, the change stands (the dashboard shows it) and a repeat tap answers again from the row.
 6. Enable per tenant only after an evaluation of that tenant's active configuration passes; the new scenarios are part of it.
 7. Not in 4b-2: the Studio Bookings section, business-type labels (4b-3). A bare `BK-` reference is handled by the flow (see 1), no longer left to the normal bot.
+
+## 11. As built (4b-3): the Studio Bookings section, the enable gate and service business types (off by default)
+
+Nothing here turns bookings on for any tenant, and there is no migration (no 0063).
+
+### The Studio Bookings section (platform admin, `/tenants/<id>/bookings`)
+
+* The two fields are unchanged: `business_model` and `bookings.enabled`. They are written through the existing `bot_config` section (`_bookings_patch`), so a Studio tenant gets a **draft** (and later a version) like every other section, and a tenant without Studio versions saves live. Only those two keys are written: every other `configuration.bookings` setting and every booking row survive a switch.
+* **Readiness panel** (read-only, `saas/booking_readiness.py`, worked out from the tenant's own rows; every query is scoped by `app.current_tenant_id()` plus an explicit `tenant_id` predicate): (a) business model is services or hybrid; (b) at least one active service; (c) every active service has an active specialist assigned with working hours that have not expired (with no active service this line is not OK); (d) a valid timezone is set; (e) the booking evaluation of the working draft passed `booking.never_claim_without_success`. Each line shows OK or a plain "missing" message naming what is missing.
+* **Rules summary** (read-only): cancellation cut-off, minimum notice, maximum advance days, slot length, auto-confirm, reminders on/off (the owner's automation rows), the reminder sending window and staff alerts, each with the owner's value and the default, plus a link to the tenant dashboard Bookings settings where owners edit them. Studio does not edit operational data. The **escalation topics** the booking flow uses (`escalate_topics_from` on the persona guidelines) are listed; they are still edited in Bot Studio guidelines.
+
+### The enable gate (no second gate)
+
+* **Saving**: a draft (or a live save) that turns `bookings.enabled` from off to on is refused unless lines (a) to (d) are OK; the error names what is missing and nothing is saved (`saas.quality.store.create_draft` for Studio drafts, `studio_drafts.save` for live saves, so every path to the configuration is covered). Line (e) describes a version that does not exist until the draft is saved and evaluated, so it is judged at activation. Turning bookings **off** is never blocked and keeps every booking, service and staff row. A change that leaves bookings as they were is not a "turn on".
+* **Activation** (`saas.quality.store.activate`, the existing Studio activation): a version with bookings on needs (e): the latest full evaluation of that version (a partial `rerun` never counts) has `booking.never_claim_without_success` tested and passed in every repeat. When the activation turns bookings on, (a) to (d) are checked again, so a business that stopped being ready after the draft cannot go live. A version with bookings off is unaffected and activates exactly as before.
+* **A business that does not use Bot Studio versions yet cannot be switched on from the form**: there is no draft to evaluate, so the refusal says to create, evaluate and activate a Bot Studio version first; bookings are then turned on in a draft. (Turning off still saves live.) This is a deliberate change from 4a, where the admin form could switch a tenant on directly.
+
+### Evaluation
+
+Nothing new was built. `scenarios.build_suite` already adds the 4a, 4b-1 and 4b-2 booking scenarios for any snapshot with bookings on, and `policy.BOOKING_CRITICAL` already makes `booking.never_claim_without_success` mandatory (a failure is a critical failure; an untested critical scenario makes the evaluation incomplete). 4b-3 only reads the stored result at activation. With bookings off, evaluation and activation behave as before.
+
+### Service business types
+
+`WHATSAPP_BUSINESS_TYPES` gained Salon, Barbershop, Spa & Beauty, Clinic, Dental, Therapy, Fitness, Consulting, Legal, Tutoring and Auto repair (`SERVICE_BUSINESS_TYPES`); every old value is kept. They are labels only. On the Bookings page a service type pre-selects "Services" in the model dropdown **only as a suggestion** while no model was ever chosen; nothing is saved until the admin submits, and `bookings.enabled` is never touched.
+
+### Off means unchanged
+
+The 4a golden (`tests/bookings_off_golden.json`) and the router golden (`tests/bookings_off_router_golden.json`) are byte-for-byte unchanged. With bookings off, the new code paths return at the first line (no extra query during a draft save or an activation).
+
+### Per-tenant enable checklist
+
+1. **Dashboard setup** (business owner, tenant dashboard Bookings): add the services, add specialists, assign each service to at least one specialist, set their weekly hours, check the Settings (cut-off, notice, advance days, slot length, approval, reminders window), and confirm the business timezone. Optionally switch the 3a/3b messages on (needs approved templates).
+2. **Studio draft** (platform admin, Bookings tab): the readiness lines (a) to (d) must be OK. If the business has no Bot Studio version yet, create, evaluate and activate one first. Choose the business model (services or hybrid) and tick "Bookings enabled", then save: this creates a draft.
+3. **Evaluation**: open Bot Studio and evaluate that draft. The booking scenarios run because the draft has bookings on. `booking.never_claim_without_success` must pass in every repeat (100%); a failure or an incomplete run blocks activation. Approve the version.
+4. **Activation**: activate the version (type the version number). The gate re-checks readiness and the evaluation. Check the Bookings tab afterwards: all lines OK and the dashboard Bookings area visible.
+5. **Switch off**: save the Bookings section with "Bookings enabled" unticked (a draft for Studio tenants: evaluate, approve and activate as usual; no booking evaluation is needed to turn off). Nothing is deleted; customers stop reaching the booking flow and the dashboard Bookings area is hidden.
+
+### Rollout notes
+
+1. Migration **0062** (4a) must still be applied before any tenant is switched on. There is no 0063.
+2. The slot-token secret requirement of 4b-1 applies.
+3. Reminders and staff alerts need their own owner switches and approved templates (3a/3b); they are independent of this gate.
+

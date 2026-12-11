@@ -194,7 +194,9 @@ class FlagOffTests(BookingsDbCase):
         Phase 3a adds one reader: the booking-messages sender re-reads the bookings switch and
         settings at send time (``bookings_enabled`` / ``parse_settings``; it never writes).
         Phase 3b adds the staff-message sender, read-only in the same way.
-        Phase 4a adds ``saas/booking_tools.py``: the AI's five read-only booking tools (reads only)."""
+        Phase 4a adds ``saas/booking_tools.py``: the AI's five read-only booking tools (reads only).
+        Phase 4b-3 adds ``saas/booking_readiness.py``: the read-only readiness lines (it reads only the
+        pure ``bookings_enabled`` / ``business_model`` helpers and never reaches a booking write)."""
         root = Path(__file__).resolve().parent.parent
         core_pattern = re.compile(r"(from\s+saas\s+import\s+[^\n]*\bbookings\b|import\s+saas\.bookings|"
                                   r"from\s+saas\.bookings)")
@@ -207,7 +209,9 @@ class FlagOffTests(BookingsDbCase):
                    root / "saas" / "booking_tools.py",
                    # Phase 4b-1: the deterministic booking flow and its evaluation sandbox.
                    root / "platform_admin" / "services" / "booking_flow.py",
-                   root / "platform_admin" / "services" / "booking_flow_sandbox.py"}
+                   root / "platform_admin" / "services" / "booking_flow_sandbox.py",
+                   # Phase 4b-3: read-only readiness for the Studio Bookings section and gates.
+                   root / "saas" / "booking_readiness.py"}
         wrapper_ok = core_ok | {root / "platform_admin" / "routes" / "__init__.py",
                                 root / "platform_admin" / "routes" / "tenant_dashboard.py"}
         offenders = []

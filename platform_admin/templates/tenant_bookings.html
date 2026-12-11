@@ -14,12 +14,51 @@ see nothing new until bookings are on <em>and</em> the business model is not "pr
   <input type="hidden" name="version" value="{{ switch.version }}">
   <label>Business model
     <select name="business_model">
+      {% set chosen = switch.suggested_model or switch.model %}
       {% for key, label in [('products', 'Products (default: catalogue and quotations only)'), ('services', 'Services (appointments only)'), ('hybrid', 'Hybrid (products and appointments)')] %}
-      <option value="{{ key }}" {{ 'selected' if switch.model == key }}>{{ label }}</option>
+      <option value="{{ key }}" {{ 'selected' if chosen == key }}>{{ label }}</option>
       {% endfor %}
     </select>
+    {% if switch.suggested_model %}<span class="hint">Suggested because the business type is {{ switch.business_type }}. Nothing changes until you save, and this never turns bookings on.</span>{% endif %}
   </label>
   <label class="check"><input type="checkbox" name="bookings_enabled" value="1" {{ 'checked' if switch.enabled }}> Bookings enabled</label>
   <button type="submit">Save</button>
 </form>
+
+<section class="card" id="bookings-readiness" aria-labelledby="bookings-readiness-h">
+  <h3 id="bookings-readiness-h">Readiness</h3>
+  <p class="muted">Worked out from this business's own data. Bookings can only be turned on when
+  every line is OK. The booking evaluation is checked when the draft is activated; turning
+  bookings off is always allowed and keeps every booking.</p>
+  <ul class="plain readiness">
+    {% for line in switch.readiness %}
+    <li data-readiness="{{ line.key }}" data-ok="{{ 'yes' if line.ok else 'no' }}">
+      <strong>{{ 'OK' if line.ok else 'Missing' }}</strong> &middot; {{ line.label }}
+      {% if not line.ok %}<br><span class="muted">{{ line.message }}</span>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+
+<section class="card" id="bookings-rules" aria-labelledby="bookings-rules-h">
+  <h3 id="bookings-rules-h">Booking rules (read-only)</h3>
+  <p class="muted">The owner edits these on the business dashboard
+  (<a href="{{ url_for('tenant_dashboard.bookings_settings', tenant_id=tenant.id) }}">Bookings &rsaquo; Settings</a>).
+  Bot Studio holds behaviour only and does not change them.</p>
+  <table class="table">
+    <thead><tr><th scope="col">Rule</th><th scope="col">Owner's value</th><th scope="col">Default</th></tr></thead>
+    <tbody>
+      {% for rule in switch.rules %}
+      <tr><td>{{ rule.label }}</td><td>{{ rule.value }}{% if rule.is_default %} <span class="muted">(default)</span>{% endif %}</td><td>{{ rule.default }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <h4>Escalation topics the booking flow uses</h4>
+  {% if switch.escalation_topics %}
+  <p>{{ switch.escalation_topics | join(', ') }}</p>
+  {% else %}
+  <p class="muted">None set.</p>
+  {% endif %}
+  <p class="muted">Edited in Bot Studio under the assistant guidelines (escalate topics).</p>
+</section>
 {% endblock %}

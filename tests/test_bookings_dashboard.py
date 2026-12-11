@@ -814,14 +814,17 @@ class EnableSwitchTests(DashboardCase):
         return admin_bookings.save_switch(self.settings, self.admin, T1, form)
 
     def test_enable_and_disable_without_touching_data_or_other_settings(self):
-        self.set_config(enabled=False, auto_confirm=False)
-        self.assertTrue(self.switch(business_model="hybrid", bookings_enabled="1"))
+        # Phase 4b-3: turning bookings ON goes through Bot Studio (see test_booking_enable_gate); the
+        # live save refuses it, so the tenant is switched on directly here. Off is always allowed.
+        self.set_config(enabled=True, auto_confirm=False)
         config = self.config()
-        self.assertEqual((config["business_model"], config["bookings"]["enabled"]), ("hybrid", True))
+        self.assertEqual(config["bookings"]["enabled"], True)
         self.assertEqual(config["bookings"]["auto_confirm"], False)          # other rules survive
         self.assertIn("message_retention_days", config)                      # unrelated config survives
         self.assertTrue(self.switch(business_model="hybrid", bookings_enabled="0"))
-        self.assertEqual(self.config()["bookings"]["enabled"], False)
+        config = self.config()
+        self.assertEqual((config["business_model"], config["bookings"]["enabled"]), ("hybrid", False))
+        self.assertEqual(config["bookings"]["auto_confirm"], False)          # other rules survive
         self.assertEqual(self.rows("select count(*) from public.booking_services where tenant_id = %s",
                                    (T1,)), [(1,)])
         self.assertEqual(self.rows("select count(*) from public.booking_staff where tenant_id = %s",
@@ -845,9 +848,10 @@ class EnableSwitchTests(DashboardCase):
         self.switch(business_model="services", bookings_enabled="0")
         tenant_dashboard._BOOKINGS_NAV_CACHE.clear()
         self.assertEqual(self.get("/services").status_code, 404)
-        self.switch(business_model="products", bookings_enabled="1")
+        self.set_config(enabled=True)
+        self.set_model("products")
         self.assertEqual(self.get("/services").status_code, 404)
-        self.switch(business_model="services", bookings_enabled="1")
+        self.set_model("services")
         self.assertEqual(self.get("/services").status_code, 200)
         self.assertEqual(self.rows("select name from public.booking_services where tenant_id = %s", (T1,)),
                          [("Haircut",)])

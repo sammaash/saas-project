@@ -1,0 +1,57 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1020",
+ "revision": 0,
+ "status": "completed",
+ "summary": "Studio Bookings section (platform admin, /tenants/<id>/bookings). The two fields (business_model, bookings.enabled) are unchanged and still saved through the existing 'bookings' SectionSpec, so Studio tenants get drafts and versions and only those two keys are written. New read-only readiness panel (saas/booking_readiness.py, every query scoped by app.current_tenant_id() plus an explicit tenant_id predicate): (a) model services/hybrid, (b) an active service, (c) every active service has an active specialist with unexpired working hours (no active service is not OK), (d) a valid timezone, (e) booking evaluation status of the working draft. New read-only rules summary with the owner's values and defaults (cut-off, notice, advance days, slot length, auto-confirm, reminders, sending window, staff alerts), a link to the dashboard Bookings settings, and the escalation topics from escalate_topics_from.\n\nEnable gate, no second gate: a draft (saas.quality.store.create_draft) or live save (studio_drafts.save) that turns bookings on is refused unless lines a-d are OK, naming what is missing. Line (e) cannot exist before a draft is evaluated, so it is judged at activation: store.activate now requires, for a version with bookings on, that the latest full evaluation has booking.never_claim_without_success tested and passed (a partial rerun never counts), and re-checks a-d when the activation turns bookings on. Turning off is never blocked and keeps every row; versions with bookings off activate exactly as before. Booking scenarios were already added to a bookings-on snapshot's evaluation by build_suite and the critical rule is already mandatory via policy.BOOKING_CRITICAL, so nothing new was needed there (tests prove it).\n\nService business types (Salon, Barbershop, Spa & Beauty, Clinic, Dental, Therapy, Fitness, Consulting, Legal, Tutoring, Auto repair) added to WHATSAPP_BUSINESS_TYPES; old values kept. Labels only: the Bookings page may pre-select 'Services' as a suggestion while no model was ever chosen; nothing is saved or enabled by it.\n\nDocs: 'As built (4b-3)' with the per-tenant enable checklist, roadmap Phase 4 marked complete. No migration.",
+ "changes": [
+  "saas/booking_readiness.py",
+  "saas/quality/store.py",
+  "platform_admin/services/studio_drafts.py",
+  "platform_admin/services/bookings.py",
+  "platform_admin/services/tenants.py",
+  "platform_admin/templates/tenant_bookings.html",
+  "scripts/ui_screenshots.py",
+  "tests/test_booking_enable_gate.py",
+  "tests/test_bookings_dashboard.py",
+  "tests/test_bookings_db.py",
+  "docs/booking/BOOKING_AI_INTEGRATION.md",
+  "docs/booking/BOOKING_IMPLEMENTATION_ROADMAP.md",
+  "docs/booking/4b3_studio_bookings_section.png"
+ ],
+ "tests": [
+  {
+   "command": "python -m unittest tests.test_booking_enable_gate",
+   "passed": true,
+   "summary": "43 passed (readiness a-e, tenant isolation on PostgreSQL, gate blocked/allowed/off, draft+version flow, activation gate, evaluation scenarios, business types, rules summary, page)",
+   "output_tail": "Ran 43 tests in 17.986s\n\nOK"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p \"test_booking*.py\"",
+   "passed": true,
+   "summary": "694 passed (includes the 4a, 4b-1 and 4b-2 router and prompt goldens, unchanged)",
+   "output_tail": "Ran 694 tests in 105.381s\n\nOK"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p \"test_bq_*.py\"",
+   "passed": true,
+   "summary": "249 passed, 1 skipped",
+   "output_tail": "Ran 249 tests in 21.686s\n\nOK (skipped=1)"
+  },
+  {
+   "command": "full tests/test_*.py discovery, excluding test_migration_005x/006x_path and test_saas_migration_runner (they need initdb, which refuses to run as root in this sandbox)",
+   "passed": true,
+   "summary": "3403 passed, 15 skipped",
+   "output_tail": "Ran 3403 tests in 452.331s\n\nOK (skipped=15)"
+  },
+  {
+   "command": "python scripts/ui_screenshots.py (local dev server, throwaway DB, system chromium with --no-sandbox)",
+   "passed": true,
+   "summary": "301 checks at 4 widths, 0 problems; new pages business_bookings_switch and business_bookings_switch_ready captured",
+   "output_tail": "301 checks (4 widths), **0 with problems**."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "NOT RUN HERE: test_migration_0058..0062_path and test_saas_migration_runner (9 errors, all initdb refusing to run as root in this sandbox, unrelated to this change; no migration was touched). CI runs them. The first full-suite run also had one real failure (the structural guard test_only_the_dashboard_reaches_the_bookings_service flagged the new read-only saas/booking_readiness.py); it was fixed by adding that file to the guard's allow-list and the suite above is the re-run. I have not seen the real CI jobs (isolation-tests, ui-screenshots) run.\n\nBehaviour decisions for the owner: (1) A business without Bot Studio versions can no longer be switched ON from the admin form (there is no draft to evaluate); the error says to create, evaluate and activate a Bot Studio version first, then turn bookings on in a draft. Turning off still saves live. This is a change from 4a. Three existing dashboard tests that switched on through the form now set the flag directly. (2) Line (e) is checked at activation, not at draft save, because a draft cannot have an evaluation yet; the panel shows it. (3) Readiness a-d are re-checked at activation only when the activation turns bookings on; a version that merely keeps bookings on needs only line (e).\n\nscripts/ui_screenshots.py: _enable_bookings used the admin form, which now refuses; it updates the seeded Test Bakery directly through SAAS_DATABASE_URL (loopback only, app_backend role) in the disposable CI database. CI workflow files were not changed. Bookings remain off for every tenant; no production config, messages or Meta submissions. Migration 0062 (4a) must still be applied before any tenant is switched on.",
+ "findings_addressed": []
+}

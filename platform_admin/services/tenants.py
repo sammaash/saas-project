@@ -21,7 +21,12 @@ RULE_DOCUMENTS = (
 )
 
 # -- WhatsApp AI agent onboarding form (sections A-G) ---------------------------------
-WHATSAPP_BUSINESS_TYPES = ("Auto Parts", "Bakery", "Retail", "Food & Beverage", "Electronics", "Fashion")
+#: Service business types (Bookings Phase 4b-3). Labels only: choosing one never turns bookings on
+#: or changes behaviour. The bookings page may *suggest* business_model = services for them.
+SERVICE_BUSINESS_TYPES = ("Salon", "Barbershop", "Spa & Beauty", "Clinic", "Dental", "Therapy",
+                          "Fitness", "Consulting", "Legal", "Tutoring", "Auto repair")
+WHATSAPP_BUSINESS_TYPES = ("Auto Parts", "Bakery", "Retail", "Food & Beverage", "Electronics",
+                           "Fashion") + SERVICE_BUSINESS_TYPES
 BOT_TONES = ("Professional Short", "Friendly Sheng", "Formal")
 TONE_DERIVED = {
     "Professional Short": {"max_chars": 250, "max_lines": 2, "emoji": "no"},
