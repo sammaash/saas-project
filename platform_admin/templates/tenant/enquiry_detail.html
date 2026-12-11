@@ -3,6 +3,16 @@
 {% block content %}
 <h1>{{ customer.name or 'Customer' }}</h1>
 <p class="muted">{{ customer.wa_id }}{% if customer.email %} · {{ customer.email }}{% endif %}</p>
+{% if identifiers %}
+<div class="card" aria-label="WhatsApp identifiers">
+  <h2>WhatsApp identifiers</h2>
+  <dl class="kv">
+    <dt>Phone number</dt><dd>{{ identifiers.phone or 'Not shared' }}</dd>
+    <dt>WhatsApp username ID</dt><dd>{{ identifiers.bsuid or 'None' }}</dd>
+  </dl>
+  {% if identifiers.linked_at %}<p class="muted">Linked on {{ fmt_time(identifiers.linked_at) }}</p>{% endif %}
+</div>
+{% endif %}
 <div class="card">
   <h2>Conversations</h2>
   <table>

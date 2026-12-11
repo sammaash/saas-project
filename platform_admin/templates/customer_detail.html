@@ -20,6 +20,11 @@
       <dt>Phone</dt><dd>{{ customer.phone_normalized or '-' }}</dd>
       <dt>Created</dt><dd>{{ customer.created_at }}</dd>
       <dt>Last interaction</dt><dd>{{ customer.last_interaction_at or '-' }}</dd>
+      {% if identifiers %}
+      <dt>Phone number</dt><dd><code>{{ identifiers.phone or 'Not shared' }}</code></dd>
+      <dt>WhatsApp username ID</dt><dd><code>{{ identifiers.bsuid or 'None' }}</code></dd>
+      {% if identifiers.linked_at %}<dt>Linked</dt><dd>Linked on {{ identifiers.linked_at.strftime('%Y-%m-%d') }}</dd>{% endif %}
+      {% endif %}
     </dl>
   </section>
 

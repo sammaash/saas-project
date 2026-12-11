@@ -1,0 +1,117 @@
+-- ============================================================================
+-- 0064 -- Customer identity aliases: one customer, one phone number and one username ID
+-- ============================================================================
+-- Not applied by this change. Ships only after owner approval, with the backup-first apply
+-- package; the owner applies it before the code merges.
+--
+-- Problem (follow-up to the BSUID support): a WhatsApp customer can arrive as a phone number
+-- (customers.wa_id = "2547...") or, with a WhatsApp username, as a business-scoped user id
+-- (BSUID, "KE.abc123"). The same person seen both ways became two customers.
+--
+--   customer_identity_aliases  every identifier (phone or BSUID) that resolves to ONE customer
+--                              of ONE tenant. Unique per tenant + alias. Written only from
+--                              structured Meta webhook data (never from message text).
+--   customer_identity_merges   append-only audit of a merge of two customers of one tenant.
+--                              Unique per (tenant, merged customer), so a replay is a no-op.
+--
+-- Security model (as 0033/0055/0057): RLS enabled AND forced; app_backend policies keyed on
+-- app.current_tenant_id(); composite FKs (customer_id, tenant_id) make a cross-tenant alias
+-- impossible even if a bug passed a foreign id; Supabase default grants revoked.
+--
+-- Additive only: no existing table, column, constraint, policy or grant is changed, and no
+-- row is written (NO backfill). This migration replaces NO function, so the 0057 provisioner
+-- wrapper (temporary provisioner membership) is NOT needed to apply it.
+--
+-- ROLLBACK NOTE: nothing else depends on these tables once the application code that reads
+-- them is rolled back (the code treats a missing table as "no aliases" and behaves as before).
+-- To remove them, as a NEW forward migration (never by editing this file):
+--     drop table public.customer_identity_merges;
+--     drop table public.customer_identity_aliases;
+-- Dropping the tables does not undo a merge that already happened: the merged-away customer
+-- row stays as an inert tombstone (identity_kind 'phone_only', wa_id 'phone:merged-<id>',
+-- opted out of every category, no conversations) after its rows were moved; the audit row
+-- records ids and counts only. Customers are never deleted (the application has no DELETE).
+-- ============================================================================
+
+create table public.customer_identity_aliases (
+  id          uuid        not null default gen_random_uuid(),
+  tenant_id   uuid        not null references public.tenants (id) on delete cascade,
+  customer_id uuid        not null,
+  alias_kind  text        not null,
+  alias       text        not null,
+  source      text        not null,
+  created_at  timestamptz not null default now(),
+  -- When the alias was attached to its CURRENT customer (a merge moves it, so this changes).
+  linked_at   timestamptz not null default now(),
+  primary key (id),
+  constraint customer_identity_aliases_customer_fk
+    foreign key (customer_id, tenant_id) references public.customers (id, tenant_id)
+    on delete cascade,
+  -- One alias belongs to at most one customer of a tenant.
+  constraint customer_identity_aliases_unique unique (tenant_id, alias),
+  constraint customer_identity_aliases_kind_check check (alias_kind in ('phone', 'bsuid')),
+  constraint customer_identity_aliases_source_check
+    check (source in ('first_seen', 'meta_link', 'merge')),
+  -- Phones are stored digits-only (no "+"); a BSUID is "<ISO country>.<alphanumerics>".
+  constraint customer_identity_aliases_shape_check check (
+    (alias_kind = 'phone' and alias ~ '^[1-9][0-9]{6,30}$')
+    or (alias_kind = 'bsuid' and alias ~ '^[A-Z]{2}\.[A-Za-z0-9]{1,128}$'))
+);
+comment on table public.customer_identity_aliases is
+  'Every phone number / BSUID that resolves to one customer of one tenant. Linked only from Meta webhook data.';
+comment on column public.customer_identity_aliases.source is
+  'first_seen: the identifier the customer first arrived with. meta_link: one Meta event carried both a phone and a BSUID. merge: moved from a merged-away customer.';
+create index customer_identity_aliases_customer_idx
+  on public.customer_identity_aliases (tenant_id, customer_id);
+
+create table public.customer_identity_merges (
+  id                  uuid        not null default gen_random_uuid(),
+  tenant_id           uuid        not null references public.tenants (id) on delete cascade,
+  kept_customer_id    uuid        not null,
+  -- The merged-away customer stays as an inert tombstone; an id here, not a second FK.
+  merged_customer_id  uuid        not null,
+  kept_key_masked     text        not null,
+  merged_key_masked   text        not null,
+  trigger_message_id  text,
+  moved               jsonb       not null default '{}'::jsonb,
+  consent             jsonb       not null default '{}'::jsonb,
+  created_at          timestamptz not null default now(),
+  primary key (id),
+  constraint customer_identity_merges_kept_fk
+    foreign key (kept_customer_id, tenant_id) references public.customers (id, tenant_id)
+    on delete cascade,
+  constraint customer_identity_merges_once unique (tenant_id, merged_customer_id),
+  constraint customer_identity_merges_distinct check (kept_customer_id <> merged_customer_id),
+  constraint customer_identity_merges_moved_check check (jsonb_typeof(moved) = 'object'),
+  constraint customer_identity_merges_consent_check check (jsonb_typeof(consent) = 'object')
+);
+comment on table public.customer_identity_merges is
+  'Audit of two customers of one tenant merged after a verified Meta link. Ids, masked keys and counts only.';
+create index customer_identity_merges_kept_idx
+  on public.customer_identity_merges (tenant_id, kept_customer_id);
+
+-- ---------------------------------------------------------------------------
+-- RLS + grants (the 0057 pattern)
+-- ---------------------------------------------------------------------------
+do $$
+declare
+  t text;
+begin
+  foreach t in array array['customer_identity_aliases', 'customer_identity_merges']
+  loop
+    execute format('alter table public.%I enable row level security', t);
+    execute format('alter table public.%I force row level security', t);
+    execute format('create policy %I on public.%I for all to app_backend '
+                   'using (tenant_id = app.current_tenant_id()) '
+                   'with check (tenant_id = app.current_tenant_id())', t || '_backend_all', t);
+    execute format('revoke all on public.%I from public, anon, authenticated, app_backend', t);
+    if exists (select 1 from pg_catalog.pg_roles where rolname = 'service_role') then
+      execute format('revoke all on public.%I from service_role', t);
+    end if;
+  end loop;
+end
+$$;
+-- An alias is repointed to the kept customer on a merge, so UPDATE is granted; no DELETE.
+grant select, insert, update on public.customer_identity_aliases to app_backend;
+-- The merge audit is append-only for the application.
+grant select, insert on public.customer_identity_merges to app_backend;

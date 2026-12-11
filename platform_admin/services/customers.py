@@ -25,6 +25,7 @@ from saas.tenant_context import tenant_transaction
 
 from ..config import Settings
 from . import conversation_control
+from . import identity as identity_service
 from .validation import ServiceError
 
 logger = logging.getLogger("platform_admin.customers")
@@ -87,18 +88,34 @@ def get_or_create_customer(
     name: str | None = None,
     phone_normalized: str | None = None,
     email: str | None = None,
+    link: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Return the customer for ``wa_id`` within ``tenant_id``, creating it if needed.
 
     ``channel_id`` is validated to belong to the tenant (FK on conversations
     enforces this later) but is not stored on the customer itself -- a customer's
     identity is tenant-scoped, not channel-scoped.
+
+    Identity (migration 0064): the key resolves through the alias table first, then the
+    customer's own ``wa_id``. ``link`` is a verified ``{"phone", "bsuid"}`` pair taken from ONE
+    Meta webhook event (``whatsapp.parse_event``); it attaches both identifiers to one customer
+    and merges two existing customers of this tenant. The returned ``wa_id`` is the customer's
+    canonical key (the phone once known), which callers use for everything that follows. Without
+    the migration, or without a link and without an alias, this is the original single upsert.
     """
     wa_id = (wa_id or "").strip()
     if not wa_id:
         raise ServiceError("A WhatsApp identity (wa_id) is required.", 400)
 
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        aliases = identity_service.available(cursor)
+        existing_id = None
+        if aliases:
+            existing_id, wa_id = identity_service.resolve(cursor, wa_id, link)
+            if existing_id is None:
+                # A new customer: serialise with link/merge so two events cannot each create one.
+                identity_service._lock_identity(cursor)
+                existing_id, wa_id = identity_service.resolve(cursor, wa_id, link)
         cursor.execute(
             """
             insert into public.customers
@@ -117,7 +134,10 @@ def get_or_create_customer(
             (wa_id, name, phone_normalized, email),
         )
         row = cursor.fetchone()
-        return _row_to_dict(cursor, row)
+        customer = _row_to_dict(cursor, row)
+        if aliases and (existing_id is None or link):
+            identity_service.record_new_customer(cursor, str(customer["id"]), wa_id, link)
+        return customer
 
 
 
@@ -163,6 +183,8 @@ def list_customers(
         where = "where tenant_id = app.current_tenant_id()"
         if hide_simulator:
             where += SIMULATOR_CUSTOMER_FILTER.format(alias="")
+        # A customer merged into another (migration 0064) is an inert tombstone, never listed.
+        where += " and not starts_with(wa_id, 'phone:merged-')"
         params: list[Any] = []
         if search:
             like = f"%{search.lower()}%"

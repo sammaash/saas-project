@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import io
-from typing import Callable
+from typing import Any, Callable
 import re
 import time
 import uuid
@@ -37,6 +37,7 @@ from ..services import bookings as bookings_admin_service
 from ..services import channels as channel_service
 from ..services import channel_activation as activation_service
 from ..services import customers as customer_service
+from ..services import identity as identity_service
 from ..services import conversation_control
 from ..services import quotation_followups
 from ..services import restock as restock_service
@@ -660,6 +661,31 @@ def whatsapp_verify():
         return "Forbidden", 403
     challenge = request.args.get("hub.challenge")
     return challenge if challenge else ("Bad Request", 400)
+
+
+def _identity_args(event: dict) -> dict:
+    """Extra ``get_or_create_customer`` arguments: the verified phone <-> BSUID pair, if any.
+
+    The pair exists only when Meta's structured webhook fields carried both identifiers for this
+    sender (``whatsapp.parse_event``). Without one the call is exactly the pre-link call.
+    """
+    link = event.get("link")
+    if not isinstance(link, dict):
+        return {}
+    return {"link": {**link, "message_id": event.get("message_id")}}
+
+
+def _canonical_event(event: dict, customer: Any) -> dict:
+    """``event`` with ``customer_key`` set to the resolved customer's canonical key.
+
+    A username message from a customer already linked to a phone arrives as a BSUID but belongs
+    to the phone's customer; every later step (menu, orders, quotations, replies) uses the
+    customer's own key so they find that customer's records and reply to the phone.
+    """
+    key = customer.get("wa_id") if isinstance(customer, dict) else None
+    if not isinstance(key, str) or not key or key == event.get("customer_key"):
+        return event
+    return {**event, "customer_key": key}
 
 
 def _touch_conversation(settings, tenant_id: str, conversation: dict | None) -> None:
@@ -1764,8 +1790,9 @@ def _batched_template_opt_outs(settings, payload, main_event: dict) -> bool:
             return False  # refuse the delivery; Meta redelivers it
         try:
             customer = customer_service.get_or_create_customer(
-                settings, tenant_id, channel_id, tap["customer_key"]
+                settings, tenant_id, channel_id, tap["customer_key"], **_identity_args(tap)
             )
+            tap = _canonical_event(tap, customer)
             conversation = customer_service.get_or_create_conversation(
                 settings, tenant_id, customer["id"], channel_id
             )
@@ -2377,7 +2404,7 @@ def _whatsapp_webhook_turn(state: dict):
         conversation = None
         try:
             customer = customer_service.get_or_create_customer(
-                settings, tenant_id, channel_id, event["customer_key"]
+                settings, tenant_id, channel_id, event["customer_key"], **_identity_args(event)
             )
             conversation = customer_service.get_or_create_conversation(
                 settings, tenant_id, customer["id"], channel_id
@@ -2394,6 +2421,9 @@ def _whatsapp_webhook_turn(state: dict):
                 body_text=event.get("action_title") or None,
                 payload=event,
             )
+            # The stored payload keeps the key Meta sent; everything after uses the canonical one.
+            event = _canonical_event(event, customer)
+            state["accepted"]["customer_key"] = event["customer_key"]
         except Exception as error:  # noqa: BLE001 - never block the acknowledgement
             db_errors.note(error, "persistence")
             logger.error(
@@ -2565,7 +2595,7 @@ def _whatsapp_webhook_turn(state: dict):
     conversation = None
     try:
         customer = customer_service.get_or_create_customer(
-            settings, tenant_id, channel_id, customer_key
+            settings, tenant_id, channel_id, customer_key, **_identity_args(event)
         )
         conversation = customer_service.get_or_create_conversation(
             settings, tenant_id, customer["id"], channel_id
@@ -2582,6 +2612,11 @@ def _whatsapp_webhook_turn(state: dict):
             body_text=event["text"],
             payload=event,
         )
+        # The stored payload keeps the key Meta sent; everything after uses the canonical one
+        # (the phone once the customer has one), so a BSUID message reaches the same customer.
+        event = _canonical_event(event, customer)
+        customer_key = event["customer_key"]
+        state["accepted"]["customer_key"] = customer_key
     except Exception as error:  # noqa: BLE001 - never block webhook ack on persistence
         db_errors.note(error, "persistence")
         logger.error(
@@ -3253,6 +3288,7 @@ def customer_detail(tenant_id, customer_id):
         "customer_detail.html",
         tenant=g.tenant,
         customer=customer,
+        identifiers=identity_service.load_identifiers(settings, tenant_id, customer_id),
         conversations=conversations,
         page=page,
         pages=pages,

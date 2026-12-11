@@ -155,6 +155,10 @@ TENANT_SCOPED_TABLES: tuple[tuple[str, str], ...] = (
     # provisioner reads due work only through app.automation_due_tenants()).
     ("booking_reminders", "tenant_id"),
     ("booking_staff_digests", "tenant_id"),
+    # Migration 0064: phone <-> BSUID aliases and the merge audit (backend only; no DELETE grant;
+    # the audit is insert-only).
+    ("customer_identity_aliases", "tenant_id"),
+    ("customer_identity_merges", "tenant_id"),
 )
 
 # Tables that the `authenticated` dashboard role holds no grant on at all, so a dashboard
@@ -229,6 +233,9 @@ AUTHENTICATED_INACCESSIBLE_TABLES = frozenset(
         # 0060: app_backend only.
         "booking_reminders",
         "booking_staff_digests",
+        # 0064: app_backend only.
+        "customer_identity_aliases",
+        "customer_identity_merges",
     }
 )
 
