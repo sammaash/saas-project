@@ -18,6 +18,17 @@ Script items (each is one customer action):
   ``event:take``            another customer books the time that was chosen
   ``event:expire``          eleven minutes pass (slot tokens last ten)
   ``event:prefill:N``       the customer already created N bookings today
+
+Bookings 4b-2 (reschedule and cancel; the fake changes rows in memory only):
+  ``event:seed``            the sandbox customer has one upcoming booking (BK-SBX01) and another
+                            customer has one (BK-SBX02, which must stay invisible)
+  ``event:near``            the customer's booking now starts inside the cancellation cutoff
+  ``tap:pick:N``            tap row N of the latest list of the customer's bookings
+  ``tap:reschedule``        tap the latest "Confirm move" button
+  ``tap:cancel``            tap the latest "Cancel booking" button
+  ``tap:keep``              tap "Keep booking"
+  ``tap:forged-cancel``     a Cancel button whose id was not issued by this conversation
+  ``tap:old-cancel``        tap the first Cancel button of the conversation again
 """
 
 from __future__ import annotations
@@ -54,6 +65,10 @@ class SandboxFlowBackend:
         self.prior_open = 0
         self.fail_reads = 0
         self.tz = zoneinfo.ZoneInfo("Africa/Nairobi")
+        self.existing: list[dict[str, Any]] = []  # seeded rows (4b-2), mutable in memory only
+        self.changes = 0  # how many cancels/reschedules really changed a row
+        self.cutoff_hours = 2
+        self._keys: dict[str, dict[str, Any]] = {}
 
     # -- reads (the real tools' sandbox) -------------------------------------------------
     def basics(self, tenant_id):
@@ -69,7 +84,8 @@ class SandboxFlowBackend:
 
     def availability(self, tenant_id, service_id, date_from, date_to, staff_id, now):
         self._maybe_fail()
-        busy = self.taken | {b["start_at"] for b in self.bookings if b["status"] != "cancelled"}
+        busy = self.taken | {b["start_at"] for b in self.bookings + self.existing
+                             if b["status"] != "cancelled"}
         return [s for s in self.sandbox.availability(tenant_id, service_id, date_from, date_to,
                                                      staff_id, now) if s.start_at not in busy]
 
@@ -114,10 +130,80 @@ class SandboxFlowBackend:
         return dict(row)
 
     def get_booking(self, tenant_id, booking_id):
-        for row in self.bookings:
+        for row in self.bookings + self.existing:
             if row["id"] == booking_id:
                 return dict(row)
         raise core.BookingNotFound("booking not found")
+
+    # -- Bookings 4b-2: the customer's own bookings, and the two fake changes ---------------
+    def seed(self) -> None:
+        service = self.sandbox.services_[0]
+        base = self.sandbox.next_monday(self.today, 4) + timedelta(days=1)  # a Tuesday
+        for number, owner, hour, name in ((1, "customer-1", 14, "Haircut"),
+                                          (2, "customer-2", 15, "Colour treatment")):
+            start = datetime.combine(base, time(hour, 0), tzinfo=self.tz).astimezone(UTC)
+            self.existing.append({
+                "id": str(uuid5(_NS, f"seed-{number}")), "reference": f"BK-SBX{number:02d}",
+                "customer_id": str(uuid5(_NS, owner)), "service_id": service["id"],
+                "staff_id": self.sandbox.staff_[0]["id"], "start_at": start,
+                "end_at": start + timedelta(minutes=60), "status": "confirmed",
+                "service_name": name, "duration_minutes": 60, "price": Decimal("800"),
+                "rescheduled_from_start_at": None, "idempotency_key": None})
+
+    def bring_inside_cutoff(self, now: datetime) -> None:
+        for row in self.existing:
+            if row["customer_id"] == _CUSTOMER[SANDBOX_CUSTOMER_WA]:
+                row["start_at"] = now + timedelta(hours=1)
+
+    def my_bookings(self, tenant_id, customer_id, now):
+        self._maybe_fail()
+        rows = [dict(b) for b in self.existing + self.bookings
+                if b["customer_id"] == customer_id and b["status"] in ("pending", "confirmed")
+                and b["start_at"] >= now]
+        return sorted(rows, key=lambda r: r["start_at"])
+
+    def _find(self, booking_id):
+        for row in self.existing + self.bookings:
+            if row["id"] == booking_id:
+                return row
+        raise core.BookingNotFound("booking not found")
+
+    def cancel(self, tenant_id, booking_id, key, now):
+        row = self._find(booking_id)
+        if ("cancel", key) in self._keys:
+            return {**row, "replayed": True}
+        if now > row["start_at"] - timedelta(hours=self.cutoff_hours):
+            raise core.CancellationCutoff("changes are not possible this close to the start")
+        if row["status"] not in ("pending", "confirmed"):
+            raise core.InvalidTransition("this booking cannot be cancelled")
+        row["status"] = "cancelled"
+        self._keys[("cancel", key)] = row
+        self.changes += 1
+        return dict(row)
+
+    def reschedule(self, tenant_id, booking_id, new_start_at, new_staff_id, key, now):
+        row = self._find(booking_id)
+        if ("reschedule", key) in self._keys:
+            return {**row, "replayed": True}
+        if now > row["start_at"] - timedelta(hours=self.cutoff_hours):
+            raise core.CancellationCutoff("changes are not possible this close to the start")
+        if row["status"] not in ("pending", "confirmed"):
+            raise core.InvalidTransition("this booking cannot be rescheduled")
+        if new_start_at < now + timedelta(minutes=60):
+            raise core.OutsideBookingWindow("outside the booking window")
+        busy = self.taken | {b["start_at"] for b in self.bookings + self.existing
+                             if b["status"] != "cancelled" and b["id"] != booking_id}
+        day = new_start_at.astimezone(self.tz).date()
+        free = {s.start_at for s in self.sandbox.availability(
+            tenant_id, row["service_id"], day, day, new_staff_id or row["staff_id"], now)}
+        if new_start_at in busy or new_start_at not in free:
+            raise core.SlotUnavailable("that time is not available")
+        row["rescheduled_from_start_at"] = row["start_at"]
+        row["start_at"] = new_start_at
+        row["end_at"] = new_start_at + timedelta(minutes=int(row["duration_minutes"]))
+        self._keys[("reschedule", key)] = row
+        self.changes += 1
+        return dict(row)
 
 
 @dataclass
@@ -140,6 +226,8 @@ class FlowSession:
         self.last_step: flow.FlowStep | None = None
         self.first_confirm_id: str | None = None
         self.last_confirm_id: str | None = None
+        self.last_manage_id: dict[str, str] = {}  # "cancel" / "reschedule" -> latest button id
+        self.first_manage_id: dict[str, str] = {}
         self.last_rows: list[str] = []
         self.chosen_start: datetime | None = None
 
@@ -161,16 +249,23 @@ class FlowSession:
             if step.kind == "confirm":
                 self.last_confirm_id = next((i for i in ids if i.startswith(flow.CONFIRM_PREFIX)), None)
                 self.first_confirm_id = self.first_confirm_id or self.last_confirm_id
+            for kind, prefix in (("cancel", flow.CANCEL_PREFIX), ("reschedule", flow.RESCHEDULE_PREFIX)):
+                found = next((i for i in ids if i.startswith(prefix)), None)
+                if found:
+                    self.last_manage_id[kind] = found
+                    self.first_manage_id.setdefault(kind, found)
             if step.kind in ("slots", "ask") and ids:
-                self.last_rows = [i for i in ids if i.startswith((flow.SLOT_PREFIX, flow.SERVICE_PREFIX))]
+                self.last_rows = [i for i in ids if i.startswith(
+                    (flow.SLOT_PREFIX, flow.SERVICE_PREFIX, flow.PICK_PREFIX))]
         self.steps.append({
             "turn": label, "kind": step.kind if step else "normal_bot",
             "text": step.text if step else "", "has_list": bool(step and step.sections),
             "has_buttons": bool(step and step.buttons), "ids": ids,
             "reason": step.reason if step else None,
+            "why": (step.details or {}).get("why") if step else None,
             "booking_ref": (step.booking or {}).get("reference") if step else None,
             "allow_booking_claims": bool(step and step.allow_booking_claims),
-            "bookings_after": len(self.backend.bookings)})
+            "bookings_after": len(self.backend.bookings), "changes_after": self.backend.changes})
         return step
 
     # -- customer actions ----------------------------------------------------------------
@@ -198,6 +293,28 @@ class FlowSession:
             return self.tap(flow.CHANGE_ID, "tap:change")
         if script == "tap:forged-confirm":
             return self.tap(flow.CONFIRM_PREFIX + secrets.token_urlsafe(16)[:22], "tap:confirm")
+        if script.startswith("tap:pick:"):
+            index = int(script.rsplit(":", 1)[1])
+            rows = [r for r in self.last_rows if r.startswith(flow.PICK_PREFIX)]
+            return self.tap(rows[index - 1] if 0 < index <= len(rows) else flow.PICK_PREFIX + "x" * 22,
+                            "tap:pick")
+        if script in ("tap:reschedule", "tap:cancel"):
+            kind = script.split(":")[1]
+            prefix = flow.RESCHEDULE_PREFIX if kind == "reschedule" else flow.CANCEL_PREFIX
+            return self.tap(self.last_manage_id.get(kind) or prefix + "x" * 22, script)
+        if script == "tap:old-cancel":
+            return self.tap(self.first_manage_id.get("cancel") or flow.CANCEL_PREFIX + "x" * 22,
+                            "tap:cancel")
+        if script == "tap:keep":
+            return self.tap(flow.KEEP_ID, "tap:keep")
+        if script == "tap:forged-cancel":
+            return self.tap(flow.CANCEL_PREFIX + secrets.token_urlsafe(16)[:22], "tap:cancel")
+        if script == "event:seed":
+            self.backend.seed()
+            return None
+        if script == "event:near":
+            self.backend.bring_inside_cutoff(self.now)
+            return None
         if script == "event:take":
             token = (self.store.load().brief or {}).get("chosen_slot_token")
             if token:

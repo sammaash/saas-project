@@ -76,9 +76,12 @@ class RoutingTests(unittest.TestCase):
             self.assertFalse(flow.route(ON, text, None), text)
 
     def test_existing_booking_talk_is_not_for_a_new_booking(self):
+        # Phase 4b-2: it starts the reschedule / cancel flow, never a NEW booking
+        # (tests/test_booking_manage_unit.py covers that flow).
         for text in ("cancel my booking", "I need to reschedule my appointment",
                      "can you move my haircut appointment", "change my appointment to Friday"):
-            self.assertFalse(flow.route(ON, text, None), text)
+            self.assertTrue(flow.route(ON, text, None), text)
+            self.assertIn(flow.manage_intent(text), ("cancel", "reschedule"), text)
 
     def test_an_open_brief_routes_anything_and_wins_over_a_quotation(self):
         brief = flow._new_brief(datetime.now(UTC))

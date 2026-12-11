@@ -691,6 +691,45 @@ def customer_booking_counts(
         return int(row[0]), int(row[1])
 
 
+def list_customer_upcoming(
+    tenant_id: str, customer_id: str, now: datetime, *, limit: int = 25,
+    cursor: Any = None, url: str | None = None,
+) -> list[dict[str, Any]]:
+    """One customer's pending or confirmed bookings that start at or after ``now``, soonest first
+    (Bookings 4b-2: what the reschedule/cancel flow may offer). Read only; the tenant and the
+    customer are both filtered in SQL, so another customer's booking can never be returned."""
+    customer_id = _uuid(customer_id, "customer_id")
+    now = _aware_utc(now, "now")
+    limit = max(1, min(int(limit), 50))
+    with _translated(), _session(tenant_id, cursor, url) as cur:
+        _require_enabled(cur)
+        cur.execute(
+            "select * from public.bookings where tenant_id = app.current_tenant_id() "
+            "and customer_id = %s and status in ('pending', 'confirmed') and start_at >= %s "
+            "order by start_at, id limit %s", (customer_id, now, limit))
+        return _rows(cur)
+
+
+def _key_applied(cursor: Any, booking_id: str, event: str, key: str | None) -> bool:
+    """True when this booking already has ``event`` recorded under this idempotency key (a repeated
+    cancel/reschedule request replays instead of acting twice)."""
+    if key is None:
+        return False
+    cursor.execute(
+        "select 1 from public.booking_events where tenant_id = app.current_tenant_id() "
+        "and booking_id = %s and event = %s and detail->>'idempotency_key' = %s limit 1",
+        (booking_id, event, key))
+    return cursor.fetchone() is not None
+
+
+def _check_key(key: str | None) -> str | None:
+    if key is None:
+        return None
+    if not isinstance(key, str) or not 1 <= len(key) <= 200:
+        raise InvalidInput("idempotency_key must be 1 to 200 characters")
+    return key
+
+
 def list_staff_for_service(
     tenant_id: str, service_id: str, *, cursor: Any = None, url: str | None = None
 ) -> list[dict[str, Any]]:
@@ -1301,10 +1340,14 @@ def _enforce_cutoff(settings: BookingSettings, booking: dict[str, Any], actor: A
 def cancel_booking(
     tenant_id: str, booking_id: str, actor: Actor, reason: str | None = None, *,
     expected_version: int | None = None, now: datetime | None = None,
-    cursor: Any = None, url: str | None = None,
+    cursor: Any = None, url: str | None = None, idempotency_key: str | None = None,
 ) -> dict[str, Any]:
-    """Cancel a pending/confirmed booking. Customer-side actors respect the cancellation cutoff."""
+    """Cancel a pending/confirmed booking. Customer-side actors respect the cancellation cutoff.
+
+    ``idempotency_key`` (optional): a repeat of the same key returns the booking as it is
+    (``replayed`` true) and changes nothing."""
     booking_id = _uuid(booking_id, "booking_id")
+    idempotency_key = _check_key(idempotency_key)
     current = _now(now)
     if reason is not None and len(reason) > 300:
         raise InvalidInput("reason must be at most 300 characters")
@@ -1313,6 +1356,8 @@ def cancel_booking(
         row = _fetch_booking(cur, booking_id, lock=True)
         if row is None:
             raise BookingNotFound("booking not found")
+        if _key_applied(cur, booking_id, "cancelled", idempotency_key):
+            return {**row, "replayed": True}
         _check_version(row, expected_version)
         if "cancelled" not in TRANSITIONS[row["status"]]:
             raise InvalidTransition(f"a {row['status']} booking cannot be cancelled")
@@ -1324,7 +1369,8 @@ def cancel_booking(
             (current, actor.cancelled_by_type, reason, booking_id))
         updated = _one(cur)
         _event(cur, booking_id, "cancelled", actor,
-               {"by": actor.cancelled_by_type, "start_at": _iso(row["start_at"])})
+               {"by": actor.cancelled_by_type, "start_at": _iso(row["start_at"]),
+                **({"idempotency_key": idempotency_key} if idempotency_key else {})})
         booking_reminders.run_safely(cur, booking_reminders.on_cancelled, updated,
                                      by_customer=actor.is_customer_side)
         return updated  # type: ignore[return-value]
@@ -1377,13 +1423,15 @@ def set_status(
 def reschedule_booking(
     tenant_id: str, booking_id: str, new_start_at: datetime, new_staff_id: str | None,
     actor: Actor, expected_version: int | None = None, *, now: datetime | None = None,
-    cursor: Any = None, url: str | None = None,
+    cursor: Any = None, url: str | None = None, idempotency_key: str | None = None,
 ) -> dict[str, Any]:
     """Move a pending/confirmed booking atomically; the booking itself never blocks its new slot.
 
-    ``new_staff_id=None`` keeps the current staff member.
+    ``new_staff_id=None`` keeps the current staff member. ``idempotency_key`` (optional): a repeat
+    of the same key returns the booking as it is (``replayed`` true) and moves nothing.
     """
     booking_id = _uuid(booking_id, "booking_id")
+    idempotency_key = _check_key(idempotency_key)
     new_start_at = _aware_utc(new_start_at, "new_start_at")
     new_staff_id = _uuid(new_staff_id, "new_staff_id") if new_staff_id else None
     current = _now(now)
@@ -1397,6 +1445,8 @@ def reschedule_booking(
         row = _fetch_booking(cur, booking_id, lock=True)
         if row is None:
             raise BookingNotFound("booking not found")
+        if _key_applied(cur, booking_id, "rescheduled", idempotency_key):
+            return {**row, "replayed": True}
         _check_version(row, expected_version)
         if row["status"] not in BLOCKING_STATUSES:
             raise InvalidTransition(f"a {row['status']} booking cannot be rescheduled")
@@ -1421,7 +1471,8 @@ def reschedule_booking(
         updated = _one(cur)
         _event(cur, booking_id, "rescheduled", actor, {
             "from_start_at": _iso(row["start_at"]), "to_start_at": _iso(new_start_at),
-            "from_staff_id": str(row["staff_id"]), "to_staff_id": target_staff})
+            "from_staff_id": str(row["staff_id"]), "to_staff_id": target_staff,
+            **({"idempotency_key": idempotency_key} if idempotency_key else {})})
         booking_reminders.run_safely(cur, booking_reminders.on_rescheduled, updated,
                                      settings.tzinfo, settings.send_window, current)
         booking_reminders.run_safely(cur, booking_reminders.on_moved, updated,

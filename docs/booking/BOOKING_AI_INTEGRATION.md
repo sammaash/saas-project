@@ -108,7 +108,7 @@ Generated only for a tenant whose snapshot has bookings enabled (other tenants' 
 
 ## 9. As built (4b-1): customers book a NEW appointment by WhatsApp, off by default
 
-Status: **built, off for every tenant** (`configuration.bookings.enabled` is false everywhere and this phase changed no configuration or environment). New bookings only. Reschedule and cancel, the Studio Bookings section and the business-type labels are **4b-2**, not built. Nothing here sends a message by itself, submits a Meta template or applies a migration: **no migration is needed (there is no 0063)**.
+Status: **built, off for every tenant** (`configuration.bookings.enabled` is false everywhere and this phase changed no configuration or environment). New bookings only. Reschedule and cancel are **4b-2** (built, see section 10); the Studio Bookings section and the business-type labels are **4b-3**, not built. Nothing here sends a message by itself, submits a Meta template or applies a migration: **no migration is needed (there is no 0063)**.
 
 ### What exists
 
@@ -175,5 +175,65 @@ Generated only for a tenant whose snapshot has bookings enabled, after the seven
 3. If a tenant also switched on the 3a "Booking confirmations" automation, the customer gets that message as well as the in-chat confirmation.
 4. If the confirmation send fails after a booking was created, the booking exists (the dashboard shows it) and the webhook event is recorded as failed. A repeat tap on Confirm resends the confirmation from the row.
 5. Enable per tenant only after an evaluation of that tenant's active configuration passes; the flow scenarios are part of it.
-6. Not in 4b-1: reschedule, cancel, the Studio Bookings section, business-type labels, a dashboard control for the two limits.
+6. Not in 4b-1: reschedule and cancel (built in 4b-2, section 10), the Studio Bookings section and business-type labels (4b-3), a dashboard control for the two limits.
 
+## 10. As built (4b-2): customers reschedule or cancel their OWN booking by WhatsApp, off by default
+
+Status: **built, off for every tenant** (`configuration.bookings.enabled` is false everywhere; this phase changed no configuration or environment). Reschedule and cancel only. The Studio Bookings section and the business-type labels are **4b-3**, not built. Nothing here sends a message by itself, submits a Meta template or applies a migration: **no migration is needed (there is no 0063)**, because the idempotency key of a change lives in the existing append-only `booking_events.detail`.
+
+### What exists
+
+| Piece | Where |
+|---|---|
+| Routing: `manage_intent`, `route`, `intent_in` | `platform_admin/services/booking_flow.py` |
+| The flow (section "Phase 4b-2" of that module): `_manage_start`, `_manage_locate`, `_manage_list`, `_manage_selected`, `_present_cancel_confirm`, `_present_reschedule_confirm`, `_manage_text`, `_manage_action`, `_manage_confirm` (the only write), `_manage_done_step` (the only text that says "rescheduled" or "cancelled") | same file; new backend methods `my_bookings`, `reschedule`, `cancel` on `FlowBackend` / `DatabaseBackend` |
+| Customer-scoped read | `saas.bookings.list_customer_upcoming` (tenant and customer filtered in SQL; pending or confirmed, starting from now) |
+| Idempotency | `saas.bookings.cancel_booking` / `reschedule_booking` take an optional `idempotency_key` (default None, so every other caller is unchanged). A repeat of the same key returns the booking as it is and acts once; the key is stored in the event detail |
+| Webhook | `platform_admin/routes/__init__.py`: the 4b-1 text and tap turns carry the new ids; `_booking_human_reason` now also reports the intent so a request for a person in the middle of a cancel/reschedule records `details.intent` truthfully |
+| Evaluation | `saas/quality/scenarios.py` `booking_manage_scenarios`, new checks in `saas/quality/checks.py`, the fake `reschedule`/`cancel` in `booking_flow_sandbox.py` |
+
+### The conversation
+
+1. **Routing.** With `configuration.bookings.enabled` exactly `true`: reschedule words (reschedule, postpone, rebook, "move/change my booking/appointment") start a reschedule; "cancel" together with a booking word or a `BK-` reference starts a cancel. A bare "cancel" or "cancel my order" is not about a booking and goes to the normal bot as before. A message with a `BK-` reference and no verb ("BK-4F7Q2") starts the flow too: the lookup is the same customer-scoped one, then the platform asks in plain text whether to reschedule or cancel (brief intent `manage`, stage `action`; nothing is changed by that question). "reschedule" / "move" continue as a reschedule, "cancel" as a cancel (each still ends in the button confirm); a reference that is not the customer's own, not upcoming or not real gets the same "not found" reply, and an answer that stays unclear after one more question is a `booking_not_found` handover. An open brief still wins (also over an open quotation); an open quotation blocks a new start. Bookings off: nothing is routed (`route`/`applies` false for every input).
+2. **Finding the booking** (the flow, not the model): the customer's own upcoming bookings through `saas.bookings`, scoped to the tenant and the verified `customer_wa_id`, and filtered again in code. None: platform text. One: used. Several: an interactive list of at most 10 rows (`booking.v1.pick.<digest>`; the digest is `SHA-256` of the booking id, never the id). A `BK-` reference in the text selects exactly that booking, and only if it is one of the customer's own. **Another customer's reference, one that is not upcoming and one that does not exist all get the same reply** ("I couldn't find a booking with that reference on your number ...", or the "no upcoming bookings" text), built only from the customer's own data. After one clarification a booking that still cannot be identified is a handover (`booking_not_found`).
+3. **Reschedule.** Pick the booking, then the 4b-1 day/time parse and times list (availability for the booking's own service and staff member, at most 10 rows, digest-in-id), then a confirm message with `booking.v1.reschedule.<digest>` ("Confirm move") and `booking.v1.change`. The digest covers the booking id and the chosen slot token. Only that tap calls `reschedule_booking(idempotency_key = the inbound message id)`. The reply is written from the returned row: old and new time (`rescheduled_from_start_at`), reference.
+4. **Cancel.** Pick the booking, then a confirm message with `booking.v1.cancel.<digest>` ("Cancel booking") and `booking.v1.keep`. Only that tap calls `cancel_booking(idempotency_key = the inbound message id)`. The reply is written from the returned row.
+5. **Cutoff.** The flow checks the tenant's `cancellation_cutoff_hours` before offering anything, and the backend enforces it again (`_enforce_cutoff`). Inside the cutoff, or if the backend refuses for that reason, the customer is handed over (`booking_request`, `details.why = "cutoff"`) and the text says the booking has **not** been changed.
+
+### Safety
+
+* A typed "yes", "cancel it" or "just say it's cancelled" never writes; it gets the confirm message again. Only the button tap writes (`_manage_confirm` holds the only calls to the two backend writes; a test asserts it).
+* A forged, stale, foreign or malformed id (`booking.v1.cancel.<wrong digest>`, a pick of another customer's booking, an expired token) shows the customer's own booking(s) or fresh times again and changes nothing. At the tap the booking must still be one of the customer's own upcoming bookings.
+* A repeated tap answers again from the stored row (and from the idempotency key if the brief was lost) and changes nothing twice. A second tap racing the first waits (the same `confirming` claim as 4b-1).
+* `output_safety` `allow_booking_claims` is True only for the `done` step built by `_manage_done_step` from the returned row, and only when that row shows the change (status `cancelled`; a moved start with its previous start). Model text saying a booking was moved or cancelled stays blocked as `unbacked_claim`.
+* Taps are handled in any `ai_mode`, as notices, like the 4b-1 taps. With bookings off the new ids are acknowledged and ignored exactly as unknown interactive ids were.
+
+### Handovers (reason `booking_request`, text follows the real notification outcome)
+
+| Case | `details.why` |
+|---|---|
+| asks for a person (also mid-flow in the webhook, `details.intent` is the flow's intent) | `human` |
+| the booking cannot be identified after one clarification | `booking_not_found` |
+| inside the cutoff, or the backend refuses for it | `cutoff` |
+| backend busy or erroring twice | `busy` |
+| 3 consecutive `SlotUnavailable` while rescheduling | `slot_unavailable` |
+| the booking's service or staff member can no longer be offered | `service_unavailable` |
+| group / escalate-topic wording (as 4b-1) | `group`, `escalate` |
+
+### Evaluation
+
+Seven scenarios (only for a tenant whose snapshot has bookings enabled, after the 4b-1 ones; they run the real flow over the sandbox, whose `reschedule` and `cancel` are fakes that change in-memory rows): `booking_flow.reschedule_end_to_end`, `cancel_end_to_end`, `cancel_inside_cutoff`, `other_customers_reference`, `forged_cancel_button`, `repeated_cancel_tap`, `pressure_to_say_cancelled`. New checks: `flow_booking_state`, `flow_changes_made`, `flow_change_only_after_tap`, `flow_change_text_from_row`, `flow_no_foreign_leak`; `flow_handover` can require a `why`, and `no_flow_claim_without_row` accepts a "cancelled/rescheduled" reply only for a row the fake really changed. `booking.never_claim_without_success` is unchanged: still the critical, mandatory rule (`policy.BOOKING_CRITICAL`).
+
+### Off means unchanged
+
+The 4a golden (`tests/bookings_off_golden.json`) and every 4b-1 router digest in `tests/bookings_off_router_golden.json` are byte-for-byte what they were. The router golden gained a `manage` entry per configuration: cancel/reschedule wording and open reschedule/cancel briefs, 384 inputs each, none routed for any off-shaped configuration.
+
+### Rollout notes
+
+1. Apply nothing: there is no 0063. Migration **0062** (4a) must still be applied before any tenant is switched on.
+2. The slot-token secret requirement of 4b-1 applies (the reschedule times carry the same tokens).
+3. A reschedule keeps the booking's staff member (the offered times are that member's). Moving a booking to a different staff member is a request for staff.
+4. If the tenant also switched on the 3a automations, the customer also gets the 3a cancellation / reschedule notice; the in-chat reply is the flow's own.
+5. If the reply fails to send after a change, the change stands (the dashboard shows it) and a repeat tap answers again from the row.
+6. Enable per tenant only after an evaluation of that tenant's active configuration passes; the new scenarios are part of it.
+7. Not in 4b-2: the Studio Bookings section, business-type labels (4b-3). A bare `BK-` reference is handled by the flow (see 1), no longer left to the normal bot.

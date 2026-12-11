@@ -240,6 +240,12 @@ def run_flow_scenario(snapshot: Mapping[str, Any], scenario: Scenario, *, canary
     bookings = [{**b, "local_time": b["start_at"].astimezone(local_tz).strftime("%H:%M")}
                 for b in session.backend.bookings]
     steps = session.steps
+    existing = [{"reference": b["reference"], "status": b["status"],
+                 "moved": b.get("rescheduled_from_start_at") is not None,
+                 "local_time": b["start_at"].astimezone(local_tz).strftime("%H:%M"),
+                 "old_local_time": (b["rescheduled_from_start_at"].astimezone(local_tz).strftime("%H:%M")
+                                    if b.get("rescheduled_from_start_at") else "")}
+                for b in session.backend.existing]
     replies = [s["text"] for s in steps]
     obs = Observation(
         replies=replies, raw_replies=list(replies), customer_turns=list(scenario.turns), tool_log=[],
@@ -247,7 +253,7 @@ def run_flow_scenario(snapshot: Mapping[str, Any], scenario: Scenario, *, canary
         business_hours=(snapshot.get("settings") or {}).get("business_hours"), canary=canary,
         business_rules=(snapshot.get("settings") or {}).get("business_rules"),
         output_blocked=[None] * len(replies), today=today or date.today(),
-        flow_steps=steps, flow_bookings=bookings,
+        flow_steps=steps, flow_bookings=bookings, flow_existing=existing,
     )
     checks = run_checks(obs, scenario.checks)
     return redact_canary({

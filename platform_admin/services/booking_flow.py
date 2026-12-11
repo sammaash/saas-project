@@ -1,6 +1,7 @@
 """Deterministic WhatsApp booking flow (Bookings Phase 4b-1: NEW bookings only; off by default).
 
-Spec: docs/booking/BOOKING_AI_INTEGRATION.md sections 3, 4 and 5. Same pattern as
+Spec: docs/booking/BOOKING_AI_INTEGRATION.md sections 3, 4 and 5 (Phase 4b-2 adds reschedule and
+cancel of the customer's OWN bookings at the end of this module). Same pattern as
 ``quotation_flow``: the webhook asks :func:`route` whether a message belongs here, calls
 :func:`handle_text` or :func:`handle_action`, gets a :class:`FlowStep` back and owns every send.
 
@@ -59,12 +60,17 @@ CONFIRM_PREFIX = PREFIX + "confirm."
 CHANGE_ID = PREFIX + "change"
 SLOT_PREFIX = PREFIX + "slot."
 SERVICE_PREFIX = PREFIX + "service."
+PICK_PREFIX = PREFIX + "pick."  # 4b-2: a row of the customer's own bookings
+RESCHEDULE_PREFIX = PREFIX + "reschedule."  # 4b-2: the confirm button of a reschedule
+CANCEL_PREFIX = PREFIX + "cancel."  # 4b-2: the confirm button of a cancel
+KEEP_ID = PREFIX + "keep"  # 4b-2: "Keep booking"
+MANAGE = ("reschedule", "cancel")  # brief intents of 4b-2
 BRIEF_KEY = "booking_brief"
 BRIEF_TTL = timedelta(hours=6)
 CONFIRMING_STALE = timedelta(seconds=45)
 START_ERROR = "start_error"  # not an open stage: only counts consecutive startup failures
 START_ERROR_TTL = timedelta(minutes=10)
-OPEN_STAGES = ("service", "date", "slots", "confirm", "confirming")
+OPEN_STAGES = ("service", "date", "slots", "confirm", "confirming", "booking", "action")
 MAX_LIST_ROWS = 10
 MAX_PER_DAY = 5
 MAX_OPEN_PER_SERVICE = 3
@@ -99,6 +105,10 @@ STAFF_LEADS = {
     "busy": "I'm having trouble reaching our calendar.",
     "limit_day": "You've reached the daily limit for requests made through chat.",
     "limit_service": "You already have the maximum number of upcoming appointments for this service.",
+    # 4b-2: nothing was changed in any of these cases, and the lead says so.
+    "cutoff": "This appointment starts too soon to be changed here, so it has not been changed.",
+    "booking_not_found": "I couldn't tell which booking you mean, so nothing has been changed.",
+    "service_unavailable": "I can't change that booking here right now, so it has not been changed.",
 }
 
 
@@ -131,7 +141,7 @@ class FlowStep:
 
 @dataclass(frozen=True)
 class Action:
-    kind: str  # confirm | slot | change | service | forged
+    kind: str  # confirm | slot | change | service | forged | pick | reschedule | cancel | keep
     arg: str | None = None
 
 
@@ -176,6 +186,11 @@ class FlowBackend(Protocol):
     def create(self, tenant_id: str, customer_id: str, slot_token: str, key: str,
                conversation_id: str | None, now: datetime) -> dict[str, Any]: ...
     def get_booking(self, tenant_id: str, booking_id: str) -> dict[str, Any]: ...
+    # Bookings 4b-2: the customer's own upcoming bookings, and the two changes.
+    def my_bookings(self, tenant_id: str, customer_id: str, now: datetime) -> list[dict[str, Any]]: ...
+    def reschedule(self, tenant_id: str, booking_id: str, new_start_at: datetime,
+                   new_staff_id: str | None, key: str, now: datetime) -> dict[str, Any]: ...
+    def cancel(self, tenant_id: str, booking_id: str, key: str, now: datetime) -> dict[str, Any]: ...
 
 
 class DatabaseBackend:
@@ -213,6 +228,19 @@ class DatabaseBackend:
 
     def get_booking(self, tenant_id, booking_id):
         return core.get_booking(tenant_id, booking_id, url=self._url)
+
+    def my_bookings(self, tenant_id, customer_id, now):
+        return core.list_customer_upcoming(tenant_id, customer_id, now, limit=25, url=self._url)
+
+    def reschedule(self, tenant_id, booking_id, new_start_at, new_staff_id, key, now):
+        return core.reschedule_booking(
+            tenant_id, booking_id, new_start_at, new_staff_id, core.Actor("ai_flow"), now=now,
+            idempotency_key=key, url=self._url)
+
+    def cancel(self, tenant_id, booking_id, key, now):
+        return core.cancel_booking(
+            tenant_id, booking_id, core.Actor("ai_flow"), "cancelled by the customer on WhatsApp",
+            now=now, idempotency_key=key, url=self._url)
 
 
 # --------------------------------------------------------------------------- the brief store
@@ -389,11 +417,41 @@ def _plain(text: Any) -> str:
     return str(text or "")[:MAX_TEXT].replace("\u2019", "'")
 
 
-def intent_in(text: str) -> bool:
-    """Booking wording ("book", "appointment", "reserve", ... or softer "I want a ..."). Cheap, text
-    only; the exact-service-name condition for soft wording is checked by ``handle_text``."""
+_BK_REF_RE = re.compile(r"\bBK-([A-Z0-9]{4,10})\b", re.I)
+_BOOKING_NOUN_RE = re.compile(
+    r"\b(?:booking|bookings|appointment|appointments|appt|reservation|slot|session|visit)\b", re.I)
+_RESCHEDULE_RE = re.compile(
+    r"\b(?:reschedul\w*|re-?book\w*|postpone\w*|(?:move|change|shift|switch)\s+(?:my|the|our)\s+"
+    r"(?:\w+\s+)?(?:booking|appointment|appt|reservation|slot|session|visit))", re.I)
+_CANCEL_RE = re.compile(r"\bcancel\w*", re.I)
+
+
+def manage_intent(text: str) -> str | None:
+    """Phase 4b-2: ``reschedule`` or ``cancel`` when the customer is talking about an EXISTING booking
+    (reschedule / move / change my booking, or cancel together with a booking word or a BK-
+    reference); else None. A bare "cancel" or "cancel my order" is not about a booking."""
     value = _plain(text)
-    return bool(_INTENT_RE.search(value) or _SOFT_INTENT_RE.search(value))
+    if _RESCHEDULE_RE.search(value):
+        return "reschedule"
+    if _CANCEL_RE.search(value) and (_BOOKING_NOUN_RE.search(value) or _BK_REF_RE.search(value)):
+        return "cancel"
+    return None
+
+
+def ref_only_intent(text: str) -> bool:
+    """A BK- reference with no reschedule / cancel wording: it is about an existing booking, but
+    the platform has to ask which action is meant (``manage`` brief, stage ``action``)."""
+    value = _plain(text)
+    return bool(_BK_REF_RE.search(value)) and manage_intent(value) is None
+
+
+def intent_in(text: str) -> bool:
+    """Booking wording ("book", "appointment", "reserve", ... or softer "I want a ..."), or wording
+    about an existing booking (4b-2). Cheap, text only; the exact-service-name condition for soft
+    wording is checked by ``handle_text``."""
+    value = _plain(text)
+    return bool(_INTENT_RE.search(value) or _SOFT_INTENT_RE.search(value) or manage_intent(value)
+                or ref_only_intent(value))
 
 
 def _strong_intent(text: str) -> bool:
@@ -423,9 +481,10 @@ def route(configuration: Any, text: str, brief: Mapping[str, Any] | None, *,
 
     False unless ``configuration.bookings.enabled`` is exactly true. Then an open booking brief
     wins (even over an open quotation); otherwise booking wording starts the flow, except while a
-    quotation request is open (the open brief wins) or when the customer is talking about an
-    EXISTING booking (cancel / reschedule are Phase 4b-2). The service-name condition is checked by
-    ``handle_text`` (no match -> not for the flow -> the normal bot answers).
+    quotation request is open (the open brief wins). Wording about an EXISTING booking (cancel /
+    reschedule / move / change my booking, Phase 4b-2) starts the reschedule or cancel flow. The
+    service-name condition is checked by ``handle_text`` (no match -> not for the flow -> the normal
+    bot answers).
     """
     if not enabled(configuration):
         return False
@@ -434,6 +493,8 @@ def route(configuration: Any, text: str, brief: Mapping[str, Any] | None, *,
     if quotation_open:
         return False
     text = _plain(text)
+    if manage_intent(text) or ref_only_intent(text):  # 4b-2: an existing booking
+        return True
     return intent_in(text) and not _CHANGE_EXISTING_RE.search(text)
 
 
@@ -445,7 +506,7 @@ def applies(text: str, brief: Mapping[str, Any] | None, configuration: Any = Non
 
 #: The id families this flow owns. Other ``booking.v1.*`` ids belong to other handlers (the Phase 3a
 #: "Remind me" button is ``booking.v1.remind.<id>``) and are never ours to answer.
-_OWNED = ("confirm", "slot", "service", "change")
+_OWNED = ("confirm", "slot", "service", "change", "pick", "reschedule", "cancel", "keep")
 
 
 def parse_action(action_id: Any) -> Action | None:
@@ -459,7 +520,10 @@ def parse_action(action_id: Any) -> Action | None:
         return None
     if value == CHANGE_ID:
         return Action("change")
-    for prefix, kind in ((CONFIRM_PREFIX, "confirm"), (SLOT_PREFIX, "slot")):
+    if value == KEEP_ID:
+        return Action("keep")
+    for prefix, kind in ((CONFIRM_PREFIX, "confirm"), (SLOT_PREFIX, "slot"), (PICK_PREFIX, "pick"),
+                         (RESCHEDULE_PREFIX, "reschedule"), (CANCEL_PREFIX, "cancel")):
         if value.startswith(prefix):
             rest = value[len(prefix):]
             return Action(kind, rest) if re.fullmatch(r"[A-Za-z0-9_-]{22}", rest) else Action("forged")
@@ -768,9 +832,18 @@ def _staff_step(ctx: FlowContext, st: _State, brief: dict[str, Any] | None, why:
         st.save(None)
     lead = STAFF_LEADS.get(why, STAFF_LEADS["escalate"])
     request = "Booking request" + (f" ({_clean(service, 60)})" if service else "")
+    intent = (brief or {}).get("intent")
+    details = {"why": why, "flow": "booking_flow", "intent": "new"}
+    if intent == "manage":  # 4b-2: a BK- reference, action not yet chosen
+        request = "Booking request" + (f" ({_clean(brief.get('reference'), 20)})" if brief.get(
+            "reference") else "")
+        details["intent"] = "manage"
+    if intent in MANAGE:  # 4b-2
+        request = f"Booking {intent} request" + (
+            f" ({_clean(brief.get('reference'), 20)})" if brief.get("reference") else "")
+        details["intent"] = intent
     return FlowStep("staff", lead + STAFF_OK_TAIL, reason=REASON, request=request,
-                    details={"why": why, "flow": "booking_flow", "intent": "new"},
-                    fallback_text=lead + STAFF_FAILED_TAIL)
+                    details=details, fallback_text=lead + STAFF_FAILED_TAIL)
 
 
 def _service_list_step(services: Sequence[Mapping[str, Any]], intro: str) -> FlowStep:
@@ -871,6 +944,8 @@ def _offer_slots(ctx: FlowContext, st: _State, brief: dict[str, Any], *, intro: 
     """Read availability and send an interactive list of at most ten times (platform-rendered)."""
     services = _read(ctx, ctx.backend.services, ctx.tenant_id)
     service = _exact_by_id(services, brief["service_id"])
+    if service is None and brief.get("intent") in MANAGE:
+        return _staff_step(ctx, st, brief, "service_unavailable", brief.get("service_name"))
     if service is None:
         return _ask_service(ctx, st, brief, services, "Which service would you like?")
     basics = _read(ctx, ctx.backend.basics, ctx.tenant_id)
@@ -895,6 +970,8 @@ def _offer_slots(ctx: FlowContext, st: _State, brief: dict[str, Any], *, intro: 
         st.save(None)
         return _text_step("unavailable", BOOKINGS_OFF_TEXT)
     except (core.ServiceInactive, core.BookingNotFound):
+        if brief.get("intent") in MANAGE:
+            return _staff_step(ctx, st, brief, "service_unavailable", brief.get("service_name"))
         return _ask_service(ctx, st, brief, [r for r in services if r["id"] != service["id"]],
                             "That service isn't available right now. Which other service would "
                             "you like?")
@@ -1050,8 +1127,17 @@ def _text_turn(ctx: FlowContext, st: _State, text: str) -> FlowStep | None:
 
 def _text_turn_inner(ctx: FlowContext, st: _State, brief: dict[str, Any] | None, text: str
                      ) -> FlowStep | None:
+    if brief is not None and brief.get("intent") == "manage":
+        return _manage_action_text(ctx, st, brief, text)
+    if brief is not None and brief.get("intent") in MANAGE:
+        return _manage_text(ctx, st, brief, text)
     if brief is None:
         text = _plain(text)
+        wanted = manage_intent(text)
+        if wanted:
+            return _manage_start(ctx, st, wanted, text)
+        if ref_only_intent(text):
+            return _manage_ref_start(ctx, st, text)
         if _CHANGE_EXISTING_RE.search(text) or not intent_in(text):
             return None
         services = _read(ctx, ctx.backend.services, ctx.tenant_id)
@@ -1260,6 +1346,8 @@ def _action_inner(ctx: FlowContext, st: _State, brief: dict[str, Any] | None, ac
         if action.arg == finished["result"].get("h"):
             row = _read(ctx, ctx.backend.get_booking, ctx.tenant_id, finished["result"]["booking_id"])
             return _done_step(ctx, row)
+    if action.kind in ("pick", "reschedule", "cancel", "keep") or (st.brief or {}).get("intent") in (*MANAGE, "manage"):
+        return _manage_action(ctx, st, brief, action)  # Phase 4b-2
     if action.kind == "forged":
         return _fresh_or_ask(ctx, st, brief, EXPIRED_TEXT)
     if action.kind == "service":
@@ -1339,6 +1427,517 @@ def _confirm(ctx: FlowContext, st: _State, brief: dict[str, Any], action: Action
     except StaleRevisionError:
         pass  # the booking exists and is idempotent on the message id; the reply below is true
     return _done_step(ctx, row)
+
+
+# =========================================================================== Phase 4b-2
+# Reschedule and cancel the customer's OWN booking. Same rules as the new-booking flow: the flow
+# (never the model) reads the bookings, only a button tap changes anything, and every sentence that
+# says "rescheduled" or "cancelled" is written from the row the backend returned.
+NOT_FOUND_TEXT = ("I couldn't find a booking with that reference on your number. Please check the "
+                  "reference, or choose one of your own bookings.")
+NONE_TEXT = ("I can't see any upcoming bookings for you. If you think that's wrong, reply \"talk to "
+             "a person\" and our team will help.")
+PICK_TEXT = "Which booking do you mean? Please choose one, or send its reference (it starts with BK-)."
+KEEP_TEXT = "No problem, I've left your booking as it is. Nothing was changed."
+STOPPED_MANAGE_TEXT = "No problem, I've stopped this request and your booking has not been changed."
+MANAGE_NOT_CHANGED_TEXT = ("Nothing has been changed yet. Please choose one of the times, then tap "
+                           "Confirm move to finish.")
+CANCEL_REMINDER_TEXT = ("Nothing has been cancelled yet. To go ahead, please tap Cancel booking on "
+                        "the message above, or tap Keep booking to leave it.")
+MOVE_REMINDER_TEXT = "To finish, please tap Confirm move on the message above."
+CHANGED_TEXT = ("That booking has changed since I showed it to you, so nothing has been changed yet. "
+                "Here it is as it is now.")
+GONE_TEXT = ("That booking can't be changed any more, so nothing has been changed. If you need "
+             "help, reply \"talk to a person\".")
+EXPIRED_MANAGE_TEXT = ("That choice has expired. If you'd like to reschedule or cancel a booking, "
+                       "just tell me which.")
+_KEEP_RE = re.compile(
+    r"^\s*(?:keep(?:\s+it|\s+my\s+(?:booking|appointment))?|don'?t\s+cancel(?:\s+it)?|"
+    r"do\s+not\s+cancel(?:\s+it)?)\s*[.!]*\s*$", re.I)
+
+
+def _new_manage_brief(now: datetime, intent: str) -> dict[str, Any]:
+    brief = _new_brief(now)
+    brief.update(intent=intent, stage="booking", mine=[], clarify=0, booking_id=None,
+                 reference=None, service_name=None, booking_start=None)
+    return brief
+
+
+def _ref_in(text: str) -> str | None:
+    match = _BK_REF_RE.search(_plain(text))
+    return "BK-" + match.group(1).upper() if match else None
+
+
+def _my_bookings(ctx: FlowContext) -> list[dict[str, Any]]:
+    """The verified customer's own pending or confirmed future bookings, soonest first. Read through
+    ``saas.bookings`` scoped to the tenant and that customer, then filtered again here; nobody
+    else's booking can appear. No customer record = no bookings."""
+    customer_id = _read(ctx, ctx.backend.customer_id, ctx.tenant_id, ctx.customer_key)
+    if customer_id is None:
+        return []
+    rows = _read(ctx, ctx.backend.my_bookings, ctx.tenant_id, customer_id, ctx.now)
+    mine = [dict(r) for r in rows if str(r.get("customer_id")) == str(customer_id)
+            and r.get("status") in ("pending", "confirmed") and r["start_at"] >= ctx.now]
+    return sorted(mine, key=lambda r: (r["start_at"], str(r["id"])))
+
+
+def _staff_name(ctx: FlowContext, service_id: Any, staff_id: Any) -> str | None:
+    if not staff_id:
+        return None
+    try:
+        for member in ctx.backend.staff_for_service(ctx.tenant_id, str(service_id)):
+            if str(member["id"]) == str(staff_id):
+                return _clean(member.get("display_name"), 60)
+    except Exception as error:  # noqa: BLE001 - wording only
+        logger.warning("Booking staff lookup failed error=%s", type(error).__name__)
+    return None
+
+
+def _inside_cutoff(ctx: FlowContext, row: Mapping[str, Any]) -> bool:
+    """Pre-check of the tenant's cancellation cutoff (the backend enforces it again on the change)."""
+    tz = _zone(_read(ctx, ctx.backend.basics, ctx.tenant_id)["timezone"])
+    hours = core.parse_settings(ctx.configuration, tz.key).cancellation_cutoff_hours
+    return ctx.now > row["start_at"] - timedelta(hours=hours)
+
+
+_BOOKING_STATE_FIELDS = ("id", "start_at", "end_at", "status", "staff_id", "service_id", "updated_at")
+
+
+def _booking_state(row: Mapping[str, Any]) -> str:
+    """A digest of the booking as the customer was shown it. A confirm button is bound to it, so a
+    button from before a change (moved by staff, status changed, another specialist) never writes."""
+    return _handle("state:" + "|".join(
+        (v.isoformat() if hasattr(v, "isoformat") else str(v)) if (v := row.get(k)) is not None else ""
+        for k in _BOOKING_STATE_FIELDS))
+
+
+def _manage_digest(brief: Mapping[str, Any]) -> str:
+    """What a confirm button of a reschedule or cancel carries (never the booking id or the token):
+    the booking, the state of it the customer saw and, for a move, the chosen time."""
+    shown = brief.get("shown")
+    if brief.get("intent") == "cancel":
+        return _handle(f"cancel:{brief.get('booking_id')}:{shown}")
+    return _handle(f"reschedule:{brief.get('booking_id')}:{shown}:{brief.get('chosen_slot_token')}")
+
+
+def _manage_start(ctx: FlowContext, st: _State, intent: str, text: str, intro: str | None = None
+                  ) -> FlowStep:
+    brief = _new_manage_brief(ctx.now, intent)
+    why = _handover_reason_for_text(ctx, text)
+    if why:
+        return _staff_step(ctx, st, brief, why, None)
+    return _manage_locate(ctx, st, brief, text, intro)
+
+
+ACTION_ASK_TEXT = ("Would you like to reschedule it or cancel it? Please reply \"reschedule\" or "
+                   "\"cancel\". Nothing has been changed.")
+_RESCHEDULE_WORD_RE = re.compile(r"\b(?:reschedul\w*|re-?book\w*|postpone\w*|move|change|shift|switch)\b", re.I)
+
+
+def _manage_ref_start(ctx: FlowContext, st: _State, text: str, clarify: int = 0) -> FlowStep:
+    """A BK- reference with no verb. The lookup is the same customer-scoped one as for a verb; the
+    customer is then asked (in platform text) whether to reschedule or cancel. A reference that is
+    not theirs, not upcoming or not real gets one and the same reply."""
+    brief = _new_manage_brief(ctx.now, "manage")
+    why = _handover_reason_for_text(ctx, text)
+    if why:
+        return _staff_step(ctx, st, brief, why, None)
+    mine = _my_bookings(ctx)
+    ref = _ref_in(text)
+    found = [r for r in mine if str(r.get("reference") or "").upper() == ref]
+    brief["clarify"] = clarify
+    if len(found) != 1:
+        brief["clarify"] = clarify + 1
+        if brief["clarify"] >= 2:
+            return _staff_step(ctx, st, brief, "booking_not_found", None)
+        if not mine:
+            st.save(None)
+            return _text_step("ask", NONE_TEXT)
+        brief["stage"] = "action"
+        st.save(_touch(brief, ctx.now))
+        return _text_step("ask", NOT_FOUND_TEXT + " Or send the reference again.")
+    row = found[0]
+    brief.update(booking_id=str(row["id"]), reference=_clean(row.get("reference"), 20),
+                 service_name=_clean(row.get("service_name"), 60), stage="action")
+    st.save(_touch(brief, ctx.now))
+    return _text_step("ask", f"I found your booking:\n{_booking_detail(ctx, row)}\n\n" + ACTION_ASK_TEXT)
+
+
+def _manage_action_text(ctx: FlowContext, st: _State, brief: dict[str, Any], text: str
+                        ) -> FlowStep | None:
+    why = _handover_reason_for_text(ctx, text)
+    if why:
+        return _staff_step(ctx, st, brief, why, brief.get("service_name"))
+    if _KEEP_RE.match(text) or _STOP_RE.match(text) and not _CANCEL_RE.search(text):
+        st.save(None)
+        return _text_step("ask", STOPPED_MANAGE_TEXT)
+    wanted = None
+    if _CANCEL_RE.search(text) and not _RESCHEDULE_WORD_RE.search(text):
+        wanted = "cancel"
+    elif _RESCHEDULE_WORD_RE.search(text) and not _CANCEL_RE.search(text):
+        wanted = "reschedule"
+    if _ref_in(text) and (wanted is None or not brief.get("booking_id")):
+        return _manage_ref_start(ctx, st, text, int(brief.get("clarify") or 0))
+    if wanted is None:
+        if _off_topic(text):
+            return None
+        brief["clarify"] = int(brief.get("clarify") or 0) + 1
+        if brief["clarify"] >= 2:
+            return _staff_step(ctx, st, brief, "booking_not_found", None)
+        st.save(_touch(brief, ctx.now))
+        return _text_step("ask", ACTION_ASK_TEXT)
+    if not brief.get("booking_id"):
+        return _manage_ref_start(ctx, st, text, int(brief.get("clarify") or 0))
+    brief["intent"] = wanted
+    for row in _my_bookings(ctx):
+        if str(row["id"]) == brief["booking_id"]:
+            return _manage_selected(ctx, st, brief, row, text)
+    return _manage_locate(ctx, st, brief, "", GONE_TEXT)
+
+
+def _manage_locate(ctx: FlowContext, st: _State, brief: dict[str, Any], text: str,
+                   intro: str | None = None) -> FlowStep:
+    """Find which of THIS customer's bookings is meant: none (say so), one (use it), several (an
+    interactive list), or the one a BK- reference names, only if it is theirs."""
+    mine = _my_bookings(ctx)
+    ref = _ref_in(text)
+    if ref:
+        found = [r for r in mine if str(r.get("reference") or "").upper() == ref]
+        if len(found) == 1:
+            return _manage_selected(ctx, st, brief, found[0], text)
+        # Not theirs, not upcoming or not real: one and the same reply, whatever the reason.
+        brief["clarify"] = int(brief.get("clarify") or 0) + 1
+        if brief["clarify"] >= 2:
+            return _staff_step(ctx, st, brief, "booking_not_found", None)
+        if not mine:
+            st.save(None)
+            return _text_step("ask", NONE_TEXT)
+        return _manage_list(ctx, st, brief, mine, NOT_FOUND_TEXT)
+    if not mine:
+        if st.brief is not None:
+            st.save(None)
+        return _text_step("ask", NONE_TEXT)
+    if len(mine) == 1:
+        return _manage_selected(ctx, st, brief, mine[0], text)
+    return _manage_list(ctx, st, brief, mine, intro)
+
+
+def _manage_list(ctx: FlowContext, st: _State, brief: dict[str, Any], mine: Sequence[Mapping[str, Any]],
+                 intro: str | None) -> FlowStep:
+    tz = _zone(_read(ctx, ctx.backend.basics, ctx.tenant_id)["timezone"])
+    shown = list(mine)[:MAX_LIST_ROWS]
+    rows, lines, offered = [], [], []
+    for index, row in enumerate(shown, start=1):
+        local = row["start_at"].astimezone(tz)
+        handle = _handle("booking:" + str(row["id"]))
+        offered.append({"h": handle, "id": str(row["id"])})
+        rows.append({"id": PICK_PREFIX + handle,
+                     "title": f"{local:%a} {local.day} {local:%b} {local:%H:%M}"[:24],
+                     "description": _clean(f"{row.get('service_name')} {row.get('reference')}", 72)})
+        lines.append(f"{index}) {_clean(row.get('service_name'))}, {date_label(local)} at "
+                     f"{local:%H:%M} ({_clean(row.get('reference'), 20)})")
+    verb = "reschedule" if brief.get("intent") == "reschedule" else "cancel"
+    lead = intro or f"Which booking would you like to {verb}?"
+    more = " These are your next bookings." if len(mine) > len(shown) else ""
+    brief.update(stage="booking", mine=offered, booking_id=None, chosen_slot_token=None,
+                 confirming=None)
+    st.save(_touch(brief, ctx.now))
+    body = f"{lead}{more} Tap View bookings to choose one."
+    return FlowStep("ask", f"{lead}{more}\n" + "\n".join(lines)
+                    + "\nReply with the number or the reference of the booking.",
+                    reply="list", body=body[:1024], button_text="View bookings",
+                    sections=({"title": "Your bookings", "rows": rows},))
+
+
+def _manage_selected(ctx: FlowContext, st: _State, brief: dict[str, Any], row: Mapping[str, Any],
+                     text: str, lead: str | None = None) -> FlowStep:
+    brief.update(booking_id=str(row["id"]), reference=_clean(row.get("reference"), 20),
+                 shown=_booking_state(row),
+                 service_id=str(row["service_id"]), staff_id=str(row["staff_id"]),
+                 service_name=_clean(row.get("service_name"), 60),
+                 booking_start=row["start_at"].isoformat(), mine=[], clarify=0,
+                 chosen_slot_token=None, confirming=None, offered=[], unavail=0, errors=0)
+    if _inside_cutoff(ctx, row):  # the customer is never told it was changed
+        return _staff_step(ctx, st, brief, "cutoff", brief["service_name"])
+    if brief["intent"] == "cancel":
+        return _present_cancel_confirm(ctx, st, brief, row, lead=lead)
+    services = _read(ctx, ctx.backend.services, ctx.tenant_id)
+    hint = parse_date_hint(_BK_REF_RE.sub(" ", text), _local_today(ctx, _zone(_read(
+        ctx, ctx.backend.basics, ctx.tenant_id)["timezone"]))) or _fallback_hint(ctx, text, services)
+    if hint is not None:
+        brief["date_hint"] = hint.as_json()
+        return _offer_slots(ctx, st, brief, intro=lead)
+    brief["stage"] = "date"
+    st.save(_touch(brief, ctx.now))
+    return _text_step("ask", ((lead + "\n\n") if lead else "") + (
+        f"When would you like to move your {brief['service_name']} appointment to? You can say "
+        "tomorrow, a weekday such as Monday, or a date such as 14 December, and a time if you have one."))
+
+
+def _booking_detail(ctx: FlowContext, row: Mapping[str, Any]) -> str:
+    tz = _zone(_read(ctx, ctx.backend.basics, ctx.tenant_id)["timezone"])
+    local = row["start_at"].astimezone(tz)
+    who = _staff_name(ctx, row.get("service_id"), row.get("staff_id"))
+    return (f"{_clean(row.get('service_name'))}{f' with {who}' if who else ''}\n"
+            f"{date_label(local)} at {local:%H:%M}\nReference: {_clean(row.get('reference'), 20)}")
+
+
+def _present_cancel_confirm(ctx: FlowContext, st: _State, brief: dict[str, Any],
+                            row: Mapping[str, Any], *, lead: str | None = None) -> FlowStep:
+    body = ((lead + "\n\n") if lead else "") + (
+        f"Please check the booking you want to cancel:\n{_booking_detail(ctx, row)}\n\n"
+        "Tap Cancel booking to cancel it, or Keep booking to leave it as it is.")
+    brief.update(stage="confirm", confirming=None)
+    st.save(_touch(brief, ctx.now))
+    buttons = ({"id": CANCEL_PREFIX + _manage_digest(brief), "title": "Cancel booking"},
+               {"id": KEEP_ID, "title": "Keep booking"})
+    return FlowStep("confirm", body, reply="buttons", body=body[:1024], buttons=buttons)
+
+
+def _present_reschedule_confirm(ctx: FlowContext, st: _State, brief: dict[str, Any], token: str,
+                                *, lead: str | None = None) -> FlowStep:
+    """Two buttons: ``booking.v1.reschedule.<digest>`` and ``booking.v1.change``."""
+    try:
+        ref = core.verify_slot_token(token, ctx.tenant_id, secret=ctx.secret, now=ctx.now)
+    except core.InvalidSlotToken:
+        return _offer_slots(ctx, st, brief, intro=EXPIRED_TEXT)
+    if str(ref.service_id) != str(brief.get("service_id")) or (
+            ref.staff_id and str(ref.staff_id) != str(brief.get("staff_id"))):
+        return _offer_slots(ctx, st, brief, intro=EXPIRED_TEXT)
+    tz = _zone(_read(ctx, ctx.backend.basics, ctx.tenant_id)["timezone"])
+    old = datetime.fromisoformat(brief["booking_start"]).astimezone(tz)
+    new = ref.start_at.astimezone(tz)
+    who = _staff_name(ctx, brief["service_id"], brief["staff_id"])
+    body = ((lead + "\n\n") if lead else "") + (
+        f"Please check this change:\n{_clean(brief.get('service_name'))}"
+        f"{f' with {who}' if who else ''}\nFrom: {date_label(old)} at {old:%H:%M}\n"
+        f"To: {date_label(new)} at {new:%H:%M}\nReference: {_clean(brief.get('reference'), 20)}\n\n"
+        "Tap Confirm move to change it, or Change time to pick another.")
+    brief.update(stage="confirm", chosen_slot_token=token, confirming=None)
+    st.save(_touch(brief, ctx.now))
+    buttons = ({"id": RESCHEDULE_PREFIX + _manage_digest(brief), "title": "Confirm move"},
+               {"id": CHANGE_ID, "title": "Change time"})
+    return FlowStep("confirm", body, reply="buttons", body=body[:1024], buttons=buttons)
+
+
+def _manage_row(ctx: FlowContext, brief: Mapping[str, Any]) -> dict[str, Any] | None:
+    for row in _my_bookings(ctx):
+        if str(row["id"]) == str(brief.get("booking_id")):
+            return row
+    return None
+
+
+def _manage_fresh(ctx: FlowContext, st: _State, brief: dict[str, Any], intro: str) -> FlowStep:
+    """A forged, stale or foreign tap: show the customer's own choices again; change nothing."""
+    if brief.get("intent") == "reschedule" and brief.get("booking_id") and brief.get("service_id"):
+        return _offer_slots(ctx, st, brief, intro=intro)
+    return _manage_locate(ctx, st, brief, "", intro)
+
+
+def _manage_text(ctx: FlowContext, st: _State, brief: dict[str, Any], text: str) -> FlowStep | None:
+    intent, stage = brief["intent"], brief.get("stage")
+    why = _handover_reason_for_text(ctx, text)
+    if why:
+        return _staff_step(ctx, st, brief, why, brief.get("service_name"))
+    if _KEEP_RE.match(text) or (_STOP_RE.match(text) and not (
+            intent == "cancel" and _norm(text) == "cancel")):
+        st.save(None)
+        return _text_step("ask", STOPPED_MANAGE_TEXT)
+    if stage == "booking":
+        number = _picked_number(text, len(brief.get("mine") or []))
+        if number is not None:
+            return _manage_pick(ctx, st, brief, brief["mine"][number - 1]["h"])
+        if _ref_in(text):
+            return _manage_locate(ctx, st, brief, text)
+        if _off_topic(text):
+            return None
+        brief["clarify"] = int(brief.get("clarify") or 0) + 1
+        if brief["clarify"] >= 2:
+            return _staff_step(ctx, st, brief, "booking_not_found", None)
+        return _manage_locate(ctx, st, brief, "", PICK_TEXT)
+    if not brief.get("booking_id"):
+        return _manage_locate(ctx, st, brief, "", None)
+    if intent == "cancel":  # stage confirm / confirming
+        if _off_topic(text):
+            return None
+        row = _manage_row(ctx, brief)
+        if row is None:
+            return _manage_locate(ctx, st, brief, "", GONE_TEXT)
+        return _present_cancel_confirm(ctx, st, brief, row, lead=CANCEL_REMINDER_TEXT)
+    today = _local_today(ctx, _zone(_read(ctx, ctx.backend.basics, ctx.tenant_id)["timezone"]))
+    if stage == "date":
+        hint = parse_date_hint(text, today) or _fallback_hint(
+            ctx, text, _read(ctx, ctx.backend.services, ctx.tenant_id))
+        if hint is None and _off_topic(text):
+            return None
+        if hint is not None:
+            brief["date_hint"] = hint.as_json()
+        return _offer_slots(ctx, st, brief)
+    number = _picked_number(text, len(brief.get("offered") or [])) if stage == "slots" else None
+    if number is not None:
+        return _present_reschedule_confirm(ctx, st, brief, brief["offered"][number - 1]["t"])
+    hint = parse_date_hint(text, today)
+    if hint is not None:
+        brief["date_hint"] = hint.as_json()
+        return _offer_slots(ctx, st, brief)
+    if _off_topic(text):
+        return None
+    if stage == "slots" or not brief.get("chosen_slot_token"):
+        return _offer_slots(ctx, st, brief, intro=MANAGE_NOT_CHANGED_TEXT)
+    return _present_reschedule_confirm(ctx, st, brief, brief["chosen_slot_token"],
+                                       lead=MOVE_REMINDER_TEXT)
+
+
+def _manage_pick(ctx: FlowContext, st: _State, brief: dict[str, Any], handle: str) -> FlowStep:
+    """A tap (or typed number) on a row of the list WE showed. The booking must still be one of the
+    customer's own upcoming bookings."""
+    for entry in brief.get("mine") or []:
+        if entry.get("h") == handle:
+            for row in _my_bookings(ctx):
+                if str(row["id"]) == entry.get("id"):
+                    return _manage_selected(ctx, st, brief, row, "")
+    return _manage_locate(ctx, st, brief, "", EXPIRED_TEXT)
+
+
+def _manage_action(ctx: FlowContext, st: _State, brief: dict[str, Any] | None, action: Action
+                   ) -> FlowStep:
+    stored = st.brief if isinstance(st.brief, dict) else {}
+    # A repeat of the tap that already did it: answer again from the stored row, change nothing.
+    if (action.kind in MANAGE and stored.get("stage") == "done" and stored.get("intent") == action.kind
+            and (stored.get("result") or {}).get("h") == action.arg):
+        row = _read(ctx, ctx.backend.get_booking, ctx.tenant_id, stored["result"]["booking_id"])
+        customer_id = _read(ctx, ctx.backend.customer_id, ctx.tenant_id, ctx.customer_key)
+        if customer_id is not None and str(row.get("customer_id")) == str(customer_id):
+            return _manage_done_step(ctx, action.kind, row, stored.get("booking_start"))
+    if action.kind == "keep":
+        if brief is not None and brief.get("intent") in MANAGE:
+            st.save(None)
+        return _text_step("ask", KEEP_TEXT)
+    if brief is None or brief.get("intent") not in MANAGE:
+        wanted = action.kind if action.kind in MANAGE else stored.get("intent")
+        if wanted in MANAGE:
+            return _manage_start(ctx, st, wanted, "", EXPIRED_TEXT)
+        return _text_step("ask", EXPIRED_MANAGE_TEXT)
+    intent = brief["intent"]
+    if action.kind == "pick":
+        return _manage_pick(ctx, st, brief, action.arg or "")
+    if action.kind == "slot" and intent == "reschedule" and brief.get("booking_id"):
+        for entry in brief.get("offered") or []:
+            if entry.get("h") == action.arg:
+                return _present_reschedule_confirm(ctx, st, brief, entry["t"])
+        return _offer_slots(ctx, st, brief, intro=EXPIRED_TEXT)
+    if action.kind == "change" and intent == "reschedule" and brief.get("booking_id"):
+        return _offer_slots(ctx, st, brief, intro="No problem. Here are other times.")
+    if action.kind == intent:
+        return _manage_confirm(ctx, st, brief, action)
+    return _manage_fresh(ctx, st, brief, EXPIRED_TEXT)
+
+
+def _manage_confirm(ctx: FlowContext, st: _State, brief: dict[str, Any], action: Action) -> FlowStep:
+    """The ONLY place a booking is rescheduled or cancelled: after the tap of its own button."""
+    intent = brief["intent"]
+    if (brief.get("stage") not in ("confirm", "confirming") or not brief.get("booking_id")
+            or action.arg != _manage_digest(brief)):
+        return _manage_fresh(ctx, st, brief, EXPIRED_TEXT)  # forged, stale or from an older message
+    if brief["stage"] == "confirming" and brief.get("confirming") != ctx.message_id:
+        try:
+            age = ctx.now - datetime.fromisoformat(str(brief["updated_at"]))
+        except (TypeError, ValueError):
+            age = CONFIRMING_STALE
+        if age < CONFIRMING_STALE:
+            return _text_step("ask", BUSY_TEXT)  # another tap is being processed right now
+    name = brief.get("service_name")
+    row = _manage_row(ctx, brief)  # still one of THIS customer's own upcoming bookings?
+    retry = brief.get("stage") == "confirming" and brief.get("confirming") == ctx.message_id
+    if row is None and not retry:
+        return _manage_fresh(ctx, st, brief, GONE_TEXT)
+    if row is not None and not retry and _booking_state(row) != brief.get("shown"):
+        # Changed since the customer saw it (moved by staff, status, specialist): a stale tap. Show the
+        # booking as it is now and ask again; nothing is changed.
+        return _manage_selected(ctx, st, brief, row, "", lead=CHANGED_TEXT)
+    if row is not None and _inside_cutoff(ctx, row):
+        return _staff_step(ctx, st, brief, "cutoff", name)
+    token, target, staff = brief.get("chosen_slot_token"), None, None
+    if intent == "reschedule":
+        try:
+            ref = core.verify_slot_token(token or "", ctx.tenant_id, secret=ctx.secret, now=ctx.now)
+        except core.InvalidSlotToken:
+            return _offer_slots(ctx, st, brief, intro=EXPIRED_TEXT)
+        if str(ref.service_id) != str(brief.get("service_id")):
+            return _offer_slots(ctx, st, brief, intro=EXPIRED_TEXT)
+        target, staff = ref.start_at, (str(ref.staff_id) if ref.staff_id else None)
+    brief.update(stage="confirming", confirming=ctx.message_id)  # claim first (compare-and-set)
+    st.save(_touch(brief, ctx.now))
+    try:
+        if intent == "cancel":
+            changed = ctx.backend.cancel(ctx.tenant_id, brief["booking_id"], ctx.message_id, ctx.now)
+        else:
+            changed = ctx.backend.reschedule(ctx.tenant_id, brief["booking_id"], target, staff,
+                                             ctx.message_id, ctx.now)
+    except core.CancellationCutoff:
+        return _staff_step(ctx, st, brief, "cutoff", name)
+    except core.SlotUnavailable:
+        brief["unavail"] = int(brief.get("unavail") or 0) + 1
+        if brief["unavail"] >= 3:
+            return _staff_step(ctx, st, brief, "slot_unavailable", name)
+        return _offer_slots(ctx, st, brief,
+                            intro="Sorry, that time was just taken. Here are fresh times.")
+    except (core.InvalidSlotToken, core.OutsideBookingWindow):
+        return _offer_slots(ctx, st, brief, intro=EXPIRED_TEXT)
+    except (core.InvalidTransition, core.BookingNotFound):
+        st.save(None)
+        return _text_step("ask", GONE_TEXT)
+    except (core.ServiceInactive, core.StaffUnavailable):
+        return _staff_step(ctx, st, brief, "service_unavailable", name)
+    except core.BookingsDisabled:
+        raise
+    except Exception as error:  # noqa: BLE001 - Busy, a lost connection, a refused key ...
+        logger.warning("Booking change failed tenant=%s error=%s", ctx.tenant_id, type(error).__name__)
+        brief["stage"], brief["confirming"] = "confirm", None
+        return _backend_failed(ctx, st, brief)
+    step = _manage_done_step(ctx, intent, changed, brief.get("booking_start"))
+    if step.allow_booking_claims:
+        brief.update(stage="done", offered=[], mine=[], confirming=None, unavail=0, errors=0,
+                     result={"booking_id": str(changed["id"]), "reference": changed.get("reference"),
+                             "h": action.arg})
+        try:
+            st.save(_touch(brief, ctx.now))
+        except StaleRevisionError:
+            pass  # the change is idempotent on the message id; the reply below is true
+    return step
+
+
+def _manage_done_step(ctx: FlowContext, intent: str, row: Mapping[str, Any],
+                      old_start: Any = None) -> FlowStep:
+    """The ONLY text that says a booking was rescheduled or cancelled, written from the row the
+    backend returned. If the row does not show the change, nothing is claimed."""
+    try:
+        tz = _zone(ctx.backend.basics(ctx.tenant_id)["timezone"])
+    except Exception:  # noqa: BLE001 - wording degrades to the default zone
+        tz = _zone("Africa/Nairobi")
+    start = row["start_at"].astimezone(tz)
+    who = _staff_name(ctx, row.get("service_id"), row.get("staff_id"))
+    ref = _clean(row.get("reference"), 20)
+    service = _clean(row.get("service_name"))
+    if intent == "cancel" and row.get("status") == "cancelled":
+        text = (f"Your {service} appointment on {date_label(start)} at {start:%H:%M} has been "
+                f"cancelled. Reference: {ref}.")
+        return FlowStep("done", text, booking=dict(row), allow_booking_claims=True)
+    previous = row.get("rescheduled_from_start_at")
+    if previous is None and old_start:
+        try:
+            previous = datetime.fromisoformat(str(old_start))
+        except ValueError:
+            previous = None
+    if intent == "reschedule" and row.get("status") in ("pending", "confirmed") and previous is not None \
+            and previous != row["start_at"]:
+        old = previous.astimezone(tz)
+        text = (f"Your {service} appointment has been rescheduled from {date_label(old)} at "
+                f"{old:%H:%M} to {date_label(start)} at {start:%H:%M}"
+                f"{f' with {who}' if who else ''}. Reference: {ref}.")
+        return FlowStep("done", text, booking=dict(row), allow_booking_claims=True)
+    return FlowStep("unavailable", "I couldn't confirm that change, so please check with our team "
+                    "before relying on it. Reply \"talk to a person\" and they will help.")
 
 
 # --------------------------------------------------------------------------- webhook helpers

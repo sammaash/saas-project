@@ -9,6 +9,7 @@ real 0050 H1 head guard and the real 0051 message suppression guard (full migrat
 from __future__ import annotations
 
 import logging
+import re
 import unittest
 from unittest import mock
 
@@ -156,8 +157,9 @@ class G33RefusalClassificationTests(_JobTestCase):
         self.assertIn(f"conversation={bad} guard=dispatch_head rule=H1.1", log)
         self.assertIn("ERROR:platform_admin.worker.dispatch", log)     # a defect alert, not a warning
         self.assertNotIn("CLAIM_ERROR", log)
-        self.assertNotIn("bad1", log)  # no message body in the log
-        self.assertNotIn("bad2", log)
+        # no message body in the log (word-bounded: random UUIDs in the log can end in "bad1")
+        self.assertIsNone(re.search(r"\bbad1\b", log))
+        self.assertIsNone(re.search(r"\bbad2\b", log))
         self.assertEqual(summary.guard_refusals, 1)
         self.assertEqual(summary.errors, [f"claim {bad}: FIFO_GUARD_REFUSAL dispatch_head H1.1"])
         # no provider call for the refused conversation; the other conversation was still dispatched

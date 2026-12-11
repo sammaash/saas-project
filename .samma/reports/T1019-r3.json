@@ -1,0 +1,37 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1019",
+ "revision": 3,
+ "status": "completed",
+ "summary": "Revision 3 fixes the one review finding. A message containing a BK- reference but no reschedule/cancel wording (for example \"BK-4F7Q2\") now starts the deterministic manage flow when configuration.bookings.enabled is exactly true. The booking lookup is the same tenant- and verified-customer-scoped read as before. If the reference is the customer's own upcoming booking, the platform replies in its own text with the booking details and asks whether to reschedule or cancel. Nothing is changed by that question. Answering reschedule or cancel continues into the existing flow, and every write still needs the button tap. A reference that is not theirs, not upcoming or not real gets the same not-found reply, with no leak. An unclear answer after one more question hands over with reason booking_request and why = booking_not_found. Asking for a person, the cutoff and stop/never-mind phrases behave as in the rest of the flow.\n\nWith bookings off nothing is routed: the 4a golden and the 4b-1 router golden hashes are unchanged. Only the 4b-2 manage section of the router golden was extended, with bare-reference wording and the new action-stage brief; it still routes nothing.",
+ "changes": [
+  "platform_admin/services/booking_flow.py",
+  "tests/test_booking_manage_ref.py",
+  "tests/test_booking_manage_unit.py",
+  "tests/bookings_off_router_probe.py",
+  "tests/bookings_off_router_golden.json",
+  "docs/booking/BOOKING_AI_INTEGRATION.md"
+ ],
+ "tests": [
+  {
+   "command": "SAAS_TEST_DATABASE_URL=<local throwaway saas_platform on PostgreSQL 16> SAAS_TEST_DATABASE_CONFIRM=saas_platform python3 -m pytest -q -p no:cacheprovider (run as non-root user)",
+   "passed": true,
+   "summary": "3420 passed, 200 skipped, 2298 subtests passed",
+   "output_tail": "3420 passed, 200 skipped, 2298 subtests passed in 433.54s (0:07:13)"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Bare BK- references do not start the deterministic manage flow",
+   "action": "fixed",
+   "reason": "Added ref_only_intent routing, a manage/action stage that asks reschedule or cancel in platform text, customer-scoped lookup with the same not-found reply, handover after one clarification; tests in tests/test_booking_manage_ref.py; docs updated; unit test that asserted the old behaviour changed."
+  },
+  {
+   "title": "Independent review did not pass",
+   "action": "fixed",
+   "reason": "Its only reason was the BK- routing finding above."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "No migration. Tests ran only against PostgreSQL 16 locally; 17 and 18 are covered by CI. A bare BK- reference mentioned inside any other text (for example a question about it) also starts the flow, as the task asked; the customer can say never mind to stop. The local test DB was a throwaway cluster; nothing real was touched."
+}
