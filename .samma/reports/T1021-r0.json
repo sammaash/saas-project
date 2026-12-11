@@ -1,0 +1,42 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1021",
+ "revision": 0,
+ "status": "completed",
+ "summary": "Added the owner-only Insights page at /bookings/analytics and the optional own-calendar restriction for staff (decision D-4).\n\nInsights: range presets (today, 7 days, 30 days default, custom up to 366 days) in the tenant timezone; cards for created/completed/cancelled, no-show rate, utilisation per staff (booked minutes over working hours minus time off and closures, no division by zero), top services, busiest hours (CSS bar rows), average lead time, WhatsApp vs manual split and reminder delivery (sent/failed/unknown). Computed by SQL on demand in platform_admin/services/booking_insights.py; every query has app.current_tenant_id() plus an explicit tenant_id predicate. Numbers only, no customer data. Staff get 403, bookings-off gets 404. New Insights sub-tab (owners only).\n\nstaff_see_own_only (configuration.bookings, default false, owner checkbox in Bookings Settings): enforced in the service layer (Viewer/_scope) for calendar, list, detail, every action, new-booking choices/creation and the overview/customer/inbox cards. Another staff member's booking id is 404; staff with no linked profile see nothing plus a note; owners unaffected; default false is unchanged behaviour. No migration.\n\nDocs: 'As built (5a)' added to BOOKING_DASHBOARD_DESIGN.md; roadmap marks 5a built, 5b (follow-up + rebook) next, and records the daily staff schedule as delivered in 3b.",
+ "changes": [
+  "saas/bookings.py",
+  "platform_admin/services/bookings.py",
+  "platform_admin/services/booking_insights.py",
+  "platform_admin/routes/tenant_dashboard.py",
+  "platform_admin/templates/tenant/bookings_insights.html",
+  "platform_admin/templates/tenant/_bookings_macros.html",
+  "platform_admin/templates/tenant/bookings_calendar.html",
+  "platform_admin/templates/tenant/bookings_list.html",
+  "platform_admin/templates/tenant/bookings_new.html",
+  "platform_admin/templates/tenant/bookings_settings.html",
+  "scripts/ui_screenshots.py",
+  "tests/test_bookings_insights.py",
+  "tests/test_bookings_own_calendar.py",
+  "tests/test_bookings_db.py",
+  "docs/booking/BOOKING_DASHBOARD_DESIGN.md",
+  "docs/booking/BOOKING_IMPLEMENTATION_ROADMAP.md"
+ ],
+ "tests": [
+  {
+   "command": "python -m unittest tests.test_bookings_db tests.test_saas_isolation tests.test_bookings_insights tests.test_bookings_own_calendar tests.test_bookings_dashboard tests.test_bookings_workspace tests.test_booking_enable_gate tests.test_migration_numbering (PostgreSQL 16, fresh migrated+seeded DB)",
+   "passed": true,
+   "summary": "333 tests OK",
+   "output_tail": "Ran 333 tests in 64.930s\n\nOK"
+  },
+  {
+   "command": "python scripts/ui_screenshots.py (local dashboard, Chromium, disposable DB)",
+   "passed": true,
+   "summary": "309 checks, 0 problems; Insights pages checked at desktop, tablet, android and iphone widths",
+   "output_tail": "309 checks (4 widths), **0 with problems**."
+  }
+ ],
+ "findings_addressed": [],
+ "blocked_reason": "",
+ "notes": "No migration. Full-suite run (3501 tests) in this sandbox had environmental failures only: tests that start throwaway PostgreSQL clusters (test_migration_00{58..62}_path pg16, test_saas_migration_runner variants, DB-name-mismatch cases) fail because initdb refuses to run as root here; they are untouched by this change and should run in CI. Two other failures in that run (isolation and flag-off identity checks) came from my own local screenshot seeding in the same database and passed on a freshly migrated database; one genuine failure (import-allowlist guard in test_bookings_db) was fixed by listing booking_insights.py. CI was not run from here, so isolation-tests and ui-screenshots on GitHub are unconfirmed. Definitions (a booking counts by start time; no-show rate = no-show/(completed+no-show); utilisation booked = non-cancelled durations) are documented on the page and in the design doc. 'Insights' staff-visible nav is hidden for staff. Own-calendar rule: any role other than owner is treated as staff."
+}
