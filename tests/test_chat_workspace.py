@@ -365,6 +365,8 @@ class ConversationTests(_Workspace):
         customer = {"id": conversation["customer_id"], "name": "Amina Test", "wa_id": "254700000011",
                     "phone_normalized": "254700000011", "email": None, "last_interaction_at": NOW}
         window = window if window is not None else {"open": True}
+        # The route labels days against the real clock, so the records must be dated "now", not a fixed day.
+        now = datetime.now(timezone.utc)
         patches = [
             self._member(),
             patch(f"{ROUTES}.customers_service.inbox_threads", return_value=([_thread(id=CONV_A, unread_count=2)], 1)),
@@ -374,8 +376,8 @@ class ConversationTests(_Workspace):
             patch(f"{ROUTES}.customers_service.latest_messages", return_value=(messages or [], None)),
             patch(f"{ROUTES}.customers_service.conversation_events", return_value=[]),
             patch(f"{ROUTES}.customers_service.recent_records", return_value={
-                "orders": [{"id": "o1", "order_number": "ORD-1", "status": "confirmed", "total": 1500, "currency": "KES", "created_at": NOW}],
-                "quotations": [{"id": str(uuid.uuid4()), "quotation_number": "Q-7", "status": "issued", "total": 900, "currency": "KES", "created_at": NOW}]}),
+                "orders": [{"id": "o1", "order_number": "ORD-1", "status": "confirmed", "total": 1500, "currency": "KES", "created_at": now}],
+                "quotations": [{"id": str(uuid.uuid4()), "quotation_number": "Q-7", "status": "issued", "total": 900, "currency": "KES", "created_at": now}]}),
             patch(f"{ROUTES}.identity_service.load_identifiers", return_value={"phone": "2547****011", "bsuid": None, "linked_at": None}),
             patch(f"{ROUTES}.templates_service.window_state", return_value=window),
             patch(f"{ROUTES}.templates_service.consent_state", return_value={"UTILITY": "granted", "MARKETING": None}),
