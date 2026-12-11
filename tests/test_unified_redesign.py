@@ -55,7 +55,8 @@ class ShellTests(_Portal):
         page = self._get(f"/t/{TENANT_A}/catalogue").get_data(as_text=True)
         nav = page[page.index('<nav class="nav"'):page.index("</nav>", page.index('<nav class="nav"'))]
         labels = re.findall(r"<span>([^<]+)</span></a>", nav)
-        self.assertEqual(labels[:4], ["Chats", "Insights", "Catalogue", "Quotations"])
+        self.assertEqual(labels[:2], ["Catalogue", "Quotations"])
+        self.assertNotIn("Chats", labels)  # Chats is on the rail and tab bar, not in More
         self.assertIn("Customers", labels)
         self.assertNotIn("Enquiries", labels)
 
@@ -64,7 +65,7 @@ class ShellTests(_Portal):
         nav = page[page.index('<nav class="nav"'):page.index("</nav>", page.index('<nav class="nav"'))]
         for suffix in OWNER_ONLY_LINKS:
             self.assertNotIn(f'/t/{TENANT_A}{suffix}"', nav, suffix)
-        self.assertIn(f'/t/{TENANT_A}/inbox"', nav)
+        self.assertIn(f'/t/{TENANT_A}/inbox"', page)  # Chats: rail and tab bar (not repeated in More)
 
     def test_owner_only_pages_still_refuse_staff_on_the_server(self):
         for suffix in OWNER_ONLY_LINKS:

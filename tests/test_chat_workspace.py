@@ -185,9 +185,11 @@ class ShellTests(_Workspace):
         body = self._inbox("owner").get_data(as_text=True)
         panel = body[body.index('<aside class="sidebar more-panel"'):body.index("</aside>")]
         labels = re.findall(r"<span>([^<]+)</span></a>", panel)
-        for expected in ("Catalogue", "Quotations", "Handovers", "Customers", "Message templates", "Automations",
-                         "Broadcasts", "Insights", "Bot Studio", "WhatsApp connection", "Settings"):
-            self.assertIn(expected, labels)
+        # Exactly the requested order; Chats is on the rail/tab bar and not repeated here.
+        labels = [label for label in labels if label != "Switch business"]
+        self.assertEqual(labels, ["Catalogue", "Quotations", "Handovers", "Customers", "Message templates",
+                                  "Automations", "Broadcasts", "Insights", "Bot Studio", "WhatsApp connection",
+                                  "Settings"])
         with self._member("staff"):
             staff = self.client.get(f"/t/{TENANT_A}/inbox").get_data(as_text=True)
         staff_panel = staff[staff.index('<aside class="sidebar more-panel"'):staff.index("</aside>")]
@@ -457,7 +459,8 @@ class ConversationTests(_Workspace):
         body = self._open()
         with patch(f"{ROUTES}.customers_service.recent_records", side_effect=RuntimeError("x")), patch(
                 f"{ROUTES}.templates_service.consent_state", side_effect=RuntimeError("x")), patch(
-                f"{ROUTES}.customers_service.conversation_events", side_effect=RuntimeError("x")):
+                f"{ROUTES}.customers_service.conversation_events", side_effect=RuntimeError("x")), patch(
+                f"{ROUTES}.identity_service.load_identifiers", side_effect=RuntimeError("x")):
             response = self.client.get(f"/t/{TENANT_A}/inbox/{CONV_A}")
         self.assertEqual(response.status_code, 200)
         self.assertIn("Samma AI is replying", response.get_data(as_text=True))

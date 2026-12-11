@@ -144,3 +144,11 @@ or count messages the AI already answered) needs a new table: **left for task B*
 * Dark mode following the device setting.
 * "Booking created" / "quotation created" chips use the record's creation time; a delivered-quotation
   chip would need the delivery ledger.
+
+## Review follow-ups (revision 1)
+
+- The More panel lists items in the requested order (Catalogue, Quotations, Bookings, Handovers, Customers,
+  Message templates, Automations, Broadcasts, Insights, Bot Studio, WhatsApp connection, Settings). Chats lives
+  on the rail and the phone tab bar only.
+- The info panel's identifier lookup degrades to "Not shared" instead of failing the page.
+- Recent orders are listed without a link: the dashboard has no order detail page yet.

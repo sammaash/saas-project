@@ -28,8 +28,9 @@
 {% set owner = g.get('tenant_role') == 'owner' %}
 {% set bk = bookings_nav|default({'visible': false, 'model': 'products'}) %}
 {% if t %}
-{{ link(url_for('tenant_dashboard.inbox', tenant_id=t), 'chat', 'Chats', ep.startswith('tenant_dashboard.inbox')) }}
-{{ link(url_for('tenant_dashboard.tenant_home', tenant_id=t), 'insights', 'Insights', ep == 'tenant_dashboard.tenant_home') }}
+{#- Order is the one the task asks for: Catalogue, Quotations, Bookings, Handovers, Customers, Message
+    templates, Automations, Broadcasts, Insights, Bot Studio, WhatsApp connection, Settings. Chats lives
+    on the rail and tab bar, so it is not repeated here. -#}
 {#- Cosmetic only: a services-only business hides Catalogue and Quotations; the routes still check. -#}
 {% if not (bk.visible and bk.model == 'services') %}
 {{ link(url_for('tenant_dashboard.catalogue', tenant_id=t), 'catalogue', 'Catalogue', ep.startswith('tenant_dashboard.catalogue')) }}
@@ -40,11 +41,12 @@
 {{ link(url_for('tenant_dashboard.handovers', tenant_id=t), 'handover', 'Handovers', ep.startswith('tenant_dashboard.handover')) }}
 {{ link(url_for('tenant_dashboard.enquiries', tenant_id=t), 'customers', 'Customers', ep.startswith('tenant_dashboard.enquir') or ep in ('tenant_dashboard.customer_detail', 'tenant_dashboard.conversation_detail')) }}
 <div class="nav-section">Messaging</div>
-{% if owner %}{{ link(url_for('tenant_dashboard.broadcasts', tenant_id=t), 'broadcast', 'Broadcasts', ep.startswith('tenant_dashboard.broadcast')) }}{% endif %}
 {{ link(url_for('tenant_dashboard.templates', tenant_id=t), 'template', 'Message templates', ep.startswith('tenant_dashboard.template')) }}
 {{ link(url_for('tenant_dashboard.automations', tenant_id=t), 'automation', 'Automations', ep.startswith('tenant_dashboard.automation')) }}
-{% if owner %}
+{% if owner %}{{ link(url_for('tenant_dashboard.broadcasts', tenant_id=t), 'broadcast', 'Broadcasts', ep.startswith('tenant_dashboard.broadcast')) }}{% endif %}
 <div class="nav-section">Your business</div>
+{{ link(url_for('tenant_dashboard.tenant_home', tenant_id=t), 'insights', 'Insights', ep == 'tenant_dashboard.tenant_home') }}
+{% if owner %}
 {{ link(url_for('tenant_dashboard.bot_quality', tenant_id=t), 'studio', 'Bot Studio', ep.startswith('tenant_dashboard.bot_quality')) }}
 {{ link(url_for('tenant_dashboard.whatsapp_connect', tenant_id=t), 'connection', 'WhatsApp connection', ep.startswith('tenant_dashboard.whatsapp')) }}
 {{ link(url_for('tenant_dashboard.settings', tenant_id=t), 'settings', 'Settings', ep == 'tenant_dashboard.settings') }}

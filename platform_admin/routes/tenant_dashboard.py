@@ -633,8 +633,8 @@ def _render_inbox(selected_id: str | None):
                 (customer or {}).get("name"), (customer or {}).get("wa_id")),
             "consent": _safe("consent", lambda: templates_service.consent_state(
                 settings, g.tenant_id, str(customer["id"])), {}) if customer else {},
-            "identifiers": identity_service.load_identifiers(
-                settings, g.tenant_id, str(customer["id"])) if customer else None,
+            "identifiers": _safe("identifiers", lambda: identity_service.load_identifiers(
+                settings, g.tenant_id, str(customer["id"])), None) if customer else None,
             "records": records,
             "bookings_card": bookings_card,
             "waiting": waiting,

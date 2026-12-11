@@ -1035,12 +1035,13 @@ def recent_records(
     """The customer's latest orders and quotations for the chat info panel (read-only).
 
     Matched by the customer's WhatsApp id inside the tenant; each list degrades to empty on its
-    own, so one unreadable table never hides the other.
+    own, so one unreadable table never hides the other. Orders carry no id: the dashboard has no
+    order detail page yet, so the panel lists them without a link.
     """
     limit = max(1, min(int(limit), 10))
     out: dict[str, list[dict[str, Any]]] = {"orders": [], "quotations": []}
     queries = (
-        ("orders", "select id, order_number, status, total, currency, created_at "
+        ("orders", "select order_number, status, total, currency, created_at "
                    "from public.orders where tenant_id = app.current_tenant_id() "
                    "and whatsapp_wa_id = %s order by created_at desc limit %s"),
         ("quotations", "select id, quotation_number, status, total, currency, created_at "
