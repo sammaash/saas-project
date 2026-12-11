@@ -1,0 +1,46 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1023",
+  "revision": 0,
+  "status": "completed",
+  "summary": "A Meta webhook event that carries BOTH a phone number and a BSUID for the same sender is now a verified link, and the two identifiers resolve to one customer. The link is read only from structured fields (messages[].from + from_user_id, and the sender's own contacts[] wa_id + user_id); conflicting sources, another contact's ids, malformed ids and anything in a message body never link.\n\nMigration 0064 adds customer_identity_aliases (tenant-scoped, kind phone|bsuid, unique per tenant+alias, composite FK to the customer) and customer_identity_merges (append-only audit, unique per merged customer). RLS enabled and forced, app_backend grants only (no DELETE), nothing granted to the Supabase roles, no backfill, no function replaced (so the 0057 wrapper is not needed). Resolution is alias table first, then customers.wa_id, so customers from before 0064 still resolve. New customers get their first alias row. If 0064 is not applied the code behaves exactly as before.\n\ncustomers.wa_id is the canonical key: the phone once the customer has one, else the BSUID. The webhook uses the canonical key after resolution, so every existing send path prefers the phone, and a BSUID-only customer is still sent to with 'recipient' (PR #36 rule unchanged). Text columns that hold the key (orders.whatsapp_wa_id, quotation customer_wa_id columns, open handovers) are rewritten in the same transaction when a key changes.\n\nMerge of two existing customers of one tenant: older kept; conversations (so messages), orders, handovers, booking reminders, quotation follow-ups, restock subscriptions, broadcast recipients and bookings (with a customer_identity_merged event, ids only) move to it; duplicate open threads per channel are closed, never deleted. Consent: opt-out on either side wins; MARKETING survives only if given on the kept side. One transaction, tenant advisory lock plus row locks, idempotent, audited. Because app_backend has no DELETE on customers, the merged-away row stays as an inert tombstone (phone_only, opted out, hidden from lists).\n\nDashboard (both customer detail pages) shows the phone and username ID masked, and a 'Linked on' line. scripts/report_identity_candidates.py is a read-only same-name candidate report (read-only transaction, always rolled back, masked). docs/WHATSAPP_IDENTITY.md documents it all.",
+  "changes": [
+    "db/migrations/0064_customer_identity_aliases.sql",
+    "platform_admin/services/identity.py",
+    "platform_admin/services/customers.py",
+    "platform_admin/services/whatsapp.py",
+    "platform_admin/routes/__init__.py",
+    "platform_admin/routes/tenant_dashboard.py",
+    "platform_admin/templates/customer_detail.html",
+    "platform_admin/templates/tenant/enquiry_detail.html",
+    "scripts/report_identity_candidates.py",
+    "docs/WHATSAPP_IDENTITY.md",
+    "tests/test_customer_identity.py",
+    "tests/test_identity_candidates_report.py",
+    "tests/test_migration_0064_path.py",
+    "tests/saas_test_support.py"
+  ],
+  "tests": [
+    {
+      "command": "python -m unittest discover -s tests -p 'test_*.py'  (as non-root user, PG16 test DB, SAAS_REQUIRE_PG16_REGRESSION=1)",
+      "passed": true,
+      "summary": "Ran 3629 tests, OK (skipped=29: PG 17/18 server binaries are not installed in this session)",
+      "output_tail": "Ran 3629 tests in 573.045s\n\nOK (skipped=29)"
+    },
+    {
+      "command": "python -m unittest tests.test_customer_identity tests.test_identity_candidates_report",
+      "passed": true,
+      "summary": "35 identity tests + 4 report-script tests passed (included in the full run)",
+      "output_tail": "Ran 35 tests ... OK\nRan 4 tests ... OK"
+    },
+    {
+      "command": "python -m unittest tests.test_migration_0064_path.Migration0064PathPg16Tests  (real runner, non-superuser operator, PG16)",
+      "passed": true,
+      "summary": "6 cases passed on PG16; the PG17 and PG18 variants were skipped locally (no binaries) and run in CI",
+      "output_tail": "apply  0064_customer_identity_aliases.sql\n.\nRan 6 tests in 2.182s\n\nOK"
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "MIGRATION 0064 needs owner approval and the backup-first apply package; it is additive, writes no rows, and replaces no function (0057 wrapper not needed). Rollback = new forward migration dropping the two tables; a merge that already happened is not undone by that.\nNo existing 'per-customer lock' exists in the codebase (only the conversation row lock in outbound_dispatch). The merge uses a tenant-wide advisory transaction lock (taken only when creating a customer or linking, not on the normal inbound path) plus FOR UPDATE on both customers and their conversations.\nDeviation from 'move ... consents': consent rows are append-only (no UPDATE grant), so the resulting consent is written as new rows on the kept customer; the old rows stay on the tombstone, which is also opted out of every category.\nDeviation from deleting the other customer: the app role has no DELETE on customers, so a tombstone remains (hidden from the customer list, identity_kind phone_only so no sender messages it).\nRows that would collide with a unique key (same broadcast, same open restock subscription, same open handover) stay with the tombstone / keep their old key instead of being lost.\nKnown narrow race: an inbound message already past the customer lookup when a merge commits can fail to attach to a conversation; Meta redelivers and it then resolves to the kept customer.\nLegacy whatsapp_conversations.customer_key is rewritten only when it does not collide.\nTest environment limits: only PostgreSQL 16 server binaries exist in this session. The 0064 path tests on PG 17 and 18 were SKIPPED here (they run in CI where SAAS_REQUIRE_PG17/18_REGRESSION=1); on PG 16 all 6 cases passed through the real runner as a non-superuser operator. Running as root, initdb-based tests error, so they were re-run as the postgres user.\n'Existing goldens unchanged when no link occurs': parse_event adds the 'link' key only when Meta supplies a verified pair; the full existing suite passes. The UI screenshot job (Playwright) was not run here.\nAn earlier full run (before registering the two new tables in tests/saas_test_support.py) failed the tenant-table inventory test; that was fixed, and the run recorded above is the final one. As root, initdb-based tests error, so the final run used a non-root user.\nNo linter configuration exists in the repository, so none was run."
+}
