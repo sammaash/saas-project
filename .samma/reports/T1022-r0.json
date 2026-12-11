@@ -27,31 +27,19 @@
   ],
   "tests": [
     {
-      "command": "python -m unittest discover -s tests -p \"test_*.py\" (PostgreSQL 16, local, as root)",
-      "passed": false,
-      "summary": "3555 run, 10 errors, all setUpClass 'initdb cannot run as root' for the throwaway-cluster tests (migration 0058-0063 path tests, test_saas_migration_runner variants); everything else passed, including all booking, goldens (bookings_off_*), isolation and 53 new tests. The 10 were re-run as a non-root user, see next entry.",
-      "output_tail": "Ran 3555 tests in 546.733s\nFAILED (errors=10, skipped=27)  -- all 10: initdb refused to run as root"
+      "command": "python -m unittest discover -s tests -p \"test_*.py\" (clean PostgreSQL 16 database migrated 0001-0063 with --include-local --seed; run as a non-root user because the throwaway-cluster tests cannot run initdb as root)",
+      "passed": true,
+      "summary": "3584 tests OK, 27 skipped (the PG17/PG18 regression classes, whose server binaries are not installed in this sandbox; CI runs them). Includes the bookings-off goldens, tenant isolation, all booking suites, the 0058-0063 migration path tests on PG16, and the 53 new tests plus 6 new 0063 path cases.",
+      "output_tail": "Ran 3584 tests in 532.929s\nOK (skipped=27)"
     },
     {
-      "command": "python -m unittest tests.test_migration_0058_path..0063_path (Pg16 classes) tests.test_saas_migration_runner (run as non-root user postgres on a copy of the repo)",
+      "command": "python scripts/ui_screenshots.py (local dev server on disposable PG16, chromium via executable_path)",
       "passed": true,
-      "summary": "67 tests OK (4 skipped: need SAAS_TEST_DATABASE_URL, not set for that user), including the new 0063 path tests C01-C06 on PostgreSQL 16. PostgreSQL 17 and 18 binaries are not installed in this sandbox: those classes were NOT run here; CI runs them.",
-      "output_tail": "Ran 67 tests in 14.425s\nOK (skipped=4)"
-    },
-    {
-      "command": "python -m unittest tests.test_booking_followup_rebook tests.test_booking_reminders tests.test_booking_staff_alerts (final re-run after last edits)",
-      "passed": true,
-      "summary": "132 tests OK",
-      "output_tail": "Ran 132 tests in 38.011s\nOK"
-    },
-    {
-      "command": "python scripts/ui_screenshots.py (local dev server, disposable PG16, chromium via executable_path)",
-      "passed": true,
-      "summary": "309 captures, 0 with problems; services page shows the new field, Automations page the two new kinds",
+      "summary": "309 captures, 0 with problems; the Services page shows the new owner-only field and the Automations page the two new kinds",
       "output_tail": "309 captures, 0 with problems."
     }
   ],
   "findings_addressed": [],
   "blocked_reason": "",
-  "notes": "1) Apply 0063 before any tenant enables booking_followup/booking_rebook. It needs no wrapper (no provisioner-owned function changed). 2) CI (isolation-tests with PG 16/17/18 path tests and ui-screenshots) has not been run by me; only the local PG16 equivalents above. 3) Stop vs skip: reasons in sender.STOP_REASONS give status 'stopped'; automation_off, no_marketing_consent, opted_out, template_unavailable give 'skipped' (same convention as 3a); every reason is recorded either way. 4) rebook_cap_hit counts rebook rows of OTHER bookings for the same customer+service that are sending/sent/unknown within the interval; two such rows both in 'sending' at the same moment could stop each other (a missed marketing message, never a duplicate). 5) The template category is not forced to MARKETING at assignment: MARKETING consent is required for these kinds whatever the template category; the starters are MARKETING. 6) Existing tests test_booking_reminders/test_booking_staff_alerts compared CHECK lists to the 0060/0061 text; they now read 0063 and compare as sets (the maps changed on purpose). 7) No messages sent, no Meta submissions, only fictional data; the sender was only exercised with the existing fake Meta client."
+  "notes": "1) Apply 0063 before any tenant enables booking_followup/booking_rebook. It needs no wrapper (no provisioner-owned function changed). 2) The CI jobs (isolation-tests with the PG 16/17/18 migration path tests, and ui-screenshots) have not been run by me: only the local PG16 equivalents above. PG17/18 classes were skipped locally (no server binaries here). 3) Stop vs skip: reasons in sender.STOP_REASONS give status 'stopped'; automation_off, no_marketing_consent, opted_out, template_unavailable give 'skipped' (same convention as 3a); every reason is recorded either way. 4) rebook_cap_hit counts rebook rows of OTHER bookings for the same customer+service that are sending/sent/unknown within the interval; two such rows both in 'sending' at the same moment could stop each other (a missed marketing message, never a duplicate). 5) The template category is not forced to MARKETING at assignment: MARKETING consent is required for these kinds whatever the template category; the starters are MARKETING. 6) Existing tests test_booking_reminders/test_booking_staff_alerts compared CHECK lists to the 0060/0061 text; they now read 0063 and compare as sets (the maps changed on purpose). 7) No messages sent, no Meta submissions, only fictional data; the sender was only exercised with the existing fake Meta client."
 }
