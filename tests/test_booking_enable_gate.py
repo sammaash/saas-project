@@ -219,6 +219,33 @@ class ReadinessLineTests(GateCase):
         with tx() as cur:
             self.assertFalse(readiness.evaluation_line(cur, str(draft["id"])).ok)
 
+    def test_e_every_repeat_of_the_critical_rule_must_pass(self):
+        """bot_evaluation_results has no uniqueness per scenario: 100% means every row."""
+        self.make_studio()
+        self.switch()
+        draft = self.working_draft()
+        cases = [([(True, True), (False, True)], False, "FAILED"),
+                 ([(False, True), (True, True)], False, "FAILED"),
+                 ([(True, True), (True, False)], False, "not tested"),
+                 ([(True, True), (True, True)], True, "passed")]
+        for rows, ok, text in cases:
+            with self.subTest(rows=rows):
+                self._wipe_evaluations()
+                evaluation = self.add_evaluation(draft["id"], {})
+                with superuser() as cur:
+                    for passed, tested in rows:
+                        cur.execute(
+                            "insert into public.bot_evaluation_results (tenant_id, evaluation_id, "
+                            "scenario_key, category, severity, critical, passed, tested, "
+                            "not_tested_reason) values (%s, %s, %s, 'workflow', 'critical', true, "
+                            "%s, %s, %s)",
+                            (T1, evaluation, CRITICAL, passed and tested, tested,
+                             None if tested else "model unavailable"))
+                with tx() as cur:
+                    line = readiness.evaluation_line(cur, str(draft["id"]))
+                self.assertEqual(line.ok, ok)
+                self.assertIn(text, line.message)
+
     def _wipe_evaluations(self):
         with superuser() as cur:
             cur.execute("delete from public.bot_evaluation_results where tenant_id = %s", (T1,))

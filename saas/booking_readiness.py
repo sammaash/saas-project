@@ -147,11 +147,13 @@ def evaluation_line(cursor: Any, version_id: str | None, *, studio: bool = True)
                      "Not evaluated yet. Evaluate the draft; the booking scenarios run when "
                      "bookings are on.")
     cursor.execute(
-        "select passed, tested from public.bot_evaluation_results "
+        "select bool_and(passed), bool_and(tested) from public.bot_evaluation_results "
         " where evaluation_id = %s and tenant_id = app.current_tenant_id() and scenario_key = %s",
         (str(evaluation[0]), CRITICAL_SCENARIO))
     row = cursor.fetchone()
-    if row is None:
+    # Aggregate over every row of the scenario (one per repeat): 100% means all rows tested and
+    # passed. bool_and over zero rows is NULL, which means the scenario was not in the run.
+    if row is None or row[0] is None or row[1] is None:
         return _line("evaluation", False,
                      "The latest evaluation did not include the booking scenarios. Evaluate "
                      "this version again with bookings on.")
