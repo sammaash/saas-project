@@ -391,12 +391,16 @@ class ConversationTests(_Workspace):
         self.assertIn(f"/inbox/{CONV_A}/reply", body)
         self.assertIn('name="csrf_token"', body.split('class="composer"')[1])
         self.assertIn("Enter sends", body)
+        self.assertIn('id="composer-zone" data-kind="form"', body)
+        self.assertIn('id="archived-slot"', body)
+        self.assertIn('id="thread-list"', body)
         self.assertNotIn("window-bar", body.split('<div class="composer-zone"')[1].split("</div>")[0])
 
     def test_composer_is_replaced_by_the_template_bar_when_the_window_is_closed(self):
         body = self._open(window={"open": False})
         zone = body.split('<div class="composer-zone"')[1].split("</aside>")[0]
         self.assertIn("This chat is older than 24 hours.", zone)
+        self.assertIn('id="composer-zone" data-kind="window"', body)
         self.assertIn("Send an approved template", zone)
         self.assertIn(f"/t/{TENANT_A}/inbox/{CONV_A}/template", zone)
         self.assertNotIn("<textarea", zone)
@@ -489,6 +493,18 @@ class UpdatesEndpointTests(_Workspace):
         self.assertIn(f"/t/{TENANT_A}/inbox/updates", body)
         self.assertIn('role="alert"', body)  # "your session ended" banner exists for the stop case
 
+
+
+class LiveRefreshRegionTests(_Workspace):
+    """Structural regions that can change kind must be swapped whole, not by innerHTML."""
+
+    def test_script_replaces_whole_regions(self):
+        script = (STATIC / "inbox.js").read_text(encoding="utf-8")
+        for needle in ('"thread-list"', '"archived-slot"', '"conv-placeholder"', '"composer-zone"',
+                       "replaceWith", 'getAttribute("data-kind")'):
+            self.assertIn(needle, script)
+        # An open composer is kept (typing is never lost); only a different kind is replaced.
+        self.assertIn("data-kind", script)
 
 # ------------------------------------------------------------------ constraints
 class ConstraintTests(unittest.TestCase):

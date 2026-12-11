@@ -192,3 +192,5 @@
   .chip { min-height: 44px; }
   .chat-row { min-height: 76px; }
 }
+
+.archived-slot { display: contents; }

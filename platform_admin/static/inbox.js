@@ -50,14 +50,16 @@
     input.style.height = "auto";
     input.style.height = Math.min(input.scrollHeight, 144) + "px";
   }
+  function onComposerKey(event) {
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+    event.preventDefault();
+    var box = event.target;
+    if (box.value.trim() === "" || !box.form) return;
+    if (box.form.requestSubmit) box.form.requestSubmit(); else box.form.submit();
+  }
   if (input && !input.disabled) {
     input.addEventListener("input", grow);
-    input.addEventListener("keydown", function (event) {
-      if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
-      event.preventDefault();
-      if (input.value.trim() === "" || !input.form) return;
-      if (input.form.requestSubmit) input.form.requestSubmit(); else input.form.submit();
-    });
+    input.addEventListener("keydown", onComposerKey);
     grow();
   }
 
@@ -129,10 +131,13 @@
     // Chat list: replace the rows, keep the list's scroll position.
     var scroller = document.getElementById("thread-scroll");
     var keep = scroller ? scroller.scrollTop : 0;
-    ["thread-list", "chat-count"].forEach(function (id) {
-      var current = document.getElementById(id), next = fresh.getElementById(id);
-      if (current && next && current.innerHTML !== next.innerHTML) current.innerHTML = next.innerHTML;
-    });
+    // Whole-region replacement where the element type or classes can change (empty -> list).
+    var curList = document.getElementById("thread-list"), newList = fresh.getElementById("thread-list");
+    if (curList && newList && curList.outerHTML !== newList.outerHTML) curList.replaceWith(document.importNode(newList, true));
+    var count = document.getElementById("chat-count"), freshCount = fresh.getElementById("chat-count");
+    if (count && freshCount && count.innerHTML !== freshCount.innerHTML) count.innerHTML = freshCount.innerHTML;
+    var slot = document.getElementById("archived-slot"), freshSlot = fresh.getElementById("archived-slot");
+    if (slot && freshSlot && slot.innerHTML !== freshSlot.innerHTML) slot.innerHTML = freshSlot.innerHTML;
     var chips = document.querySelector(".chips"), freshChips = fresh.querySelector(".chips");
     if (chips && freshChips && chips.innerHTML !== freshChips.innerHTML) chips.innerHTML = freshChips.innerHTML;
     if (scroller) scroller.scrollTop = keep;
@@ -158,6 +163,18 @@
       var note = document.getElementById("live-announce");
       if (arrived && note) { note.textContent = ""; window.setTimeout(function () { note.textContent = "New message"; }, 100); }
       if (wasBottom) { toBottom(); } else { log.scrollTop = before; if (arrived && newBtn) newBtn.hidden = false; }
+    }
+    // Conversation placeholder (no messages yet -> select a chat) and composer / 24-hour bar.
+    var ph = document.getElementById("conv-placeholder"), freshPh = fresh.getElementById("conv-placeholder");
+    if (ph && freshPh && ph.outerHTML !== freshPh.outerHTML) ph.replaceWith(document.importNode(freshPh, true));
+    var zone = document.getElementById("composer-zone"), freshZone = fresh.getElementById("composer-zone");
+    // Same kind (e.g. an open composer): keep it, so typing is never lost. A different kind
+    // (template bar <-> composer, sending on/off) is replaced whole.
+    if (zone && freshZone && zone.getAttribute("data-kind") !== freshZone.getAttribute("data-kind")) {
+      var fresher = document.importNode(freshZone, true);
+      zone.replaceWith(fresher);
+      input = document.getElementById("composer-input");
+      if (input && !input.disabled) { input.addEventListener("input", grow); input.addEventListener("keydown", onComposerKey); grow(); }
     }
     setBadges(fresh.getElementById("chats").getAttribute("data-unread"));
   }

@@ -87,11 +87,13 @@
       <a class="chip{{ ' active' if active_chip == chip.key }}" href="{{ url_for('tenant_dashboard.inbox', tenant_id=g.tenant_id, q=search, **chip.params) }}"{% if active_chip == chip.key %} aria-current="true"{% endif %}>{{ chip.label }}{% if chip.key == 'unread' and unread_total %} <span class="chip-count">{{ unread_total }}<span class="sr-only"> waiting</span></span>{% endif %}</a>
       {% endfor %}
     </nav>
+    <div id="archived-slot" class="archived-slot">
     {% if active_chip == 'archived' %}
     <a class="archived-row" href="{{ url_for('tenant_dashboard.inbox', tenant_id=g.tenant_id, q=search) }}">{{ icon('back') }}<span>Back to all chats</span></a>
     {% elif counts and counts.archived %}
     <a class="archived-row" href="{{ url_for('tenant_dashboard.inbox', tenant_id=g.tenant_id, q=search, status='archived') }}">{{ icon('archive') }}<span>Archived</span><span class="chip-count">{{ counts.archived }}</span></a>
     {% endif %}
+    </div>
 
     <div class="thread-scroll" id="thread-scroll">
       {% if threads %}
@@ -234,7 +236,7 @@
       <button type="button" class="new-msgs" id="new-msgs" hidden>New messages {{ icon('down') }}</button>
     </div>
 
-    <div class="composer-zone" id="composer-zone">
+    <div class="composer-zone" id="composer-zone" data-kind="{{ 'off' if not sending_enabled else ('window' if not chat.window_open else 'form') }}">
       {% if not sending_enabled %}
       <div class="composer is-disabled">
         <label class="sr-only" for="composer-input">Message</label>
@@ -307,9 +309,9 @@
       </div>
     </aside>
     {% elif no_messages %}
-    <div class="conv-placeholder">{{ no_messages_screen() }}</div>
+    <div class="conv-placeholder" id="conv-placeholder" data-empty-kind="no-messages">{{ no_messages_screen() }}</div>
     {% else %}
-    <div class="conv-placeholder" data-empty="select">
+    <div class="conv-placeholder" id="conv-placeholder" data-empty-kind="select" data-empty="select">
       <span class="brand-mark big" aria-hidden="true">S</span>
       <h2>Select a chat to start</h2>
       <p class="muted">Pick a conversation from the list. Samma AI keeps replying to customers until you take over.</p>

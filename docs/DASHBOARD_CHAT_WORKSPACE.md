@@ -74,10 +74,14 @@ before:
 
 | Group | Items |
 |---|---|
-| (top) | Chats · **Insights** (the old Overview) · Catalogue · Quotations · Bookings (when visible) |
+| (top) | Catalogue · Quotations (hidden for services-only businesses) · Bookings (when visible) |
 | Customers | Handovers · Customers |
-| Messaging | Broadcasts (owner) · Message templates · Automations |
-| Your business (owner) | Bot Studio · **WhatsApp connection** · Settings |
+| Messaging | Message templates · Automations · Broadcasts (owner) |
+| Your business | Insights (the old Overview) · Bot Studio (owner) · WhatsApp connection (owner) · Settings (owner) |
+
+Order as requested: Catalogue, Quotations, Bookings, Handovers, Customers, Message templates,
+Automations, Broadcasts, Insights, Bot Studio, WhatsApp connection, Settings. Chats is not in More;
+it is the first icon on the rail and the first tab on phones.
 
 Hiding an item is cosmetic. Owner-only pages still answer 403 to staff, and bookings routes still
 answer 404 when bookings are off for the business (no bookings link, tab or text appears anywhere
