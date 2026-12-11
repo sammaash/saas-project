@@ -253,7 +253,7 @@ class LoginSemanticsTests(_TenantAppTestCase):
         ) as listing:
             response = self._login()
         self.assertEqual(response.status_code, 302)
-        self.assertTrue(response.headers["Location"].endswith(f"/t/{TENANT_A}/"))
+        self.assertTrue(response.headers["Location"].endswith(f"/t/{TENANT_A}/inbox"))
         self.assertTrue(listing.called)
         with self.client.session_transaction() as session:
             self.assertEqual(session.get("t_tenant_id"), TENANT_A)
@@ -451,7 +451,7 @@ class TenantSelectionTests(_TenantAppTestCase):
         ) as check:
             response = self._select(TENANT_A)
         self.assertEqual(response.status_code, 302)
-        self.assertTrue(response.headers["Location"].endswith(f"/t/{TENANT_A}/"))
+        self.assertTrue(response.headers["Location"].endswith(f"/t/{TENANT_A}/inbox"))
         self.assertEqual(check.call_args[0][1], TENANT_A)
         with self.client.session_transaction() as session:
             self.assertEqual(session.get("t_tenant_id"), TENANT_A)
@@ -490,7 +490,7 @@ class TenantSelectionTests(_TenantAppTestCase):
         ):
             response = self.client.get("/t/")
         self.assertEqual(response.status_code, 302)
-        self.assertTrue(response.headers["Location"].endswith(f"/t/{TENANT_A}/"))
+        self.assertTrue(response.headers["Location"].endswith(f"/t/{TENANT_A}/inbox"))
 
 
     def _select_page(self, profiles):

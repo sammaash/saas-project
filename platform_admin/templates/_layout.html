@@ -5,17 +5,22 @@
 
     Desktop >= 1024px: sidebar (collapsible to an icon rail).
     Tablet and phone: top app bar + the same sidebar as an off-canvas drawer.
-    Phone, business portal: bottom tab bar with Inbox, Overview, Catalogue, Quotations, More. -#}
-{% from "_nav.html" import admin_nav, business_nav, business_tabs, icon with context %}
+    Business portal (chat workspace, T1024): an icon rail on tablet and desktop (Chats, Bookings,
+    Customers, Broadcasts, More), a bottom tab bar on phones, and "More" as a panel / full-screen list. -#}
+{% from "_nav.html" import admin_nav, business_nav, business_rail, business_tabs, icon with context %}
 {% set path = request.path or '' %}
 {% set ws = 'business' if (path == '/t' or path.startswith('/t/')) else 'admin' %}
 {% set signed_in = session.get('t_user_id') if ws == 'business' else session.get('user_id') %}
 {% set has_tabs = ws == 'business' and signed_in and g.get('tenant_id') %}
+{#- The chat workspace shell (icon rail + page area, "More" panel, phone tab bar) replaces the
+    sidebar for a signed-in business user who has a business selected. -#}
+{% set workspace = has_tabs %}
+{% set unread = (unread_total if unread_total is defined else (chat_unread() if chat_unread is defined else 0)) if workspace else 0 %}
 <!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="robots" content="noindex, nofollow">
   <meta name="theme-color" content="#312e81">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -28,10 +33,30 @@
   {% block styles %}{% endblock %}
   <script src="{{ url_for('static', filename='shell.js') }}" defer></script>
 </head>
-<body class="{{ 'app' if signed_in else 'plain' }} ws-{{ ws }}{{ ' has-tabs' if has_tabs }}" data-sw="{{ url_for('pwa.service_worker') }}">
+<body class="{{ 'app' if signed_in else 'plain' }} ws-{{ ws }}{{ ' has-tabs has-rail' if has_tabs }}{% block body_class %}{% endblock %}" data-sw="{{ url_for('pwa.service_worker') }}">
 {% include "_icons.html" %}
 <a class="skip-link" href="#main">Skip to content</a>
-{% if signed_in %}
+{% if workspace %}
+<div class="wsx">
+  {{ business_rail(unread) }}
+  <div class="nav-backdrop" data-nav-close hidden></div>
+  <aside class="sidebar more-panel" id="sidebar" aria-label="More" tabindex="-1">
+    <div class="sidebar-head">
+      <span class="more-title">More</span>
+      <button type="button" class="icon-btn" data-nav-close aria-label="Close menu">{{ icon('close') }}</button>
+    </div>
+    <nav class="nav" aria-label="Business">{{ business_nav() }}</nav>
+    <div class="sidebar-foot">
+      <div class="who" title="{{ session.get('t_email') }}">{{ session.get('t_email') or 'Signed in' }}{% if g.get('tenant_role') %}<small>{{ g.tenant_role|capitalize }}</small>{% endif %}</div>
+      <a class="nav-link" href="{{ url_for('tenant_auth.select_tenant') }}">{{ icon('switch') }}<span>Switch business</span></a>
+      <form method="post" action="{{ url_for('tenant_auth.logout') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit" class="nav-link as-button">{{ icon('logout') }}<span>Sign out</span></button>
+      </form>
+    </div>
+  </aside>
+  <div class="content">
+{% elif signed_in %}
 <div class="shell">
   <header class="appbar" role="banner">
     <button type="button" class="icon-btn" data-nav-open aria-controls="sidebar" aria-expanded="false" aria-label="Open menu">{{ icon('menu') }}</button>
@@ -74,7 +99,7 @@
 {% if signed_in %}
   </div>
 </div>
-{% if has_tabs %}{{ business_tabs() }}{% endif %}
+{% if has_tabs %}{{ business_tabs(unread) }}{% endif %}
 {% endif %}
 <div class="update-banner" id="update-banner" role="status" hidden>
   <span>A new version of Samma is available.</span>

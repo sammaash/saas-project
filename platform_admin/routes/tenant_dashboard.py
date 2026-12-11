@@ -27,6 +27,7 @@ from flask import (
     render_template,
     request,
     send_file,
+    session,
     url_for,
 )
 
@@ -49,6 +50,7 @@ from ..services import (
     booking_reminders as booking_reminders_service,
     booking_staff_alerts as booking_staff_alerts_service,
     broadcast_pump,
+    chat_view,
     booking_insights as booking_insights_service,
     bookings as bookings_service,
     broadcasts as broadcasts_service,
@@ -99,6 +101,36 @@ def _workspace_name() -> dict:
 
 
 MESSAGE_PAGE = 50
+
+_UNREAD_CACHE: dict[str, tuple[int, float]] = {}
+_UNREAD_TTL_SECONDS = 5
+
+
+def _unread_total(tenant_id: str) -> int:
+    """Chats waiting for a reply, for the badge on the Chats tab. Display only: any failure
+    (or a missing database in a test) shows no badge and never breaks the page."""
+    settings = context().settings
+    if not tenant_id or not getattr(settings, "app_database_url", None):
+        return 0
+    now = time.monotonic()
+    cached = _UNREAD_CACHE.get(tenant_id)
+    if cached and now - cached[1] < _UNREAD_TTL_SECONDS:
+        return cached[0]
+    try:
+        value = customers_service.inbox_counts(settings, tenant_id)["unread"]
+    except Exception:  # noqa: BLE001
+        logging.getLogger("platform_admin.tenant_dashboard").warning("unread badge lookup failed")
+        return 0
+    if len(_UNREAD_CACHE) > 500:
+        _UNREAD_CACHE.clear()
+    _UNREAD_CACHE[tenant_id] = (value, now)
+    return value
+
+
+@tenant_dashboard_bp.app_context_processor
+def _chat_badge() -> dict:
+    """``chat_unread()`` is lazy: pages that never draw the badge never run the query."""
+    return {"chat_unread": lambda: _unread_total(g.get("tenant_id"))}
 
 
 def _tenant_zone(settings) -> ZoneInfo:
@@ -152,9 +184,12 @@ def home():
         clear_tenant_session()
         return redirect(url_for("tenant_auth.login"))
     if len(memberships) == 1:
-        return redirect(
-            url_for("tenant_dashboard.tenant_home", tenant_id=memberships[0]["tenant_id"])
-        )
+        return redirect(url_for("tenant_dashboard.inbox", tenant_id=memberships[0]["tenant_id"]))
+    # Several businesses: the picker, unless this session already chose one (the last business
+    # is remembered in the session and still has to be an ACTIVE membership right now).
+    remembered = session.get("t_tenant_id")
+    if remembered and any(str(m["tenant_id"]) == str(remembered) for m in memberships):
+        return redirect(url_for("tenant_dashboard.inbox", tenant_id=remembered))
     return render_template("tenant/select.html", memberships=memberships)
 
 
@@ -473,6 +508,42 @@ def bot_quality_compare(tenant_id):
     return render_template("tenant/bot_quality_compare.html", diff=diff, portal="owner")
 
 
+def _safe(label: str, work, default):
+    """Run an optional read for the chat workspace. Anything that fails degrades to ``default``
+    (and is logged without customer data): the chat itself must still open."""
+    try:
+        return work()
+    except Exception:  # noqa: BLE001
+        logging.getLogger("platform_admin.tenant_dashboard").warning(
+            "chat workspace: %s unavailable", label)
+        return default
+
+
+def _connection_state(settings) -> dict:
+    """Is a WhatsApp number connected, and which one? ``connected`` is None when unknown."""
+    state = _safe("whatsapp channels", lambda: embedded_signup.overview(settings, g.tenant_id), None)
+    if state is None:
+        return {"connected": None, "number": "", "wa_link": ""}
+    active = [c for c in state.get("channels") or [] if c.get("status") == "active"]
+    if not active:
+        return {"connected": False, "number": "", "wa_link": ""}
+    number = str(active[0].get("display_phone_number") or "").strip()
+    digits = "".join(ch for ch in number if ch.isdigit())
+    return {"connected": True, "number": number,
+            "wa_link": f"https://wa.me/{digits}" if len(digits) >= 8 else ""}
+
+
+def _waiting_in(messages: list) -> int:
+    """Customer messages after our last outbound one among the loaded messages."""
+    count = 0
+    for message in reversed(messages):
+        if message.get("direction") == "outbound":
+            break
+        if message.get("direction") == "inbound":
+            count += 1
+    return count
+
+
 def _render_inbox(selected_id: str | None):
     settings = context().settings
     search = (request.args.get("q") or "").strip() or None
@@ -487,11 +558,15 @@ def _render_inbox(selected_id: str | None):
         view=view,
         page=page,
         hide_simulator=True,
+        exclude_archived=True,
     )
+    zone = _tenant_zone(settings)
+    now = datetime.now(timezone.utc)
     for thread in threads:
         thread["indicator"] = conversation_control.indicator(
             thread.get("ai_mode"), thread.get("needs_attention")
         )
+        thread.update(chat_view.thread_view(thread, zone=zone, now=now, indicator=thread["indicator"]))
     selected = None
     messages: list = []
     older = None
@@ -518,6 +593,59 @@ def _render_inbox(selected_id: str | None):
             upcoming_booking = _try_bookings(
                 bookings_service.next_booking_for_customer, str(customer["id"]))
     signature = customers_service.inbox_signature(settings, g.tenant_id, selected_id)
+    counts = _safe("inbox counts", lambda: customers_service.inbox_counts(settings, g.tenant_id), None)
+    filtered = bool(search or status or view)
+    if counts is not None:
+        no_messages = counts["total"] == 0
+    else:
+        no_messages = total == 0 and not filtered
+    chat = {}
+    if selected is not None:
+        # Opening a chat marks it read on screen only: no read state is stored anywhere.
+        waiting = _waiting_in(messages)
+        for thread in threads:
+            if thread["id"] == selected["id"]:
+                thread["unread"] = 0
+        window = _safe("24-hour window", lambda: templates_service.window_state(
+            settings, g.tenant_id, selected_id), None)
+        wa_id = str((customer or {}).get("wa_id") or "")
+        records = _safe("customer records", lambda: customers_service.recent_records(
+            settings, g.tenant_id, wa_id), {"orders": [], "quotations": []}) if wa_id else {
+            "orders": [], "quotations": []}
+        bookings_card = _try_bookings(bookings_service.customer_bookings, str(customer["id"])) \
+            if customer is not None else None
+        events = _safe("conversation events", lambda: customers_service.conversation_events(
+            settings, g.tenant_id, selected_id), [])
+        extra = [{"text": f"Quotation {q['quotation_number']} created", "at": q["created_at"]}
+                 for q in records["quotations"]]
+        if bookings_card:
+            for booking in bookings_card.get("upcoming", []) + bookings_card.get("history", []):
+                if booking.get("created_at"):
+                    extra.append({"text": f"Booking created: {booking.get('service_name') or 'Booking'}",
+                                  "at": booking["created_at"]})
+        chat = {
+            "timeline": chat_view.build_timeline(
+                messages, zone=zone, now=now, events=events, extra_chips=extra,
+                event_labels=customers_service.EVENT_CHIP_LABELS),
+            "window_open": True if window is None else bool(window["open"]),
+            "name": chat_view.display_name(
+                (customer or {}).get("name"), (customer or {}).get("wa_id")),
+            "consent": _safe("consent", lambda: templates_service.consent_state(
+                settings, g.tenant_id, str(customer["id"])), {}) if customer else {},
+            "identifiers": identity_service.load_identifiers(
+                settings, g.tenant_id, str(customer["id"])) if customer else None,
+            "records": records,
+            "bookings_card": bookings_card,
+            "waiting": waiting,
+        }
+        chat["initials"] = chat_view.initials(chat["name"])
+        chat["masked_id"] = identity_service.mask_identifier(wa_id)
+    unread_total = max(0, counts["unread"] - (1 if chat.get("waiting") else 0)) if counts else 0
+    chips = []
+    for key, label, params in chat_view.CHIPS:
+        chips.append({"key": key, "label": label, "params": params})
+    active = chat_view.active_chip(view, status)
+    connection = _connection_state(settings) if no_messages else None
     return render_template(
         "tenant/inbox.html",
         threads=threads,
@@ -535,10 +663,20 @@ def _render_inbox(selected_id: str | None):
         status=status,
         view=view,
         signature=signature,
-        fmt_time=_time_formatter(_tenant_zone(settings)),
+        fmt_time=_time_formatter(zone),
         upcoming_booking=upcoming_booking,
-        when=_when_formatter(_tenant_zone(settings)),
+        when=_when_formatter(zone),
         sending_enabled=settings.whatsapp_send_enabled,
+        chat=chat,
+        chips=chips,
+        active_chip=active,
+        counts=counts,
+        no_messages=no_messages,
+        filtered=filtered,
+        connection=connection,
+        is_owner=_is_owner(),
+        unread_total=unread_total,
+        empty_filter=chat_view.EMPTY_FILTER_TEXT.get(active),
     )
 
 

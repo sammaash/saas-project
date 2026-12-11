@@ -55,7 +55,7 @@ class ShellTests(_Portal):
         page = self._get(f"/t/{TENANT_A}/catalogue").get_data(as_text=True)
         nav = page[page.index('<nav class="nav"'):page.index("</nav>", page.index('<nav class="nav"'))]
         labels = re.findall(r"<span>([^<]+)</span></a>", nav)
-        self.assertEqual(labels[:4], ["Inbox", "Overview", "Catalogue", "Quotations"])
+        self.assertEqual(labels[:4], ["Chats", "Insights", "Catalogue", "Quotations"])
         self.assertIn("Customers", labels)
         self.assertNotIn("Enquiries", labels)
 
