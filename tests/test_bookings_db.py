@@ -211,7 +211,9 @@ class FlagOffTests(BookingsDbCase):
                    root / "platform_admin" / "services" / "booking_flow.py",
                    root / "platform_admin" / "services" / "booking_flow_sandbox.py",
                    # Phase 4b-3: read-only readiness for the Studio Bookings section and gates.
-                   root / "saas" / "booking_readiness.py"}
+                   root / "saas" / "booking_readiness.py",
+                   # Phase 5a: the owner's read-only Insights numbers (reads only, never writes).
+                   root / "platform_admin" / "services" / "booking_insights.py"}
         wrapper_ok = core_ok | {root / "platform_admin" / "routes" / "__init__.py",
                                 root / "platform_admin" / "routes" / "tenant_dashboard.py"}
         offenders = []
