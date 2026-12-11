@@ -1445,6 +1445,8 @@ MANAGE_NOT_CHANGED_TEXT = ("Nothing has been changed yet. Please choose one of t
 CANCEL_REMINDER_TEXT = ("Nothing has been cancelled yet. To go ahead, please tap Cancel booking on "
                         "the message above, or tap Keep booking to leave it.")
 MOVE_REMINDER_TEXT = "To finish, please tap Confirm move on the message above."
+CHANGED_TEXT = ("That booking has changed since I showed it to you, so nothing has been changed yet. "
+                "Here it is as it is now.")
 GONE_TEXT = ("That booking can't be changed any more, so nothing has been changed. If you need "
              "help, reply \"talk to a person\".")
 EXPIRED_MANAGE_TEXT = ("That choice has expired. If you'd like to reschedule or cancel a booking, "
@@ -1498,11 +1500,24 @@ def _inside_cutoff(ctx: FlowContext, row: Mapping[str, Any]) -> bool:
     return ctx.now > row["start_at"] - timedelta(hours=hours)
 
 
+_BOOKING_STATE_FIELDS = ("id", "start_at", "end_at", "status", "staff_id", "service_id", "updated_at")
+
+
+def _booking_state(row: Mapping[str, Any]) -> str:
+    """A digest of the booking as the customer was shown it. A confirm button is bound to it, so a
+    button from before a change (moved by staff, status changed, another specialist) never writes."""
+    return _handle("state:" + "|".join(
+        (v.isoformat() if hasattr(v, "isoformat") else str(v)) if (v := row.get(k)) is not None else ""
+        for k in _BOOKING_STATE_FIELDS))
+
+
 def _manage_digest(brief: Mapping[str, Any]) -> str:
-    """What a confirm button of a reschedule or cancel carries (never the booking id or the token)."""
+    """What a confirm button of a reschedule or cancel carries (never the booking id or the token):
+    the booking, the state of it the customer saw and, for a move, the chosen time."""
+    shown = brief.get("shown")
     if brief.get("intent") == "cancel":
-        return _handle("cancel:" + str(brief.get("booking_id")))
-    return _handle(f"reschedule:{brief.get('booking_id')}:{brief.get('chosen_slot_token')}")
+        return _handle(f"cancel:{brief.get('booking_id')}:{shown}")
+    return _handle(f"reschedule:{brief.get('booking_id')}:{shown}:{brief.get('chosen_slot_token')}")
 
 
 def _manage_start(ctx: FlowContext, st: _State, intent: str, text: str, intro: str | None = None
@@ -1635,8 +1650,9 @@ def _manage_list(ctx: FlowContext, st: _State, brief: dict[str, Any], mine: Sequ
 
 
 def _manage_selected(ctx: FlowContext, st: _State, brief: dict[str, Any], row: Mapping[str, Any],
-                     text: str) -> FlowStep:
+                     text: str, lead: str | None = None) -> FlowStep:
     brief.update(booking_id=str(row["id"]), reference=_clean(row.get("reference"), 20),
+                 shown=_booking_state(row),
                  service_id=str(row["service_id"]), staff_id=str(row["staff_id"]),
                  service_name=_clean(row.get("service_name"), 60),
                  booking_start=row["start_at"].isoformat(), mine=[], clarify=0,
@@ -1644,16 +1660,16 @@ def _manage_selected(ctx: FlowContext, st: _State, brief: dict[str, Any], row: M
     if _inside_cutoff(ctx, row):  # the customer is never told it was changed
         return _staff_step(ctx, st, brief, "cutoff", brief["service_name"])
     if brief["intent"] == "cancel":
-        return _present_cancel_confirm(ctx, st, brief, row)
+        return _present_cancel_confirm(ctx, st, brief, row, lead=lead)
     services = _read(ctx, ctx.backend.services, ctx.tenant_id)
     hint = parse_date_hint(_BK_REF_RE.sub(" ", text), _local_today(ctx, _zone(_read(
         ctx, ctx.backend.basics, ctx.tenant_id)["timezone"]))) or _fallback_hint(ctx, text, services)
     if hint is not None:
         brief["date_hint"] = hint.as_json()
-        return _offer_slots(ctx, st, brief)
+        return _offer_slots(ctx, st, brief, intro=lead)
     brief["stage"] = "date"
     st.save(_touch(brief, ctx.now))
-    return _text_step("ask", (
+    return _text_step("ask", ((lead + "\n\n") if lead else "") + (
         f"When would you like to move your {brief['service_name']} appointment to? You can say "
         "tomorrow, a weekday such as Monday, or a date such as 14 December, and a time if you have one."))
 
@@ -1835,6 +1851,10 @@ def _manage_confirm(ctx: FlowContext, st: _State, brief: dict[str, Any], action:
     retry = brief.get("stage") == "confirming" and brief.get("confirming") == ctx.message_id
     if row is None and not retry:
         return _manage_fresh(ctx, st, brief, GONE_TEXT)
+    if row is not None and not retry and _booking_state(row) != brief.get("shown"):
+        # Changed since the customer saw it (moved by staff, status, specialist): a stale tap. Show the
+        # booking as it is now and ask again; nothing is changed.
+        return _manage_selected(ctx, st, brief, row, "", lead=CHANGED_TEXT)
     if row is not None and _inside_cutoff(ctx, row):
         return _staff_step(ctx, st, brief, "cutoff", name)
     token, target, staff = brief.get("chosen_slot_token"), None, None
