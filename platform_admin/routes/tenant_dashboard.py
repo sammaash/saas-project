@@ -40,6 +40,7 @@ from ..authz import (
     owner_required,
     tenant_session_required,
 )
+from ..services import identity as identity_service
 from ..services import (
     assistant_summary,
     bot_quality_owner as quality_service,
@@ -219,6 +220,8 @@ def customer_detail(tenant_id, customer_id):
     zone = _tenant_zone(context().settings)
     return render_template(
         "tenant/enquiry_detail.html", customer=customer, conversations=conversations,
+        identifiers=identity_service.load_identifiers(
+            context().settings, g.tenant_id, customer_id),
         fmt_time=_time_formatter(zone), bookings_card=_try_bookings(
             bookings_service.customer_bookings, customer_id), when=_when_formatter(zone),
     )

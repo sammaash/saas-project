@@ -76,6 +76,49 @@ def _sender_key(message: dict[str, Any]) -> str | None:
     return user_id if is_bsuid(user_id) else None
 
 
+def normalize_phone(value: Any) -> str | None:
+    """A phone number in the alias form (digits only, no ``+``), or None when it is not one."""
+    if isinstance(value, str) and CUSTOMER_KEY_RE.fullmatch(value):
+        return value.lstrip("+")
+    return None
+
+
+def _link_evidence(message: dict[str, Any], contacts: Any) -> dict[str, str] | None:
+    """A verified phone <-> BSUID pair for the sender of ``message``, or None.
+
+    A link exists only when Meta itself puts BOTH identifiers on the same sender in the
+    structured webhook fields: ``messages[].from`` (phone) with ``messages[].from_user_id``
+    (BSUID), and/or the sender's ``contacts[]`` entry (``wa_id`` with ``user_id`` or ``from_user_id``). Message
+    text, profile names and anything else are never read here. If two sources disagree about
+    either identifier the result is None (ambiguous), never a guess.
+    """
+    phones: set[str] = set()
+    bsuids: set[str] = set()
+    sender_phone = normalize_phone(message.get("from"))
+    sender_bsuid = message.get("from_user_id") if is_bsuid(message.get("from_user_id")) else None
+    if sender_phone:
+        phones.add(sender_phone)
+    if sender_bsuid:
+        bsuids.add(sender_bsuid)
+    if isinstance(contacts, list):
+        for contact in contacts:
+            if not isinstance(contact, dict):
+                continue
+            contact_phone = normalize_phone(contact.get("wa_id"))
+            contact_bsuid = next((c for c in (contact.get("user_id"), contact.get("from_user_id"))
+                                  if is_bsuid(c)), None)
+            if not (contact_phone and contact_bsuid):
+                continue  # one identifier is no link
+            # Only the sender's own contact entry counts, not another contact in the batch.
+            if contact_phone != sender_phone and contact_bsuid != sender_bsuid:
+                continue
+            phones.add(contact_phone)
+            bsuids.add(contact_bsuid)
+    if len(phones) == 1 and len(bsuids) == 1:
+        return {"phone": next(iter(phones)), "bsuid": next(iter(bsuids))}
+    return None
+
+
 def _addressed(payload: dict[str, Any]) -> dict[str, Any]:
     """Address a send to a BSUID through Meta's ``recipient`` field (``to`` is phones only)."""
     recipient = payload.get("to")
@@ -269,6 +312,9 @@ def parse_event(payload: Any) -> dict[str, str] | None:
                 profile_name = _profile_name(value.get("contacts"), sender)
                 if profile_name:
                     base["profile_name"] = profile_name
+                link = _link_evidence(message, value.get("contacts"))
+                if link:
+                    base["link"] = link
                 # The wamid of the message a reply or tap answers (e.g. the button message).
                 context = message.get("context")
                 context_id = context.get("id") if isinstance(context, dict) else None

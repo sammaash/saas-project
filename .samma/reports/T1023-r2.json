@@ -1,0 +1,47 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1023",
+  "revision": 2,
+  "status": "completed",
+  "summary": "Fixed the two major review findings.\n\nBroadcast recipients: a merge now moves EVERY broadcast_recipients row of the merged-away customer to the kept customer, so none stay on the tombstone. Where the kept customer already has its own row in the same broadcast, the moved row is marked with a new nullable column merged_from_customer_id. Migration 0064 (still unapplied) adds that column and replaces the table constraint broadcast_recipients_once (unique broadcast_id, customer_id) with a unique index of the same name that applies only where merged_from_customer_id is null, so the rule is exactly as strict as before for all existing and new rows. Queued-duplicate folding (skip, copy sent outcome) is unchanged. No row is deleted.\n\nRestock subscriptions: when both customers hold a 'sending' subscription for the same product, the deterministic tie rule (kept customer's row wins) now cancels the loser's row (reason merged_duplicate) instead of skipping it. The sender's claim is fenced on status and attempted_at, so the loser's in-flight pass sees the claim lost and abandons its message. Tests now cover offered/subscribed/sending in every kept/loser pairing, including sending vs sending.\n\nDocs, migration header and rollback note updated.",
+  "changes": [
+    "db/migrations/0064_customer_identity_aliases.sql",
+    "platform_admin/services/identity.py",
+    "tests/test_customer_identity.py",
+    "tests/test_migration_0064_path.py",
+    "docs/WHATSAPP_IDENTITY.md"
+  ],
+  "tests": [
+    {
+      "command": "python -m pytest -q --ignore-glob='tests/test_migration_0*_path.py'",
+      "passed": true,
+      "summary": "1746 passed, 1885 skipped (every PostgreSQL-backed test skipped: no database available in this session)",
+      "output_tail": "1746 passed, 1885 skipped, 860 subtests passed in 43.10s"
+    },
+    {
+      "command": "python -m py_compile platform_admin/services/identity.py tests/test_customer_identity.py tests/test_migration_0064_path.py",
+      "passed": true,
+      "summary": "compiled",
+      "output_tail": ""
+    }
+  ],
+  "findings_addressed": [
+    {
+      "title": "Terminal broadcast recipient rows can still remain attached to the tombstone",
+      "action": "fixed",
+      "reason": "All loser rows now move to the kept customer; a colliding row is marked merged_from_customer_id and excluded from the partial unique index (migration 0064). New test: sent/sent, sent/failed, failed/sent leave 0 rows on the loser, 1 marked row on the kept customer, and a replay changes nothing."
+    },
+    {
+      "title": "Restock merge can fail when both duplicate open subscriptions are `sending`",
+      "action": "fixed",
+      "reason": "A sending victim is cancelled (merged_duplicate) like any other, relying on the sender's claim fence; tests added for sending vs sending and all offered/subscribed/sending pairings."
+    },
+    {
+      "title": "Independent review did not pass",
+      "action": "fixed",
+      "reason": "Both major findings addressed as above."
+    }
+  ],
+  "blocked_reason": "",
+  "notes": "IMPORTANT, NOT RUN: the PostgreSQL-backed tests (tests/test_customer_identity.py DB cases and tests/test_migration_0064_path.py on PG 16/17/18, including the new C03b and the updated C03/C06) could NOT be run in this session: postgres refuses to run as root and switching users was denied by the sandbox. They are written but unverified; CI must run them. OWNER APPROVAL NEEDED: 0064 now alters the existing table broadcast_recipients (adds a nullable column, drops constraint broadcast_recipients_once, creates a partial unique index of the same name). No data changes; the rollback note in the migration header covers it. Backup-first apply, as before."
+}
