@@ -1,0 +1,51 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1019",
+ "revision": 2,
+ "status": "completed",
+ "summary": "Revision 2 addresses the failing CI job 'isolation-tests'. The only failure in the run (3604 tests) was test_g33_head_guard_refusal_is_classified_no_provider_call_cycle_continues in tests/test_s6_g33_refusal_classification.py, which is unrelated to the booking work: it asserted the sentinel strings 'bad1'/'bad2' (message bodies) were absent from a log line that also contains the random conversation UUID, and the UUID in that run ended in '...bbad1', so the assertion tripped by chance. The same fix had already been pushed to this branch by another session (commit a771462: the sentinel check is now word-bounded, so a UUID ending in 'bad1' no longer matches); this revision keeps that fix rather than duplicating it. No production code was changed in this revision.\n\nThe booking reschedule/cancel implementation from revisions 0 and 1 is unchanged; see its summary: customers reschedule or cancel their own booking by WhatsApp via a deterministic flow, off unless configuration.bookings.enabled is exactly true, changes only after a platform button tap, replies written from the returned row, cutoff handled by handover (booking_request, why=cutoff), tenant and customer isolation kept, model text claiming moved/cancelled still blocked.",
+ "changes": [
+  "docs/booking/BOOKING_AI_INTEGRATION.md",
+  "docs/booking/BOOKING_IMPLEMENTATION_ROADMAP.md",
+  "platform_admin/routes/__init__.py",
+  "platform_admin/services/booking_flow.py",
+  "platform_admin/services/booking_flow_sandbox.py",
+  "saas/bookings.py",
+  "saas/quality/checks.py",
+  "saas/quality/evaluation.py",
+  "saas/quality/scenarios.py",
+  "tests/bookings_off_router_golden.json",
+  "tests/bookings_off_router_probe.py",
+  "tests/test_booking_flow_evaluation.py",
+  "tests/test_booking_flow_unit.py",
+  "tests/test_booking_manage_db.py",
+  "tests/test_booking_manage_evaluation.py",
+  "tests/test_booking_manage_unit.py",
+  "tests/test_booking_manage_webhook.py",
+  "tests/test_booking_tools.py",
+  "tests/test_s6_g33_refusal_classification.py"
+ ],
+ "tests": [
+  {
+   "command": "python3 -m unittest discover -s tests -p 'test_*.py' (non-root user, local throwaway PostgreSQL 16, SAAS_REQUIRE_TEST_DATABASE=1), run with my equivalent version of the G33 test fix before rebasing onto a771462",
+   "passed": true,
+   "summary": "Ran 3412 tests, OK (skipped=25)",
+   "output_tail": "Ran 3412 tests in 324.159s\nOK (skipped=25)\nexit=0"
+  },
+  {
+   "command": "python3 -m unittest tests.test_s6_g33_refusal_classification (non-root, on the final branch head including a771462)",
+   "passed": true,
+   "summary": "Ran 10 tests, OK",
+   "output_tail": "Ran 10 tests in 0.481s\nOK"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "CI failure: isolation-tests (test_g33_head_guard_refusal_is_classified_no_provider_call_cycle_continues)",
+   "action": "fixed",
+   "reason": "Flaky pre-existing assertion: a random conversation UUID can contain the 'bad1' sentinel. Fixed on the branch in a771462 by making the sentinel check word-bounded (kept as is)."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "No migration (there is no 0063); nothing applied to any real database. The 25 skips include the PostgreSQL 17/18 regression tests: only PG16 was installed in this environment, so PG17/18 were NOT run locally and must be confirmed in CI (the CI run that failed executed all 3604 tests and had only the one flaky failure). Bookings remain off for every tenant; no messages sent, no templates, no config changes. The report is the last commit; no push follows it. The only difference between the full-suite run and the final branch head is the G33 test fix (a771462 vs my equivalent); that test file was re-run on the final head and passes. The full suite was not re-run after the rebase."
+}
