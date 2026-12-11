@@ -404,19 +404,23 @@ def _close_duplicate_threads(cursor: Any, kept_id: str) -> int:
 def _move_unique_scoped(cursor: Any, kept_id: str, loser_id: str) -> dict[str, int]:
     """Automation rows whose unique key includes the customer.
 
-    Every row ends up on the kept customer, except one narrow case (see ``_fold_broadcasts``).
+    Every row ends up on the kept customer; nothing stays on the merged-away one.
     A collision is resolved deterministically, never by deleting: the more advanced state wins
     and the other row is closed (status change only) before it moves.
     """
     counts = {"broadcast_recipients": 0, "restock_subscriptions": 0,
               "broadcast_recipients_folded": 0, "restock_subscriptions_closed": 0}
     counts["broadcast_recipients_folded"] = _fold_broadcasts(cursor, kept_id, loser_id)
+    # Every row moves. Where the kept customer already has its own row in the same broadcast, the
+    # moved row is marked (merged_from_customer_id), which takes it out of the unique key.
     cursor.execute(
-        "update public.broadcast_recipients r set customer_id = %s "
-        "where r.tenant_id = app.current_tenant_id() and r.customer_id = %s "
-        "and not exists (select 1 from public.broadcast_recipients o "
-        "  where o.broadcast_id = r.broadcast_id and o.customer_id = %s)",
-        (kept_id, loser_id, kept_id))
+        "update public.broadcast_recipients r set customer_id = %s, updated_at = now(), "
+        "merged_from_customer_id = case when r.merged_from_customer_id is null and exists "
+        "  (select 1 from public.broadcast_recipients o where o.broadcast_id = r.broadcast_id "
+        "   and o.customer_id = %s and o.merged_from_customer_id is null) "
+        "  then %s else r.merged_from_customer_id end "
+        "where r.tenant_id = app.current_tenant_id() and r.customer_id = %s",
+        (kept_id, kept_id, loser_id, loser_id))
     counts["broadcast_recipients"] = cursor.rowcount
     counts["restock_subscriptions_closed"] = _close_duplicate_restock(cursor, kept_id, loser_id)
     cursor.execute(
@@ -433,8 +437,10 @@ def _close_duplicate_restock(cursor: Any, kept_id: str, loser_id: str) -> int:
     """Both customers hold an open subscription for one product: keep the more advanced one.
 
     The other is set to ``cancelled`` (reason ``merged_duplicate``), which leaves the partial
-    unique index, so every row can then move to the kept customer. A row that is ``sending``
-    is in flight and is never touched.
+    unique index, so every row can then move to the kept customer. A ``sending`` victim (only
+    when both are ``sending``; ties go to the kept row) is cancelled too: the sender's claim is
+    fenced on status + ``attempted_at``, so its in-flight pass finds the claim lost and abandons
+    its message instead of sending a duplicate.
     """
     cursor.execute(
         "select k.id, k.status, l.id, l.status from public.restock_subscriptions k "
@@ -447,13 +453,10 @@ def _close_duplicate_restock(cursor: Any, kept_id: str, loser_id: str) -> int:
     for kept_row, kept_status, loser_row, loser_status in cursor.fetchall():
         # ties go to the kept customer's row
         victim = loser_row if _RESTOCK_OPEN_RANK[kept_status] >= _RESTOCK_OPEN_RANK[loser_status] else kept_row
-        victim_status = loser_status if victim == loser_row else kept_status
-        if victim_status == "sending":
-            continue
         cursor.execute(
             "update public.restock_subscriptions set status = 'cancelled', reason = 'merged_duplicate', "
             "updated_at = now() where tenant_id = app.current_tenant_id() and id = %s "
-            "and status in ('offered', 'subscribed')", (victim,))
+            "and status in ('offered', 'subscribed', 'sending')", (victim,))
         closed += cursor.rowcount
     return closed
 
@@ -464,7 +467,8 @@ def _fold_broadcasts(cursor: Any, kept_id: str, loser_id: str) -> int:
     The unique key means the loser's row cannot move. Instead its delivery outcome is carried
     onto the kept customer's row when that row has none yet (queued or skipped), and the loser's
     row, if still queued, is closed as ``skipped`` so nothing is sent twice. Nothing is deleted.
-    A loser row that is already terminal stays as inert history. Returns the rows folded.
+    A loser row that is already terminal is moved afterwards as marked history (see
+    ``_move_unique_scoped``). Returns the rows folded.
     """
     cursor.execute(
         "select k.id, k.status, l.id, l.status from public.broadcast_recipients k "

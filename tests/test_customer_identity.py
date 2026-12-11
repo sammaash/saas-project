@@ -645,9 +645,38 @@ class AutomationCollisionTests(IdentityDbCase):
         self.assertEqual(on_kept, [(PHONE1, "sent", None, "wamid.collide-1")])
         self.assertEqual(self.sql("select count(*) from public.broadcast_recipients where broadcast_id = %s",
                                   (self.broadcast_id,)), [(2,)])
+        self.assertEqual(self.orphans(newer), [(0,)])
         moved = self.sql("select moved from public.customer_identity_merges where kept_customer_id = %s",
                          (kept["id"],))[0][0]
         self.assertEqual(moved["broadcast_recipients_folded"], 1)
+
+    def orphans(self, loser):
+        return self.sql("select count(*) from public.broadcast_recipients where customer_id = %s",
+                        (loser["id"],))
+
+    def test_terminal_rows_on_both_sides_all_end_on_the_kept_customer(self):
+        for phone, bsuid, kept_status, loser_status in (
+                (PHONE7, B7, "sent", "sent"), (PHONE8, B8, "sent", "failed"), (PHONE1, B1, "failed", "sent")):
+            with self.subTest(kept=kept_status, loser=loser_status):
+                older, newer = self.pair(phone, bsuid)
+                self.broadcast(older, newer, kept_status, loser_status)
+                if loser_status == "failed":
+                    self.sql("update public.broadcast_recipients set error_code = 'x' where customer_id = %s",
+                             (newer["id"],))
+                kept = self.link(T1, phone, bsuid)
+                self.assertEqual(self.orphans(newer), [(0,)])
+                self.assertEqual(self.sql(
+                    "select count(*), count(merged_from_customer_id) from public.broadcast_recipients "
+                    "where broadcast_id = %s and customer_id = %s", (self.broadcast_id, kept["id"])), [(2, 1)])
+                self.assertEqual(self.sql(
+                    "select merged_from_customer_id::text from public.broadcast_recipients "
+                    "where broadcast_id = %s and merged_from_customer_id is not null", (self.broadcast_id,)),
+                    [(str(newer["id"]),)])
+                before = self.recipients()
+                self.link(T1, phone, bsuid)                      # idempotent
+                self.assertEqual(self.recipients(), before)
+                self._cleanup_automation()
+                self.broadcast_id = self.template_id = None
 
     def test_a_queued_duplicate_never_sends_twice(self):
         older, newer = self.pair(PHONE2, B2)
@@ -655,6 +684,7 @@ class AutomationCollisionTests(IdentityDbCase):
         self.link(T1, PHONE2, B2)
         statuses = sorted((r[0] == PHONE2, r[1], r[2]) for r in self.recipients())
         self.assertEqual(statuses, [(False, "skipped", "merged_duplicate"), (True, "queued", None)])
+        self.assertEqual(self.orphans(newer), [(0,)])
 
     def product(self):
         self.product_id = str(self.sql("insert into public.products (tenant_id, name) values (%s, "
@@ -681,7 +711,12 @@ class AutomationCollisionTests(IdentityDbCase):
         for phone, bsuid, kept_status, loser_status, open_status in (
                 (PHONE3, B3, "offered", "subscribed", "subscribed"),
                 (PHONE4, B4, "subscribed", "offered", "subscribed"),
-                (PHONE5, B5, "subscribed", "subscribed", "subscribed")):
+                (PHONE5, B5, "subscribed", "subscribed", "subscribed"),
+                (PHONE7, B7, "sending", "sending", "sending"),
+                (PHONE8, B8, "sending", "subscribed", "sending"),
+                (PHONE1, B1, "subscribed", "sending", "sending"),
+                (PHONE2, B2, "offered", "sending", "sending"),
+                (PHONE6, B6, "sending", "offered", "sending")):
             with self.subTest(kept=kept_status, loser=loser_status):
                 older, newer = self.pair(phone, bsuid)
                 self.product()

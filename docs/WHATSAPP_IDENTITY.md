@@ -66,12 +66,14 @@ foreign id impossible).
   automation tables have a unique key that includes the customer, so a collision is resolved
   deterministically, never by deleting: if both customers hold an open restock subscription for one
   product, the more advanced one (sending > subscribed > offered, ties to the kept customer) stays
-  open and the other is set to `cancelled` (reason `merged_duplicate`), then every subscription moves
-  to the kept customer. If both are recipients of one broadcast, the merged-away row cannot move
-  (unique per broadcast + customer): its delivery outcome is copied onto the kept customer's row when
-  that row has none yet, and a still-queued merged-away row is closed as `skipped`
-  (`merged_duplicate`) so nothing is sent twice. That one already-closed row is the only thing that
-  stays on the inert tombstone; the audit row counts it.
+  open and the other is set to `cancelled` (reason `merged_duplicate`; this includes a `sending`
+  row when both are `sending` — the sender's claim is fenced on status, so its in-flight pass sees
+  the claim lost and abandons its message), then every subscription moves to the kept customer. If
+  both are recipients of one broadcast, the merged-away row's delivery outcome is first copied onto
+  the kept customer's row when that row has none yet, and a still-queued merged-away row is closed
+  as `skipped` (`merged_duplicate`) so nothing is sent twice. Then the merged-away row moves too: it
+  is marked with `merged_from_customer_id` (migration 0064 makes the per-broadcast unique key apply
+  only to unmarked rows). Nothing stays on the inert tombstone.
 * If both had an open conversation on a channel, one stays open (the one a human is handling, else
   the most recent) and the others are closed, not deleted. Messages are never deleted.
 * **Consent.** An opt-out (STOP) on either side wins, in every category. MARKETING consent survives

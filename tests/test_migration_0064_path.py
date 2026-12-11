@@ -9,13 +9,15 @@ migrated 0001-0063 + local + seed by the real runner; every case works on a fres
       tenant-keyed policy each, app_backend holds only the intended grants (no DELETE; the audit is
       insert-only), the exposed Supabase roles hold nothing; the ledger records the checksum
   C02 re-application is a runner no-op
-  C03 additive: no row is written (no backfill), no existing table, policy, function or grant
-      changes (the due-tenants function is byte-identical)
+  C03 additive: no row is written (no backfill), no existing policy, function or grant changes
+      (the due-tenants function is byte-identical); the one existing-table change is
+      broadcast_recipients (nullable merged_from_customer_id + the unique key made partial)
+  C03b the relaxed broadcast key: still unique for ordinary rows, a marked (merged) row may repeat
   C04 a failure injected after the first table is created rolls everything back
   C05 behaviour as the real application role under RLS: an alias is unique per tenant, the same
       alias may exist in two tenants, a cross-tenant alias is refused, malformed identifiers are
       refused, a merge is audited once per merged customer
-  C06 the documented rollback (drop both tables) restores the previous catalogue exactly
+  C06 the documented rollback restores the previous catalogue exactly (tables, column, constraint)
 
 Runs on PostgreSQL 16, 17 and 18 (a missing server binary skips locally and fails when
 SAAS_REQUIRE_PG<major>_REGRESSION=1, as in CI).
@@ -53,6 +55,12 @@ SNAPSHOT = (
     "(select count(*) from pg_class where relnamespace = 'public'::regnamespace and relforcerowsecurity), "
     "(select count(*) from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r'), "
     "(select count(*) from pg_proc where pronamespace in ('public'::regnamespace, 'app'::regnamespace))")
+
+
+# (name, is it a partial unique index?) of the broadcast recipient key, constraint or index.
+BROADCAST_KEY = (
+    "select i.relname, ix.indpred is not null from pg_index ix join pg_class i on i.oid = ix.indexrelid "
+    "where ix.indrelid = 'public.broadcast_recipients'::regclass and i.relname = 'broadcast_recipients_once'")
 
 
 def _inject(after: str) -> str:
@@ -194,6 +202,34 @@ class _Migration0064PathTests:
         self.assertEqual((after[0] - b[0], after[2] - b[2], after[3] - b[3], after[4] - b[4],
                           after[5] - b[5]), (2, 2, 2, 2, 0))
         self.assertEqual(self._q(db, DUE_FUNCTION), before[1])  # no function replaced: no 0057 wrapper
+        self.assertEqual(self._q(db, BROADCAST_KEY), [("broadcast_recipients_once", True)])
+        self.assertEqual(self._q(db, "select count(*) from information_schema.columns where table_name = "
+                                     "'broadcast_recipients' and column_name = 'merged_from_customer_id' "
+                                     "and is_nullable = 'YES'"), [(1,)])
+
+    def test_c03b_the_relaxed_broadcast_key_still_refuses_ordinary_duplicates(self):
+        import psycopg  # noqa: PLC0415
+
+        db = self._fresh_db()
+        self.assertIsNone(self._install(db)[0])
+        customer = self._customer(db, TENANT_A, "254700000051")
+        with self.cluster.connect(BOOTSTRAP, db, autocommit=True) as c:
+            c.execute("insert into public.whatsapp_templates (tenant_id, channel_id, name, language, "
+                      "category, body_text, variables, status, meta_template_id, meta_status, content_hash, "
+                      "approved_hash, approved_at) select %s, id, 'k', 'en', 'UTILITY', 'Hi', '[]'::jsonb, "
+                      "'approved', '9', 'APPROVED', repeat('a', 64), repeat('a', 64), now() "
+                      "from public.tenant_channels where tenant_id = %s limit 1", (TENANT_A, TENANT_A))
+            c.execute("insert into public.broadcasts (tenant_id, channel_id, template_id, name, category) "
+                      "select %s, channel_id, id, 'k', 'UTILITY' from public.whatsapp_templates "
+                      "where tenant_id = %s and name = 'k'", (TENANT_A, TENANT_A))
+            broadcast = c.execute("select id from public.broadcasts where tenant_id = %s",
+                                  (TENANT_A,)).fetchone()[0]
+            row = ("insert into public.broadcast_recipients (tenant_id, broadcast_id, customer_id, status, "
+                   "skip_reason, merged_from_customer_id) values (%s, %s, %s, 'skipped', 'x', %s)")
+            c.execute(row, (TENANT_A, broadcast, customer, None))
+            with self.assertRaises(psycopg.errors.UniqueViolation):
+                c.execute(row, (TENANT_A, broadcast, customer, None))
+            c.execute(row, (TENANT_A, broadcast, customer, customer))   # a marked (merged) row may repeat
 
     def test_c04_failure_rolls_everything_back(self):
         db = self._fresh_db()
@@ -280,7 +316,12 @@ class _Migration0064PathTests:
         with self.cluster.connect(BOOTSTRAP, db, autocommit=True) as c:
             c.execute("drop table public.customer_identity_merges")
             c.execute("drop table public.customer_identity_aliases")
+            c.execute("drop index public.broadcast_recipients_once")
+            c.execute("alter table public.broadcast_recipients drop column merged_from_customer_id")
+            c.execute("alter table public.broadcast_recipients "
+                      "add constraint broadcast_recipients_once unique (broadcast_id, customer_id)")
         self.assertEqual(self._q(db, SNAPSHOT), before)
+        self.assertEqual(self._q(db, BROADCAST_KEY), [("broadcast_recipients_once", False)])
 
 
 class Migration0064PathPg16Tests(_Migration0064PathTests, unittest.TestCase):

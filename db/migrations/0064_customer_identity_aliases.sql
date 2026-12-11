@@ -18,15 +18,33 @@
 -- app.current_tenant_id(); composite FKs (customer_id, tenant_id) make a cross-tenant alias
 -- impossible even if a bug passed a foreign id; Supabase default grants revoked.
 --
--- Additive only: no existing table, column, constraint, policy or grant is changed, and no
--- row is written (NO backfill). This migration replaces NO function, so the 0057 provisioner
+-- Additive, with ONE deliberate exception that needs the owner's explicit approval (see
+-- "broadcast_recipients" below). No policy or grant is changed, and no row is written (NO
+-- backfill). This migration replaces NO function, so the 0057 provisioner
 -- wrapper (temporary provisioner membership) is NOT needed to apply it.
+--
+-- broadcast_recipients (the exception): its unique key (broadcast_id, customer_id) stops a merge
+-- from moving a merged-away customer's already-sent/failed row when the kept customer is in the
+-- same broadcast too, which would leave history attached to the tombstone. So:
+--     + column merged_from_customer_id (nullable): set only on a row that a merge moved onto the
+--       kept customer although the kept customer already had its own row in that broadcast;
+--     the table constraint broadcast_recipients_once is replaced by a unique index of the same
+--       name that applies only where merged_from_customer_id is null. Every existing row has a
+--       null there, so the rule is exactly as strict as before for all current and new rows.
+--   No row is changed or removed.
 --
 -- ROLLBACK NOTE: nothing else depends on these tables once the application code that reads
 -- them is rolled back (the code treats a missing table as "no aliases" and behaves as before).
 -- To remove them, as a NEW forward migration (never by editing this file):
 --     drop table public.customer_identity_merges;
 --     drop table public.customer_identity_aliases;
+-- and, only if no merge ever moved a colliding broadcast row (select count(*) from
+-- public.broadcast_recipients where merged_from_customer_id is not null must be 0):
+--     drop index public.broadcast_recipients_once;
+--     alter table public.broadcast_recipients drop column merged_from_customer_id;
+--     alter table public.broadcast_recipients
+--       add constraint broadcast_recipients_once unique (broadcast_id, customer_id);
+-- (Leaving the relaxed index and column in place is harmless.)
 -- Dropping the tables does not undo a merge that already happened: the merged-away customer
 -- row stays as an inert tombstone (identity_kind 'phone_only', wa_id 'phone:merged-<id>',
 -- opted out of every category, no conversations) after its rows were moved; the audit row
@@ -115,3 +133,14 @@ $$;
 grant select, insert, update on public.customer_identity_aliases to app_backend;
 -- The merge audit is append-only for the application.
 grant select, insert on public.customer_identity_merges to app_backend;
+
+-- ---------------------------------------------------------------------------
+-- broadcast_recipients: let a merge keep both customers' history on the kept customer
+-- ---------------------------------------------------------------------------
+alter table public.broadcast_recipients add column merged_from_customer_id uuid;
+comment on column public.broadcast_recipients.merged_from_customer_id is
+  'Set when a customer merge moved this row onto the kept customer, which already had its own row in the same broadcast. Id only (the merged-away customer is an inert tombstone).';
+alter table public.broadcast_recipients drop constraint broadcast_recipients_once;
+create unique index broadcast_recipients_once
+  on public.broadcast_recipients (broadcast_id, customer_id)
+  where merged_from_customer_id is null;
