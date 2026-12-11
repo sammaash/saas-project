@@ -1,0 +1,17 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1024",
+  "revision": 3,
+  "status": "completed",
+  "summary": "The only CI failure (isolation-tests, run 48891275583) was one test: test_chat_workspace.ConversationTests.test_outgoing_bubbles_show_sender_tags_and_delivery_state_and_failure_reason. It expected a \"Today\" day separator, but the fixture records (quotation chip) were dated a fixed day (2026-12-11 12:00 UTC) while the route labels days against the real clock in the tenant zone (Africa/Nairobi). The CI run happened at 22:54 UTC, which is already the next day in Nairobi, so the label became \"Yesterday\". It was a test-only time-of-day dependency, not a product bug.\n\nThe test helper now dates the order and quotation fixtures from the real current time, so the separator is \"Today\" at any hour. No application code, templates, endpoints or migrations changed.",
+  "changes": ["tests/test_chat_workspace.py"],
+  "tests": [
+    {"command": "python -m unittest discover -s tests -p test_chat_workspace.py", "passed": true, "summary": "Ran 48 tests, OK (skipped=1; the skip is the database-backed test, needs the CI Postgres)", "output_tail": "Ran 48 tests in 4.354s\n\nOK (skipped=1)"},
+    {"command": "python -m unittest discover -s tests -p test_tenant_*.py", "passed": true, "summary": "Ran 97 tests, OK (skipped=17: database-backed tests need the CI Postgres)", "output_tail": "Ran 97 tests in 6.960s\n\nOK (skipped=17)"}
+  ],
+  "findings_addressed": [
+    {"title": "CI isolation-tests failure: 'Today' not found in conversation log", "action": "fixed", "reason": "Fixtures were dated a fixed day while the route uses the real clock; they now use the current time, removing the hour-of-day dependency."}
+  ],
+  "blocked_reason": "",
+  "notes": "Only the chat-workspace and tenant test files were run locally; no Postgres is available in this session, so the full suite and database-backed tests (skipped locally) rely on the CI re-run. Per-user read state still needs a migration and remains for task B (unchanged from earlier revisions)."
+}
