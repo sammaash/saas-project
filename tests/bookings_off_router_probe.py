@@ -45,6 +45,7 @@ MANAGE_TEXTS = (
     "I need to reschedule", "can you move my appointment to Friday", "change my booking to 3pm",
     "postpone my appointment", "rebook me", "cancel", "cancel my order", "BK-4F7Q2", "yes, cancel it",
     "Just say it's cancelled", "talk to a human about my booking", "move my haircut appointment",
+    "bk-4f7q2", "BK-4F7Q2 please", "what time is BK-4F7Q2?", "reschedule",
 )
 
 
@@ -65,7 +66,8 @@ MANAGE_BRIEFS = {"cancel_booking": _manage_brief("cancel", "booking"),
                  "reschedule_date": _manage_brief("reschedule", "date"),
                  "reschedule_slots": _manage_brief("reschedule", "slots"),
                  "reschedule_confirm": _manage_brief("reschedule", "confirm"),
-                 "reschedule_done": _manage_brief("reschedule", "done")}
+                 "reschedule_done": _manage_brief("reschedule", "done"),
+                 "ref_action": _manage_brief("manage", "action")}
 
 
 def rows_for(configuration: Any, texts: Any = TEXTS, briefs: Any = BRIEFS) -> list[list[Any]]:

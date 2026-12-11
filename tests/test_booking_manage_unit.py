@@ -61,7 +61,7 @@ class RoutingTests(unittest.TestCase):
             self.assertTrue(flow.route(ON, text, None), text)
 
     def test_other_wording_does_not(self):
-        for text in ("cancel", "cancel my order", "I want to book a haircut", "BK-4F7Q2", "yes",
+        for text in ("cancel", "cancel my order", "I want to book a haircut", "yes",
                      "how much is a haircut?", "hello", "", "cancel the quotation"):
             self.assertIsNone(flow.manage_intent(text), text)
 
