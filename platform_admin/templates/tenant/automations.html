@@ -123,6 +123,10 @@ but no automated message goes out until the platform operator switches the autom
   record their consent). Customers you added by phone who have never messaged you on WhatsApp
   receive nothing. Reminders are sent only within your sending hours (Bookings &rarr; Settings).
   These messages are still sent while staff are handling the chat, because the customer expects them.</p>
+  <p class="muted">Two more are marketing messages, not reminders: a follow-up after a completed
+  appointment and a reminder to rebook. Both are off until you switch them on, are always sent as an
+  approved template (never free-form text), only within your sending hours, and only to customers who
+  agreed to marketing messages.</p>
   {% for kind in booking_kinds %}
   {% set item = data[kind] %}
   <section class="automation-kind">
@@ -134,6 +138,15 @@ but no automated message goes out until the platform operator switches the autom
       <label class="check"><input type="checkbox" name="enabled" value="1" {{ 'checked' if item.enabled }}> Send {{ use_labels[kind] }}</label>
       <button type="submit" class="small">Save</button>
     </form>
+    {% endif %}
+    {% if kind == 'booking_followup' %}
+    <p class="hint">Sent {{ followup_after_hours }} hour{{ '' if followup_after_hours == 1 else 's' }} after a booking is marked completed
+    (change this under <a href="{{ url_for('tenant_dashboard.bookings_settings', tenant_id=g.tenant_id) }}">Booking settings</a>).
+    One follow-up per booking; never for cancelled or no-show bookings.</p>
+    {% elif kind == 'booking_rebook' %}
+    <p class="hint">Sent when a customer's rebooking interval has passed since a completed booking. Set the number of days
+    for each service on its <a href="{{ url_for('tenant_dashboard.bookings_services', tenant_id=g.tenant_id) }}">Services</a> page;
+    a service with no interval sends nothing. Not sent if the customer has already booked that service again.</p>
     {% endif %}
     {% with item=item, kind=kind %}{% include "tenant/_automation_template.html" %}{% endwith %}
   </section>

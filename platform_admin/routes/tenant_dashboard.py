@@ -1187,6 +1187,9 @@ def automations(tenant_id):
     settings = context().settings
     data = automations_service.overview(settings, g.tenant_id)
     zone = _tenant_zone(settings)
+    bookings_visible = _bookings_state(g.tenant_id, fresh=True)["visible"]
+    followup_hours = (bookings_service.get_booking_settings(settings, g.tenant_id)
+                      ["followup_after_hours"] if bookings_visible else None)
     return render_template(
         "tenant/automations.html", data=data, fmt_time=_time_formatter(zone),
         reasons=automations_service.REASON_LABELS,
@@ -1200,7 +1203,8 @@ def automations(tenant_id):
         booking_kinds=automations_service.BOOKING_KINDS,
         booking_message_labels=booking_reminders_service.KIND_LABELS,
         booking_status_labels=booking_reminders_service.STATUS_LABELS,
-        bookings_visible=_bookings_state(g.tenant_id, fresh=True)["visible"],
+        bookings_visible=bookings_visible,
+        followup_after_hours=followup_hours,
         is_owner=g.get("tenant_role") == "owner")
 
 

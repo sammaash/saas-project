@@ -51,10 +51,15 @@ _BUTTON_RE = re.compile(r"^booking\.v1\.remind\.([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f
 #: How late (after ``due_at``) a message may still go out; later is ``too_late``.
 MAX_LATE = {"confirmation": timedelta(hours=1), "cancellation": timedelta(hours=1),
             "reschedule": timedelta(hours=1), "reminder_24h": timedelta(hours=6),
-            "reminder_2h": timedelta(minutes=45)}
+            "reminder_2h": timedelta(minutes=45),
+            # Phase 5b: a follow-up goes the same or next day; a rebook reminder tolerates a long
+            # pump outage but not a stale one.
+            "followup": timedelta(hours=48), "rebook": timedelta(days=14)}
 #: Reasons that mean the booking itself moved on (stopped, not skipped).
 STOP_REASONS = frozenset({"bookings_off", "booking_cancelled", "booking_closed", "rescheduled",
-                          "appointment_passed", "not_cancelled"})
+                          "appointment_passed", "not_cancelled", "booking_changed",
+                          "already_rebooked", "service_inactive", "no_rebook_interval",
+                          "interval_cap"})
 STATUS_LABELS = {"scheduled": "Scheduled", "sending": "Sending", "sent": "Sent",
                  "skipped": "Not sent", "stopped": "Stopped", "failed": "Failed",
                  "unknown": "Outcome unknown"}
@@ -122,7 +127,8 @@ _SELECT = "select " + ", ".join(f"r.{c}" for c in _COLUMNS) + " from public.book
 def _context(cursor: Any, booking_id: str) -> dict[str, Any] | None:
     cursor.execute(
         "select b.status, b.start_at, b.reference, b.service_name, b.conversation_id, b.customer_id, "
-        "       s.display_name, cu.name, cu.wa_id, cu.identity_kind, ts.timezone, ts.configuration "
+        "       s.display_name, cu.name, cu.wa_id, cu.identity_kind, ts.timezone, ts.configuration, "
+        "       b.service_id, b.completed_at "
         "from public.bookings b "
         "join public.customers cu on cu.id = b.customer_id and cu.tenant_id = b.tenant_id "
         "left join public.booking_staff s on s.id = b.staff_id and s.tenant_id = b.tenant_id "
@@ -132,7 +138,8 @@ def _context(cursor: Any, booking_id: str) -> dict[str, Any] | None:
     if row is None:
         return None
     keys = ("status", "start_at", "reference", "service_name", "conversation_id", "customer_id",
-            "staff_name", "customer_name", "wa_id", "identity_kind", "timezone", "configuration")
+            "staff_name", "customer_name", "wa_id", "identity_kind", "timezone", "configuration",
+            "service_id", "completed_at")
     return dict(zip(keys, row, strict=True))
 
 
@@ -143,6 +150,36 @@ def _utility_opted_in(cursor: Any, customer_id: str) -> bool:
         "order by recorded_at desc, (status = 'opted_out') desc, id limit 1", (customer_id,))
     found = cursor.fetchone()
     return bool(found and found[0] == "opted_in")
+
+
+def _marketing_opted_in(cursor: Any, customer_id: str) -> bool:
+    """The latest MARKETING consent is an opt-in (a UTILITY opt-in is never enough)."""
+    cursor.execute(
+        "select status from public.customer_messaging_consents where customer_id = %s "
+        "and tenant_id = app.current_tenant_id() and category = 'MARKETING' "
+        "order by recorded_at desc, (status = 'opted_out') desc, id limit 1", (customer_id,))
+    found = cursor.fetchone()
+    return bool(found and found[0] == "opted_in")
+
+
+def _rebook_stop_reason(cursor: Any, row: dict[str, Any], ctx: dict[str, Any],
+                        now: datetime) -> str | None:
+    """Rebook-only conditions, re-read from the database."""
+    cursor.execute("select is_active, attributes from public.booking_services "
+                   "where id = %s and tenant_id = app.current_tenant_id()", (ctx["service_id"],))
+    service = cursor.fetchone()
+    if service is None or not service[0]:
+        return "service_inactive"
+    days = core.rebook_after_days(service[1])
+    if days is None:
+        return "no_rebook_interval"
+    customer_id, service_id = str(ctx["customer_id"]), str(ctx["service_id"])
+    if core.rebooked_later(cursor, str(row["booking_id"]), customer_id, service_id,
+                           ctx["start_at"]):
+        return "already_rebooked"
+    if core.rebook_cap_hit(cursor, str(row["booking_id"]), customer_id, service_id, days, now):
+        return "interval_cap"
+    return None
 
 
 def _stop_reason(cursor: Any, row: dict[str, Any], ctx: dict[str, Any] | None,
@@ -158,7 +195,12 @@ def _stop_reason(cursor: Any, row: dict[str, Any], ctx: dict[str, Any] | None,
     if not automations.load(cursor, core.automation_kind(kind))["enabled"]:
         return "automation_off"
     status = ctx["status"]
-    if kind == "cancellation":
+    if kind in core.POST_VISIT_KINDS:
+        if status == "cancelled":
+            return "booking_cancelled"
+        if status != "completed":
+            return "booking_changed"
+    elif kind == "cancellation":
         if status != "cancelled":
             return "not_cancelled"
     else:
@@ -170,7 +212,7 @@ def _stop_reason(cursor: Any, row: dict[str, Any], ctx: dict[str, Any] | None,
             return "not_confirmed"
         if ctx["start_at"] != row["anchor_start_at"]:
             return "rescheduled"
-    if now >= row["anchor_start_at"]:
+    if kind not in core.POST_VISIT_KINDS and now >= row["anchor_start_at"]:
         return "appointment_passed"
     if now > row["due_at"] + MAX_LATE[kind]:
         return "too_late"
@@ -180,6 +222,11 @@ def _stop_reason(cursor: Any, row: dict[str, Any], ctx: dict[str, Any] | None,
         return "opted_out"
     if kind in core.REMINDER_KINDS and not _utility_opted_in(cursor, str(ctx["customer_id"])):
         return "no_consent"
+    if kind in core.POST_VISIT_KINDS:
+        if not _marketing_opted_in(cursor, str(ctx["customer_id"])):
+            return "no_marketing_consent"
+        if kind == "rebook":
+            return _rebook_stop_reason(cursor, row, ctx, now)
     return None
 
 
@@ -343,14 +390,20 @@ def send_next(settings: Settings, tenant_id: str, *, send_text: Callable[..., st
             target = _conversation(cursor, ctx)  # type: ignore[arg-type]
             if target is None:
                 reason = "no_conversation"
-        if reason is None and kind in core.REMINDER_KINDS:
+        if reason is None and kind in core.WINDOWED_KINDS:
             booking_settings = booking_core.parse_settings(ctx["configuration"], ctx["timezone"])
             tz, window = booking_settings.tzinfo, booking_settings.send_window
             if not core.in_window(now, tz, window):
                 wake = _next_window_start(now, tz, window)
-                if wake > row["anchor_start_at"] - core.MIN_BEFORE_START:
+                if (kind in core.REMINDER_KINDS
+                        and wake > row["anchor_start_at"] - core.MIN_BEFORE_START):
                     reason = "outside_send_window"
                 else:
+                    if kind in core.POST_VISIT_KINDS:
+                        automations.record_event(cursor, akind, "deferred", subject_id=reminder_id,
+                                                 reason="outside_send_window",
+                                                 detail={"booking_id": str(row["booking_id"]),
+                                                         "due_at": wake.isoformat()})
                     cursor.execute("update public.booking_reminders set due_at = %s, "
                                    "updated_at = now() where id = %s and tenant_id = "
                                    "app.current_tenant_id()", (wake, reminder_id))
@@ -360,7 +413,9 @@ def send_next(settings: Settings, tenant_id: str, *, send_text: Callable[..., st
         ask_reminder = False
         if reason is None:
             conversation_id, channel_id = target  # type: ignore[misc]
-            if automations.window_open(cursor, str(ctx["customer_id"]), channel_id):
+            # Marketing messages (follow-up, rebook) are never free-form: always the template.
+            if (kind not in core.POST_VISIT_KINDS
+                    and automations.window_open(cursor, str(ctx["customer_id"]), channel_id)):
                 if kind == "confirmation" and not _utility_opted_in(cursor, str(ctx["customer_id"])):
                     enabled = {k for k in core.REMINDER_KINDS
                                if automations.load(cursor, core.automation_kind(k))["enabled"]}
@@ -394,6 +449,8 @@ def send_next(settings: Settings, tenant_id: str, *, send_text: Callable[..., st
     if reason == "template_unavailable":
         automations.flag_attention(
             settings, tenant_id, akind,
+            f"A {KIND_LABELS[kind].lower()} was not sent: no approved template is assigned "
+            "(or Meta no longer approves it)." if kind in core.POST_VISIT_KINDS else
             f"A {KIND_LABELS[kind].lower()} was not sent: the customer's 24-hour window had closed "
             "and no approved template is assigned (or Meta no longer approves it).")
         return Result(reminder_id, "skipped", reason)

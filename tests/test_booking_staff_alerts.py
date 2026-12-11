@@ -38,7 +38,8 @@ from tests.test_bookings_db import MON8, NOW, OWNER, BookingsDbCase, at, superus
 UTC = timezone.utc
 NAIROBI = ZoneInfo("Africa/Nairobi")
 REPO = Path(__file__).resolve().parent.parent
-MIGRATION = (REPO / "db" / "migrations" / "0061_booking_staff_alerts.sql").read_text(encoding="utf-8")
+# The latest migration that rewrote the kind CHECKs (0063 added follow-up and rebook).
+MIGRATION = (REPO / "db" / "migrations" / "0063_booking_followup_rebook.sql").read_text(encoding="utf-8")
 NUMBER_A = "+254700000071"
 NUMBER_B = "+254700000072"
 
@@ -52,10 +53,11 @@ def _check_list(name: str) -> list[str]:
 # =========================================================================================== unit
 class UnitTests(unittest.TestCase):
     def test_the_kind_lists_match_the_code(self):
-        self.assertEqual(_check_list("booking_reminders_kind_check"), list(core.ALL_WORK_KINDS))
-        self.assertEqual(_check_list("automation_events_kind_check"),
-                         ["quotation_followup", "restock", *core.AUTOMATION_KINDS,
-                          *am.STAFF_KINDS])
+        self.assertEqual(sorted(_check_list("booking_reminders_kind_check")),
+                         sorted(core.ALL_WORK_KINDS))
+        self.assertEqual(sorted(_check_list("automation_events_kind_check")),
+                         sorted(["quotation_followup", "restock", *core.AUTOMATION_KINDS,
+                                 *am.STAFF_KINDS]))
         self.assertEqual(am.STAFF_KINDS, (core.automation_kind("staff_new_booking"),
                                           core.DIGEST_KIND))
         self.assertNotIn("staff_daily", core.ALL_WORK_KINDS)          # D-11

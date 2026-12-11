@@ -18,6 +18,8 @@ reminder_24h    booking_reminder_24h       booking_reminder      start - 24 h, s
 reminder_2h     booking_reminder_2h        booking_reminder      start - 2 h, send window
 cancellation    booking_cancellation       booking_cancelled     immediately (on cancel)
 reschedule      booking_reschedule         booking_rescheduled   immediately (on reschedule)
+followup        booking_followup           booking_followup      completed + N hours, send window
+rebook          booking_rebook             booking_rebook        completed + interval, send window
 ==============  =========================  ====================  ===========================
 
 A kind is scheduled only while the tenant's owner has switched that automation on
@@ -31,6 +33,15 @@ ignore the send window (owner decision D-7); reminders obey it (design section 5
   (``outside_send_window``); after the window end it moves earlier to the window end;
 * a reminder whose due time has already passed when it would be scheduled is not created
   (``too_late`` in the event log).
+
+Follow-up and rebook (Phase 5b, migration 0063) are MARKETING messages scheduled when a booking
+becomes ``completed`` (``on_completed``): the follow-up N hours later
+(``configuration.bookings.followup_after_hours``, default 3, 1-72), the rebook reminder after the
+service's own interval (``booking_services.attributes.rebook_after_days``, 7-365; none = no rebook
+for that service). Both move LATER into the send window, never earlier. They need the customer's
+MARKETING consent and the owner's automation (both off by default); the sender re-checks everything
+at send time. A completed booking later corrected to another status stops them
+(``booking_changed``).
 
 Every function takes the caller's cursor (tenant context already set) and is wrapped by
 ``run_safely`` so that a scheduling problem can never fail the booking change itself: the
@@ -57,6 +68,8 @@ BOOKING_KIND_MAP: dict[str, tuple[str, str, str]] = {
     "reminder_2h": ("booking_reminder_2h", "booking_reminder", "2-hour reminder"),
     "cancellation": ("booking_cancellation", "booking_cancelled", "Cancellation notice"),
     "reschedule": ("booking_reschedule", "booking_rescheduled", "Reschedule notice"),
+    "followup": ("booking_followup", "booking_followup", "Post-appointment follow-up"),
+    "rebook": ("booking_rebook", "booking_rebook", "Rebooking reminder"),
 }
 WORK_KINDS = tuple(BOOKING_KIND_MAP)
 AUTOMATION_KINDS = tuple(v[0] for v in BOOKING_KIND_MAP.values())
@@ -72,6 +85,14 @@ ALL_WORK_KINDS = WORK_KINDS + tuple(STAFF_KIND_MAP)
 #: The daily schedule is due at this tenant-local time (minutes after midnight).
 DIGEST_MINUTES = 7 * 60 + 30
 REMINDER_KINDS = ("reminder_24h", "reminder_2h")
+#: Phase 5b (0063): marketing messages after a completed appointment. Template-only (never
+#: free-form), MARKETING consent, send window; scheduled by ``on_completed``.
+POST_VISIT_KINDS = ("followup", "rebook")
+#: Kinds the sender holds back until the tenant's send window is open.
+WINDOWED_KINDS = REMINDER_KINDS + POST_VISIT_KINDS
+FOLLOWUP_HOURS_BOUNDS = (1, 72)
+DEFAULT_FOLLOWUP_HOURS = 3
+REBOOK_DAYS_BOUNDS = (7, 365)
 IMMEDIATE_KINDS = ("confirmation", "cancellation", "reschedule")
 LEADS = {"reminder_24h": timedelta(hours=24), "reminder_2h": timedelta(hours=2)}
 #: A 2-hour reminder is never sent closer than this to the appointment.
@@ -153,6 +174,37 @@ def reminder_due(kind: str, start_at: datetime, tz: ZoneInfo, window: tuple[int,
     if due < now:
         return None, "too_late"
     return due, None
+
+
+def followup_after_hours(configuration: Any) -> int:
+    """``configuration.bookings.followup_after_hours``: a whole number 1-72, else the default 3."""
+    section = configuration.get("bookings") if isinstance(configuration, dict) else None
+    value = section.get("followup_after_hours") if isinstance(section, dict) else None
+    low, high = FOLLOWUP_HOURS_BOUNDS
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        return DEFAULT_FOLLOWUP_HOURS
+    return value
+
+
+def rebook_after_days(attributes: Any) -> int | None:
+    """``booking_services.attributes.rebook_after_days``: a whole number 7-365, else None
+    (no rebook reminder for that service)."""
+    value = attributes.get("rebook_after_days") if isinstance(attributes, dict) else None
+    low, high = REBOOK_DAYS_BOUNDS
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        return None
+    return value
+
+
+def into_window_later(instant: datetime, tz: ZoneInfo, window: tuple[int, int]) -> datetime:
+    """``instant`` if it is inside the send window, else the next window opening (never earlier:
+    unlike a reminder, a follow-up has no appointment to stay before)."""
+    local = instant.astimezone(tz)
+    minutes = local.hour * 60 + local.minute
+    if window[0] <= minutes <= window[1]:
+        return instant
+    day = local.date() if minutes < window[0] else local.date() + timedelta(days=1)
+    return _at(day, window[0], tz)
 
 
 # --------------------------------------------------------------------------- scheduling
@@ -271,6 +323,70 @@ def on_cancelled(cursor: Any, booking: dict[str, Any], *, by_customer: bool) -> 
                  kinds=tuple(k for k in ALL_WORK_KINDS if k != "cancellation"))
     if not by_customer and "cancellation" in _enabled_kinds(cursor):
         _insert(cursor, booking, "cancellation", None)
+
+
+# --------------------------------------------------------------------------- follow-up, rebook (5b)
+def rebooked_later(cursor: Any, booking_id: str, customer_id: str, service_id: str,
+                   start_at: datetime) -> bool:
+    """The customer has a later non-cancelled booking for this service ("already_rebooked")."""
+    cursor.execute(
+        "select exists (select 1 from public.bookings where tenant_id = app.current_tenant_id() "
+        "and customer_id = %s and service_id = %s and id <> %s and status <> 'cancelled' "
+        "and start_at > %s)", (customer_id, service_id, booking_id, start_at))
+    return bool(cursor.fetchone()[0])
+
+
+def rebook_cap_hit(cursor: Any, booking_id: str, customer_id: str, service_id: str,
+                   days: int, reference: datetime) -> bool:
+    """A rebook message for this customer and service (another booking's) was already sent, or
+    is being sent, within ``days`` days before ``reference``: at most one per customer per
+    service per interval. Messages that are only scheduled do not count (they stop themselves
+    as ``already_rebooked`` once a later booking exists)."""
+    cursor.execute(
+        "select exists (select 1 from public.booking_reminders r "
+        "join public.bookings b on b.id = r.booking_id and b.tenant_id = r.tenant_id "
+        "where r.tenant_id = app.current_tenant_id() and r.kind = 'rebook' and r.booking_id <> %s "
+        "and b.customer_id = %s and b.service_id = %s and r.status in ('sending', 'sent', 'unknown') "
+        "and coalesce(r.settled_at, r.attempted_at, r.due_at) > %s - make_interval(days => %s))",
+        (booking_id, customer_id, service_id, reference, days))
+    return bool(cursor.fetchone()[0])
+
+
+def on_completed(cursor: Any, booking: dict[str, Any], tz: ZoneInfo, window: tuple[int, int],
+                 now: datetime, followup_hours: int = DEFAULT_FOLLOWUP_HOURS) -> None:
+    """A booking became completed: schedule the follow-up and the rebook reminder, but only for
+    the automations the owner switched on. Idempotent (re-completing never adds a second row)."""
+    enabled = _enabled_kinds(cursor)
+    completed_at = booking.get("completed_at") or now
+    if "followup" in enabled:
+        due = into_window_later(completed_at + timedelta(hours=followup_hours), tz, window)
+        _insert(cursor, booking, "followup", due)
+    if "rebook" not in enabled:
+        return
+    cursor.execute("select is_active, attributes from public.booking_services "
+                   "where id = %s and tenant_id = app.current_tenant_id()",
+                   (booking["service_id"],))
+    service = cursor.fetchone()
+    days = rebook_after_days(service[1]) if service else None
+    customer_id, service_id = str(booking["customer_id"]), str(booking["service_id"])
+    if service is None or not service[0]:
+        _not_scheduled(cursor, booking, "rebook", "service_inactive")
+    elif days is None:
+        _not_scheduled(cursor, booking, "rebook", "no_rebook_interval")
+    elif rebooked_later(cursor, str(booking["id"]), customer_id, service_id, booking["start_at"]):
+        _not_scheduled(cursor, booking, "rebook", "already_rebooked")
+    else:
+        due = into_window_later(completed_at + timedelta(days=days), tz, window)
+        if rebook_cap_hit(cursor, str(booking["id"]), customer_id, service_id, days, due):
+            _not_scheduled(cursor, booking, "rebook", "interval_cap")
+        else:
+            _insert(cursor, booking, "rebook", due)
+
+
+def on_status_corrected(cursor: Any, booking_id: str) -> int:
+    """A completed booking was corrected to another status: its pending follow-up and rebook
+    rows stop (``booking_changed``)."""
+    return stop_pending(cursor, booking_id, "booking_changed", kinds=POST_VISIT_KINDS)
 
 
 # --------------------------------------------------------------------------- staff (Phase 3b)

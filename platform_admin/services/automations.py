@@ -37,20 +37,25 @@ BASE_KINDS = ("quotation_followup", "restock")
 #: Bookings Phase 3a (0060): customer booking messages. Shown only to tenants whose Bookings
 #: area is on; the work rows live in booking_reminders (saas/booking_reminders.py).
 BOOKING_KINDS = ("booking_confirmation", "booking_reminder_24h", "booking_reminder_2h",
-                 "booking_cancellation", "booking_reschedule")
+                 "booking_cancellation", "booking_reschedule",
+                 "booking_followup", "booking_rebook")
 KINDS = BASE_KINDS + BOOKING_KINDS
 KIND_LABELS = {"quotation_followup": "Quotation follow-ups", "restock": "Restock notifications",
                "booking_confirmation": "Booking confirmations",
                "booking_reminder_24h": "24-hour booking reminders",
                "booking_reminder_2h": "2-hour booking reminders",
                "booking_cancellation": "Booking cancellation notices",
-               "booking_reschedule": "Booking reschedule notices"}
+               "booking_reschedule": "Booking reschedule notices",
+               "booking_followup": "Post-appointment follow-ups",
+               "booking_rebook": "Rebooking reminders"}
 USE_LABELS = {"quotation_followup": "quotation reminders", "restock": "restock notifications",
               "booking_confirmation": "booking confirmations",
               "booking_reminder_24h": "24-hour booking reminders",
               "booking_reminder_2h": "2-hour booking reminders",
               "booking_cancellation": "booking cancellations",
-              "booking_reschedule": "booking reschedules"}
+              "booking_reschedule": "booking reschedules",
+              "booking_followup": "post-appointment follow-ups",
+              "booking_rebook": "rebooking reminders"}
 _BOOKING_VARIABLES = {
     "customer_name": "the customer's first name",
     "business_name": "your business name",
@@ -150,6 +155,13 @@ REASON_LABELS = {
     "number_not_verified": "The specialist's number is not verified",
     "not_assigned": "The booking moved to another specialist",
     "empty_day": "No bookings that day",
+    # Bookings follow-up and rebook (0063)
+    "booking_changed": "The booking was corrected after it was completed",
+    "no_marketing_consent": "The customer has not agreed to marketing messages",
+    "already_rebooked": "The customer already has a later booking for this service",
+    "service_inactive": "The service is no longer offered",
+    "no_rebook_interval": "No rebooking interval is set for this service",
+    "interval_cap": "A rebooking reminder for this service was already sent recently",
 }
 
 

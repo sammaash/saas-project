@@ -34,6 +34,15 @@
                value="{{ f.get('send_window_end') or data.send_window_end }}"></label>
       </fieldset>
       <fieldset>
+        <legend>After the appointment</legend>
+        <p class="hint">When you switch on the follow-up message (Automations), it is due this many hours after
+        a booking is marked completed, and is sent only within your sending hours, to customers who agreed to
+        marketing messages.</p>
+        <label>Follow-up delay, hours <span class="muted">({{ data.followup_bounds[0] }} to {{ data.followup_bounds[1] }})</span>
+          <input type="number" name="followup_after_hours" min="{{ data.followup_bounds[0] }}" max="{{ data.followup_bounds[1] }}"
+                 value="{{ f.get('followup_after_hours') if f.get('followup_after_hours') is not none else data.followup_after_hours }}"></label>
+      </fieldset>
+      <fieldset>
         <legend>Who sees which calendar</legend>
         <input type="hidden" name="staff_scope_form" value="1">
         {% set own_only_on = (f.get('staff_see_own_only') in ('1', 'on')) if form is not none else data.staff_see_own_only %}
