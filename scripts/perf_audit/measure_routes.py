@@ -5,7 +5,8 @@ Refuses any non-loopback database. Zero network latency to the database is assum
 connection counts (not absolute ms) are the portable result: on Railway->Supabase each
 connection pays a TCP+TLS+auth round trip on top of what is measured here.
 
-Usage: SAAS_APP_DB=postgresql://app_backend:dev_app_backend_password@127.0.0.1:5432/saas_platform \
+Usage (the local app_backend password comes from ~/.pgpass or PGPASSWORD; never put it in the URL):
+       SAAS_APP_DB=postgresql://app_backend@127.0.0.1:5432/saas_platform \
        python scripts/perf_audit/measure_routes.py > out.json
 """
 import json, os, re, statistics, sys, time, uuid
