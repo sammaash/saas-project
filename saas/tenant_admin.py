@@ -113,18 +113,43 @@ class TenantAdmin:
         )
 
     # -- catalogue -----------------------------------------------------------
-    def list_catalogue(self) -> list[dict[str, Any]]:
-        products = self._all(
-            "select id, name, description, category, sort_order, attributes, is_active "
-            "from public.products where tenant_id = app.current_tenant_id() "
-            "order by sort_order, name"
-        )
-        variants = self._all(
-            "select id, product_id, code, name, price, attributes, sort_order, is_active, "
-            "sku, availability, stock_quantity, reorder_level "
-            "from public.product_variants where tenant_id = app.current_tenant_id() "
-            "order by sort_order, name"
-        )
+    def list_catalogue(
+        self, limit: int | None = None, offset: int = 0
+    ) -> list[dict[str, Any]]:
+        """The tenant's products with their variants.
+
+        With no ``limit`` this is the whole catalogue (every existing caller). With a
+        ``limit`` it returns one page of products in the same order, and loads variants only
+        for those products, so a large catalogue never has to be read or rendered whole.
+        """
+        if limit is None:
+            products = self._all(
+                "select id, name, description, category, sort_order, attributes, is_active "
+                "from public.products where tenant_id = app.current_tenant_id() "
+                "order by sort_order, name"
+            )
+            variants = self._all(
+                "select id, product_id, code, name, price, attributes, sort_order, is_active, "
+                "sku, availability, stock_quantity, reorder_level "
+                "from public.product_variants where tenant_id = app.current_tenant_id() "
+                "order by sort_order, name"
+            )
+        else:
+            limit = max(1, int(limit))
+            offset = max(0, int(offset))
+            products = self._all(
+                "select id, name, description, category, sort_order, attributes, is_active "
+                "from public.products where tenant_id = app.current_tenant_id() "
+                "order by sort_order, name, id limit %s offset %s",
+                (limit, offset),
+            )
+            variants = self._all(
+                "select id, product_id, code, name, price, attributes, sort_order, is_active, "
+                "sku, availability, stock_quantity, reorder_level "
+                "from public.product_variants where tenant_id = app.current_tenant_id() "
+                "and product_id = any(%s) order by sort_order, name",
+                ([product["id"] for product in products],),
+            ) if products else []
         by_product: dict[Any, list[dict[str, Any]]] = {}
         for variant in variants:
             by_product.setdefault(variant["product_id"], []).append(variant)

@@ -165,6 +165,10 @@ def _time_formatter(zone: ZoneInfo):
     return fmt
 
 
+#: Rows per page for the catalogue and quotation lists (keeps pages and queries small).
+LIST_PAGE_SIZE = 25
+
+
 def _page_arg() -> int:
     try:
         return max(1, int(request.args.get("page", "1")))
@@ -223,8 +227,15 @@ def tenant_home(tenant_id):
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/catalogue")
 @member_required
 def catalogue(tenant_id):
-    products = catalogue_service.list_catalogue(context().settings, g.tenant_id)
-    return render_template("tenant/catalogue.html", products=products)
+    page = _page_arg()
+    # One extra row tells us whether a next page exists without a separate count query.
+    products = catalogue_service.list_catalogue(
+        context().settings, g.tenant_id,
+        limit=LIST_PAGE_SIZE + 1, offset=(page - 1) * LIST_PAGE_SIZE)
+    has_next = len(products) > LIST_PAGE_SIZE
+    return render_template(
+        "tenant/catalogue.html", products=products[:LIST_PAGE_SIZE], page=page,
+        has_next=has_next, endpoint="tenant_dashboard.catalogue")
 
 
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/enquiries")
@@ -288,9 +299,15 @@ def conversation_detail(tenant_id, customer_id, conversation_id):
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/quotations")
 @member_required
 def quotations(tenant_id):
-    rows = quotations_service.list_quotations(context().settings, g.tenant_id)
+    page = _page_arg()
+    rows = quotations_service.list_quotations(
+        context().settings, g.tenant_id,
+        limit=LIST_PAGE_SIZE + 1, offset=(page - 1) * LIST_PAGE_SIZE)
+    has_next = len(rows) > LIST_PAGE_SIZE
     return render_template(
-        "tenant/quotations.html", rows=rows, labels=saas_quotations.LIFECYCLE_LABELS
+        "tenant/quotations.html", rows=rows[:LIST_PAGE_SIZE],
+        labels=saas_quotations.LIFECYCLE_LABELS, page=page, has_next=has_next,
+        endpoint="tenant_dashboard.quotations",
     )
 
 

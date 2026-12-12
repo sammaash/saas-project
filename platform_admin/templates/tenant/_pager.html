@@ -1,0 +1,7 @@
+{% if page > 1 or has_next %}
+<nav class="pager" aria-label="Pages">
+  {% if page > 1 %}<a rel="prev" href="{{ url_for(endpoint, tenant_id=g.tenant_id, page=page-1) }}">Previous</a>{% endif %}
+  <span class="muted">Page {{ page }}</span>
+  {% if has_next %}<a rel="next" href="{{ url_for(endpoint, tenant_id=g.tenant_id, page=page+1) }}">Next</a>{% endif %}
+</nav>
+{% endif %}

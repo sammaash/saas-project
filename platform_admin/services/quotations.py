@@ -31,12 +31,22 @@ def _row_dict(cursor: Any, row: tuple[Any, ...]) -> dict[str, Any]:
     return dict(zip((column.name for column in cursor.description), row, strict=True))
 
 
-def list_quotations(settings: Settings, tenant_id: str) -> list[dict[str, Any]]:
-    """Every quotation of this tenant, newest first, with its dashboard lifecycle.
+def list_quotations(
+    settings: Settings, tenant_id: str, *, limit: int | None = None, offset: int = 0
+) -> list[dict[str, Any]]:
+    """Quotations of this tenant, newest first, with their dashboard lifecycle.
+
+    Every quotation by default; with ``limit`` one page (delivery state is then read only
+    for that page).
 
     ``lifecycle`` is Generated / Sent / Not sent / Expired (approved Stage 3 decision
     Q4). "Sent" is shown only when WhatsApp confirmed a message id for the document.
     """
+    paging = ""
+    params: tuple = ()
+    if limit is not None:
+        paging = " limit %s offset %s"
+        params = (max(1, int(limit)), max(0, int(offset)))
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
         cursor.execute(
             """
@@ -50,11 +60,16 @@ def list_quotations(settings: Settings, tenant_id: str) -> list[dict[str, Any]]:
                               and d.tenant_id = q.tenant_id) as has_document
             from public.quotations q
             where q.tenant_id = app.current_tenant_id()
-            order by q.created_at desc
-            """
+            order by q.created_at desc, q.id desc
+            """ + paging,
+            params,
         )
         rows = [_row_dict(cursor, row) for row in cursor.fetchall()]
-    overview = saas_quotations.delivery_overview(settings, tenant_id) if rows else {}
+    overview = (
+        saas_quotations.delivery_overview(
+            settings, tenant_id, [str(row["id"]) for row in rows] if limit is not None else None
+        ) if rows else {}
+    )
     for row in rows:
         row["id"] = str(row["id"])
         delivery = overview.get(row["id"]) or {}
