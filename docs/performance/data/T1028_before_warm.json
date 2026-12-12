@@ -1,0 +1,585 @@
+{
+ "small": [
+  {
+   "route": "home",
+   "status": 200,
+   "wall_ms": 26.6,
+   "db_conn": 6,
+   "db_queries": 32,
+   "db_ms": 15.0,
+   "conn_ms": 8.7,
+   "bytes": 15664,
+   "slow": []
+  },
+  {
+   "route": "inbox",
+   "status": 200,
+   "wall_ms": 23.9,
+   "db_conn": 4,
+   "db_queries": 20,
+   "db_ms": 14.7,
+   "conn_ms": 5.9,
+   "bytes": 31822,
+   "slow": []
+  },
+  {
+   "route": "inbox_search",
+   "status": 200,
+   "wall_ms": 22.4,
+   "db_conn": 4,
+   "db_queries": 20,
+   "db_ms": 13.6,
+   "conn_ms": 5.9,
+   "bytes": 16910,
+   "slow": []
+  },
+  {
+   "route": "inbox_page5",
+   "status": 200,
+   "wall_ms": 20.7,
+   "db_conn": 4,
+   "db_queries": 20,
+   "db_ms": 12.7,
+   "conn_ms": 5.6,
+   "bytes": 16853,
+   "slow": []
+  },
+  {
+   "route": "inbox_updates(poll)",
+   "status": 200,
+   "wall_ms": 8.2,
+   "db_conn": 2,
+   "db_queries": 9,
+   "db_ms": 4.5,
+   "conn_ms": 2.7,
+   "bytes": 33,
+   "slow": []
+  },
+  {
+   "route": "catalogue",
+   "status": 200,
+   "wall_ms": 9.5,
+   "db_conn": 2,
+   "db_queries": 10,
+   "db_ms": 4.9,
+   "conn_ms": 2.7,
+   "bytes": 23512,
+   "slow": []
+  },
+  {
+   "route": "enquiries",
+   "status": 200,
+   "wall_ms": 9.8,
+   "db_conn": 2,
+   "db_queries": 10,
+   "db_ms": 5.1,
+   "conn_ms": 2.7,
+   "bytes": 19096,
+   "slow": []
+  },
+  {
+   "route": "quotations",
+   "status": 200,
+   "wall_ms": 8.9,
+   "db_conn": 2,
+   "db_queries": 9,
+   "db_ms": 4.7,
+   "conn_ms": 2.7,
+   "bytes": 14826,
+   "slow": []
+  },
+  {
+   "route": "handovers",
+   "status": 200,
+   "wall_ms": 13.8,
+   "db_conn": 3,
+   "db_queries": 14,
+   "db_ms": 7.2,
+   "conn_ms": 4.4,
+   "bytes": 14567,
+   "slow": []
+  },
+  {
+   "route": "settings",
+   "status": 200,
+   "wall_ms": 9.3,
+   "db_conn": 2,
+   "db_queries": 10,
+   "db_ms": 4.8,
+   "conn_ms": 2.8,
+   "bytes": 15163,
+   "slow": []
+  },
+  {
+   "route": "bot-quality",
+   "status": 200,
+   "wall_ms": 20.4,
+   "db_conn": 4,
+   "db_queries": 25,
+   "db_ms": 11.9,
+   "conn_ms": 5.7,
+   "bytes": 18977,
+   "slow": []
+  },
+  {
+   "route": "whatsapp",
+   "status": 200,
+   "wall_ms": 9.5,
+   "db_conn": 2,
+   "db_queries": 10,
+   "db_ms": 4.9,
+   "conn_ms": 2.9,
+   "bytes": 15026,
+   "slow": []
+  },
+  {
+   "route": "templates",
+   "status": 200,
+   "wall_ms": 16.3,
+   "db_conn": 4,
+   "db_queries": 19,
+   "db_ms": 8.7,
+   "conn_ms": 5.3,
+   "bytes": 14434,
+   "slow": []
+  },
+  {
+   "route": "broadcasts",
+   "status": 200,
+   "wall_ms": 8.9,
+   "db_conn": 2,
+   "db_queries": 9,
+   "db_ms": 4.5,
+   "conn_ms": 2.8,
+   "bytes": 14407,
+   "slow": []
+  },
+  {
+   "route": "automations",
+   "status": 200,
+   "wall_ms": 28.8,
+   "db_conn": 5,
+   "db_queries": 38,
+   "db_ms": 16.8,
+   "conn_ms": 8.2,
+   "bytes": 17824,
+   "slow": []
+  },
+  {
+   "route": "bookings",
+   "status": 404,
+   "wall_ms": 10.4,
+   "db_conn": 2,
+   "db_queries": 9,
+   "db_ms": 5.2,
+   "conn_ms": 3.3,
+   "bytes": 14115,
+   "slow": []
+  },
+  {
+   "route": "bookings/list",
+   "status": 404,
+   "wall_ms": 9.3,
+   "db_conn": 2,
+   "db_queries": 9,
+   "db_ms": 4.6,
+   "conn_ms": 3.0,
+   "bytes": 14115,
+   "slow": []
+  },
+  {
+   "route": "bookings/analytics",
+   "status": 404,
+   "wall_ms": 9.2,
+   "db_conn": 2,
+   "db_queries": 9,
+   "db_ms": 4.7,
+   "conn_ms": 2.9,
+   "bytes": 14115,
+   "slow": []
+  },
+  {
+   "route": "bookings/services",
+   "status": 404,
+   "wall_ms": 9.4,
+   "db_conn": 2,
+   "db_queries": 9,
+   "db_ms": 4.7,
+   "conn_ms": 3.0,
+   "bytes": 14115,
+   "slow": []
+  },
+  {
+   "route": "bookings/team",
+   "status": 404,
+   "wall_ms": 9.1,
+   "db_conn": 2,
+   "db_queries": 9,
+   "db_ms": 4.7,
+   "conn_ms": 2.9,
+   "bytes": 14115,
+   "slow": []
+  },
+  {
+   "route": "bookings/settings",
+   "status": 404,
+   "wall_ms": 9.2,
+   "db_conn": 2,
+   "db_queries": 9,
+   "db_ms": 4.7,
+   "conn_ms": 2.9,
+   "bytes": 14115,
+   "slow": []
+  },
+  {
+   "route": "inbox_conversation",
+   "status": 200,
+   "wall_ms": 62.7,
+   "db_conn": 13,
+   "db_queries": 66,
+   "db_ms": 36.1,
+   "conn_ms": 19.4,
+   "bytes": 40863,
+   "slow": []
+  },
+  {
+   "route": "inbox_updates(poll,open chat)",
+   "status": 200,
+   "wall_ms": 9.4,
+   "db_conn": 2,
+   "db_queries": 10,
+   "db_ms": 5.5,
+   "conn_ms": 2.8,
+   "bytes": 33,
+   "slow": []
+  },
+  {
+   "route": "enquiry_detail",
+   "status": 200,
+   "wall_ms": 18.0,
+   "db_conn": 4,
+   "db_queries": 20,
+   "db_ms": 9.9,
+   "conn_ms": 5.6,
+   "bytes": 14778,
+   "slow": []
+  }
+ ],
+ "large": [
+  {
+   "route": "home",
+   "status": 200,
+   "wall_ms": 42.2,
+   "db_conn": 6,
+   "db_queries": 32,
+   "db_ms": 29.6,
+   "conn_ms": 9.7,
+   "bytes": 15736,
+   "slow": []
+  },
+  {
+   "route": "inbox",
+   "status": 200,
+   "wall_ms": 91.2,
+   "db_conn": 4,
+   "db_queries": 20,
+   "db_ms": 77.8,
+   "conn_ms": 8.1,
+   "bytes": 32711,
+   "slow": [
+    [
+     26.9,
+     " with page as ( select c.id, greatest(c.last_message_at, k.last_inbound_at, k.last_outbound_at, c.created_at) "
+    ],
+    [
+     24.7,
+     " select count(*), count(*) filter (where c.status = 'archived'), count(*) filter (where c.status <> 'archived'"
+    ]
+   ]
+  },
+  {
+   "route": "inbox_search",
+   "status": 200,
+   "wall_ms": 285.0,
+   "db_conn": 4,
+   "db_queries": 20,
+   "db_ms": 271.9,
+   "conn_ms": 8.5,
+   "bytes": 33335,
+   "slow": [
+    [
+     115.6,
+     " select count(*) from public.conversations c join public.customers cu on cu.id = c.customer_id left join later"
+    ],
+    [
+     112.4,
+     " select c.id, c.status, c.assigned_to, c.last_message_at, c.closed_at, c.created_at, c.ai_mode, c.needs_attent"
+    ],
+    [
+     29.5,
+     " select count(*), count(*) filter (where c.status = 'archived'), count(*) filter (where c.status <> 'archived'"
+    ]
+   ]
+  },
+  {
+   "route": "inbox_page5",
+   "status": 200,
+   "wall_ms": 99.9,
+   "db_conn": 4,
+   "db_queries": 20,
+   "db_ms": 85.6,
+   "conn_ms": 8.5,
+   "bytes": 32806,
+   "slow": [
+    [
+     30.9,
+     " with page as ( select c.id, greatest(c.last_message_at, k.last_inbound_at, k.last_outbound_at, c.created_at) "
+    ],
+    [
+     34.6,
+     " select count(*), count(*) filter (where c.status = 'archived'), count(*) filter (where c.status <> 'archived'"
+    ]
+   ]
+  },
+  {
+   "route": "inbox_updates(poll)",
+   "status": 200,
+   "wall_ms": 12.9,
+   "db_conn": 2,
+   "db_queries": 9,
+   "db_ms": 8.2,
+   "conn_ms": 3.5,
+   "bytes": 33,
+   "slow": []
+  },
+  {
+   "route": "catalogue",
+   "status": 200,
+   "wall_ms": 12.0,
+   "db_conn": 2,
+   "db_queries": 10,
+   "db_ms": 6.9,
+   "conn_ms": 3.3,
+   "bytes": 22367,
+   "slow": []
+  },
+  {
+   "route": "enquiries",
+   "status": 200,
+   "wall_ms": 25.1,
+   "db_conn": 2,
+   "db_queries": 10,
+   "db_ms": 18.8,
+   "conn_ms": 3.3,
+   "bytes": 19013,
+   "slow": []
+  },
+  {
+   "route": "quotations",
+   "status": 200,
+   "wall_ms": 18.4,
+   "db_conn": 3,
+   "db_queries": 14,
+   "db_ms": 10.1,
+   "conn_ms": 5.2,
+   "bytes": 32389,
+   "slow": []
+  },
+  {
+   "route": "handovers",
+   "status": 200,
+   "wall_ms": 15.1,
+   "db_conn": 3,
+   "db_queries": 14,
+   "db_ms": 7.9,
+   "conn_ms": 4.8,
+   "bytes": 14564,
+   "slow": []
+  },
+  {
+   "route": "settings",
+   "status": 200,
+   "wall_ms": 9.7,
+   "db_conn": 2,
+   "db_queries": 10,
+   "db_ms": 5.0,
+   "conn_ms": 3.0,
+   "bytes": 15159,
+   "slow": []
+  },
+  {
+   "route": "bot-quality",
+   "status": 200,
+   "wall_ms": 31.5,
+   "db_conn": 4,
+   "db_queries": 25,
+   "db_ms": 15.1,
+   "conn_ms": 6.7,
+   "bytes": 18975,
+   "slow": []
+  },
+  {
+   "route": "whatsapp",
+   "status": 200,
+   "wall_ms": 10.4,
+   "db_conn": 2,
+   "db_queries": 10,
+   "db_ms": 5.4,
+   "conn_ms": 3.1,
+   "bytes": 15022,
+   "slow": []
+  },
+  {
+   "route": "templates",
+   "status": 200,
+   "wall_ms": 17.6,
+   "db_conn": 4,
+   "db_queries": 19,
+   "db_ms": 9.5,
+   "conn_ms": 6.0,
+   "bytes": 14431,
+   "slow": []
+  },
+  {
+   "route": "broadcasts",
+   "status": 200,
+   "wall_ms": 9.6,
+   "db_conn": 2,
+   "db_queries": 9,
+   "db_ms": 4.8,
+   "conn_ms": 3.1,
+   "bytes": 14404,
+   "slow": []
+  },
+  {
+   "route": "automations",
+   "status": 200,
+   "wall_ms": 25.9,
+   "db_conn": 5,
+   "db_queries": 38,
+   "db_ms": 15.9,
+   "conn_ms": 7.2,
+   "bytes": 17821,
+   "slow": []
+  },
+  {
+   "route": "bookings",
+   "status": 404,
+   "wall_ms": 9.5,
+   "db_conn": 2,
+   "db_queries": 9,
+   "db_ms": 4.6,
+   "conn_ms": 3.0,
+   "bytes": 14112,
+   "slow": []
+  },
+  {
+   "route": "bookings/list",
+   "status": 404,
+   "wall_ms": 9.2,
+   "db_conn": 2,
+   "db_queries": 9,
+   "db_ms": 4.5,
+   "conn_ms": 2.9,
+   "bytes": 14112,
+   "slow": []
+  },
+  {
+   "route": "bookings/analytics",
+   "status": 404,
+   "wall_ms": 9.1,
+   "db_conn": 2,
+   "db_queries": 9,
+   "db_ms": 4.5,
+   "conn_ms": 2.8,
+   "bytes": 14112,
+   "slow": []
+  },
+  {
+   "route": "bookings/services",
+   "status": 404,
+   "wall_ms": 9.4,
+   "db_conn": 2,
+   "db_queries": 9,
+   "db_ms": 4.6,
+   "conn_ms": 2.9,
+   "bytes": 14112,
+   "slow": []
+  },
+  {
+   "route": "bookings/team",
+   "status": 404,
+   "wall_ms": 8.9,
+   "db_conn": 2,
+   "db_queries": 9,
+   "db_ms": 4.5,
+   "conn_ms": 2.8,
+   "bytes": 14112,
+   "slow": []
+  },
+  {
+   "route": "bookings/settings",
+   "status": 404,
+   "wall_ms": 9.2,
+   "db_conn": 2,
+   "db_queries": 9,
+   "db_ms": 4.6,
+   "conn_ms": 2.9,
+   "bytes": 14112,
+   "slow": []
+  },
+  {
+   "route": "inbox_conversation",
+   "status": 200,
+   "wall_ms": 140.2,
+   "db_conn": 13,
+   "db_queries": 66,
+   "db_ms": 108.5,
+   "conn_ms": 22.9,
+   "bytes": 52844,
+   "slow": [
+    [
+     31.0,
+     " with page as ( select c.id, greatest(c.last_message_at, k.last_inbound_at, k.last_outbound_at, c.created_at) "
+    ],
+    [
+     28.3,
+     " select count(*), count(*) filter (where c.status = 'archived'), count(*) filter (where c.status <> 'archived'"
+    ]
+   ]
+  },
+  {
+   "route": "inbox_updates(poll,open chat)",
+   "status": 200,
+   "wall_ms": 14.2,
+   "db_conn": 2,
+   "db_queries": 10,
+   "db_ms": 9.4,
+   "conn_ms": 3.4,
+   "bytes": 33,
+   "slow": []
+  },
+  {
+   "route": "enquiry_detail",
+   "status": 200,
+   "wall_ms": 19.8,
+   "db_conn": 4,
+   "db_queries": 20,
+   "db_ms": 10.7,
+   "conn_ms": 6.5,
+   "bytes": 14550,
+   "slow": []
+  },
+  {
+   "route": "quotation_detail",
+   "status": 200,
+   "wall_ms": 21.1,
+   "db_conn": 4,
+   "db_queries": 20,
+   "db_ms": 12.3,
+   "conn_ms": 6.2,
+   "bytes": 14970,
+   "slow": []
+  }
+ ]
+}
