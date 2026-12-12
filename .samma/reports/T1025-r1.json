@@ -30,8 +30,9 @@
   ],
   "findings_addressed": [
     {
-      "finding": "Pre-review secret scan: url_with_credentials in the branch",
-      "resolution": "Removed the inline password from the sample URL in scripts/perf_audit/measure_routes.py. The value was the public development-only local/CI password, so no rotation is needed. The change's diff now has no credential-shaped URL (checked with the scanner's own pattern)."
+      "title": "Pre-review secret scan: url_with_credentials in the branch",
+      "action": "fixed",
+      "reason": "Removed the inline password from the sample connection URL in the usage line of scripts/perf_audit/measure_routes.py; it now says the password comes from ~/.pgpass or PGPASSWORD. The value was the development-only local/CI app_backend password already present in db/local/0001_local_app_backend_login.sql and the CI workflow, not a production or staging credential, so no rotation is needed. The diff against the base now has no match for the scanner's url_with_credentials pattern."
     }
   ],
   "blocked_reason": "",
