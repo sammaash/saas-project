@@ -1,0 +1,21 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1027",
+  "revision": 0,
+  "status": "completed",
+  "summary": "Stage 1 only. Branch claude/samma-t1027 was created from base 7b45579 and claude/samma-t1026 (head e9f536e, PR #57) was brought in unchanged; it fast-forwarded, so no code, test or doc file was edited here. Docs 08 and 09 were checked against the Stage 1 list: defaults are GUNICORN_THREADS=1 and DB_POOL_MAX_IDLE=0, the startup warning and runbook rule 'enable both together after checking the pooler limit' are present, and F1-F8 stay documented and untouched. Measured (local PostgreSQL, committed data files) vs synthetic results are labelled in doc 08. Migration 0065 is not applied.\n\nAcceptance evidence: (1) tests/test_performance_t1026.py ListPageWeightBudgetTests (3,000 products, 5,000 quotations <= 100 KB); (2) UnreadPredicateDifferentialTests plus the with/without-marks equality tests; timings in docs/performance/data/T1026_r3_query_timings.json and T1026_r4_query_timings.json via scripts/perf_audit/measure_queries.py; (3) CompressionTests (dynamic never compressed, static css compressed); (4) inbox poll backoff in platform_admin/static/inbox.js and ShellProfileCacheTests/ShellProfilePageTests for the profile cache; (5) test_procfile_defaults_to_the_pre_t1026_worker_model and test_threads_without_connection_reuse_are_warned_about_at_startup, load data docs/performance/data/T1026_r5_load_local.json; (6) db/migrations/0065_conversation_message_marks.sql with tests/test_migration_0065_path.py (NULL/NULL invariant in test_c06) and probe/fallback tests; (7) CI: green on the T1026 head per the task; CI on this branch has not been observed by this session.",
+  "changes": [
+    ".samma/reports/T1027-r0.json"
+  ],
+  "tests": [
+    {
+      "command": "python -m pytest -q tests/test_performance_t1026.py tests/test_catalogue_imports_and_quotations.py tests/test_migration_0065_path.py",
+      "passed": false,
+      "summary": "61 passed, 19 skipped, 6 errors, 24 subtests passed. The 6 errors are all in test_migration_0065_path.py (initdb cannot run as root in this sandbox, no PostgreSQL available); 19 skips are database-backed classes. Both run in CI.",
+      "output_tail": "6 errors, all Migration0065PathPg16Tests c01-c06 setup errors (environment); no assertion failures."
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "The local test run is not a full pass: the DB-dependent tests (including the 0065 path tests and the differential tests) could not run in this sandbox and rely on CI for this branch. Open the PR from claude/samma-t1027 against platform-admin-dashboard and confirm CI. Migration 0065 is not applied and needs a separate backup-first owner approval; the app works without it."
+}
