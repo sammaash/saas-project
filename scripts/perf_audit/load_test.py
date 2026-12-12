@@ -21,7 +21,10 @@ Pass / fail (exit code 0 / 1), from docs/performance/05_PERFORMANCE_TARGETS.md:
 
 Run it once per configuration and keep the JSON (``--json``):
     GUNICORN_THREADS=1 DB_POOL_MAX_IDLE=0   (the pre-T1026 model, the baseline)
-    GUNICORN_THREADS=4 DB_POOL_MAX_IDLE=0   (threads only: the shipped default)
+    GUNICORN_THREADS=4 DB_POOL_MAX_IDLE=0   (threads without reuse: an UNSAFE comparison
+                                             configuration, measured to show why it must not be
+                                             used; it is NOT the default. The shipped default is
+                                             GUNICORN_THREADS=1 DB_POOL_MAX_IDLE=0)
     GUNICORN_THREADS=4 DB_POOL_MAX_IDLE=2   (threads + connection reuse)
 """
 from __future__ import annotations

@@ -34,6 +34,7 @@ from flask import (
 
 from saas import quotations as saas_quotations
 from saas import tenant_membership
+from saas.tenant_context import shared_tenant_scope
 
 from ..authz import (
     clear_tenant_session,
@@ -152,6 +153,9 @@ def _unread_total(tenant_id: str) -> int:
     settings = context().settings
     if not tenant_id or not getattr(settings, "app_database_url", None):
         return 0
+    override = g.get("chat_unread_override")  # this request's own inbox_counts (never kept)
+    if override is not None:
+        return override
     now = time.monotonic()
     cached = _UNREAD_CACHE.get(tenant_id)
     if cached and now - cached[1] < _UNREAD_TTL_SECONDS:
@@ -601,7 +605,20 @@ def _waiting_in(messages: list) -> int:
 
 
 def _render_inbox(selected_id: str | None):
+    """The chat workspace. Authorisation (membership) has already run in the route decorator.
+
+    The tenant reads of the page share ONE read-only tenant transaction (T1026-F3): the same role
+    check and ``app.current_tenant_id()`` context as before, one SAVEPOINT per read, so an optional
+    panel that fails still degrades to its default alone. Rendering happens after the scope has
+    closed; nothing is kept for the next request.
+    """
     settings = context().settings
+    with shared_tenant_scope(g.tenant_id, settings.app_database_url):
+        page_context = _inbox_context(settings, selected_id)
+    return render_template("tenant/inbox.html", **page_context)
+
+
+def _inbox_context(settings, selected_id: str | None) -> dict:
     search = (request.args.get("q") or "").strip() or None
     status = (request.args.get("status") or "").strip() or None
     view = (request.args.get("view") or "").strip() or None
@@ -697,13 +714,19 @@ def _render_inbox(selected_id: str | None):
         chat["initials"] = chat_view.initials(chat["name"])
         chat["masked_id"] = identity_service.mask_identifier(wa_id)
     unread_total = max(0, counts["unread"] - (1 if chat.get("waiting") else 0)) if counts else 0
+    if counts is not None:
+        # The badge in the shell is the same figure (same query, same tenant, same request):
+        # reuse it for this request only instead of opening another connection for it.
+        g.chat_unread_override = counts["unread"]
+    # Fill the shell's per-process display cache now, on this connection, instead of on a new one
+    # while the template renders (same cache, same 30 s rule; a failure hides the area as before).
+    _bookings_state(g.tenant_id)
     chips = []
     for key, label, params in chat_view.CHIPS:
         chips.append({"key": key, "label": label, "params": params})
     active = chat_view.active_chip(view, status)
     connection = _connection_state(settings) if no_messages else None
-    return render_template(
-        "tenant/inbox.html",
+    return dict(
         threads=threads,
         total=total,
         page=page,

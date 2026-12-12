@@ -1,0 +1,43 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1028",
+ "revision": 0,
+ "status": "completed",
+ "summary": "Opening a chat now runs its tenant reads on ONE shared, read-only tenant transaction instead of one connection per panel. New saas.tenant_context.shared_tenant_scope: lazily opens a single connection through the same connect() role verification, sets app.current_tenant_id() with a transaction-local set_config and the same statement/lock limits, and gives every tenant_transaction call inside it its own SAVEPOINT. A failing panel rolls back to its savepoint and re-raises, so the existing _safe() degradation works and the transaction is never left aborted. A read for another tenant or URL still opens its own connection. The membership check stays in the route decorator before any tenant data is read; writes, the 24-hour rule, consent, handover and webhooks are untouched.\n\nMeasured locally on synthetic data (dev tenant with fictional chats and the T1025 20,000-chat seed): open chat 13 -> 2 connections and 66 -> 33 statements warm (15 -> 2 and 77 -> 38 with cold display caches); inbox 4 -> 2 (6 -> 2 cold). Before/after JSON is committed under docs/performance/data/ (T1028_*). The measurements are local and synthetic, zero network latency; production gains from the avoided connection set-ups cannot be measured locally.\n\nDocs: new docs/performance/10_F3_REPORT.md; the Stage 1 acceptance list in 09_T1026_SCOPE_SPLIT.md now lists poll backoff, the shell profile cache, the startup warning/runbook rule, works with or without 0065 and the NULL/NULL invariant evidence; the load_test.py docstring now calls GUNICORN_THREADS=4 DB_POOL_MAX_IDLE=0 an unsafe comparison configuration, not the default.",
+ "changes": [
+  "saas/tenant_context.py",
+  "platform_admin/routes/tenant_dashboard.py",
+  "tests/test_chat_one_connection.py",
+  "scripts/perf_audit/seed_dev_chat.py",
+  "scripts/perf_audit/load_test.py",
+  "docs/performance/09_T1026_SCOPE_SPLIT.md",
+  "docs/performance/10_F3_REPORT.md",
+  "docs/performance/data/T1028_before_warm.json",
+  "docs/performance/data/T1028_before_cold.json",
+  "docs/performance/data/T1028_after_warm.json",
+  "docs/performance/data/T1028_after_cold.json"
+ ],
+ "tests": [
+  {
+   "command": "python -m unittest discover -s tests -p test_chat_one_connection.py",
+   "passed": true,
+   "summary": "20 passed (budget, per-panel failure, isolation, result equality with and without the marks table in use)",
+   "output_tail": "Ran 20 tests in 1.325s\n\nOK"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p 'test_*.py' (as root, clean local PG16 database, migrations + seed applied)",
+   "passed": false,
+   "summary": "3739 run; the only 12 errors are the tests that start their own PostgreSQL cluster (initdb refuses to run as root in this sandbox); everything else passed",
+   "output_tail": "----------------------------------------------------------------------\nRan 3739 tests in 352.678s\n\nFAILED (errors=12, skipped=32)"
+  },
+  {
+   "command": "su postgres: python -m unittest tests.test_migration_0058_path ... tests.test_migration_0065_path tests.test_saas_migration_runner (the 12 modules that errored as root)",
+   "passed": true,
+   "summary": "86 passed, 16 skipped (PG17/18 binaries not installed here; CI requires them)",
+   "output_tail": "Ran 86 tests in 12.749s\n\nOK (skipped=16)"
+  }
+ ],
+ "findings_addressed": [],
+ "blocked_reason": "",
+ "notes": "The full-suite command is recorded passed:false only because 12 tests need to run initdb and cannot as root here; they passed when rerun as the postgres user (third entry), apart from PG17/18 variants that were skipped for missing binaries. CI (non-root, PG16/17/18) is the real check. No migration or schema change. Margin: cold-cache open chat is 38 statements against a 40 budget; a tenant with bookings on adds a few. Savepoints are not RELEASEd on success to save statements. The scope is read-only, so a write accidentally added inside it fails loudly. DB_POOL_MAX_IDLE=0 and GUNICORN_THREADS=1 unchanged; no new cross-request caching (the badge reuses the request's own counts via g). Base branch per the task is platform-admin-dashboard; the branch was cut from base_commit 014becd."
+}

@@ -13,7 +13,22 @@ revert) and is done only when its acceptance criteria are evidenced, not describ
 3. No dynamic response is compressed; static assets are.
 4. Threads and connection reuse are both off by default; r5 measured them (threads only together with reuse).
 5. Migration 0065 is reviewed as a file with tests; applying it is a separate owner decision.
-6. CI is green.
+6. Inbox polling backs off while nothing changes and resets on activity (P1-3; test
+   `test_inbox_polling_backs_off_and_resets`).
+7. The tenant shell profile cache serves the app-bar name and the display timezone from one read
+   (P1-4): per tenant, display fields only, 60 s TTL, failures never cached, invalidated on a
+   profile save (`ShellProfileCacheTests`, `ShellProfilePageTests`).
+8. The startup warning for "threads on, connection reuse off" is logged, and the runbook rule is
+   written down: enable `GUNICORN_THREADS` and `DB_POOL_MAX_IDLE` together, never threads alone,
+   with the rollback values (`08_T1026_IMPLEMENTATION_REPORT.md`, runbook step 2;
+   `test_threads_without_connection_reuse_are_warned_about_at_startup`).
+9. The app works with or without migration 0065: the probe decides per process, and
+   `INBOX_MESSAGE_MARKS=0` forces the old queries (`MessageMarksProbeTests`, the differential
+   tests, `tests/test_migration_0065_path.py`).
+10. The `conversation_message_marks` NULL/NULL invariant is evidenced: a conversation with
+    messages has an exact row, a row whose messages are gone has both marks NULL and reads like
+    a missing row (`test_c06` in `tests/test_migration_0065_path.py`; 0065 path tests 18 passed on PostgreSQL 16/17/18, r5).
+11. CI is green.
 
 Not part of the Stage 1 acceptance: every item in the table below.
 
