@@ -1,0 +1,89 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1026",
+  "revision": 4,
+  "status": "completed",
+  "summary": "r3 did not clear (62.9) for four reasons; r4 addresses each.\n\n(1) Security: gzip no longer touches dynamic responses. Compression is static-assets-only, never on a response that sets a cookie; tests prove a page carrying a secret next to reflected input is not compressed and that the real login page (with its CSRF token) is not compressed.\n\n(2) 50 ms statement target: migration 0065 adds conversation_message_marks (newest inbound/outbound message time per conversation; RLS forced, app_backend only, SECURITY INVOKER trigger function, three DEFERRED triggers on messages, backfill with self-check). It is a separate table with commit-time triggers on purpose: writing the conversations row from a message trigger would add a lock-ordering edge against the dispatch counter (possible deadlock). The code probes for the table and keeps the r3 queries while it is absent, so merge order does not matter; INBOX_MESSAGE_MARKS=0 is an instant switch. On the T1025 seed (20,300 conversations, ~603k messages, loopback PG16, 40 runs): unread badge 733/837 ms p50/p95 before T1026 -> 132/147 (r3) -> 32.0/35.8 ms; Unread filter 661/725 -> 132/139 -> 19.4/22.3 ms; first inbox page 124/134 -> 49.3/54.5 ms. Row-for-row equality of the r3 and r4 statements was verified on 20,300 conversations incl. 2,647 waiting, ties and empty chats (0 differences).\n\n(3) Report contradiction fixed: one 'Status after r4' table replaces the old 'Not done' list.\n\n(4) Scope: owner approved (2026-12-12) splitting the remaining work; docs/performance/09_T1026_SCOPE_SPLIT.md defines Stage 1 acceptance and follow-up tasks F1-F8 with acceptance criteria. scripts/perf_audit/load_test.py is delivered for the staging run.\n\nNot done / limits, stated plainly: the first inbox page is ~5 ms OVER the 50 ms p95 target even with 0065 (F1). Migration 0065 is NOT applied anywhere; it needs owner approval. No staging load test was run (no access): gthread and DB_POOL_MAX_IDLE remain unvalidated under load; pooling stays off by default. The 0065 role-model path test and all database-backed tests could not run in this session (no PostgreSQL driver for Python); the migration and the SQL were exercised with psql on PostgreSQL 16, and CI is the authoritative run. Not deployed; PR #57 not merged.",
+  "changes": [
+    "platform_admin/compression.py",
+    "platform_admin/services/customers.py",
+    "db/migrations/0065_conversation_message_marks.sql",
+    "tests/test_migration_0065_path.py",
+    "tests/test_performance_t1026.py",
+    "tests/test_chat_workspace.py",
+    "tests/saas_test_support.py",
+    "scripts/perf_audit/measure_queries.py",
+    "scripts/perf_audit/load_test.py",
+    "docs/performance/08_T1026_IMPLEMENTATION_REPORT.md",
+    "docs/performance/09_T1026_SCOPE_SPLIT.md",
+    "docs/performance/data/T1026_r4_query_timings.json",
+    ".samma/reports/T1026-r4.json"
+  ],
+  "tests": [
+    {
+      "command": "python -m pytest -q tests/test_performance_t1026.py",
+      "passed": true,
+      "summary": "51 passed, 7 skipped (database-backed classes; no PostgreSQL driver in this sandbox)",
+      "output_tail": "51 passed, 7 skipped, 24 subtests passed"
+    },
+    {
+      "command": "python -m pytest -q tests (import-only psycopg stand-in on PYTHONPATH, not committed)",
+      "passed": false,
+      "summary": "Failing set is identical to r2/r3 in this sandbox (missing PostgreSQL driver / opentelemetry, initdb as root) plus the six new 0065 path cases, which error for the same initdb reason. No test of changed code fails. CI is the authoritative run.",
+      "output_tail": "15 failed, 1849 passed, 2100 skipped, 43 errors, 883 subtests passed in 55.24s"
+    },
+    {
+      "command": "psql: apply 0065 to the seeded PG16 database; RLS, deferred visibility, forge/delete refusal, update/move/delete recompute",
+      "passed": true,
+      "summary": "Applied in 4.7 s over 600k messages, self-check passed; every behaviour check as expected",
+      "output_tail": "A in-txn marks (expect 0)|0 ... B tenant2 sees (expect 0)|0 ... new row violates row-level security policy ... permission denied"
+    },
+    {
+      "command": "psql: r3 statement vs r4 marks statement, all rows, four views + inbox_counts",
+      "passed": true,
+      "summary": "20,300 conversations, 2,647 waiting: 0 differing rows in every view; counts identical",
+      "output_tail": "all|20300|20300|0 active|18300|18300|0 unread|2647|2647|0 attention|827|827|0"
+    },
+    {
+      "command": "python scripts/perf_audit/measure_queries.py --runs 40",
+      "passed": true,
+      "summary": "See docs/performance/data/T1026_r4_query_timings.json; first inbox page p95 54.5 ms is over the 50 ms target",
+      "output_tail": "badge 32.0/35.8 ms; unread filter 19.4/22.3 ms; inbox page 49.3/54.5 ms"
+    },
+    {
+      "command": "python scripts/perf_audit/load_test.py against a local stub server",
+      "passed": true,
+      "summary": "Mechanics only (20 inboxes, 10 nav/s, 6 s); production-looking and unconfirmed hosts refused. NOT a staging result.",
+      "output_tail": "passed: true (stub)"
+    }
+  ],
+  "findings_addressed": [
+    {
+      "title": "Dynamic HTML compression can expose CSRF/session secrets to compression side channels",
+      "action": "fixed",
+      "reason": "Compression restricted to static-file endpoints; dynamic HTML/JSON and any response setting a cookie are never compressed; regression tests added."
+    },
+    {
+      "title": "Required performance targets are still not demonstrated or met",
+      "action": "partially_fixed",
+      "reason": "Migration 0065 + marks queries bring badge, unread filter and count under 50 ms p95 on the seed. The first inbox page is 54.5 ms p95 (about 5 ms over) and is reported as missed; follow-up F1 closes it. Staging/end-to-end p75/p95 still need staging (F2)."
+    },
+    {
+      "title": "T1026 remains substantially incomplete",
+      "action": "fixed",
+      "reason": "Owner approved the split; 09_T1026_SCOPE_SPLIT.md records Stage 1 acceptance and follow-up tasks F1-F8 with acceptance criteria. The branch is presented as Stage 1, not as the whole programme."
+    },
+    {
+      "title": "Threading and connection-pool behavior are not validated under realistic load",
+      "action": "partially_fixed",
+      "reason": "Load-test tool with pass/fail thresholds and the three configurations delivered and smoke-tested; the staging run itself needs staging access (F2). DB_POOL_MAX_IDLE stays 0; GUNICORN_THREADS=1 is the documented fallback."
+    },
+    {
+      "title": "Implementation report contradicts itself about shell-profile cache status",
+      "action": "fixed",
+      "reason": "Single 'Status after r4' table; old 'Not done' list removed."
+    }
+  ],
+  "blocked_reason": "",
+  "notes": "Migration 0065 is included as a file but NOT applied; apply only after owner approval with a backup. Code works with or without it. Not deployed; PR not merged."
+}
