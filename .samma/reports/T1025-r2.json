@@ -1,0 +1,50 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1025",
+  "revision": 2,
+  "status": "completed",
+  "summary": "Revision 2 fixes the two major review findings in the audit tooling; no production code, migration, dependency or CI changed and the audit documents/data are untouched.\n\nSeed script: seed_large_tenant.sql can no longer be run directly. A new Python wrapper (scripts/perf_audit/seed_large_tenant.py) requires an explicit acknowledgement flag, requires SAAS_SEED_DB and validates it as loopback with an explicit check before connecting, then sets a session setting (perf.allow_seed) and runs the SQL. The SQL itself now begins with a guard block that raises unless that setting is present and the server address is loopback or a unix socket, so a raw psql run against any other database aborts before any insert.\n\nAsserts: the three assert-based checks in measure_routes.py, measure_admin.py and serve.py are replaced by a shared helper (_guard.require_loopback) that raises SystemExit, and it now runs before any heavy import or connection, so it holds under python -O. It also rejects hostless URLs and look-alike hosts.\n\nTests: new tests/test_perf_audit_guards.py covers loopback accept/refuse, the seed wrapper refusing without the flag/URL or with a remote URL, all three scripts refusing a remote URL under python -O, and the SQL guard preceding every insert.",
+  "changes": [
+    "scripts/perf_audit/_guard.py",
+    "scripts/perf_audit/seed_large_tenant.py",
+    "scripts/perf_audit/seed_large_tenant.sql",
+    "scripts/perf_audit/measure_routes.py",
+    "scripts/perf_audit/measure_admin.py",
+    "scripts/perf_audit/serve.py",
+    "tests/test_perf_audit_guards.py",
+    "docs/performance/README.md"
+  ],
+  "tests": [
+    {
+      "command": "python -m pytest -q tests/test_perf_audit_guards.py",
+      "passed": true,
+      "summary": "5 passed",
+      "output_tail": "5 passed in 0.09s"
+    },
+    {
+      "command": "python -m pytest -q (full suite, venv with requirements.txt)",
+      "passed": false,
+      "summary": "1799 passed, 2088 skipped, 37 errors, 860 subtests passed",
+      "output_tail": "All 37 errors are in tests/test_migration_0058..0064_path.py: initdb for the throwaway PostgreSQL 16 failed in this sandbox (running as root), so those DB-backed tests could not run here. They are unrelated to this change (no migration or app code touched). No test failed otherwise."
+    }
+  ],
+  "findings_addressed": [
+    {
+      "title": "Large seed script has no executable protection against non-local databases",
+      "action": "fixed",
+      "reason": "Guarded Python wrapper with ack flag and loopback validation, plus an in-SQL guard (session setting + loopback server address) that aborts raw psql runs; covered by tests."
+    },
+    {
+      "title": "Loopback-only safety checks rely on Python assert",
+      "action": "fixed",
+      "reason": "Replaced with explicit SystemExit checks via shared _guard.require_loopback in measure_routes.py, measure_admin.py and serve.py, run before heavy imports; test runs each under python -O."
+    },
+    {
+      "title": "Independent review did not pass",
+      "action": "fixed",
+      "reason": "Both major findings addressed and tested."
+    }
+  ],
+  "blocked_reason": "",
+  "notes": "The 37 migration-path test errors are an environment limitation (initdb as root), not a regression; CI with a real PostgreSQL should run them. The SQL-level guard was not executed against a live PostgreSQL here (none available); the Python wrapper path and the guard text ordering are tested."
+}
