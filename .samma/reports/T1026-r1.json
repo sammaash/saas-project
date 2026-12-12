@@ -1,0 +1,21 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1026",
+  "revision": 1,
+  "status": "completed",
+  "summary": "Addressed what can be done safely from this session. Added opt-in per-process DB connection reuse (DB_POOL_MAX_IDLE, default 0 = unchanged behaviour) in saas/db.py, keyed by (url, role), rolled back on release, bounded, with age expiry and a liveness check, so threaded Gunicorn no longer implies a fresh connection plus role-safety query per request once enabled. Fixed the compression middleware so streamed (generator) responses are never buffered; static-file passthrough is still compressed. Added tests for both and documented defaults, rollback thresholds and runbook changes.\n\nThe remaining T1026 scope (per-request connection collapsing, shell-profile cache, inbox fragment refresh, moving AI turns off the web worker, admin pagination, additive inbox columns/indexes, CSS/JS splitting, web-vitals, OpenAI review, staging deployment and p95/p75 measurements) is NOT done: it needs staging/OpenAI access and migration decisions that this session does not have, and is too large to land safely in one revision.",
+  "changes": ["saas/db.py", "platform_admin/compression.py", "tests/test_performance_t1026.py", "docs/performance/08_T1026_IMPLEMENTATION_REPORT.md"],
+  "tests": [
+    {"command": "python -m pytest -q tests/test_performance_t1026.py", "passed": true, "summary": "19 passed, 2 skipped", "output_tail": "19 passed, 2 skipped, 10 subtests passed"},
+    {"command": "python -m pytest -q tests", "passed": false, "summary": "1818 passed, 2090 skipped, 37 errors", "output_tail": "All 37 errors are tests/test_migration_00{58..64}_path.py failing in setup: initdb returns non-zero when run as root in this sandbox (environmental, unrelated to this change; also present on the base branch). No test failures."}
+  ],
+  "findings_addressed": [
+    {"title": "T1026 scope is explicitly incomplete", "action": "partially_fixed", "reason": "Connection reuse implemented (opt-in). Other items still need staging/OpenAI credentials, migrations or owner decision; recommend the owner approves splitting into Stage 2 tasks with acceptance criteria."},
+    {"title": "Threaded Gunicorn change is not paired with connection-pool/concurrency validation", "action": "partially_fixed", "reason": "Added bounded opt-in connection reuse and documented safe defaults and rollback thresholds. Load validation against the real DB/pooler in staging is still required and not performed."},
+    {"title": "Compression middleware can buffer streamed text responses", "action": "fixed", "reason": "Streamed non-passthrough responses are skipped; regression test added."},
+    {"title": "Performance evidence is synthetic and does not demonstrate requested targets", "action": "partially_fixed", "reason": "No new benchmarks run: no realistic-size database or staging in this session. Report still labels all numbers synthetic; scripts/perf_audit should be run against staging."},
+    {"title": "Independent review did not pass", "action": "partially_fixed", "reason": "Code-level findings fixed; scope and staging evidence findings remain open and are stated honestly."}
+  ],
+  "blocked_reason": "",
+  "notes": "Connection reuse is off by default; enabling it (DB_POOL_MAX_IDLE>0) should be validated in staging first. The 37 test errors come from initdb refusing to run as root here; run the suite as a non-root user in CI to cover them. No migration. Not deployed."
+}
