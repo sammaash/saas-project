@@ -1,0 +1,56 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1028",
+ "revision": 1,
+ "status": "completed",
+ "summary": "Review round 1: added the missing per-panel failure tests and a real 'migration 0065 absent' test run. No production code changed.\n\nNew failure-injection tests cover the channel summary, the unread badge (counts failing, fallback failing, request override, no caching after failure), the shell profile (name falls back, failed read not cached), the bookings state, the bookings card and the next booking. Each asserts the chat opens (<=3 connections), only that panel degrades and all later reads are intact, so the shared transaction is not left aborted. A new class re-runs the whole open-chat suite (budget, degradation, tenant isolation, result equality) with conversation_message_marks genuinely absent: it applies 0065's documented rollback to the disposable test database for the class and re-applies the migration in tearDownClass. The large-tenant budget test ran against the seeded T1025 tenant and passed.",
+ "changes": [
+  "tests/test_chat_one_connection.py",
+  "docs/performance/10_F3_REPORT.md"
+ ],
+ "tests": [
+  {
+   "command": "python -m unittest tests.test_chat_one_connection (clean PG16 db, migrations+seed, large tenant seeded)",
+   "passed": true,
+   "summary": "51 passed (both classes; large-tenant budget test ran)",
+   "output_tail": "Ran 51 tests in 6.142s\n\nOK"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p 'test_*.py' (root, large tenant seeded)",
+   "passed": false,
+   "summary": "3770 run: 12 errors are initdb-as-root tests; 4 failures are tests that assume only the standard seed (they see the 20,000-chat perf seed); all passed when rerun below",
+   "output_tail": "Ran 3770 tests in 653.465s\n\nFAILED (failures=4, errors=12, skipped=31)"
+  },
+  {
+   "command": "discover test_saas_hardening, test_saas_isolation, test_whatsapp_inbound_flow, test_chat_one_connection on a freshly rebuilt standard-seed database",
+   "passed": true,
+   "summary": "32, 33, 9 and 51 tests OK",
+   "output_tail": "OK"
+  },
+  {
+   "command": "as postgres user: test_saas_migration_runner and test_migration_0058..0065_path",
+   "passed": true,
+   "summary": "all OK (PG17/18 variants skipped: binaries not installed here; CI requires them)",
+   "output_tail": "OK (skipped=2)"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Per-panel failure tests do not cover every optional panel/path required by the task",
+   "action": "fixed",
+   "reason": "Added failure-injection tests for channel summary, unread badge, shell profile, bookings state, bookings card and next booking; plus cache-not-poisoned assertions."
+  },
+  {
+   "title": "No true test coverage for database without migration 0065 present",
+   "action": "fixed",
+   "reason": "New subclass runs the full open-chat suite with the marks table, function and triggers really removed (documented rollback) and restores 0065 afterwards; asserts the probe falls back."
+  },
+  {
+   "title": "Independent review did not pass",
+   "action": "fixed",
+   "reason": "Both major findings addressed; tests run and recorded honestly."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "Run 1 of the full suite is recorded passed:false honestly (initdb refuses root; 4 failures were caused by the large perf seed present in my local DB, not by code); the affected modules were rerun green on a clean database and as the postgres user. The 0065 test mutates the disposable test database (drop then re-apply 0065) for the duration of one class; CI's database is disposable and tests run sequentially. No migration or schema change; DB_POOL_MAX_IDLE=0 and GUNICORN_THREADS=1 unchanged."
+}

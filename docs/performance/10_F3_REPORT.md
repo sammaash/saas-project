@@ -72,3 +72,16 @@ production is the 11 to 13 avoided connection set-ups, which cannot be measured 
 * The scope is not a cache and keeps nothing across requests.
 * Cold-cache chat statements (38) leave little headroom under 40; a tenant with bookings on adds
   a few statements for the bookings card (still one connection).
+
+## Review round 1 (T1028 r1): extra test coverage
+
+* Per-panel failure tests now also cover the channel summary, the unread badge (counts failing,
+  fallback read failing, request override, nothing cached after a failure), the shell profile
+  (name falls back, failed read not cached), the bookings state, the bookings card and the next
+  booking (bookings are switched "on" only inside the test, by a read that still runs in the shared
+  transaction). Each asserts the chat opens, only that panel degrades and every later read is intact.
+* `ChatOneConnectionWithoutMigration0065Tests` runs the whole open-chat suite (budget, degradation,
+  isolation, result equality) with migration 0065 REALLY absent: it applies 0065's documented
+  rollback to the disposable test database for the class and re-applies the migration file in
+  `tearDownClass`. (A second scratch database is impossible: the migration pre-checks refuse roles
+  shared between databases of one cluster.) Local/synthetic, like everything above.
