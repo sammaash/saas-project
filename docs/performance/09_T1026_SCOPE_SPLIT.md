@@ -1,8 +1,8 @@
 # 9. T1026 scope split
 
 T1025 asked for the whole platform to be optimised and validated. T1026 delivers **Stage 1**
-(`08_T1026_IMPLEMENTATION_REPORT.md`). The owner approved, on 2026-12-12, splitting the rest into the
-follow-up tasks below instead of holding one branch open. Each task ships alone (one PR, one
+(`08_T1026_IMPLEMENTATION_REPORT.md`). The owner confirmed explicitly on 2026-12-12 (recorded in r5) splitting the rest into
+the follow-up tasks below instead of holding one branch open. Each task ships alone (one PR, one
 revert) and is done only when its acceptance criteria are evidenced, not described.
 
 ## What T1026 (Stage 1) is accepted against
@@ -11,7 +11,7 @@ revert) and is done only when its acceptance criteria are evidenced, not describ
 2. Unread badge, "Unread" filter and inbox count return the same results as before, proven by
    differential tests, and run faster on the T1025 seed (measured, script committed).
 3. No dynamic response is compressed; static assets are.
-4. Connection reuse is off by default; threads can be turned off with one variable.
+4. Threads and connection reuse are both off by default; r5 measured them (threads only together with reuse).
 5. Migration 0065 is reviewed as a file with tests; applying it is a separate owner decision.
 6. CI is green.
 

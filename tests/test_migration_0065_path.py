@@ -63,6 +63,26 @@ EXPECTED_FROM_MESSAGES = (
     "(extract(epoch from max(received_at) filter (where direction = 'outbound') "
     "  - timestamptz '2026-01-01') / 60)::int "
     "from public.messages group by 1 order by 1")
+#: The invariant documented in the 0065 header (the same test as its self-check): a conversation with
+#: messages has an exact mark; any other row has both marks NULL.
+INVARIANT_VIOLATIONS = (
+    "select count(*) from (select m.tenant_id, m.conversation_id, "
+    "max(m.received_at) filter (where m.direction = 'inbound') as i, "
+    "max(m.received_at) filter (where m.direction = 'outbound') as o "
+    "from public.messages m group by 1, 2) x "
+    "full join public.conversation_message_marks k "
+    "on k.tenant_id = x.tenant_id and k.conversation_id = x.conversation_id "
+    "where (x.conversation_id is null and (k.last_inbound_at is not null or k.last_outbound_at is not null)) "
+    "or (x.conversation_id is not null and (k.conversation_id is null "
+    "or k.last_inbound_at is distinct from x.i or k.last_outbound_at is distinct from x.o))")
+#: How the application reads a marks row (customers.py): the waiting predicate and the inbox sort
+#: key. For a NULL/NULL row: not waiting, and the sort key is the one a missing row gives.
+READS_LIKE_MISSING = (
+    "select coalesce(k.last_inbound_at > coalesce(k.last_outbound_at, '-infinity'::timestamptz), false), "
+    "greatest(c.last_message_at, k.last_inbound_at, k.last_outbound_at, c.created_at) "
+    "  is not distinct from greatest(c.last_message_at, c.created_at) "
+    "from public.conversations c join public.conversation_message_marks k "
+    "on k.conversation_id = c.id and k.tenant_id = c.tenant_id where c.id = %s")
 OTHER_FUNCTIONS = ("select p.proname, md5(p.prosrc), p.prosecdef, p.proowner::regrole::text "
                    "from pg_proc p where p.pronamespace = 'app'::regnamespace "
                    "and p.proname <> all(%s) order by 1, 2")
@@ -335,6 +355,25 @@ class _Migration0065PathTests:
         self.assertEqual(marks()[b], (3, None))
         self.assertEqual([r for r in self._q(db, MARKS) if r[1:] != (None, None)],
                          self._q(db, EXPECTED_FROM_MESSAGES))
+        self.assertEqual(self._q(db, INVARIANT_VIOLATIONS), [(0,)])
+
+        # Every message of b gone: the documented NULL/NULL row stays (app_backend has no DELETE on
+        # the marks), it satisfies the invariant, and it reads exactly like a missing row.
+        with self.cluster.connect(BOOTSTRAP, db) as c:
+            c.execute("delete from public.messages where conversation_id = %s", (b,))
+        self.assertEqual(marks()[b], (None, None))
+        self.assertEqual(self._q(db, INVARIANT_VIOLATIONS), [(0,)])
+        self.assertEqual(self._q(db, READS_LIKE_MISSING, (b,)), [(False, True)])
+        # The pre-0065 waiting test agrees: b has nothing waiting.
+        self.assertEqual(self._q(db, "select exists (select 1 from public.messages where conversation_id = %s)",
+                                 (b,)), [(False,)])
+        # A new message brings the marks back exactly.
+        self._message(db, t1, ch1, b, "inbound", 7)
+        self.assertEqual(marks()[b], (7, None))
+        self.assertEqual(self._q(db, INVARIANT_VIOLATIONS), [(0,)])
+        with self.cluster.connect(BOOTSTRAP, db) as c:
+            c.execute("delete from public.messages where conversation_id = %s", (b,))
+        self.assertEqual(marks()[b], (None, None))
         with self.cluster.connect(BOOTSTRAP, db) as c:
             c.execute("delete from public.conversations where id = %s", (a,))
         self.assertNotIn(a, marks())
@@ -348,9 +387,9 @@ class _Migration0065PathTests:
         self.assertEqual(self._q(db, "select count(*) from pg_proc where pronamespace = 'app'::regnamespace "
                                      "and proname = any(%s)", (list(FUNCTIONS),)), [(0,)])
         self._message(db, t1, ch1, b, "inbound", 42)    # messages still work without the marks
-        # b holds the inbound message moved from a, plus this new one.
+        # b's earlier messages were all deleted above, so it holds only this new one.
         self.assertEqual(self._q(db, "select count(*) from public.messages where conversation_id = %s", (b,)),
-                         [(2,)])
+                         [(1,)])
 
 
 class Migration0065PathPg16Tests(_Migration0065PathTests, unittest.TestCase):

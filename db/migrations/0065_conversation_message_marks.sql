@@ -10,10 +10,22 @@
 -- inbox list reads the newest message of EVERY conversation before it can sort one page. At
 -- 20,000 conversations those statements take 120-145 ms (p95) against a 50 ms target.
 --
---   conversation_message_marks   one row per conversation that has at least one message:
+--   conversation_message_marks   one row per conversation that has, or has had, a message:
 --                                last_inbound_at  = max(received_at) of its inbound messages
 --                                last_outbound_at = max(received_at) of its outbound messages
---                                Derived data only (no message content, no customer data).
+--                                (NULL when it has none of that direction). Derived data only
+--                                (no message content, no customer data).
+--
+-- Invariant (checked by the self-check below and by tests/test_migration_0065_path.py):
+--   * every conversation that has messages has exactly one row, and its two marks equal the
+--     max(received_at) per direction of those messages;
+--   * a row whose conversation has NO messages left (all of them deleted, or moved to another
+--     conversation) has BOTH marks NULL. Such a row is kept, not deleted: app_backend has no
+--     DELETE on this table (by design, so the application can never remove a mark), and the
+--     recompute below runs as the writing role, which may be app_backend (it may UPDATE
+--     messages). A NULL/NULL row is read exactly like a missing row: the waiting predicate is
+--     false for it (NULL > x is not true) and greatest() ignores NULLs in the inbox sort key.
+--     It disappears with its conversation (FK cascade).
 --
 -- "Waiting" is then last_inbound_at > coalesce(last_outbound_at, '-infinity'), which is the SAME
 -- predicate the application evaluates today (an inbound message newer than the newest outbound
@@ -150,7 +162,8 @@ begin
 
   -- UPDATE (of conversation_id, direction or received_at) or DELETE: recompute exactly from the
   -- messages that exist at commit time. Rare: the application neither deletes messages nor
-  -- changes these columns.
+  -- changes these columns. A conversation left with no messages keeps its row with BOTH marks
+  -- NULL (see the invariant in the header; max() over no rows is NULL).
   foreach v_conversation in array
     case when tg_op = 'UPDATE' and new.conversation_id is distinct from old.conversation_id
          then array[old.conversation_id, new.conversation_id]
@@ -235,7 +248,8 @@ end
 $backfill$;
 
 -- ---------------------------------------------------------------------------
--- 5. Self-check: every conversation with messages has an exact mark, and nothing else has one
+-- 5. Self-check: every conversation with messages has an exact mark, and any other row is
+--    NULL/NULL (the invariant in the header; right after the backfill there is no such row)
 -- ---------------------------------------------------------------------------
 do $$
 declare
@@ -248,8 +262,11 @@ begin
             from public.messages m group by 1, 2) x
     full join public.conversation_message_marks k
       on k.tenant_id = x.tenant_id and k.conversation_id = x.conversation_id
-   where x.conversation_id is null or k.conversation_id is null
-      or k.last_inbound_at is distinct from x.i or k.last_outbound_at is distinct from x.o;
+   where (x.conversation_id is null
+          and (k.last_inbound_at is not null or k.last_outbound_at is not null))
+      or (x.conversation_id is not null
+          and (k.conversation_id is null
+               or k.last_inbound_at is distinct from x.i or k.last_outbound_at is distinct from x.o));
   if bad <> 0 then
     raise exception using errcode = '23514',
       message = pg_catalog.format('0065 self-check: %s conversation marks differ from messages', bad);

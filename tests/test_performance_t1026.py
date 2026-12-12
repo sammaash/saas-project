@@ -295,11 +295,20 @@ class PagedCatalogueDatabaseTests(SaasDatabaseTestCase):
 
 
 class DeploymentAndScriptTests(unittest.TestCase):
-    def test_procfile_uses_threaded_workers_and_keeps_timeout(self):
+    def test_procfile_defaults_to_the_pre_t1026_worker_model(self):
+        # r5: one thread per worker by default (gunicorn's sync worker, exactly as before T1026);
+        # threads are opt-in and must come with DB_POOL_MAX_IDLE (see railway_app and the runbook).
         line = (ROOT / "Procfile").read_text()
-        for needle in ("--worker-class gthread", "--threads", "--timeout 120",
-                       "platform_admin.railway_app:app"):
+        for needle in ("--threads ${GUNICORN_THREADS:-1}", "--workers ${WEB_CONCURRENCY:-2}",
+                       "--timeout 120", "platform_admin.railway_app:app"):
             self.assertIn(needle, line)
+        self.assertNotIn("--worker-class", line)
+        self.assertNotIn("GUNICORN_THREADS:-4", line)
+
+    def test_threads_without_connection_reuse_are_warned_about_at_startup(self):
+        text = (ROOT / "platform_admin/railway_app.py").read_text(encoding="utf-8")
+        self.assertIn("_threads > 1 and _reuse < 1", text)
+        self.assertIn("DB_POOL_MAX_IDLE", text)
 
     def test_inbox_polling_backs_off_and_resets(self):
         script = (ROOT / "platform_admin/static/inbox.js").read_text()

@@ -2,7 +2,8 @@
 
 Scope: **Stage 1** of the T1025 roadmap. This branch does not complete the whole T1025 programme;
 the remaining items are split into follow-up tasks with acceptance criteria in
-`09_T1026_SCOPE_SPLIT.md` (owner approved the split on 2026-12-12). Everything in the tables below is
+`09_T1026_SCOPE_SPLIT.md`. The owner confirmed the split explicitly on 2026-12-12 (to the Claude Code
+operator running r5; earlier revisions stated an approval that Samma Ops had no record of). Everything in the tables below is
 implemented and tested in this branch. The current status of every item is in "Status after r4";
 earlier revision sections are history. All numbers are synthetic/local unless marked.
 
@@ -184,10 +185,10 @@ task T1026-F1 in `09_T1026_SCOPE_SPLIT.md`. Without migration 0065 the r3 figure
 | P1-2 compression | Done for static assets (r0, narrowed r4); dynamic HTML deliberately not compressed |
 | P1-3 poll backoff | Done (r0) |
 | P1-4 tenant shell profile cache | Done (r3) |
-| P1-7 threaded Gunicorn | Shipped in `Procfile` (r0); **not load-validated** - see runbook |
-| P1-1 connection reuse | Implemented, **off by default** (r1); not load-validated |
+| P1-7 threaded Gunicorn | **Opt-in since r5** (`GUNICORN_THREADS`, default 1 = the pre-T1026 sync worker). Load-tested locally in r5: threads help only with connection reuse - see "Revision 5" |
+| P1-1 connection reuse | Implemented, **off by default** (r1); load-tested locally in r5 (with threads: page p95 34 ms vs 2.0 s); production pooler limit still to check before enabling |
 | Statement p95 <= 50 ms at 20k conversations | Met for badge, unread filter, count; first inbox page ~5 ms over (with 0065) |
-| Staging load test, p75 page / field metrics | **Not done**: tool delivered (r4), needs staging access - T1026-F2 |
+| Staging load test, p75 page / field metrics | **Local load test done (r5)**; staging not possible: the isolated staging database predates migration 0046 - T1026-F2 keeps the staging run |
 | P1-6, P1-5, P1-8, admin pagination, CSS/JS split, web-vitals | **Not done** - follow-up tasks F3-F8 |
 | Staging / production deployment | Not done; requires explicit owner approval |
 
@@ -203,11 +204,15 @@ task T1026-F1 in `09_T1026_SCOPE_SPLIT.md`. Without migration 0065 the r3 figure
 1. Deploy to staging first. Check `Content-Encoding: gzip` on `/static/app.css`, and that an HTML page
    and `/inbox/updates` have **no** `Content-Encoding`. If Railway's edge already compresses static
    files, set `HTTP_COMPRESSION=0`.
-2. Run `scripts/perf_audit/load_test.py` against staging for the three configurations listed in its
-   docstring and keep the JSON. Gunicorn threads share the process-local caches/limiter and the pump
-   daemon threads between 4 threads per worker; watch the DB connection peak against 70 % of the
-   Postgres/pooler limit. `GUNICORN_THREADS=1` restores the previous model without a code change.
-   Leave `DB_POOL_MAX_IDLE=0` until its run passes.
+2. **Threads and connection reuse go on together or not at all** (r5 measurement: 4 threads
+   without reuse made page p95 10x worse under load; with `DB_POOL_MAX_IDLE=2` it was 34 ms).
+   The shipped default is `GUNICORN_THREADS=1`, `DB_POOL_MAX_IDLE=0` (exactly the pre-T1026 model).
+   To enable: confirm the Supabase pooler client limit, check that
+   `WEB_CONCURRENCY x (GUNICORN_THREADS + DB_POOL_MAX_IDLE)` plus the workers' own connections stays
+   under 70 % of it, then set `GUNICORN_THREADS=4` and `DB_POOL_MAX_IDLE=2` in the same change and
+   watch p95 and the connection count for 30 minutes (`scripts/perf_audit/load_test.py` against
+   staging once staging is current, T1026-F2). The app logs a startup warning if threads are on
+   without reuse. Roll back with `GUNICORN_THREADS=1` and `DB_POOL_MAX_IDLE=0`.
 3. Verify catalogue/quotations paging with a tenant that has > 25 rows and that XLSX/PDF exports are unchanged.
 4. Migration 0065 (separate approval): back up, apply with the normal runner in a quiet minute
    (message writes wait while it runs), then check the inbox, the badge and the "Unread" chip.
@@ -215,3 +220,44 @@ task T1026-F1 in `09_T1026_SCOPE_SPLIT.md`. Without migration 0065 the r3 figure
    migration's ROLLBACK NOTE (as a new forward migration).
 5. Rollback of the code: `git revert` the merge, or set `HTTP_COMPRESSION=0`, `GUNICORN_THREADS=1`
    and `INBOX_MESSAGE_MARKS=0` without a redeploy of code.
+
+## Revision 5 (owner escalation follow-up, 2026-12-12)
+
+Changes, in response to the r4 review:
+
+1. **Data integrity (marks invariant).** The invariant of `conversation_message_marks` is now
+   stated precisely and enforced by the migration self-check and by tests: a conversation with
+   messages has an exact row; a row whose conversation has no messages left has **both marks
+   NULL**. Such a row is kept rather than deleted on purpose: `app_backend` has no DELETE on the
+   table (so the application can never remove a mark) and the recompute runs as the writing role,
+   which may be `app_backend` (it can UPDATE messages). A NULL/NULL row reads exactly like a
+   missing one (the waiting predicate is false; `greatest()` ignores NULLs in the sort key);
+   `test_c06` now proves both, plus re-marking after a new message. 0065 path tests: 18 passed
+   locally on PostgreSQL 16/17/18.
+2. **Operational reliability (threads / connection reuse): measured, and the default changed.**
+   The isolated staging database predates migration 0046, so the code cannot run there without a
+   separate decision to apply 0046-0064; instead the load test ran on a production-like LOCAL
+   stack (Docker; PostgreSQL 16 with all 65 migrations; gunicorn with 2 workers on the branch code;
+   2 CPUs for the database and 2 for app + load client). Raw results:
+   `data/T1026_r5_load_local.json`. Synthetic and local, not staging or production.
+
+   | Load (60-120 s) | Config | Page p95 | Poll p95 | Errors | DB conn. peak |
+   |---|---|---|---|---|---|
+   | Small tenant, 100 inboxes + 20 nav/s | 1 thread (pre-T1026) | 1,962 ms | 533 ms | 0 % | 3 |
+   | | 4 threads, no reuse (r4 default) | **19,994 ms** | 19,836 ms | 0 % | 9 |
+   | | 4 threads + `DB_POOL_MAX_IDLE=2` | **34 ms** | 16 ms | 0 % | 5 |
+   | Large tenant (20k conv.), 10 inboxes + 2 nav/s | 1 thread | 202 ms | 69 ms | 0 % | 2 |
+   | | 4 threads, no reuse | 169 ms | 45 ms | 0 % | 3 |
+   | | 4 threads + reuse | 144 ms | 24 ms | 0 % | 5 |
+   | Large tenant, 100 inboxes + 20 nav/s | all three | > 24 s (saturated) | | 0-87 % | 3-9 |
+
+   Conclusions: threads without reuse are harmful under load (every thread opens fresh
+   connections); threads with reuse were the best configuration in every run; 2 CPUs cannot serve
+   the full capacity target on a 20,000-conversation tenant in any configuration (CPU-bound page
+   work; follow-ups F3/F4 reduce it). **Therefore r5 ships threads OFF by default**
+   (`--threads ${GUNICORN_THREADS:-1}` with no forced worker class: gunicorn's sync worker exactly
+   as before T1026), keeps reuse off by default, and the runbook enables both together after the
+   pooler limit is checked. A startup warning is logged if threads are enabled without reuse.
+3. **Scope.** The owner confirmed the Stage 1 split on 2026-12-12 (see top). The first-inbox-page
+   statement target (p95 50 ms; 54.5 ms measured with 0065) is NOT claimed as met; it stays with
+   T1026-F1.
