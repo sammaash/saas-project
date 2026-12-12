@@ -15,7 +15,7 @@ earlier revision sections are history. All numbers are synthetic/local unless ma
 | P0-2 | Server-side pagination (25/page, `?page=`, look-ahead row for "Next", no count query) for the tenant catalogue and tenant quotations. Variants and delivery state are loaded only for the page. Exports stay full-set (they use the unpaged functions). | `saas/tenant_admin.py`, `platform_admin/services/{catalogue,quotations}.py`, `routes/tenant_dashboard.py`, templates |
 | P0-1 (part) | Inbox row-count query no longer runs the latest-message lateral unless a text search needs it; unread badge and "unread" filter use `EXISTS` (stops at first waiting message) instead of counting all. Semantics are identical. | `platform_admin/services/customers.py` |
 | P1-3 (part) | Inbox poll backs off 3 s -> 10 s after ~30 s without change; resets on change, tab focus, key or pointer activity. Hidden tabs still do not poll. | `platform_admin/static/inbox.js` |
-| P1-7 (part) | Gunicorn `gthread`, `--threads ${GUNICORN_THREADS:-4}`, `--workers ${WEB_CONCURRENCY:-2}`, `--keep-alive 5`, timeout unchanged. | `Procfile` |
+| P1-7 (part) | **Current (r5):** `--threads ${GUNICORN_THREADS:-1}` (default = gunicorn's sync worker, exactly as before T1026), `--workers ${WEB_CONCURRENCY:-2}`, `--keep-alive 5`, timeout unchanged. Threads are opt-in and only together with `DB_POOL_MAX_IDLE` (see Revision 5 and the runbook). *Superseded: r0-r4 defaulted to 4 gthread threads.* | `Procfile` |
 
 ## Revision 1 additions
 
@@ -24,10 +24,7 @@ earlier revision sections are history. All numbers are synthetic/local unless ma
 | P1-1 connection reuse (opt-in) | `saas/db.py`: with `DB_POOL_MAX_IDLE=N` (default 0 = off, behaviour unchanged) `close()` on a connection from `connect()`/`connect_platform()` rolls back and parks the already role-verified connection for reuse. Keyed by (url, role) so `app_backend` and `saas_platform_admin` never mix; only idle (transaction status IDLE, autocommit off) connections are parked; idle list bounded per process; expired (`DB_POOL_MAX_AGE`, default 300 s) or dead (liveness `select 1`) connections are discarded and replaced. Tenant context is transaction-local so the rollback clears it. Bounds the connection ceiling to roughly `WEB_CONCURRENCY x GUNICORN_THREADS` active + `N` idle per worker. |
 | Compression streaming guard | `platform_admin/compression.py` skips streamed (generator) responses; static-file passthrough is still compressed. Regression test added. |
 
-Safe starting defaults to validate in staging: `WEB_CONCURRENCY=2`, `GUNICORN_THREADS=4`, `DB_POOL_MAX_IDLE=2`
-(worst case 2 x (4 + 2) = 12 connections per dyno-process group). Roll back by setting `DB_POOL_MAX_IDLE=0`
-and `GUNICORN_THREADS=1`; raise only if Postgres/pooler connection count stays under ~70% of its limit and p95 does not regress.
-These thresholds are **not yet validated under load**.
+**Current defaults (r5): `GUNICORN_THREADS=1`, `DB_POOL_MAX_IDLE=0`** - the pre-T1026 model. *Superseded r1 guidance:* the r1 text proposed starting with `GUNICORN_THREADS=4` and `DB_POOL_MAX_IDLE=2`; the r5 load test showed threads without reuse are harmful under load, so the only current guidance is the runbook step 2: enable both together, after checking the pooler limit, and roll back with `GUNICORN_THREADS=1` / `DB_POOL_MAX_IDLE=0`.
 
 ## Revision 2 additions
 
