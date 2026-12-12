@@ -1,0 +1,53 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1026",
+  "revision": 5,
+  "status": "completed",
+  "summary": "Revision 5 follows the owner's escalation of r4 (74.8, no critical/major findings, verdict comment). It addresses the three r4 findings and the two lowest-scored dimensions (operational reliability, implementation completeness).\n\n1) Data integrity: conversation_message_marks now has a precise, enforced invariant - an exact row for every conversation with messages, and BOTH marks NULL for a row whose conversation has no messages left. Rows are kept (not deleted) deliberately: app_backend has no DELETE on the table and the recompute runs as the writing role. The migration self-check, header and function comment state it; test_c06 proves the NULL/NULL row, that it reads exactly like a missing row (waiting=false, same sort key) and that a new message re-marks it. 0065 path tests 18/18 pass locally on PG16/17/18.\n\n2) Operational reliability: staging could not be used (the isolated staging database predates migration 0046), so the load test ran on a production-like LOCAL Docker stack (PG16 with all 65 migrations, 20k-conversation synthetic tenant, gunicorn 2 workers on the branch code). Result: 4 threads WITHOUT connection reuse - the r4 default - made page p95 10x worse under load (1.96 s -> 20.0 s at 100 inboxes + 20 nav/s); 4 threads WITH DB_POOL_MAX_IDLE=2 gave 34 ms page / 16 ms poll p95 with 5 DB connections. r5 therefore ships threads OFF by default (Procfile --threads ${GUNICORN_THREADS:-1}, gunicorn's sync worker exactly as before T1026), keeps reuse off by default, logs a startup warning if threads are enabled without reuse, and the runbook enables both together after the Supabase pooler limit is checked. Raw data: docs/performance/data/T1026_r5_load_local.json (labelled synthetic/local).\n\n3) Scope: the owner explicitly confirmed the Stage 1 split on 2026-12-12 (r0-r4 had stated an approval that Samma Ops had no record of; the report now says so). The first-inbox-page 50 ms statement target is not claimed; it stays with follow-up F1.",
+  "changes": [
+    "db/migrations/0065_conversation_message_marks.sql: documented NULL/NULL invariant (header, recompute comment); self-check accepts NULL/NULL rows only for conversations without messages (migration not applied anywhere, so editing it is safe)",
+    "tests/test_migration_0065_path.py: INVARIANT_VIOLATIONS and READS_LIKE_MISSING checks; C06 covers delete-all, reads-like-missing and re-marking",
+    "Procfile: --threads ${GUNICORN_THREADS:-1}, no forced worker class (pre-T1026 sync worker by default)",
+    "platform_admin/railway_app.py: startup warning when GUNICORN_THREADS>1 without DB_POOL_MAX_IDLE",
+    "tests/test_performance_t1026.py: Procfile default test and the startup-warning test",
+    "docs/performance/08_T1026_IMPLEMENTATION_REPORT.md: Revision 5 section, status table, runbook step 2 (threads and reuse together), owner confirmation of the split",
+    "docs/performance/09_T1026_SCOPE_SPLIT.md: owner confirmation recorded; defaults updated",
+    "docs/performance/data/T1026_r5_load_local.json: raw local load-test results with setup and limits"
+  ],
+  "tests": [
+    {
+      "command": "pytest -q tests/test_migration_0065_path.py (local PostgreSQL 16/17/18 via SupabaseRoleCluster)",
+      "passed": true,
+      "summary": "18 passed in 107 s"
+    },
+    {
+      "command": "pytest -q tests/test_performance_t1026.py tests/test_local_dev_server.py tests/test_chat_workspace.py (Windows host)",
+      "passed": false,
+      "summary": "111 passed, 14 skipped (database classes; CI runs them), 2 failed for Windows-only reasons unrelated to r5: a test fixture written with CRLF line endings, and a file read with the cp1252 default encoding. Both passed in CI on r4 and touch no file changed in r5. CI on Linux is authoritative."
+    },
+    {
+      "command": "scripts/perf_audit/load_test.py x 9 runs (local Docker stack, see docs/performance/data/T1026_r5_load_local.json)",
+      "passed": true,
+      "summary": "Measurement runs (not pass/fail tests): results as in the Revision 5 table; they drove the Procfile default change."
+    }
+  ],
+  "findings_addressed": [
+    {
+      "title": "Marks recompute can leave rows for conversations with no messages",
+      "action": "fixed",
+      "reason": "Chose the reviewer's second option deliberately: the NULL/NULL row is now the documented, enforced invariant (header, self-check, tests). Deleting is not possible without granting app_backend DELETE on the table (by design it has none) because the recompute runs as the writing role, which may be app_backend via UPDATE of messages; a delete would then fail and roll back the application's own transaction. Tests prove the row reads exactly like a missing row and is re-marked by a new message."
+    },
+    {
+      "title": "First inbox page still misses the documented 50 ms statement p95 target",
+      "action": "partially_fixed",
+      "reason": "Not claimed as met anywhere (report and scope split state 54.5 ms vs 50 ms); the index-ordered sort key stays with follow-up T1026-F1, which the owner confirmed as a separate task."
+    },
+    {
+      "title": "Threading and optional connection reuse remain unvalidated under load",
+      "action": "fixed",
+      "reason": "Load-tested on a production-like local stack (staging predates migration 0046). Threads without reuse were 10x worse under load, so threads are now OFF by default (pre-T1026 sync worker), reuse stays off by default, a startup warning flags threads without reuse, and the runbook enables both together after checking the pooler limit; GUNICORN_THREADS=1 / DB_POOL_MAX_IDLE=0 is the documented rollback. Staging re-run stays in T1026-F2."
+    }
+  ],
+  "blocked_reason": "",
+  "notes": "Owner decisions taken in this revision (2026-12-12, to the Claude Code operator): (1) the Stage 1 split is approved; (2) staging may be used for the load test - it turned out to be unusable because its database predates migration 0046, so no staging change was made. Migration 0065 is not applied anywhere; applying it needs the backup-first package and separate approval. No production configuration was changed."
+}
