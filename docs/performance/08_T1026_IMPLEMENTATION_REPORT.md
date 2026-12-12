@@ -25,6 +25,19 @@ Safe starting defaults to validate in staging: `WEB_CONCURRENCY=2`, `GUNICORN_TH
 and `GUNICORN_THREADS=1`; raise only if Postgres/pooler connection count stays under ~70% of its limit and p95 does not regress.
 These thresholds are **not yet validated under load**.
 
+## Revision 2 additions
+
+* Added unmocked service-level tests (`QuotationServicePagingTests`) that run the real
+  `list_quotations` and `delivery_overview` code with a recording cursor: LIMIT/OFFSET are bound and
+  clamped, SQL stays tenant-scoped, and delivery state is read only for the returned page's ids.
+* No other code changed. The remaining review findings (below) need staging, a seeded database, or
+  OpenAI access, none of which this cloud session has. They are **not** claimed as done.
+* The task is therefore a **Stage 1** delivery. The owner should either approve splitting the items in
+  "Not done" into follow-up tickets (each with the T1025 acceptance criteria) or keep T1026 open.
+* Staging load validation (worker/thread/`DB_POOL_MAX_IDLE` against real Postgres/pooler limits) and
+  p95/p75 before/after figures remain outstanding; production defaults for pooling must not be set until
+  that evidence exists (reuse stays off by default).
+
 ## Measurements (synthetic, local; not production)
 
 * Static assets, raw -> gzip level 5: `app.css` 58,471 -> 13,333 B; `inbox.css` 15,085 -> 3,775 B;

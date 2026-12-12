@@ -165,6 +165,75 @@ class ServiceSqlTests(unittest.TestCase):
         self.assertEqual(variants_params, ([1],))
 
 
+class QuotationServicePagingTests(unittest.TestCase):
+    """The real list_quotations/delivery_overview code paths with a recording cursor."""
+
+    TENANT = "11111111-1111-1111-1111-111111111111"
+
+    def _run(self, **paging):
+        import contextlib  # noqa: PLC0415
+        from datetime import date  # noqa: PLC0415
+        from types import SimpleNamespace  # noqa: PLC0415
+
+        from platform_admin.services import quotations as service  # noqa: PLC0415
+
+        executed = []
+        ids = [str(uuid.uuid4()) for _ in range(3)]
+        cols = ["id", "quotation_number", "customer_name", "customer_contact", "customer_wa_id",
+                "source", "issue_date", "expiry_date", "currency", "total", "created_at",
+                "status", "has_document"]
+
+        class Cursor:
+            description = [SimpleNamespace(name=c) for c in cols]
+
+            def __init__(self):
+                self._last = ""
+
+            def execute(self, sql, params=()):
+                self._last = sql
+                executed.append((sql, params))
+
+            def fetchall(self):
+                if "from public.quotations q" in self._last:
+                    return [(i, f"Q-{n}", "Fake", None, "000", "x", date(2026, 1, 1),
+                             date(2099, 1, 1), "KES", 10, None, "issued", False)
+                            for n, i in enumerate(ids)]
+                return []
+
+        @contextlib.contextmanager
+        def fake_transaction(tenant_id, url):
+            yield Cursor()
+
+        settings = SimpleNamespace(app_database_url="postgresql://fake")
+        with patch.object(service, "tenant_transaction", fake_transaction), patch(
+            "saas.quotations.tenant_transaction", fake_transaction
+        ):
+            rows = service.list_quotations(settings, self.TENANT, **paging)
+        return rows, executed, ids
+
+    def test_paged_listing_binds_limit_offset_and_enriches_only_that_page(self):
+        rows, executed, ids = self._run(limit=26, offset=25)
+        listing_sql, listing_params = executed[0]
+        self.assertIn("q.tenant_id = app.current_tenant_id()", listing_sql)
+        self.assertIn("limit %s offset %s", listing_sql)
+        self.assertEqual(listing_params, (26, 25))
+        delivery_sql, delivery_params = executed[1]
+        self.assertIn("d.tenant_id = app.current_tenant_id()", delivery_sql)
+        self.assertEqual(delivery_params, (ids, ids))  # only the returned page's ids
+        self.assertEqual([r["id"] for r in rows], ids)
+        self.assertTrue(all("lifecycle" in r and "delivery" in r for r in rows))
+
+    def test_unpaged_listing_has_no_limit_and_overview_covers_whole_tenant(self):
+        _rows, executed, _ids = self._run()
+        self.assertNotIn("limit %s", executed[0][0])
+        self.assertEqual(executed[0][1], ())
+        self.assertEqual(executed[1][1], (None, None))
+
+    def test_limit_and_offset_are_clamped(self):
+        _rows, executed, _ids = self._run(limit=0, offset=-5)
+        self.assertEqual(executed[0][1], (1, 0))
+
+
 try:
     from .saas_test_support import (
         TENANT_ONE_ID, TENANT_TWO_ID, SaasDatabaseTestCase, app_backend_test_url,
