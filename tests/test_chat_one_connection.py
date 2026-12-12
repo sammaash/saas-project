@@ -82,18 +82,24 @@ class _Meter:
 @unittest.skipUnless(configured_test_database_url() and app_backend_test_url(),
                      "needs SAAS_TEST_DATABASE_URL")
 class ChatOneConnectionTests(unittest.TestCase):
+    #: Overridden by the pre-0065 subclass, which runs the SAME tests on a scratch database.
+    @classmethod
+    def _database_urls(cls) -> tuple[str, str]:
+        """(admin/superuser URL, app_backend URL) of the database under test."""
+        return configured_test_database_url(), app_backend_test_url()
+
     @classmethod
     def setUpClass(cls):
         import psycopg  # noqa: PLC0415
         from platform_admin.app import create_app  # noqa: PLC0415
         from platform_admin.config import Settings  # noqa: PLC0415
 
-        cls.url = app_backend_test_url()
+        admin_url, cls.url = cls._database_urls()
         cls.settings = Settings(secret_key="s" * 40, cookie_secure=False,
                                 app_database_url=cls.url, startup_database_checks=False)
         cls.app = create_app(cls.settings)
         cls.app.config["PROPAGATE_EXCEPTIONS"] = False
-        cls.admin = psycopg.connect(configured_test_database_url(), autocommit=True)
+        cls.admin = psycopg.connect(admin_url, autocommit=True)
         cls.ids: dict[str, dict] = {}
         for key, tenant, channel, count in (("one", TENANT_ONE_ID, CHANNEL_ONE, 3),
                                             ("two", TENANT_TWO_ID, CHANNEL_TWO, 1)):
@@ -366,6 +372,128 @@ class ChatOneConnectionTests(unittest.TestCase):
                     self.assertEqual(json.dumps(context["chat"]["timeline"], default=str, sort_keys=True),
                                      json.dumps(base_chat["timeline"], default=str, sort_keys=True))
 
+    def _panel_case(self, label, module, name, check, *, patches=(), swallow=False, counts_empty=False):
+        """Break ONE more optional read inside the shared transaction and prove the chat opens,
+        only that panel degrades, and every read after it is intact (transaction not aborted)."""
+        path = self._chat_url()
+        _cold_caches()
+        _, base = self._get(path)
+        _cold_caches()
+        with contextlib.ExitStack() as stack:
+            for item in patches:
+                stack.enter_context(item)
+            stack.enter_context(self._failing(module, name, swallow=swallow))
+            with _Meter() as meter:
+                response, context = self._get(path)
+        self.assertEqual(response.status_code, 200, label)
+        check(context, response.get_data(as_text=True))
+        self.assertLessEqual(meter.connections, CHAT_CONNECTIONS, label)
+        for key in ("messages", "signature"):
+            self.assertEqual(json.dumps(context[key], default=str, sort_keys=True),
+                             json.dumps(base[key], default=str, sort_keys=True), f"{label}: {key}")
+        for key in ("records", "identifiers", "consent", "window_open"):
+            self.assertEqual(json.dumps(context["chat"][key], default=str, sort_keys=True),
+                             json.dumps(base["chat"][key], default=str, sort_keys=True), f"{label}: {key}")
+        if not counts_empty:
+            self.assertEqual(context["counts"], base["counts"], label)
+        return context
+
+    def _bookings_on(self):
+        """Bookings are OFF for every tenant. To exercise the booking panels the state read is
+        replaced by one that still READS inside the shared transaction but answers 'on'."""
+        from platform_admin.services import bookings as bookings_service  # noqa: PLC0415
+        real = bookings_service.module_state
+
+        def on(settings, tenant_id, *args, **kwargs):
+            real(settings, tenant_id, *args, **kwargs)
+            return {"visible": True, "enabled": True, "model": "services"}
+
+        return patch.object(bookings_service, "module_state", on)
+
+    def test_the_channel_summary_panel_fails_alone(self):
+        from platform_admin.services import customers as customers_service  # noqa: PLC0415
+        real_counts = customers_service.inbox_counts
+
+        def empty_inbox(settings, tenant_id, *args, **kwargs):
+            counts = dict(real_counts(settings, tenant_id, *args, **kwargs))
+            counts["total"] = 0  # the "no messages yet" page is the one that reads channel_summary
+            return counts
+
+        context = self._panel_case(
+            "channel summary", customers_service, "channel_summary",
+            lambda ctx, html: self.assertEqual(
+                ctx["connection"], {"connected": None, "number": "", "wa_link": ""}),
+            patches=(patch.object(customers_service, "inbox_counts", empty_inbox),), counts_empty=True)
+        self.assertTrue(context["no_messages"])
+
+    def test_the_unread_badge_panel_fails_alone(self):
+        """The badge reuses this request's own counts; when those fail it falls back to its own
+        read, and when that fails too the badge shows nothing. Neither poisons the cache."""
+        from platform_admin.routes import tenant_dashboard as td  # noqa: PLC0415
+        from platform_admin.services import customers as customers_service  # noqa: PLC0415
+
+        self._panel_case("unread badge (counts)", customers_service, "inbox_counts",
+                         lambda ctx, html: self.assertIsNone(ctx["counts"]), counts_empty=True)
+        self.assertEqual(td._UNREAD_CACHE, {})  # a failed badge is never cached
+        with self.app.test_request_context(f"/t/{TENANT_ONE_ID}/inbox"):
+            from flask import g  # noqa: PLC0415
+            g.tenant_id = TENANT_ONE_ID
+            with self._failing(customers_service, "inbox_counts"):
+                self.assertEqual(td._unread_total(TENANT_ONE_ID), 0)
+            g.chat_unread_override = 7  # this request's own figure: no read at all
+            with patch.object(customers_service, "inbox_counts", side_effect=AssertionError("no read")):
+                self.assertEqual(td._unread_total(TENANT_ONE_ID), 7)
+        # and the next request, after the failure, shows the real badge again
+        _cold_caches()
+        _, after = self._get(self._chat_url())
+        self.assertIsNotNone(after["counts"])
+        self.assertIn("unread_total", after)
+
+    def test_the_shell_profile_panel_fails_alone(self):
+        from platform_admin.services import tenants as tenants_service  # noqa: PLC0415
+
+        def check(ctx, html):
+            self.assertIn("Your business", html)  # shell name falls back
+            self.assertTrue(ctx["messages"])
+
+        self._panel_case("shell profile", tenants_service, "get_profile", check)
+        from platform_admin.routes import tenant_dashboard as td  # noqa: PLC0415
+        self.assertNotIn(TENANT_ONE_ID, td._NAME_CACHE)  # a failed profile read is not cached
+        _cold_caches()
+        _, after = self._get(self._chat_url())
+        self.assertEqual(str(after["selected"]["id"]), self.ids["one"]["conversations"][0])
+
+    def test_the_bookings_state_panel_fails_alone(self):
+        from platform_admin.routes import tenant_dashboard as td  # noqa: PLC0415
+        from platform_admin.services import bookings as bookings_service  # noqa: PLC0415
+
+        def check(ctx, html):
+            self.assertIsNone(ctx["upcoming_booking"])
+            self.assertIsNone(ctx["chat"]["bookings_card"])
+
+        self._panel_case("bookings state", bookings_service, "module_state", check)
+        self.assertNotIn(TENANT_ONE_ID, td._BOOKINGS_NAV_CACHE)  # a failed lookup is not cached
+
+    def test_the_bookings_card_and_next_booking_panels_fail_alone(self):
+        from platform_admin.services import bookings as bookings_service  # noqa: PLC0415
+
+        for name, check in (
+            ("customer_bookings",
+             lambda ctx, html: self.assertIsNone(ctx["chat"]["bookings_card"])),
+            ("next_booking_for_customer",
+             lambda ctx, html: self.assertIsNone(ctx["upcoming_booking"])),
+        ):
+            with self.subTest(panel=name):
+                self._panel_case(f"bookings {name}", bookings_service, name, check,
+                                 patches=(self._bookings_on(),))
+
+    def test_the_chat_opens_with_bookings_on_and_every_booking_read_in_one_transaction(self):
+        with self._bookings_on(), _Meter() as meter:
+            response, context = self._get(self._chat_url())
+        self.assertEqual(response.status_code, 200)
+        self.assertLessEqual(meter.connections, CHAT_CONNECTIONS)
+        self.assertTrue(context["messages"])
+
     def test_several_panels_failing_together_still_open_the_chat(self):
         from platform_admin.services import customers as customers_service  # noqa: PLC0415
         from platform_admin.services import message_templates as templates_service  # noqa: PLC0415
@@ -455,6 +583,78 @@ class ChatOneConnectionTests(unittest.TestCase):
                     cursor.execute("select 1")
         self.assertEqual(len(seen), 1)
         self.assertTrue(seen[0].closed)  # DB_POOL_MAX_IDLE=0: really closed, never parked
+
+
+# The documented rollback of migration 0065 (the same statements tests/test_migration_0065_path.py
+# uses). Additive objects only: nothing else in the schema depends on them.
+_ROLLBACK_0065 = (
+    "drop trigger if exists messages_marks_on_insert on public.messages",
+    "drop trigger if exists messages_marks_on_update on public.messages",
+    "drop trigger if exists messages_marks_on_delete on public.messages",
+    "drop function if exists app.track_conversation_message_marks()",
+    "drop table if exists public.conversation_message_marks",
+)
+
+
+@unittest.skipUnless(configured_test_database_url() and app_backend_test_url(),
+                     "needs SAAS_TEST_DATABASE_URL")
+class ChatOneConnectionWithoutMigration0065Tests(ChatOneConnectionTests):
+    """The SAME budget, degradation, isolation and equality tests with migration 0065 REALLY absent
+    (``conversation_message_marks`` and its triggers do not exist), not just switched off.
+
+    A second database cannot be used (the migration pre-checks refuse roles shared between
+    databases of one cluster), so this class applies 0065's documented rollback to the disposable
+    test database for its own duration and re-applies the migration file afterwards. Tests run
+    sequentially, so no other class sees the intermediate state."""
+
+    restore_needed = False
+
+    @classmethod
+    def _database_urls(cls) -> tuple[str, str]:
+        import psycopg  # noqa: PLC0415
+
+        admin_url, app_url = super()._database_urls()
+        with psycopg.connect(admin_url, autocommit=True) as conn:
+            present = conn.execute("select to_regclass('public.conversation_message_marks')").fetchone()[0]
+            if present is None:
+                raise unittest.SkipTest("migration 0065 is not applied to this test database")
+            cls.restore_needed = True
+            with conn.transaction():
+                for statement in _ROLLBACK_0065:
+                    conn.execute(statement)
+            assert conn.execute("select to_regclass('public.conversation_message_marks')").fetchone()[0] is None
+        cls._admin_url = admin_url
+        return admin_url, app_url
+
+    @classmethod
+    def tearDownClass(cls):
+        try:
+            if getattr(cls, "admin", None) is not None:
+                super().tearDownClass()  # removes the fixtures first, so the backfill sees none
+        finally:
+            if cls.restore_needed:
+                import psycopg  # noqa: PLC0415
+                from pathlib import Path  # noqa: PLC0415
+
+                sql = (Path(__file__).resolve().parent.parent / "db" / "migrations"
+                       / "0065_conversation_message_marks.sql").read_text(encoding="utf-8")
+                with psycopg.connect(cls._admin_url) as conn:
+                    psycopg.ClientCursor(conn).execute(sql)  # simple protocol: a multi-statement script
+                    conn.commit()
+                cls.restore_needed = False
+
+    def test_the_database_really_has_no_marks_table_and_the_probe_falls_back(self):
+        from platform_admin.services import customers as customers_service  # noqa: PLC0415
+        with self.admin.cursor() as cur:
+            cur.execute("select to_regclass('public.conversation_message_marks')")
+            self.assertIsNone(cur.fetchone()[0])
+        customers_service.reset_marks_probe()
+        _cold_caches()
+        response, context = self._get(self._chat_url())
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(context["messages"])
+        self.assertFalse(customers_service._marks_seen["present"])  # probed, found absent, old queries used
+        self.assertIsNotNone(context["counts"])
 
 
 class SharedScopeNeedsNoDatabaseTests(unittest.TestCase):
