@@ -903,6 +903,21 @@ _UNREAD_COUNT_SQL = """(
 )"""
 
 
+#: Same predicate as ``_UNREAD_COUNT_SQL > 0`` but as ``exists``: PostgreSQL stops at the first
+#: waiting customer message instead of counting them all, which is what the unread badge and the
+#: "unread" filter need (T1026). The per-row ``unread_count`` still uses the count form.
+_UNREAD_EXISTS_SQL = """exists (
+    select 1 from public.messages um
+    where um.conversation_id = {conv}.id
+      and um.tenant_id = app.current_tenant_id()
+      and um.direction = 'inbound'
+      and um.received_at > coalesce((
+          select max(uo.received_at) from public.messages uo
+          where uo.conversation_id = {conv}.id
+            and uo.tenant_id = app.current_tenant_id()
+            and uo.direction = 'outbound'), '-infinity'::timestamptz)
+)"""
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -948,7 +963,7 @@ def inbox_threads(
             where += " and c.status <> 'archived'"
         if view:
             where += INBOX_VIEWS[view].format(
-                unread_exists=f"{_UNREAD_COUNT_SQL.format(conv='c')} > 0")
+                unread_exists=_UNREAD_EXISTS_SQL.format(conv="c"))
         if search:
             like = f"%{search.lower()}%"
             where += """ and (
@@ -959,17 +974,20 @@ def inbox_threads(
             )"""
             params.extend([like, like, like, like])
 
-        cursor.execute(
-            f"""
-            select count(*) from public.conversations c
-            join public.customers cu on cu.id = c.customer_id
+        # The newest-message lateral is only needed to search the preview text; counting rows
+        # without a search does not need it (it yields exactly one row per conversation).
+        count_preview = """
             left join lateral (
                 select m.body_text from public.messages m
                 where m.conversation_id = c.id
                   and m.tenant_id = app.current_tenant_id()
                 order by m.received_at desc, m.id desc
                 limit 1
-            ) preview on true
+            ) preview on true""" if search else ""
+        cursor.execute(
+            f"""
+            select count(*) from public.conversations c
+            join public.customers cu on cu.id = c.customer_id{count_preview}
             {where}
             """,
             params,
@@ -1019,7 +1037,7 @@ def inbox_counts(settings: Settings, tenant_id: str, *, hide_simulator: bool = T
             select count(*),
                    count(*) filter (where c.status = 'archived'),
                    count(*) filter (where c.status <> 'archived'
-                                    and {_UNREAD_COUNT_SQL.format(conv="c")} > 0)
+                                    and {_UNREAD_EXISTS_SQL.format(conv="c")})
             from public.conversations c
             join public.customers cu on cu.id = c.customer_id
             where c.tenant_id = app.current_tenant_id(){simulator}
