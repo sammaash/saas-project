@@ -348,8 +348,9 @@ class _Migration0065PathTests:
         self.assertEqual(self._q(db, "select count(*) from pg_proc where pronamespace = 'app'::regnamespace "
                                      "and proname = any(%s)", (list(FUNCTIONS),)), [(0,)])
         self._message(db, t1, ch1, b, "inbound", 42)    # messages still work without the marks
+        # b holds the inbound message moved from a, plus this new one.
         self.assertEqual(self._q(db, "select count(*) from public.messages where conversation_id = %s", (b,)),
-                         [(1,)])
+                         [(2,)])
 
 
 class Migration0065PathPg16Tests(_Migration0065PathTests, unittest.TestCase):
