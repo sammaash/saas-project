@@ -1,0 +1,51 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1029",
+ "revision": 1,
+ "status": "completed",
+ "summary": "CSRF tokens are now masked per response. The session still holds one 32-byte secret (rotate() unchanged); csrf.token() returns base64url(pad || pad XOR secret) with a fresh random pad on every call, so the secret never appears in a body and two renders differ but both validate. Every template path (csrf_field, bookings csrf() macro, data-csrf in whatsapp_connect.html, inline hidden fields) already goes through the csrf_token() Jinja global, so all are masked with no JS or template change; embedded_signup.js and playground.js just resend what the page gave them. protect() accepts the masked value from the form field or X-CSRF-Token, unmasks it and uses hmac.compare_digest; malformed/wrong-length/tampered values give the same 400. The raw secret is also accepted for one release (TODO dated 2026-12-26, INFO log without the value, test marked for removal). Webhook exemption and SAFE_METHODS untouched.\n\nF3 follow-ups: (a) _unread_total now uses g.chat_unread_override = (tenant_id, value) only when the tenant matches, with a test; (b) ChatOneConnectionWithoutMigration0065Tests registers the 0065 restore via addClassCleanup immediately after the drop (the drop is one transaction), so a setup failure cannot leave the DB without 0065.\n\nPer-user secrets in HTML bodies: CSRF token (masked); bookings_new form_token and quotation_detail resend_key (random idempotency keys per form, not credentials, left as they are); whatsapp_connect session_id in a URL (database row id, authorised server side, not a credential). No password-reset/invite tokens, signed URLs, API keys or session identifiers are rendered: the Supabase link token lives only in the URL fragment and is posted from JS, never in a response body. No JSON response carries a token. Docs: docs/SECURITY.md.\n\nRevision 1: CI (isolation-tests) failed on one test, test_onboarding_members.PasswordResetThrottleTests.test_forgot_password_page_sends_only_for_eligible_accounts, which compared two full forgot-password pages byte for byte; they now differ by the per-render masked CSRF field. The test strips the csrf_token value before comparing (same approach already used in test_auth_admin). No production code changed in this revision.",
+ "changes": [
+  "platform_admin/csrf.py",
+  "platform_admin/routes/tenant_dashboard.py",
+  "tests/test_csrf_masking.py",
+  "tests/test_auth_admin.py",
+  "tests/test_chat_one_connection.py",
+  "docs/SECURITY.md",
+  "tests/test_onboarding_members.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m unittest discover -s tests -p \"test_csrf_masking.py\"",
+   "passed": true,
+   "summary": "11 passed",
+   "output_tail": "Ran 11 tests\nOK"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p \"test_auth_admin.py\"",
+   "passed": true,
+   "summary": "39 passed",
+   "output_tail": "Ran 39 tests\nOK"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p \"test_onboarding_members.py\"",
+   "passed": true,
+   "summary": "0 run, 10 skipped (needs the CI PostgreSQL); the fixed test did not execute locally",
+   "output_tail": "Ran 0 tests\nOK (skipped=10)"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p \"test_*.py\"",
+   "passed": false,
+   "summary": "1914 run; only failures are 8 setUpClass errors in the test_migration_00xx_path modules (initdb cannot run as root here; same on the base commit). 373 skipped (no test database).",
+   "output_tail": "FAILED (errors=8, skipped=373) - all errors are initdb CalledProcessError"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "CI isolation-tests: test_forgot_password_page_sends_only_for_eligible_accounts",
+   "action": "fixed",
+   "reason": "Test compared pages containing the per-render masked CSRF value; it now normalises that field. CI's log showed this as the only failure in 4056 tests."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "The fixed test needs CI's PostgreSQL and was not executed locally; please confirm CI green. Not run locally: DB-backed tests (test_chat_one_connection, including the F3a/F3b changes) need CI's PostgreSQL; please confirm CI green. test_forgot_password_gives_the_same_answer_for_any_email was adjusted to ignore the now per-render csrf field. Existing tests that install a short raw secret in the session still post it and pass via the transition path; the path covers them until removal, after which they should use csrf.token(). No migration."
+}

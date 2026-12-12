@@ -1,0 +1,32 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1029",
+ "revision": 0,
+ "status": "completed",
+ "summary": "CSRF tokens are now masked per response. The session still holds one 32-byte secret (rotate() unchanged); csrf.token() returns base64url(pad || pad XOR secret) with a fresh random pad on every call, so the secret never appears in a body and two renders differ but both validate. Every template path (csrf_field, bookings csrf() macro, data-csrf in whatsapp_connect.html, inline hidden fields) already goes through the csrf_token() Jinja global, so all are masked with no JS or template change; embedded_signup.js and playground.js just resend what the page gave them. protect() accepts the masked value from the form field or X-CSRF-Token, unmasks it and uses hmac.compare_digest; malformed/wrong-length/tampered values give the same 400. The raw secret is also accepted for one release (TODO dated 2026-12-26, INFO log without the value, test marked for removal). Webhook exemption and SAFE_METHODS untouched.\n\nF3 follow-ups: (a) _unread_total now uses g.chat_unread_override = (tenant_id, value) only when the tenant matches, with a test; (b) ChatOneConnectionWithoutMigration0065Tests registers the 0065 restore via addClassCleanup immediately after the drop (the drop is one transaction), so a setup failure cannot leave the DB without 0065.\n\nPer-user secrets in HTML bodies: CSRF token (masked); bookings_new form_token and quotation_detail resend_key (random idempotency keys per form, not credentials, left as they are); whatsapp_connect session_id in a URL (database row id, authorised server side, not a credential). No password-reset/invite tokens, signed URLs, API keys or session identifiers are rendered: the Supabase link token lives only in the URL fragment and is posted from JS, never in a response body. No JSON response carries a token. Docs: docs/SECURITY.md.",
+ "changes": [
+  "platform_admin/csrf.py",
+  "platform_admin/routes/tenant_dashboard.py",
+  "tests/test_csrf_masking.py",
+  "tests/test_auth_admin.py",
+  "tests/test_chat_one_connection.py",
+  "docs/SECURITY.md"
+ ],
+ "tests": [
+  {
+   "command": "python -m unittest tests.test_csrf_masking tests.test_auth_admin tests.test_tenant_auth",
+   "passed": true,
+   "summary": "all passed",
+   "output_tail": "----------------------------------------------------------------------\nRan 115 tests in 10.482s\n\nOK\n"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p \"test_*.py\"",
+   "passed": false,
+   "summary": "1914 run; only failures are 8 setUpClass errors in test_migration_0058..0065_path (initdb cannot run as root in this container; the same module fails on the base commit). 373 skipped (no test database here, so test_chat_one_connection DB tests, including the new tenant-mismatch assertions, did not run locally).",
+   "output_tail": "FAILED (errors=8, skipped=373) - all errors are initdb CalledProcessError in migration path tests"
+  }
+ ],
+ "findings_addressed": [],
+ "blocked_reason": "",
+ "notes": "Not run locally: DB-backed tests (test_chat_one_connection, including the F3a/F3b changes) need CI's PostgreSQL; please confirm CI green. test_forgot_password_gives_the_same_answer_for_any_email was adjusted to ignore the now per-render csrf field. Existing tests that install a short raw secret in the session still post it and pass via the transition path; the path covers them until removal, after which they should use csrf.token(). No migration."
+}

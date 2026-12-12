@@ -8,6 +8,7 @@ Cindy Bakes tenant (TENANT_ONE) is used as-is and its original rows are never mo
 
 from __future__ import annotations
 
+import re
 import unittest
 import uuid
 
@@ -1063,7 +1064,9 @@ class PasswordResetThrottleTests(OnboardingTestCase):
                 response = portal.post("/t/forgot-password",
                                        data={"csrf_token": self.token(portal), "email": email})
                 self.assertEqual(response.status_code, 200)
-                pages.append(response.get_data(as_text=True))
+                # The CSRF field is masked afresh on every render (T1029), so compare without it.
+                pages.append(re.sub(r'name="csrf_token" value="[^"]*"', 'name="csrf_token" value=""',
+                                    response.get_data(as_text=True)))
         self.assertEqual(pages[0], pages[1])
         self.assertEqual(self.auth_admin.resets, [("owner-alpha" + DOMAIN, CALLBACK)])
 
