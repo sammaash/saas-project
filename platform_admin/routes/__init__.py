@@ -3765,8 +3765,13 @@ def tenant_profile(tenant_id):
     tenant = _tenant(tenant_id)
     settings = context().settings
     if request.method == "POST":
-        return _act("admin.tenant_profile", tenant["id"], "Profile saved.",
-                    lambda: tenant_service.update_profile(settings, g.admin_id, tenant["id"], _form()))
+        def _save():
+            tenant_service.update_profile(settings, g.admin_id, tenant["id"], _form())
+            # The tenant portal caches name + timezone per process (T1026); show the change now.
+            from .tenant_dashboard import invalidate_shell_profile
+            invalidate_shell_profile(tenant["id"])
+
+        return _act("admin.tenant_profile", tenant["id"], "Profile saved.", _save)
     profile = tenant_service.get_profile(settings, tenant["id"])
     return render_template("tenant_profile.html", tenant=tenant, profile=profile, tab="profile")
 

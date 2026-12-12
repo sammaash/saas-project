@@ -38,6 +38,60 @@ These thresholds are **not yet validated under load**.
   p95/p75 before/after figures remain outstanding; production defaults for pooling must not be set until
   that evidence exists (reuse stays off by default).
 
+## Revision 3
+
+**Why revision 2 did not clear review.** It changed tests and this report only, implemented none of
+the outstanding scope, produced no measured before/after evidence, and returned `blocked`. The same
+findings ("remaining scope", "evidence does not demonstrate targets", "not validated under load")
+were therefore re-raised unchanged. Revision 3 ships code for two more roadmap items and measures
+every changed query on the T1025 seed with a script that is committed and repeatable.
+
+| Roadmap | Change | Files |
+|---|---|---|
+| P0-1 (step 2) | Unread badge and the "Unread" filter use a cheaper but **identical** predicate: "the newest message is inbound and no outbound message shares its timestamp" (one short backward walk of `messages_conversation_idx` per conversation) instead of "an inbound message is newer than the newest outbound one". Equivalent because `received_at` is NOT NULL and `direction` is constrained to inbound/outbound; on a timestamp tie outbound sorts first, matching `>`. | `platform_admin/services/customers.py` |
+| P0-1 differential test | `UnreadPredicateDifferentialTests` runs the old and new production SQL on 1,500 randomized conversations (ties, inbound-only, outbound-only, empty) and requires identical results. Its SQL was executed here through `psql` on PostgreSQL 16: 1,501 conversations, 483 unread by both, **0 mismatches**. A separate 4,151-conversation randomized check also gave 0 mismatches (1,573 unread). | `tests/test_performance_t1026.py` |
+| P1-4 | Tenant shell profile cache: one profile read serves the app-bar name **and** the display timezone (previously `_tenant_zone` read the profile on every inbox/list/booking render). Per-process, keyed by tenant id, display fields only (`name`, `timezone`), TTL 60 s (was 300 s for the name), failures never cached, bounded at 500 entries, lock-protected for `gthread`. The admin profile save invalidates it at once; a new app starts empty. Test: two inbox renders read the profile **once** (before: three reads). | `platform_admin/routes/tenant_dashboard.py`, `platform_admin/routes/__init__.py` |
+| P0-2 budget | Budget tests from the implementation plan: catalogue with 3,000 products and quotations with 5,000 rows each render under 100 KB of HTML. | `tests/test_performance_t1026.py` |
+| Evidence tool | `scripts/perf_audit/measure_queries.py`: loopback-only, runs as `app_backend` (forced RLS) in the seeded tenant, imports the shipped unread predicate, reports p50/p95/max of PostgreSQL execution time. Needs only `psql`. | `scripts/perf_audit/measure_queries.py` |
+
+### Measured evidence (r3, loopback PostgreSQL 16.15, T1025 seed: 20k conversations, 600k messages, 5k quotations, 3k products; 20 runs after one warm-up)
+
+Server-side statement time only (EXPLAIN ANALYZE), 2-core sandbox. Raw data:
+`docs/performance/data/T1026_r3_query_timings.json`. Not production figures.
+
+| Query | Before T1026 p50 / p95 | r0-r2 p50 / p95 | r3 p50 / p95 |
+|---|---|---|---|
+| Unread badge (`inbox_counts`) | 695.5 / 931.2 ms | 508.0 / 635.5 ms | **129.2 / 143.2 ms** |
+| "Unread" filter rows | 628.9 / 802.7 ms | 773.1 / 933.2 ms | **103.0 / 115.1 ms** |
+| Inbox row count, no search | 108.1 / 125.3 ms | 10.3 / 15.6 ms | 10.3 / 15.6 ms |
+| Inbox page of 20 (not changed) | 107.4 / 120.8 ms | same | same |
+| Tenant quotations query | 3.7 / 5.5 ms (all 5,000) | 0.1 / 0.2 ms (page) | 0.1 / 0.2 ms |
+| Tenant catalogue query | 1.8 / 2.6 ms (all 3,000) | 1.8 / 2.4 ms (page) | same |
+
+Note: r0's `exists` form made the "Unread" filter *slower* (629 -> 773 ms p50); r3 fixes that.
+
+Rendered HTML, same fake data through the real routes and templates (base `7b45579` vs this branch):
+
+| Page | Before (base) | This branch |
+|---|---|---|
+| Catalogue, 3,000 products | 1,487,867 B (25,315 B gzip) | **26,443 B** (3,866 B gzip) |
+| Quotations, 5,000 rows | 3,378,633 B (179,326 B gzip) | **31,685 B** (4,921 B gzip) |
+
+Against `05_PERFORMANCE_TARGETS.md`: list-page HTML <= 100 KB is **met**; the single-statement target
+p95 <= 50 ms is **still missed** by the badge (143 ms) and the inbox page query (121 ms) at 20k
+conversations. Closing that needs stored `last_inbound_at`/`last_outbound_at` columns (P0-1c,
+migration 0065) - a schema decision for the owner, not taken here.
+
+### Still not done after r3 (unchanged reasons)
+
+* P0-1c additive columns/indexes (needs migration approval), and therefore the <= 50 ms statement target.
+* P1-6 per-request connection collapsing in the open-chat panels, P1-5 inbox fragment refresh,
+  P1-8 AI off the web worker, admin-dashboard pagination, CSS/JS splitting, field web-vitals.
+* Staging load validation of `gthread` + `DB_POOL_MAX_IDLE`, and any p75 page / field metric: needs
+  staging. Pool reuse stays **off** by default.
+* DB-backed pytest classes skip in this session (no `psycopg` wheel and no network to install it);
+  their SQL was executed directly with `psql` as described above. CI runs them.
+
 ## Measurements (synthetic, local; not production)
 
 * Static assets, raw -> gzip level 5: `app.css` 58,471 -> 13,333 B; `inbox.css` 15,085 -> 3,775 B;
@@ -52,7 +106,7 @@ These thresholds are **not yet validated under load**.
 
 ## Tests
 
-`tests/test_performance_t1026.py` (14 tests): gzip behaviour and round trip, real static CSS compressed,
+`tests/test_performance_t1026.py` (14 tests in r0; 37 in r3): gzip behaviour and round trip, real static CSS compressed,
 pages stay `no-store`, route paging arguments and Next/Previous links, paged catalogue SQL is
 tenant-scoped, DB-backed page partition equals full catalogue and never crosses tenants, Procfile,
 polling backoff. Existing unread/inbox DB tests (`test_chat_workspace`, `test_tenant_inbox`) pass

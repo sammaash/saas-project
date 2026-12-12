@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import io
 import logging
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -72,10 +73,57 @@ from ..services.validation import ServiceError
 
 tenant_dashboard_bp = Blueprint("tenant_dashboard", __name__)
 
-#: Business names for the app bar and sidebar: {tenant_id: (name, fetched_at)}. Read only after the
-#: membership check has put the tenant in ``g``; a short TTL keeps a renamed business current.
-_NAME_CACHE: dict[str, tuple[str, float]] = {}
-_NAME_TTL_SECONDS = 300
+#: Tenant shell profile (T1026 P1-4): the display-only fields every tenant page needs - the
+#: business name for the app bar and the timezone for formatting times - from ONE profile read,
+#: cached per process. Key = tenant id (read only after the membership check has put the tenant in
+#: ``g``), value = non-sensitive display fields only. A short TTL keeps a rename or timezone change
+#: current across processes; the admin profile save invalidates this process immediately.
+#: Failures are never cached. ``{tenant_id: ({"name": str, "timezone": str|None}, fetched_at)}``.
+_NAME_CACHE: dict[str, tuple[dict, float]] = {}
+_NAME_TTL_SECONDS = 60
+_NAME_CACHE_MAX = 500
+_SHELL_LOCK = threading.Lock()
+_DEFAULT_ZONE = "Africa/Nairobi"
+
+
+def invalidate_shell_profile(tenant_id: str | None = None) -> None:
+    """Drop the cached shell profile for one tenant (or all), e.g. after a profile save."""
+    with _SHELL_LOCK:
+        if tenant_id is None:
+            _NAME_CACHE.clear()
+        else:
+            _NAME_CACHE.pop(str(tenant_id), None)
+
+
+def _shell_profile(settings, tenant_id: str) -> dict:
+    """Cached ``{"name", "timezone"}`` for ``tenant_id``. Raises whatever ``get_profile`` raises
+    (callers decide the fallback); a failure is not cached."""
+    key = str(tenant_id)
+    now = time.monotonic()
+    with _SHELL_LOCK:
+        cached = _NAME_CACHE.get(key)
+    if cached and now - cached[1] < _NAME_TTL_SECONDS:
+        return cached[0]
+    profile = tenants_service.get_profile(settings, key)
+    tenant = profile.get("tenant") or {}
+    config = profile.get("settings") or {}
+    value = {
+        "name": str(tenant.get("name") or "").strip() or "Your business",
+        "timezone": config.get("timezone"),
+    }
+    with _SHELL_LOCK:
+        if len(_NAME_CACHE) >= _NAME_CACHE_MAX:
+            _NAME_CACHE.clear()
+        _NAME_CACHE[key] = (value, now)
+    return value
+
+
+@tenant_dashboard_bp.record_once
+def _reset_process_caches(_state) -> None:
+    """A new app starts with empty display caches (also keeps tests independent)."""
+    invalidate_shell_profile()
+    _UNREAD_CACHE.clear()
+    _BOOKINGS_NAV_CACHE.clear()
 
 
 @tenant_dashboard_bp.app_context_processor
@@ -83,20 +131,12 @@ def _workspace_name() -> dict:
     tenant_id = g.get("tenant_id")
     if not tenant_id:
         return {}
-    now = time.monotonic()
-    cached = _NAME_CACHE.get(tenant_id)
-    if cached and now - cached[1] < _NAME_TTL_SECONDS:
-        return {"workspace_name": cached[0]}
     try:
-        tenant = tenants_service.get_profile(context().settings, tenant_id).get("tenant") or {}
-        name = str(tenant.get("name") or "").strip() or "Your business"
+        name = _shell_profile(context().settings, tenant_id)["name"]
     except Exception:  # noqa: BLE001 - the page must render without the name
         logging.getLogger("platform_admin.tenant_dashboard").warning(
             "business name lookup for the app shell failed")
         return {"workspace_name": "Your business"}
-    if len(_NAME_CACHE) > 500:
-        _NAME_CACHE.clear()
-    _NAME_CACHE[tenant_id] = (name, now)
     return {"workspace_name": name}
 
 
@@ -135,10 +175,8 @@ def _chat_badge() -> dict:
 
 def _tenant_zone(settings) -> ZoneInfo:
     try:
-        name = (tenants_service.get_profile(settings, g.tenant_id).get("settings") or {}).get(
-            "timezone"
-        )
-        return ZoneInfo(str(name or "Africa/Nairobi"))
+        name = _shell_profile(settings, g.tenant_id).get("timezone")
+        return ZoneInfo(str(name or _DEFAULT_ZONE))
     except (ZoneInfoNotFoundError, ValueError, TypeError, ServiceError):
         return ZoneInfo("UTC")
     except Exception:  # noqa: BLE001 - a display timezone must never break the page

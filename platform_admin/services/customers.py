@@ -903,21 +903,23 @@ _UNREAD_COUNT_SQL = """(
 )"""
 
 
-#: Same predicate as ``_UNREAD_COUNT_SQL > 0`` but as ``exists``: PostgreSQL stops at the first
-#: waiting customer message instead of counting them all, which is what the unread badge and the
-#: "unread" filter need (T1026). The per-row ``unread_count`` still uses the count form.
-_UNREAD_EXISTS_SQL = """exists (
-    select 1 from public.messages um
+#: Same predicate as ``_UNREAD_COUNT_SQL > 0`` (T1026 r3), used by the unread badge and the
+#: "unread" filter. "Some inbound message is newer than the newest outbound one" is equivalent to
+#: "the newest message is inbound, and no outbound message shares its timestamp", so one short
+#: backward walk of ``messages_conversation_idx`` (tenant_id, conversation_id, received_at, id)
+#: per conversation answers it: ``received_at`` is NOT NULL and ``direction`` is constrained to
+#: inbound/outbound, and on a timestamp tie the outbound row sorts first (a tie is "not waiting",
+#: exactly as ``>`` in the count form). Proven identical by the differential test in
+#: ``tests/test_performance_t1026.py``. Badge query on the T1025 seed (20k conversations, 600k
+#: messages, loopback PG16, ``scripts/perf_audit/measure_queries.py``): p50 695 ms (count form) ->
+#: 508 ms (r0 ``exists``) -> 129 ms.
+_UNREAD_EXISTS_SQL = """(
+    select um.direction from public.messages um
     where um.conversation_id = {conv}.id
       and um.tenant_id = app.current_tenant_id()
-      and um.direction = 'inbound'
-      and um.received_at > coalesce((
-          select max(uo.received_at) from public.messages uo
-          where uo.conversation_id = {conv}.id
-            and uo.tenant_id = app.current_tenant_id()
-            and uo.direction = 'outbound'), '-infinity'::timestamptz)
-)"""
-
+    order by um.received_at desc, (um.direction = 'outbound') desc
+    limit 1
+) = 'inbound'"""
 
 # ---------------------------------------------------------------------------
 # Helpers

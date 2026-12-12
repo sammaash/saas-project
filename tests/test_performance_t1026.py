@@ -422,3 +422,223 @@ class StreamedCompressionTests(unittest.TestCase):
         self.assertNotIn("Content-Encoding", response.headers)
         self.assertLess(len(consumed), 5)  # middleware did not drain the generator
         response.close()
+
+
+# ---------------------------------------------------------------------------
+# Revision 3: tenant shell profile cache (P1-4) and the cheaper unread predicate (P0-1)
+# ---------------------------------------------------------------------------
+
+TENANT_B = "22222222-2222-4222-8222-222222222222"
+
+
+def _profile(name, zone):
+    return {"tenant": {"id": TENANT_A, "name": name}, "settings": {"timezone": zone}}
+
+
+class ShellProfileCacheTests(unittest.TestCase):
+    """One profile read serves the app-bar name and the display timezone, per tenant."""
+
+    def setUp(self):
+        from platform_admin.routes import tenant_dashboard  # noqa: PLC0415
+        self.td = tenant_dashboard
+        self.td.invalidate_shell_profile()
+        self.addCleanup(self.td.invalidate_shell_profile)
+        self.settings = object()
+
+    def _get(self, tenant_id, profile):
+        with patch(f"{ROUTES}.tenants_service.get_profile", return_value=profile) as reader:
+            value = self.td._shell_profile(self.settings, tenant_id)
+        return value, reader.call_count
+
+    def test_second_lookup_within_ttl_does_not_read_the_database(self):
+        first, reads_one = self._get(TENANT_A, _profile("Parts Co", "Africa/Nairobi"))
+        second, reads_two = self._get(TENANT_A, _profile("Changed", "UTC"))
+        self.assertEqual((reads_one, reads_two), (1, 0))
+        self.assertEqual(first, {"name": "Parts Co", "timezone": "Africa/Nairobi"})
+        self.assertEqual(second, first)
+
+    def test_entries_are_keyed_by_tenant_and_never_cross(self):
+        self._get(TENANT_A, _profile("Tenant A", "Africa/Nairobi"))
+        other, reads = self._get(TENANT_B, _profile("Tenant B", "UTC"))
+        self.assertEqual(reads, 1)
+        self.assertEqual(other, {"name": "Tenant B", "timezone": "UTC"})
+        again, reads = self._get(TENANT_A, _profile("ignored", "ignored"))
+        self.assertEqual((again["name"], reads), ("Tenant A", 0))
+
+    def test_cache_holds_display_fields_only(self):
+        profile = _profile("Parts Co", "Africa/Nairobi")
+        profile["tenant"]["owner_email"] = "secret@example.invalid"
+        profile["settings"]["configuration"] = {"api_key": "x"}
+        value, _ = self._get(TENANT_A, profile)
+        self.assertEqual(set(value), {"name", "timezone"})
+
+    def test_expiry_and_invalidation_force_a_fresh_read(self):
+        self._get(TENANT_A, _profile("Old", "UTC"))
+        self.td.invalidate_shell_profile(TENANT_A)
+        value, reads = self._get(TENANT_A, _profile("New", "UTC"))
+        self.assertEqual((value["name"], reads), ("New", 1))
+        with patch(f"{ROUTES}._NAME_TTL_SECONDS", -1):
+            value, reads = self._get(TENANT_A, _profile("Newer", "UTC"))
+        self.assertEqual((value["name"], reads), ("Newer", 1))
+
+    def test_a_failed_read_is_not_cached(self):
+        with patch(f"{ROUTES}.tenants_service.get_profile", side_effect=RuntimeError("down")):
+            with self.assertRaises(RuntimeError):
+                self.td._shell_profile(self.settings, TENANT_A)
+        value, reads = self._get(TENANT_A, _profile("Back", "UTC"))
+        self.assertEqual((value["name"], reads), ("Back", 1))
+
+    def test_blank_name_and_missing_timezone_fall_back(self):
+        value, _ = self._get(TENANT_A, {"tenant": {"name": "  "}, "settings": {}})
+        self.assertEqual(value, {"name": "Your business", "timezone": None})
+
+
+class ShellProfilePageTests(_TenantAppTestCase):
+    """A rendered inbox page reads the tenant profile once (it used to read it twice)."""
+
+    def setUp(self):
+        super().setUp()
+        self._seed_tenant_session()
+
+    def test_inbox_page_reads_the_profile_once_for_name_and_timezone(self):
+        with patch("saas.tenant_membership.membership_for", return_value={"role": "owner"}), \
+                patch(f"{ROUTES}.tenants_service.get_profile",
+                      return_value=_profile("Parts Co", "Africa/Nairobi")) as reader, \
+                patch(f"{ROUTES}.customers_service.inbox_threads", return_value=([], 0)), \
+                patch(f"{ROUTES}.customers_service.inbox_signature", return_value="sig"), \
+                patch(f"{ROUTES}.customers_service.inbox_counts",
+                      return_value={"total": 0, "archived": 0, "unread": 0}), \
+                patch(f"{ROUTES}.customers_service.channel_summary", return_value=[]):
+            response = self.client.get(f"/t/{TENANT_A}/inbox")
+            self.client.get(f"/t/{TENANT_A}/inbox")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Parts Co", response.get_data(as_text=True))
+        self.assertEqual(reader.call_count, 1)
+
+    def test_admin_profile_save_invalidates_the_tenant_shell_cache(self):
+        from platform_admin.routes import tenant_dashboard  # noqa: PLC0415
+        source = (ROOT / "platform_admin" / "routes" / "__init__.py").read_text()
+        block = source[source.index("def tenant_profile("):source.index("RULES_SECTION_AREA")]
+        self.assertIn("invalidate_shell_profile(tenant[\"id\"])", block)
+        self.assertTrue(callable(tenant_dashboard.invalidate_shell_profile))
+
+
+class UnreadPredicateSqlTests(unittest.TestCase):
+    """Structure of the badge / "unread" filter predicate (no database needed)."""
+
+    def test_predicate_is_tenant_scoped_bounded_and_read_only(self):
+        from platform_admin.services import customers  # noqa: PLC0415
+        sql = customers._UNREAD_EXISTS_SQL.format(conv="c").lower()
+        self.assertIn("um.tenant_id = app.current_tenant_id()", sql)
+        self.assertIn("um.conversation_id = c.id", sql)
+        self.assertIn("limit 1", sql)
+        self.assertIn("order by um.received_at desc, (um.direction = 'outbound') desc", sql)
+        for word in ("insert ", "update ", "delete ", "create "):
+            self.assertNotIn(word, sql)
+
+    def test_badge_and_unread_view_use_the_new_predicate(self):
+        source = (ROOT / "platform_admin" / "services" / "customers.py").read_text()
+        self.assertIn('unread_exists=_UNREAD_EXISTS_SQL.format(conv="c")', source)
+        self.assertIn('{_UNREAD_EXISTS_SQL.format(conv="c")})', source)
+
+
+class UnreadPredicateDifferentialTests(SaasDatabaseTestCase):
+    """The production unread predicates, old (count) and new (newest message), run on the same
+    randomized message sets - timestamp ties, inbound-only, outbound-only, no messages - must
+    select exactly the same conversations. Uses a temp table, so no tenant data is touched."""
+
+    def test_old_and_new_unread_predicates_select_identical_conversations(self):
+        import random  # noqa: PLC0415
+        from platform_admin.services import customers  # noqa: PLC0415
+
+        tenant = TENANT_ONE_ID
+
+        def localize(sql):
+            return (sql.replace("public.messages", "pg_temp.t1026_messages")
+                       .replace("app.current_tenant_id()", "%(tenant)s::uuid"))
+
+        old_sql = localize(customers._UNREAD_COUNT_SQL.format(conv="cv")) + " > 0"
+        new_sql = localize(customers._UNREAD_EXISTS_SQL.format(conv="cv"))
+        rng = random.Random(1026)
+        rows = []
+        for conv in range(1500):
+            conv_id = str(uuid.UUID(int=conv + 1))
+            shape = conv % 5
+            for _ in range(rng.randint(0, 6)):
+                direction = rng.choice(("inbound", "outbound"))
+                if shape == 1:
+                    direction = "inbound"
+                elif shape == 2:
+                    direction = "outbound"
+                rows.append((conv_id, direction, rng.randint(0, 4)))  # few minutes: many ties
+            if shape == 3:  # an exact inbound/outbound tie at the newest timestamp
+                rows += [(conv_id, "inbound", 9), (conv_id, "outbound", 9)]
+        with self.superuser() as cursor:
+            cursor.execute(
+                "create temp table t1026_messages (conversation_id uuid, tenant_id uuid, "
+                "direction text, received_at timestamptz not null) on commit drop")
+            cursor.executemany(
+                "insert into pg_temp.t1026_messages values "
+                "(%s, %s, %s, timestamptz '2026-01-01' + %s * interval '1 minute')",
+                [(c, tenant, d, m) for c, d, m in rows])
+            cursor.execute(
+                f"""
+                with cv as (select uuid_in(lpad(to_hex(g), 32, '0')::cstring) as id
+                            from generate_series(1, 1501) g)
+                select count(*),
+                       count(*) filter (where coalesce({old_sql}, false)),
+                       count(*) filter (where coalesce({new_sql}, false)),
+                       count(*) filter (where coalesce({old_sql}, false)
+                                        is distinct from coalesce({new_sql}, false))
+                from cv
+                """,
+                {"tenant": tenant},
+            )
+            total, old_unread, new_unread, mismatches = cursor.fetchone()
+        self.assertEqual(total, 1501)
+        self.assertGreater(old_unread, 100)
+        self.assertEqual(old_unread, new_unread)
+        self.assertEqual(mismatches, 0)
+
+
+class ListPageWeightBudgetTests(_TenantAppTestCase):
+    """T1025/T1026 budget: a list page stays under 100 KB of HTML however big the tenant is."""
+
+    BUDGET = 100 * 1024
+
+    def setUp(self):
+        super().setUp()
+        self._seed_tenant_session()
+
+    @staticmethod
+    def _sliced(rows):
+        def fake(_settings, _tenant, limit=None, offset=0):
+            return rows if limit is None else rows[offset:offset + limit]
+        return fake
+
+    def _html(self, path, target, rows):
+        with patch("saas.tenant_membership.membership_for", return_value={"role": "owner"}), \
+                patch(f"{ROUTES}.tenants_service.get_profile",
+                      return_value=_profile("Parts Co", "Africa/Nairobi")), \
+                patch(target, side_effect=self._sliced(rows)):
+            response = self.client.get(path, headers={"Accept-Encoding": "identity"})
+        self.assertEqual(response.status_code, 200)
+        return response.get_data()
+
+    def test_catalogue_of_3000_products_renders_under_budget(self):
+        products = [{"id": str(uuid.UUID(int=i + 1)), "name": f"Fake product {i}",
+                     "description": "Fake description " * 4, "category": "Cakes",
+                     "sort_order": i, "attributes": {}, "is_active": True,
+                     "variants": [{"id": str(uuid.UUID(int=10**6 + i)), "name": "1 kg",
+                                   "code": f"V{i}", "price": 1000, "is_active": True,
+                                   "attributes": {}, "availability": "available"}]}
+                    for i in range(3000)]
+        html = self._html(f"/t/{TENANT_A}/catalogue",
+                          f"{ROUTES}.catalogue_service.list_catalogue", products)
+        self.assertLess(len(html), self.BUDGET)
+
+    def test_quotations_of_5000_rows_render_under_budget(self):
+        rows = [PaginationTests._quote(i) for i in range(5000)]
+        html = self._html(f"/t/{TENANT_A}/quotations",
+                          f"{ROUTES}.quotations_service.list_quotations", rows)
+        self.assertLess(len(html), self.BUDGET)
