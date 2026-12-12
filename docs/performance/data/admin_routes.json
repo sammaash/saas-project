@@ -1,0 +1,262 @@
+{
+ "small": [
+  {
+   "route": "/",
+   "status": 200,
+   "wall_ms": 16.5,
+   "db_conn": 3,
+   "db_queries": 12,
+   "bytes": 11982
+  },
+  {
+   "route": "/tenants",
+   "status": 200,
+   "wall_ms": 11.1,
+   "db_conn": 2,
+   "db_queries": 8,
+   "bytes": 11994
+  },
+  {
+   "route": "/tenants/<tid>",
+   "status": 200,
+   "wall_ms": 17.8,
+   "db_conn": 3,
+   "db_queries": 12,
+   "bytes": 11909
+  },
+  {
+   "route": "/tenants/<tid>/customers",
+   "status": 200,
+   "wall_ms": 16.3,
+   "db_conn": 3,
+   "db_queries": 14,
+   "bytes": 11950
+  },
+  {
+   "route": "/tenants/<tid>/handovers",
+   "status": 200,
+   "wall_ms": 19.6,
+   "db_conn": 4,
+   "db_queries": 18,
+   "bytes": 12311
+  },
+  {
+   "route": "/tenants/<tid>/catalogue",
+   "status": 200,
+   "wall_ms": 22.4,
+   "db_conn": 3,
+   "db_queries": 17,
+   "bytes": 173195
+  },
+  {
+   "route": "/tenants/<tid>/quotations",
+   "status": 200,
+   "wall_ms": 16.1,
+   "db_conn": 3,
+   "db_queries": 13,
+   "bytes": 11886
+  },
+  {
+   "route": "/tenants/<tid>/whatsapp",
+   "status": 200,
+   "wall_ms": 15.0,
+   "db_conn": 3,
+   "db_queries": 13,
+   "bytes": 13384
+  },
+  {
+   "route": "/tenants/<tid>/studio",
+   "status": 200,
+   "wall_ms": 28.0,
+   "db_conn": 5,
+   "db_queries": 31,
+   "bytes": 76304
+  },
+  {
+   "route": "/tenants/<tid>/rules",
+   "status": 302,
+   "wall_ms": 10.3,
+   "db_conn": 2,
+   "db_queries": 8,
+   "bytes": 321
+  },
+  {
+   "route": "/tenants/<tid>/audit",
+   "status": 200,
+   "wall_ms": 24.4,
+   "db_conn": 5,
+   "db_queries": 23,
+   "bytes": 12319
+  },
+  {
+   "route": "/alerts",
+   "status": 200,
+   "wall_ms": 9.9,
+   "db_conn": 2,
+   "db_queries": 8,
+   "bytes": 10670
+  },
+  {
+   "route": "/members",
+   "status": 200,
+   "wall_ms": 16.1,
+   "db_conn": 3,
+   "db_queries": 12,
+   "bytes": 19006
+  },
+  {
+   "route": "/studio",
+   "status": 200,
+   "wall_ms": 20.6,
+   "db_conn": 4,
+   "db_queries": 16,
+   "bytes": 12123
+  },
+  {
+   "route": "/bot-quality/leaderboard",
+   "status": 200,
+   "wall_ms": 20.9,
+   "db_conn": 4,
+   "db_queries": 16,
+   "bytes": 12025
+  },
+  {
+   "route": "/tenants/<tid>/playground",
+   "status": 200,
+   "wall_ms": 21.8,
+   "db_conn": 4,
+   "db_queries": 19,
+   "bytes": 17685
+  }
+ ],
+ "large": [
+  {
+   "route": "/",
+   "status": 200,
+   "wall_ms": 15.2,
+   "db_conn": 3,
+   "db_queries": 12,
+   "bytes": 11982
+  },
+  {
+   "route": "/tenants",
+   "status": 200,
+   "wall_ms": 11.9,
+   "db_conn": 2,
+   "db_queries": 8,
+   "bytes": 11994
+  },
+  {
+   "route": "/tenants/<tid>",
+   "status": 200,
+   "wall_ms": 16.2,
+   "db_conn": 3,
+   "db_queries": 12,
+   "bytes": 11909
+  },
+  {
+   "route": "/tenants/<tid>/customers",
+   "status": 200,
+   "wall_ms": 41.7,
+   "db_conn": 3,
+   "db_queries": 14,
+   "bytes": 149643
+  },
+  {
+   "route": "/tenants/<tid>/handovers",
+   "status": 200,
+   "wall_ms": 19.8,
+   "db_conn": 4,
+   "db_queries": 18,
+   "bytes": 12308
+  },
+  {
+   "route": "/tenants/<tid>/catalogue",
+   "status": 200,
+   "wall_ms": 409.2,
+   "db_conn": 3,
+   "db_queries": 17,
+   "bytes": 14726995
+  },
+  {
+   "route": "/tenants/<tid>/quotations",
+   "status": 200,
+   "wall_ms": 168.8,
+   "db_conn": 4,
+   "db_queries": 18,
+   "bytes": 1630695
+  },
+  {
+   "route": "/tenants/<tid>/whatsapp",
+   "status": 200,
+   "wall_ms": 16.4,
+   "db_conn": 3,
+   "db_queries": 13,
+   "bytes": 13369
+  },
+  {
+   "route": "/tenants/<tid>/studio",
+   "status": 200,
+   "wall_ms": 41.7,
+   "db_conn": 5,
+   "db_queries": 31,
+   "bytes": 77690
+  },
+  {
+   "route": "/tenants/<tid>/rules",
+   "status": 302,
+   "wall_ms": 11.5,
+   "db_conn": 2,
+   "db_queries": 8,
+   "bytes": 321
+  },
+  {
+   "route": "/tenants/<tid>/audit",
+   "status": 200,
+   "wall_ms": 28.2,
+   "db_conn": 5,
+   "db_queries": 23,
+   "bytes": 12032
+  },
+  {
+   "route": "/alerts",
+   "status": 200,
+   "wall_ms": 11.1,
+   "db_conn": 2,
+   "db_queries": 8,
+   "bytes": 10670
+  },
+  {
+   "route": "/members",
+   "status": 200,
+   "wall_ms": 18.3,
+   "db_conn": 3,
+   "db_queries": 12,
+   "bytes": 19006
+  },
+  {
+   "route": "/studio",
+   "status": 200,
+   "wall_ms": 23.5,
+   "db_conn": 4,
+   "db_queries": 16,
+   "bytes": 12123
+  },
+  {
+   "route": "/bot-quality/leaderboard",
+   "status": 200,
+   "wall_ms": 21.6,
+   "db_conn": 4,
+   "db_queries": 16,
+   "bytes": 12025
+  },
+  {
+   "route": "/tenants/<tid>/playground",
+   "status": 200,
+   "wall_ms": 20.3,
+   "db_conn": 4,
+   "db_queries": 19,
+   "bytes": 17359
+  }
+ ]
+}
