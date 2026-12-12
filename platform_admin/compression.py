@@ -39,6 +39,7 @@ def _compress(response: Response) -> Response:
         or response.headers.get("Content-Range")
         or "Content-Encoding" in response.headers
         or request.method == "HEAD"
+        or (response.is_streamed and not response.direct_passthrough)  # never drain generators
         or not (response.mimetype or "").startswith(_TYPES)
         or not accepts_gzip(request.headers.get("Accept-Encoding", ""))
     ):

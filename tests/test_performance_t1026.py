@@ -219,3 +219,137 @@ class DeploymentAndScriptTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class _FakeRaw:
+    def __init__(self):
+        self.closed = False
+        self.broken = False
+        self.autocommit = False
+        self.read_only = False
+        self.isolation_level = None
+        self.rollbacks = 0
+        self.commits = 0
+        self.fail_execute = False
+
+        class _Info:
+            transaction_status = 0
+
+        self.info = _Info()
+
+    def rollback(self):
+        self.rollbacks += 1
+
+    def commit(self):
+        self.commits += 1
+
+    def close(self):
+        self.closed = True
+
+    def cursor(self):
+        raw = self
+
+        class _Cur:
+            def __enter__(self_inner):
+                return self_inner
+
+            def __exit__(self_inner, *a):
+                return False
+
+            def execute(self_inner, *a):
+                if raw.fail_execute:
+                    raise RuntimeError("dead")
+
+        return _Cur()
+
+
+class ConnectionReuseTests(unittest.TestCase):
+    def setUp(self):
+        from saas import db
+
+        self.db = db
+        db._idle.clear()
+        self.made = []
+
+        def fake_connect_as(url, role):
+            raw = _FakeRaw()
+            self.made.append((url, role, raw))
+            return raw
+
+        patcher = patch.object(db, "_connect_as", fake_connect_as)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(db._idle.clear)
+
+    def test_disabled_by_default_returns_raw_connection(self):
+        with patch.dict("os.environ", {"DB_POOL_MAX_IDLE": "0"}):
+            conn = self.db._acquire("u", "app_backend")
+        self.assertIsInstance(conn, _FakeRaw)
+
+    def test_close_parks_and_reuse_skips_new_connect(self):
+        with patch.dict("os.environ", {"DB_POOL_MAX_IDLE": "2"}):
+            first = self.db._acquire("u", "app_backend")
+            first.close()
+            first.close()  # idempotent
+            self.assertEqual(self.made[0][2].rollbacks, 1)
+            second = self.db._acquire("u", "app_backend")
+            self.assertEqual(len(self.made), 1)
+            self.assertIs(second._raw, self.made[0][2])
+
+    def test_roles_and_urls_never_share_connections(self):
+        with patch.dict("os.environ", {"DB_POOL_MAX_IDLE": "2"}):
+            self.db._acquire("u", "app_backend").close()
+            self.db._acquire("u", "saas_platform_admin")
+            self.db._acquire("other", "app_backend")
+        self.assertEqual(len(self.made), 3)
+
+    def test_idle_bound_and_unclean_connections_are_closed(self):
+        with patch.dict("os.environ", {"DB_POOL_MAX_IDLE": "1"}):
+            a = self.db._acquire("u", "app_backend")
+            b = self.db._acquire("u", "app_backend")
+            a.close()
+            b.close()
+            self.assertTrue(self.made[1][2].closed)
+            c = self.db._acquire("u", "app_backend")
+            c._raw.info.transaction_status = 2  # stuck in a transaction -> not reusable
+            c.close()
+            self.assertTrue(c._raw.closed)
+
+    def test_dead_idle_connection_is_replaced_and_context_manager_commits(self):
+        with patch.dict("os.environ", {"DB_POOL_MAX_IDLE": "2"}):
+            self.db._acquire("u", "app_backend").close()
+            self.made[0][2].fail_execute = True
+            with self.db._acquire("u", "app_backend") as conn:
+                self.assertIsNot(conn._raw, self.made[0][2])
+            self.assertTrue(self.made[0][2].closed)
+            self.assertEqual(conn._raw.commits, 1)
+
+    def test_expired_idle_connection_is_not_reused(self):
+        with patch.dict("os.environ", {"DB_POOL_MAX_IDLE": "2", "DB_POOL_MAX_AGE": "-1"}):
+            self.db._acquire("u", "app_backend").close()
+            self.db._acquire("u", "app_backend")
+        self.assertEqual(len(self.made), 2)
+
+
+class StreamedCompressionTests(unittest.TestCase):
+    def test_streamed_text_response_is_not_buffered(self):
+        app = Flask(__name__)
+        compression.init_app(app)
+        consumed = []
+
+        @app.get("/stream")
+        def stream():
+            def gen():
+                for _ in range(5):
+                    consumed.append(1)
+                    yield "chunk " * 200
+
+            return app.response_class(gen(), mimetype="text/plain")
+
+        response = app.test_client().get(
+            "/stream", headers={"Accept-Encoding": "gzip"}, buffered=False
+        )
+        self.assertNotIn("Content-Encoding", response.headers)
+        self.assertLess(len(consumed), 5)  # middleware did not drain the generator
+        response.close()

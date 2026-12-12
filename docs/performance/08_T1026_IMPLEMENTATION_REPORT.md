@@ -13,6 +13,18 @@ items not listed are **not done** (see "Not done"). All numbers are synthetic/lo
 | P1-3 (part) | Inbox poll backs off 3 s -> 10 s after ~30 s without change; resets on change, tab focus, key or pointer activity. Hidden tabs still do not poll. | `platform_admin/static/inbox.js` |
 | P1-7 (part) | Gunicorn `gthread`, `--threads ${GUNICORN_THREADS:-4}`, `--workers ${WEB_CONCURRENCY:-2}`, `--keep-alive 5`, timeout unchanged. | `Procfile` |
 
+## Revision 1 additions
+
+| Change | Detail |
+|---|---|
+| P1-1 connection reuse (opt-in) | `saas/db.py`: with `DB_POOL_MAX_IDLE=N` (default 0 = off, behaviour unchanged) `close()` on a connection from `connect()`/`connect_platform()` rolls back and parks the already role-verified connection for reuse. Keyed by (url, role) so `app_backend` and `saas_platform_admin` never mix; only idle (transaction status IDLE, autocommit off) connections are parked; idle list bounded per process; expired (`DB_POOL_MAX_AGE`, default 300 s) or dead (liveness `select 1`) connections are discarded and replaced. Tenant context is transaction-local so the rollback clears it. Bounds the connection ceiling to roughly `WEB_CONCURRENCY x GUNICORN_THREADS` active + `N` idle per worker. |
+| Compression streaming guard | `platform_admin/compression.py` skips streamed (generator) responses; static-file passthrough is still compressed. Regression test added. |
+
+Safe starting defaults to validate in staging: `WEB_CONCURRENCY=2`, `GUNICORN_THREADS=4`, `DB_POOL_MAX_IDLE=2`
+(worst case 2 x (4 + 2) = 12 connections per dyno-process group). Roll back by setting `DB_POOL_MAX_IDLE=0`
+and `GUNICORN_THREADS=1`; raise only if Postgres/pooler connection count stays under ~70% of its limit and p95 does not regress.
+These thresholds are **not yet validated under load**.
+
 ## Measurements (synthetic, local; not production)
 
 * Static assets, raw -> gzip level 5: `app.css` 58,471 -> 13,333 B; `inbox.css` 15,085 -> 3,775 B;
@@ -35,7 +47,7 @@ against PostgreSQL 16 with the migrations applied.
 
 ## Not done (needs owner decision, credentials or a later stage)
 
-Connection pooling (P1-1), per-request connection collapsing (P1-6), shell-profile cache (P1-4),
+Staging-validated connection pooling sizing (the opt-in reuse above is implemented, untested against a real pooler), per-request connection collapsing (P1-6), shell-profile cache (P1-4),
 fragment refresh of the inbox (P1-5), moving AI turns off the web worker (P1-8), admin-dashboard
 pagination (`routes/__init__.py`), additive `last_inbound_at` columns/indexes (P0-1c), CSS/JS splitting,
 field web-vitals. Independent OpenAI review and staging deployment were **not** performed: this
