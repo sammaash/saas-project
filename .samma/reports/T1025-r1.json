@@ -1,0 +1,39 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1025",
+  "revision": 1,
+  "status": "completed",
+  "summary": "Revision 1 removes the only credential-shaped string from the change, which made the pre-review secret scan block the task (url_with_credentials). It was the usage line of scripts/perf_audit/measure_routes.py, which showed a sample local connection URL with the throwaway local/CI app_backend password inline (the same development-only value already in db/local/0001_local_app_backend_login.sql and the CI workflow; it is not a production or staging credential, so nothing needs rotating). The usage line now omits the password and says it comes from ~/.pgpass or PGPASSWORD. No other file changed; the audit documents, data and tooling are exactly as in revision 0. Revision 0's summary of the audit itself still applies:\n\nAudit only: no production code, migration, dependency, CI or setting was changed. I built a throwaway local stack from f4fd51d (PostgreSQL 16 with all 64 migrations, real app_backend role so RLS was active, real Flask app, 2 gunicorn workers, headless Chromium) and measured every parameter-free tenant route, the platform-admin console and browser lab metrics (TTFB/FCP/LCP/CLS/load/requests/transfer, desktop vs emulated mobile 4G, first vs repeat visit) on a small tenant (dev seed) and a large synthetic fake-data tenant (20k conversations, 600k messages, 5k quotations, 3k products).\n\nFindings: the front end is lean (fingerprinted immutable assets, no third-party scripts or web fonts, ~95 KB / ~23 KB gzip on the inbox) and small tenants are fast (9-35 ms server time per page). The problems are server-side and scale-related: (1) the unread badge and inbox queries are O(conversations) - 586-656 ms for the badge, ~0.9-0.95 s for the inbox at 20k conversations, and the badge adds ~600 ms to EVERY page whenever its 5 s per-process cache is cold; prototype rewrites measured 21 ms (page) and 123 ms (badge); (2) nothing reuses database connections - 2 connections/9 queries on the lightest page, 14 connections/72 queries when opening a conversation; (3) catalogue and quotations lists are unpaginated - 969 KB / 3.4 MB tenant pages (21 s first load on emulated mobile 4G) and 14.4 MB on the admin catalogue; (4) no HTTP compression (4-6x on HTML, 15-64x on the huge pages); (5) the inbox auto-refresh polls every 3 s with 2 connections per poll and re-fetches the whole page on change; (6) 2 sync gunicorn workers with the WhatsApp/AI turn running inline can be head-of-line blocked.\n\nDeliverables are in docs/performance/: executive report, page-by-page audit, backend and database audit, P0-P3 roadmap, targets, implementation plan with test strategy, and monitoring recommendations. Measured results and estimates are labelled separately; limits (loopback database, no Railway/Supabase metrics, no INP, coarse memory data) are documented in the README. Measurement tooling and raw JSON are committed under scripts/perf_audit/ and docs/performance/data/ and refuse non-loopback databases.",
+  "changes": [
+    "scripts/perf_audit/measure_routes.py: usage line no longer contains a password; documents ~/.pgpass / PGPASSWORD instead.",
+    "Revision 0 changes unchanged: docs/performance/README.md; docs/performance/01_EXECUTIVE_REPORT.md; docs/performance/02_PAGE_BY_PAGE_AUDIT.md; docs/performance/03_BACKEND_AND_DATABASE_AUDIT.md; docs/performance/04_OPTIMIZATION_ROADMAP.md; docs/performance/05_PERFORMANCE_TARGETS.md; docs/performance/06_IMPLEMENTATION_PLAN.md; docs/performance/07_MONITORING_RECOMMENDATIONS.md; docs/performance/data/tenant_routes_warm.json; docs/performance/data/tenant_routes_cold_caches.json; docs/performance/data/browser_lab_metrics.json; docs/performance/data/admin_routes.json; scripts/perf_audit/seed_large_tenant.sql; scripts/perf_audit/measure_routes.py; scripts/perf_audit/measure_admin.py; scripts/perf_audit/measure_browser.js; scripts/perf_audit/serve.py"
+  ],
+  "tests": [
+    {
+      "command": "pytest -q -p no:cacheprovider tests  (throwaway local PostgreSQL 16, all 64 migrations + dev seed, run as root)",
+      "passed": false,
+      "summary": "4 failed, 3650 passed, 228 skipped, 37 errors, 2403 subtests passed in 364.42s (0:06:04). All 4 failures and 37 errors are tests that start their own private PostgreSQL cluster with initdb, which PostgreSQL refuses to run as root in this sandbox (tests/test_saas_migration_runner.py variant tests and tests/test_migration_0058..0064_path.py). No production code was changed by this task.",
+      "output_tail": "FAILED tests/test_saas_migration_runner.py::VariantAForwardMigrationTests::test_a_variant_a_database_applies_0037_and_records_its_checksum\nFAILED tests/test_saas_migration_runner.py::VariantAForwardMigrationTests::test_the_variant_a_plus_0037_database_reports_no_mismatch\nFAILED tests/test_saas_migration_runner.py::VariantBLedgerRejectionTests::test_variant_b_ledger_is_rejected_before_any_pending_migration_runs\nFAILED tests/test_saas_migration_runner.py::ZeroThirtySevenGuardTests::test_0037_refuses_a_preexisting_quotation_table\n4 failed, 3650 passed, 228 skipped, 37 errors, 2403 subtests passed in 364.42s (0:06:04)"
+    },
+    {
+      "command": "pytest -q tests/test_saas_migration_runner.py tests/test_migration_0058_path.py ... tests/test_migration_0064_path.py  (same files, re-run as the non-root 'postgres' OS user so initdb is permitted)",
+      "passed": true,
+      "summary": "80 passed, 74 skipped, 45 subtests passed in 11.96s (skips are the PG17/PG18 variants: those server binaries are not installed here; CI installs them)",
+      "output_tail": "80 passed, 74 skipped, 45 subtests passed in 11.96s"
+    },
+    {
+      "command": "python scripts/perf_audit/measure_routes.py / measure_admin.py; node scripts/perf_audit/measure_browser.js (measurement runs, not pass/fail tests)",
+      "passed": true,
+      "summary": "Completed against the local loopback stack; raw output committed in docs/performance/data/",
+      "output_tail": "tenant_routes_warm.json, tenant_routes_cold_caches.json, admin_routes.json, browser_lab_metrics.json"
+    }
+  ],
+  "findings_addressed": [
+    {
+      "finding": "Pre-review secret scan: url_with_credentials in the branch",
+      "resolution": "Removed the inline password from the sample URL in scripts/perf_audit/measure_routes.py. The value was the public development-only local/CI password, so no rotation is needed. The change's diff now has no credential-shaped URL (checked with the scanner's own pattern)."
+    }
+  ],
+  "blocked_reason": "",
+  "notes": "No linter is configured in the repository, so none was run. The full-suite result above is NOT fully green as a single command: the 41 root-only failures/errors passed when the same files were re-run as a non-root user (80 passed; PG17/18 variants skipped for missing binaries). The first full run with -x stopped at the first initdb error, so the complete run was repeated without -x.\n\nLimits the reviewer should weigh: database on loopback (absolute times understate production; connection/query counts are the portable result); no access to Railway or Supabase metrics, pooler mode or pg_stat_statements; INP not measured (needs field data); JS heap numbers were not discriminating and are not reported; the 'large' tenant is synthetic and larger than known live tenants, so the P0 cliffs are not necessarily user-visible today. Production-latency figures derived from connection counts are marked ESTIMATE in the documents.\n\nOnly P0-1(c) in the roadmap needs a migration (additive columns, proposed as 0065); nothing was applied anywhere. The prototype SQL in doc 3 was run read-only on the local copy and the local index experiment was rolled back. Per the task, no optimisation is implemented; awaiting independent review and approval."
+}
