@@ -1,10 +1,17 @@
-"""Transparent gzip for text responses (HTML, CSS, JS, JSON, SVG).
+"""gzip for static assets only (CSS, JS, SVG and other text files under ``/static``).
 
-Measured in the T1025 audit: HTML compresses 4-6x and ``app.css`` 58 KB -> 13 KB. Compression
-is applied only when the client accepts gzip, the body is a fully buffered text type of a
-useful size and nothing has encoded it already. It never touches status, cookies or the
-``Cache-Control`` policy (authenticated HTML stays ``no-store``). Disable with
-``HTTP_COMPRESSION=0`` if the platform edge already compresses.
+Dynamic responses - every HTML page and every JSON/API answer - are deliberately NEVER
+compressed here (T1026 r4). Pages carry the per-session CSRF token and other user-specific data
+next to text an attacker can influence (search boxes, names, message previews); compressing the
+two together lets the compressed length leak the secret (the BREACH class of attacks). Static
+files are the same bytes for everyone and contain no secret, so they are safe to compress, and
+they are where the measured win is (``app.css`` 58 KB -> 13 KB). List pages are kept small by
+pagination instead.
+
+A response is compressed only when it is the app's (or a blueprint's) static-file endpoint, sets
+no cookie, the client accepts gzip, and nothing has encoded it already. Status, caching headers
+and cookies are never touched. Disable with ``HTTP_COMPRESSION=0`` if the platform edge already
+compresses.
 """
 
 from __future__ import annotations
@@ -34,8 +41,12 @@ def accepts_gzip(header: str) -> bool:
 
 
 def _compress(response: Response) -> Response:
+    endpoint = request.endpoint or ""
+    if not (endpoint == "static" or endpoint.endswith(".static")):
+        return response  # dynamic content is never compressed (BREACH); see the module docstring
     if (
         response.status_code != 200
+        or "Set-Cookie" in response.headers
         or response.headers.get("Content-Range")
         or "Content-Encoding" in response.headers
         or request.method == "HEAD"

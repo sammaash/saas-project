@@ -571,6 +571,8 @@ class ConstraintTests(unittest.TestCase):
         for function in (customers.inbox_counts, customers.conversation_events, customers.recent_records,
                          customers.channel_summary):
             source = inspect.getsource(function).lower()
+            if function is customers.inbox_counts:  # T1026 r4: its statement is built by a helper
+                source += inspect.getsource(customers._inbox_counts_sql).lower()
             for word in ("insert ", "update ", "delete ", "alter ", "create table", "drop ", "truncate"):
                 self.assertNotIn(word, source, f"{function.__name__} must stay read-only")
             self.assertIn("app.current_tenant_id()", source)  # tenant-scoped on every read

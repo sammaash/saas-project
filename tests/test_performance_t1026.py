@@ -9,7 +9,7 @@ import unittest
 import uuid
 from unittest.mock import patch
 
-from flask import Flask, jsonify
+from flask import Flask, jsonify, request
 
 from platform_admin import compression
 from tests.test_tenant_auth import TENANT_A, _TenantAppTestCase
@@ -19,24 +19,31 @@ ROUTES = "platform_admin.routes.tenant_dashboard"
 
 
 def _compressing_app():
-    app = Flask(__name__)
+    """A tiny app with a real static folder plus dynamic routes (which must stay uncompressed)."""
+    import tempfile  # noqa: PLC0415
+
+    folder = tempfile.mkdtemp(prefix="t1026-static-")
+    (pathlib.Path(folder) / "big.css").write_text("body{color:red}\n" * 400, encoding="utf-8")
+    (pathlib.Path(folder) / "small.css").write_text("a{}", encoding="utf-8")
+    (pathlib.Path(folder) / "blob.bin").write_bytes(b"\x00" * 2000)
+    app = Flask(__name__, static_folder=folder, static_url_path="/static")
+    app.secret_key = "test-only"
     compression.init_app(app)
 
     @app.get("/big")
     def big():
         return "<p>" + "hello " * 400 + "</p>"
 
-    @app.get("/small")
-    def small():
-        return "ok"
-
     @app.get("/json")
     def as_json():
         return jsonify(rows=["x" * 50] * 30)
 
-    @app.get("/bin")
-    def binary():
-        return app.response_class(b"\x00" * 2000, mimetype="application/octet-stream")
+    @app.get("/page-with-token")
+    def page_with_token():
+        from flask import session  # noqa: PLC0415
+        session["csrf_token"] = "s3cr3t-token-value"
+        reflected = request.args.get("q", "")
+        return f"<form><input name=csrf_token value={session['csrf_token']}></form>{reflected}" * 40
 
     return app
 
@@ -49,31 +56,42 @@ class CompressionTests(unittest.TestCase):
         headers = {"Accept-Encoding": encoding} if encoding is not None else {}
         return self.client.get(path, headers=headers)
 
-    def test_large_html_is_gzipped_and_round_trips(self):
-        response = self.get("/big")
+    def test_large_static_text_is_gzipped_and_round_trips(self):
+        response = self.get("/static/big.css")
         self.assertEqual(response.headers["Content-Encoding"], "gzip")
         self.assertIn("Accept-Encoding", response.headers["Vary"])
-        self.assertEqual(gzip.decompress(response.data).decode(), "<p>" + "hello " * 400 + "</p>")
+        self.assertEqual(gzip.decompress(response.data).decode(), "body{color:red}\n" * 400)
         self.assertEqual(int(response.headers["Content-Length"]), len(response.data))
         self.assertLess(len(response.data), 200)
 
-    def test_json_is_gzipped(self):
-        self.assertEqual(self.get("/json").headers.get("Content-Encoding"), "gzip")
+    def test_dynamic_html_and_json_are_never_compressed(self):
+        """BREACH: a page with a secret next to reflected input must not be compressed."""
+        for path in ("/big", "/json", "/page-with-token?q=csrf_token%20value%3Ds3"):
+            with self.subTest(path=path):
+                response = self.get(path)
+                self.assertEqual(response.status_code, 200)
+                self.assertNotIn("Content-Encoding", response.headers)
+
+    def test_dynamic_response_length_does_not_depend_on_guessing_the_secret(self):
+        """With no compression the body length is independent of how well a guess matches."""
+        right = self.get("/page-with-token?q=value%3Ds3cr3t-token-value")
+        wrong = self.get("/page-with-token?q=value%3DXXXXXXXXXXXXXXXXXX")
+        self.assertEqual(len(right.data), len(wrong.data))
 
     def test_no_compression_without_accept_encoding_or_when_refused(self):
         for value in (None, "identity", "br", "gzip;q=0"):
             with self.subTest(value=value):
-                response = self.get("/big", value)
+                response = self.get("/static/big.css", value)
                 self.assertNotIn("Content-Encoding", response.headers)
-                self.assertTrue(response.data.startswith(b"<p>hello"))
+                self.assertTrue(response.data.startswith(b"body{color:red}"))
 
-    def test_small_and_binary_responses_are_left_alone(self):
-        self.assertNotIn("Content-Encoding", self.get("/small").headers)
-        self.assertNotIn("Content-Encoding", self.get("/bin").headers)
+    def test_small_and_binary_static_files_are_left_alone(self):
+        self.assertNotIn("Content-Encoding", self.get("/static/small.css").headers)
+        self.assertNotIn("Content-Encoding", self.get("/static/blob.bin").headers)
 
     def test_errors_and_head_are_not_compressed(self):
-        self.assertNotIn("Content-Encoding", self.get("/missing").headers)
-        head = self.client.head("/big", headers={"Accept-Encoding": "gzip"})
+        self.assertNotIn("Content-Encoding", self.get("/static/missing.css").headers)
+        head = self.client.head("/static/big.css", headers={"Accept-Encoding": "gzip"})
         self.assertNotIn("Content-Encoding", head.headers)
 
     def test_accepts_gzip_parsing(self):
@@ -94,7 +112,10 @@ class CompressionTests(unittest.TestCase):
         self.assertEqual(gzip.decompress(css.data), plain.data)
         self.assertLess(len(css.data), len(plain.data) / 2)
         page = client.get("/t/login", headers={"Accept-Encoding": "gzip"})
+        self.assertEqual(page.status_code, 200)
         self.assertIn("no-store", page.headers.get("Cache-Control", ""))
+        self.assertIn("csrf_token", page.get_data(as_text=True))  # a real page with the token...
+        self.assertNotIn("Content-Encoding", page.headers)       # ...is never compressed
 
 
 class PaginationTests(_TenantAppTestCase):
@@ -236,11 +257,13 @@ class QuotationServicePagingTests(unittest.TestCase):
 
 try:
     from .saas_test_support import (
-        TENANT_ONE_ID, TENANT_TWO_ID, SaasDatabaseTestCase, app_backend_test_url,
+        TENANT_ONE_ID, TENANT_TWO_ID, SaasDatabaseTestCase, app_backend_test_url, as_superuser,
+        require_test_database_url,
     )
 except ImportError:  # pragma: no cover - run as a script
     from saas_test_support import (  # type: ignore[no-redef]
-        TENANT_ONE_ID, TENANT_TWO_ID, SaasDatabaseTestCase, app_backend_test_url,
+        TENANT_ONE_ID, TENANT_TWO_ID, SaasDatabaseTestCase, app_backend_test_url, as_superuser,
+        require_test_database_url,
     )
 
 
@@ -538,8 +561,8 @@ class UnreadPredicateSqlTests(unittest.TestCase):
 
     def test_badge_and_unread_view_use_the_new_predicate(self):
         source = (ROOT / "platform_admin" / "services" / "customers.py").read_text()
-        self.assertIn('unread_exists=_UNREAD_EXISTS_SQL.format(conv="c")', source)
-        self.assertIn('{_UNREAD_EXISTS_SQL.format(conv="c")})', source)
+        self.assertIn('unread_exists=_unread_predicate(use_marks)', source)
+        self.assertIn('waiting = _UNREAD_EXISTS_SQL.format(conv="c")', source)
 
 
 class UnreadPredicateDifferentialTests(SaasDatabaseTestCase):
@@ -642,3 +665,366 @@ class ListPageWeightBudgetTests(_TenantAppTestCase):
         html = self._html(f"/t/{TENANT_A}/quotations",
                           f"{ROUTES}.quotations_service.list_quotations", rows)
         self.assertLess(len(html), self.BUDGET)
+
+
+# ---------------------------------------------------------------------------
+# Revision 4: stored message marks (migration 0065) with a safe fallback
+# ---------------------------------------------------------------------------
+
+class _ProbeCursor:
+    """Answers the marks probe and records every statement."""
+
+    def __init__(self, probe_row):
+        self.probe_row = probe_row
+        self.statements = []
+
+    def execute(self, sql, params=()):
+        self.statements.append(sql)
+
+    def fetchone(self):
+        return self.probe_row
+
+
+class MessageMarksProbeTests(unittest.TestCase):
+    def setUp(self):
+        from platform_admin.services import customers  # noqa: PLC0415
+        self.customers = customers
+        customers.reset_marks_probe()
+        self.addCleanup(customers.reset_marks_probe)
+
+    def test_probe_result_decides_and_is_cached(self):
+        for row, expected in (((True,), True), ((False,), False), ((None,), False), (None, False)):
+            with self.subTest(row=row):
+                self.customers.reset_marks_probe()
+                cursor = _ProbeCursor(row)
+                self.assertIs(self.customers._marks_available(cursor), expected)
+                self.assertIs(self.customers._marks_available(cursor), expected)
+                self.assertEqual(len(cursor.statements), 1)  # second answer came from the cache
+
+    def test_probe_is_repeated_after_the_recheck_interval(self):
+        cursor = _ProbeCursor((False,))
+        self.assertFalse(self.customers._marks_available(cursor))
+        with patch("platform_admin.services.customers._MARKS_RECHECK_SECONDS", -1):
+            cursor.probe_row = (True,)
+            self.assertTrue(self.customers._marks_available(cursor))
+        self.assertEqual(len(cursor.statements), 2)
+
+    def test_environment_switch_forces_the_old_queries_without_a_probe(self):
+        cursor = _ProbeCursor((True,))
+        for value in ("0", "false", "OFF"):
+            with self.subTest(value=value), patch.dict("os.environ", {"INBOX_MESSAGE_MARKS": value}):
+                self.assertFalse(self.customers._marks_available(cursor))
+        self.assertEqual(cursor.statements, [])
+
+    def test_probe_is_read_only_and_checks_privilege(self):
+        sql = self.customers._MARKS_PROBE_SQL.lower()
+        self.assertIn("to_regclass('public.conversation_message_marks')", sql)
+        self.assertIn("has_table_privilege", sql)
+        for word in ("insert ", "update ", "delete ", "create ", "alter "):
+            self.assertNotIn(word, sql)
+
+
+class MessageMarksSqlTests(unittest.TestCase):
+    """Shape of the statements with and without migration 0065 (no database needed)."""
+
+    WHERE = "where c.tenant_id = app.current_tenant_id()"
+
+    def setUp(self):
+        from platform_admin.services import customers  # noqa: PLC0415
+        self.customers = customers
+        customers.reset_marks_probe()
+        self.addCleanup(customers.reset_marks_probe)
+
+    def test_stored_predicate_is_tenant_scoped_and_matches_the_definition(self):
+        sql = self.customers._UNREAD_MARKS_SQL.format(conv="c")
+        self.assertIn("uk.tenant_id = app.current_tenant_id()", sql)
+        self.assertIn("uk.conversation_id = c.id", sql)
+        self.assertIn("uk.last_inbound_at > coalesce(uk.last_outbound_at, '-infinity'::timestamptz)", sql)
+        self.assertNotIn("public.messages", sql)
+
+    def test_counts_sql_reads_messages_only_without_the_marks(self):
+        with_marks = self.customers._inbox_counts_sql("", use_marks=True)
+        without = self.customers._inbox_counts_sql("", use_marks=False)
+        self.assertNotIn("public.messages", with_marks)
+        self.assertIn("k.tenant_id = app.current_tenant_id()", with_marks)
+        self.assertIn("public.messages", without)
+        self.assertNotIn("conversation_message_marks", without)
+        for sql in (with_marks, without):
+            self.assertIn("where c.tenant_id = app.current_tenant_id()", sql)
+
+    def test_page_first_sql_limits_before_reading_messages(self):
+        sql = self.customers._inbox_page_sql(self.WHERE, paged_first=True)
+        page, rest = sql.split(")\n            select", 1)
+        self.assertIn("limit %s offset %s", page)
+        self.assertNotIn("public.messages", page)        # the page is chosen from stored columns
+        self.assertIn("public.messages", rest)           # previews only for the chosen rows
+        self.assertNotIn("limit %s offset %s", rest)
+        self.assertEqual(sql.count("%s"), 2)
+        self.assertIn("k.tenant_id = app.current_tenant_id()", page)
+        self.assertIn("c.tenant_id = app.current_tenant_id()", rest)
+        legacy = self.customers._inbox_page_sql(self.WHERE, paged_first=False)
+        self.assertNotIn("conversation_message_marks", legacy)
+        self.assertEqual(legacy.count("%s"), 2)
+
+    def _run_inbox(self, probe_row, **kwargs):
+        from contextlib import contextmanager  # noqa: PLC0415
+
+        cursor = _ProbeCursor(probe_row)
+        cursor.description = []
+        cursor.fetchall = lambda: []
+        real_fetchone = cursor.fetchone
+        answers = iter([real_fetchone(), (0,)])  # probe, then the row count
+        cursor.fetchone = lambda: next(answers)
+
+        @contextmanager
+        def fake_transaction(_tenant, _url):
+            yield cursor
+
+        settings = type("S", (), {"app_database_url": "postgresql://unused"})()
+        with patch("platform_admin.services.customers.tenant_transaction", fake_transaction):
+            self.customers.inbox_threads(settings, TENANT_A, **kwargs)
+        return cursor.statements
+
+    def test_inbox_uses_page_first_only_with_marks_and_no_search(self):
+        _probe, _count, page = self._run_inbox((True,))
+        self.assertIn("with page as", page)
+        self.customers.reset_marks_probe()
+        _probe, _count, page = self._run_inbox((True,), search="cake")
+        self.assertNotIn("with page as", page)  # searching the preview text needs every chat
+        self.customers.reset_marks_probe()
+        _probe, _count, page = self._run_inbox((False,))
+        self.assertNotIn("conversation_message_marks", page)
+
+    def test_unread_filter_switches_predicate_with_the_marks(self):
+        _probe, count, page = self._run_inbox((True,), view="unread")
+        self.assertIn("conversation_message_marks uk", count)
+        self.assertIn("conversation_message_marks uk", page)
+        self.customers.reset_marks_probe()
+        _probe, count, _page = self._run_inbox((False,), view="unread")
+        self.assertNotIn("conversation_message_marks", count)
+        self.assertIn("order by um.received_at desc", count)
+
+
+class Migration0065TextTests(unittest.TestCase):
+    """Static guarantees of the migration file (the role-model path test runs it for real)."""
+
+    TEXT = (ROOT / "db" / "migrations" / "0065_conversation_message_marks.sql").read_text(encoding="utf-8")
+    SQL = "\n".join(line for line in TEXT.splitlines() if not line.lstrip().startswith("--")).lower()
+
+    def test_table_is_rls_forced_backend_only_and_has_no_delete_grant(self):
+        self.assertIn("alter table public.conversation_message_marks enable row level security", self.SQL)
+        self.assertIn("alter table public.conversation_message_marks force row level security", self.SQL)
+        self.assertIn("using (tenant_id = app.current_tenant_id())", self.SQL)
+        self.assertIn("with check (tenant_id = app.current_tenant_id())", self.SQL)
+        self.assertIn("revoke all on public.conversation_message_marks from public, anon, authenticated", self.SQL)
+        self.assertIn("grant select, insert, update on public.conversation_message_marks to app_backend", self.SQL)
+        self.assertNotIn("grant delete", self.SQL)
+        self.assertNotIn("grant all", self.SQL)
+
+    def test_no_definer_function_and_search_path_is_pinned(self):
+        self.assertNotIn("security definer", self.SQL)
+        self.assertEqual(self.SQL.count("set search_path = pg_catalog, pg_temp"), 1)
+        self.assertEqual(self.SQL.count("create or replace function"), 1)
+        self.assertEqual(self.SQL.count("revoke execute on function"), 1)
+
+    def test_row_triggers_are_deferred_and_nothing_existing_is_altered_or_dropped(self):
+        self.assertEqual(self.SQL.count("deferrable initially deferred"), 3)
+        self.assertEqual(self.SQL.count("create constraint trigger"), 3)
+        self.assertNotIn("drop table", self.SQL)
+        self.assertNotIn("drop column", self.SQL)
+        self.assertNotIn("drop policy", self.SQL)
+        self.assertNotIn("drop index", self.SQL)
+        self.assertNotIn("alter table public.messages", self.SQL)
+        self.assertNotIn("alter table public.conversations", self.SQL)
+        self.assertNotIn("update public.", self.SQL)
+        self.assertNotIn("delete from", self.SQL)
+        self.assertNotIn("truncate", self.SQL)
+
+    def test_inventories_list_the_new_table(self):
+        try:
+            import saas_test_support as support  # noqa: PLC0415
+        except ImportError:
+            from tests import saas_test_support as support  # type: ignore[no-redef]  # noqa: PLC0415
+        self.assertIn(("conversation_message_marks", "tenant_id"), support.TENANT_SCOPED_TABLES)
+        self.assertIn("conversation_message_marks", support.AUTHENTICATED_INACCESSIBLE_TABLES)
+
+
+class MessageMarksDatabaseTests(SaasDatabaseTestCase):
+    """Migration 0065 on the real schema with RLS (CI; skipped without a test database)."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        from platform_admin.config import Settings  # noqa: PLC0415
+        cls.settings = Settings(secret_key="s" * 40, cookie_secure=False,
+                                app_database_url=app_backend_test_url())
+        with as_superuser() as cursor:
+            cursor.execute("select to_regclass('public.conversation_message_marks') is not null")
+            if not cursor.fetchone()[0]:
+                raise unittest.SkipTest("migration 0065 is not applied to the test database")
+
+    def setUp(self):
+        from platform_admin.services import customers  # noqa: PLC0415
+        self.customers = customers
+        customers.reset_marks_probe()
+        self.addCleanup(customers.reset_marks_probe)
+
+    @staticmethod
+    def _write(sql, params=()):
+        """A COMMITTED change as the migration role (``as_superuser`` always rolls back, and the
+        marks are maintained when the writing transaction commits)."""
+        import psycopg  # noqa: PLC0415
+
+        with psycopg.connect(require_test_database_url()) as conn, conn.cursor() as cursor:
+            cursor.execute(sql, params)
+
+    def _conversation(self, tenant_id=TENANT_ONE_ID):
+        from saas.tenant_context import tenant_transaction  # noqa: PLC0415
+
+        with tenant_transaction(tenant_id, self.settings.app_database_url) as cursor:
+            cursor.execute("select id from public.tenant_channels "
+                           "where tenant_id = app.current_tenant_id() limit 1")
+            channel_id = str(cursor.fetchone()[0])
+        customer = self.customers.get_or_create_customer(
+            self.settings, tenant_id, channel_id, f"+254711{uuid.uuid4().int % 10**6:06d}")
+        conversation = self.customers.get_or_create_conversation(
+            self.settings, tenant_id, customer["id"], channel_id)
+
+        self.addCleanup(
+            self._write, "delete from public.customers where id = %s", (str(customer["id"]),))
+        return channel_id, str(conversation["id"])
+
+    def _message(self, tenant_id, channel_id, conversation_id, direction, minute):
+        from saas.tenant_context import tenant_transaction  # noqa: PLC0415
+
+        with tenant_transaction(tenant_id, self.settings.app_database_url) as cursor:
+            cursor.execute(
+                "insert into public.messages (tenant_id, channel_id, conversation_id, direction, "
+                "sender_type, message_type, body_text, received_at) values (app.current_tenant_id(), "
+                "%s, %s, %s, %s, 'text', 'x', timestamptz '2026-01-01' + %s * interval '1 minute')",
+                (channel_id, conversation_id, direction,
+                 "customer" if direction == "inbound" else "staff", minute))
+
+    def _mark(self, conversation_id):
+        with as_superuser() as cursor:
+            cursor.execute(
+                "select extract(epoch from last_inbound_at - timestamptz '2026-01-01') / 60, "
+                "extract(epoch from last_outbound_at - timestamptz '2026-01-01') / 60 "
+                "from public.conversation_message_marks where conversation_id = %s",
+                (conversation_id,))
+            row = cursor.fetchone()
+        return None if row is None else tuple(None if v is None else int(v) for v in row)
+
+    def _both(self, call):
+        """Run a service read with the marks and with the pre-0065 queries."""
+        self.customers.reset_marks_probe()
+        with_marks = call()
+        self.customers.reset_marks_probe()
+        with patch.dict("os.environ", {"INBOX_MESSAGE_MARKS": "0"}):
+            without = call()
+        self.customers.reset_marks_probe()
+        return with_marks, without
+
+    def test_marks_follow_messages_written_by_the_application_role(self):
+        channel, conversation = self._conversation()
+        self.assertIsNone(self._mark(conversation))
+        self._message(TENANT_ONE_ID, channel, conversation, "inbound", 5)
+        self.assertEqual(self._mark(conversation), (5, None))
+        self._message(TENANT_ONE_ID, channel, conversation, "outbound", 9)
+        self._message(TENANT_ONE_ID, channel, conversation, "inbound", 2)   # older: no change
+        self.assertEqual(self._mark(conversation), (5, 9))
+
+    def test_marks_are_isolated_per_tenant_and_not_deletable_by_the_backend(self):
+        channel, conversation = self._conversation()
+        self._message(TENANT_ONE_ID, channel, conversation, "inbound", 1)
+        with self.backend(TENANT_TWO_ID) as cursor:
+            cursor.execute("select count(*) from public.conversation_message_marks "
+                           "where conversation_id = %s", (conversation,))
+            self.assertEqual(cursor.fetchone()[0], 0)
+        with self.backend(None) as cursor:
+            cursor.execute("select count(*) from public.conversation_message_marks")
+            self.assertEqual(cursor.fetchone()[0], 0)
+        with self.backend(TENANT_ONE_ID) as cursor:
+            cursor.execute("select has_table_privilege('public.conversation_message_marks', 'delete'), "
+                           "has_table_privilege('public.conversation_message_marks', 'truncate')")
+            self.assertEqual(cursor.fetchone(), (False, False))
+
+    def test_recompute_on_update_delete_and_conversation_removal(self):
+        channel, first = self._conversation()
+        _, second = self._conversation()
+        self._message(TENANT_ONE_ID, channel, first, "inbound", 3)
+        self._message(TENANT_ONE_ID, channel, first, "outbound", 4)
+        self._write("update public.messages set conversation_id = %s "
+                    "where conversation_id = %s and direction = 'inbound'", (second, first))
+        self.assertEqual(self._mark(first), (None, 4))
+        self.assertEqual(self._mark(second), (3, None))
+        self._write("delete from public.messages where conversation_id = %s", (second,))
+        self.assertEqual(self._mark(second), (None, None))
+        self._write("delete from public.conversations where id = %s", (first,))
+        self.assertIsNone(self._mark(first))
+
+    def test_inbox_results_are_identical_with_and_without_the_marks(self):
+        channel, waiting = self._conversation()
+        _, answered = self._conversation()
+        _, tied = self._conversation()
+        _, empty = self._conversation()
+        for minute in (1, 2, 3):
+            self._message(TENANT_ONE_ID, channel, waiting, "inbound", minute)
+        self._message(TENANT_ONE_ID, channel, answered, "inbound", 1)
+        self._message(TENANT_ONE_ID, channel, answered, "outbound", 2)
+        self._message(TENANT_ONE_ID, channel, tied, "inbound", 7)
+        self._message(TENANT_ONE_ID, channel, tied, "outbound", 7)   # a tie is not "waiting"
+
+        def listing(**kwargs):
+            rows, total = self.customers.inbox_threads(
+                self.settings, TENANT_ONE_ID, page_size=100, **kwargs)
+            return [(str(r["id"]), r["unread_count"], r["preview_at"]) for r in rows], total
+
+        for kwargs in ({}, {"view": "unread"}, {"exclude_archived": True}, {"status": "open"}):
+            with self.subTest(kwargs=kwargs):
+                with_marks, without = self._both(lambda kwargs=kwargs: listing(**kwargs))
+                self.assertEqual(with_marks, without)
+        unread_ids = {row[0] for row in self._both(lambda: listing(view="unread"))[0][0]}
+        self.assertIn(waiting, unread_ids)
+        self.assertFalse({answered, tied, empty} & unread_ids)
+        counts_marks, counts_plain = self._both(
+            lambda: self.customers.inbox_counts(self.settings, TENANT_ONE_ID))
+        self.assertEqual(counts_marks, counts_plain)
+
+
+class LoadTestScriptGuardTests(unittest.TestCase):
+    """The staging load test refuses production-looking and unconfirmed hosts, and is GET-only."""
+
+    def setUp(self):
+        import importlib.util  # noqa: PLC0415
+
+        path = ROOT / "scripts" / "perf_audit" / "load_test.py"
+        spec = importlib.util.spec_from_file_location("t1026_load_test", path)
+        self.module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.module)
+        self.source = path.read_text(encoding="utf-8")
+
+    def test_target_guard(self):
+        check = self.module.check_target
+        self.assertEqual(check("http://127.0.0.1:5000", None), "127.0.0.1")
+        self.assertEqual(check("https://staging.example.test", "staging.example.test"),
+                         "staging.example.test")
+        for url, confirm in (("https://staging.example.test", None),
+                             ("https://staging.example.test", "other.example.test"),
+                             ("https://saas-project-production-cbf1.up.railway.app",
+                              "saas-project-production-cbf1.up.railway.app"),
+                             ("not a url", None)):
+            with self.subTest(url=url, confirm=confirm), self.assertRaises(SystemExit):
+                check(url, confirm)
+
+    def test_it_only_reads_and_needs_a_cookie(self):
+        self.assertNotIn("method=", self.source)      # urllib default: GET
+        self.assertNotIn("data=", self.source)
+        with patch.dict("os.environ", {"LOADTEST_COOKIE": ""}), self.assertRaises(SystemExit):
+            self.module.main(["--base-url", "http://127.0.0.1:1", "--tenant", "x"])
+
+    def test_percentiles(self):
+        values = [float(v) for v in range(1, 101)]
+        self.assertEqual(self.module.percentile(values, 50), 50.0)
+        self.assertEqual(self.module.percentile(values, 95), 95.0)
+        self.assertEqual(self.module.percentile([], 95), 0.0)

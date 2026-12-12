@@ -1,4 +1,4 @@
-"""PERFORMANCE AUDIT (T1026 r3): statement-level before/after timings on a THROWAWAY LOCAL database.
+"""PERFORMANCE AUDIT (T1026 r3/r4): statement-level before/after timings on a THROWAWAY LOCAL database.
 
 Runs each inbox / list query that T1026 changed, in its previous and current form, as the
 application role (``app_backend``, so forced RLS applies) inside the seeded "Perf Large" tenant from
@@ -6,7 +6,8 @@ application role (``app_backend``, so forced RLS applies) inside the seeded "Per
 prints p50 / p95 / max of PostgreSQL's own "Execution Time" (EXPLAIN ANALYZE). Server-side
 statement time only: no network, no Python, no rendering. Loopback databases only.
 
-The unread predicates are imported from the application code, so the "current" rows always
+When migration 0065 is applied to the database, the stored-marks statements are measured too.
+The unread predicates and the inbox page statement are imported from the application code, so the "current" rows always
 measure what ships. The "previous" rows are the pre-T1026 SQL, kept here verbatim for comparison.
 
 Needs only the ``psql`` client (no Python driver):
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import statistics
@@ -51,7 +53,7 @@ CONV = ("from public.conversations c join public.customers cu on cu.id = c.custo
         "{extra} where c.tenant_id = app.current_tenant_id()")
 
 
-def _queries(unread_now: str) -> list[tuple[str, str, str]]:
+def _queries(unread_now: str, customers=None, marks: bool = False) -> list[tuple[str, str, str]]:
     badge = ("select count(*), count(*) filter (where c.status = 'archived'), "
              "count(*) filter (where c.status <> 'archived' and {p}) " + CONV.format(extra=""))
     unread_view = "select c.id " + CONV.format(extra="") + " and c.status <> 'archived' and {p}"
@@ -66,7 +68,22 @@ def _queries(unread_now: str) -> list[tuple[str, str, str]]:
               "exists (select 1 from public.quotation_documents d where d.quotation_id = q.id "
               "and d.tenant_id = q.tenant_id) as has_document from public.quotations q "
               "where q.tenant_id = app.current_tenant_id() order by q.created_at desc, q.id desc")
-    return [
+    extra = []
+    if marks:  # migration 0065 applied: the statements the application runs with the marks table
+        unread_marks = customers._UNREAD_MARKS_SQL.format(conv="c")
+        where = "where c.tenant_id = app.current_tenant_id() and c.status <> 'archived'"
+        extra = [
+            ("unread badge (inbox_counts)", "r4 + 0065: stored marks",
+             customers._inbox_counts_sql("", use_marks=True)),
+            ("'Unread' filter rows", "r4 + 0065: stored marks", unread_view.format(p=unread_marks)),
+            ("inbox page of 20", "r3: lateral for every chat",
+             customers._inbox_page_sql(where, paged_first=False).replace("limit %s offset %s", "limit 20 offset 0")),
+            ("inbox page of 20", "r4 + 0065: page first",
+             customers._inbox_page_sql(where, paged_first=True).replace("limit %s offset %s", "limit 20 offset 0")),
+            ("inbox page 500 (offset 9980)", "r4 + 0065: page first",
+             customers._inbox_page_sql(where, paged_first=True).replace("limit %s offset %s", "limit 20 offset 9980")),
+        ]
+    return extra + [
         ("unread badge (inbox_counts)", "before T1026: count", badge.format(p=UNREAD_COUNT + " > 0")),
         ("unread badge (inbox_counts)", "r0-r2: exists", badge.format(p=UNREAD_EXISTS_R0)),
         ("unread badge (inbox_counts)", "r3: newest message", badge.format(p=unread_now)),
@@ -75,7 +92,7 @@ def _queries(unread_now: str) -> list[tuple[str, str, str]]:
         ("'Unread' filter rows", "r3: newest message", unread_view.format(p=unread_now)),
         ("inbox row count (no search)", "before T1026: with lateral", count.format(extra=PREVIEW)),
         ("inbox row count (no search)", "T1026: no lateral", count.format(extra="")),
-        ("inbox page of 20 (unchanged)", "current", page),
+        ("inbox page of 20", "before T1026 (simplified)", page),
         ("tenant catalogue", "before T1026: all 3,000", products + "order by sort_order, name"),
         ("tenant catalogue", "T1026: page of 26",
          products + "order by sort_order, name, id limit 26 offset 0"),
@@ -100,7 +117,7 @@ def _execution_ms(url: str, sql: str) -> float:
 
 def _p(values: list[float], pct: float) -> float:
     ordered = sorted(values)
-    return ordered[min(len(ordered) - 1, max(0, round(pct / 100 * len(ordered) + 0.5) - 1))]
+    return ordered[min(len(ordered) - 1, max(0, math.ceil(pct / 100 * len(ordered)) - 1))]  # nearest rank
 
 
 def main(argv=None) -> int:
@@ -114,8 +131,11 @@ def main(argv=None) -> int:
     require_loopback(url, "SAAS_PERF_DB")
     from platform_admin.services import customers  # noqa: PLC0415 - the shipped predicate
     unread_now = customers._UNREAD_EXISTS_SQL.format(conv="c")
+    marks = subprocess.run(
+        ["psql", url, "-Atc", "select to_regclass('public.conversation_message_marks') is not null"],
+        capture_output=True, text=True, check=True).stdout.strip() == "t"
     results = []
-    for query, variant, sql in _queries(unread_now):
+    for query, variant, sql in _queries(unread_now, customers, marks):
         _execution_ms(url, sql)  # warm the buffer cache; not counted
         times = [_execution_ms(url, sql) for _ in range(args.runs)]
         row = {"query": query, "variant": variant, "runs": args.runs,
