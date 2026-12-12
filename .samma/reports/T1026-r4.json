@@ -55,6 +55,12 @@
       "passed": true,
       "summary": "Mechanics only (20 inboxes, 10 nav/s, 6 s); production-looking and unconfirmed hosts refused. NOT a staging result.",
       "output_tail": "passed: true (stub)"
+    },
+    {
+      "command": "GitHub Actions 'isolation-tests' on 4428a0f (PostgreSQL 16 service + 16/17/18 role-model clusters, real driver)",
+      "passed": false,
+      "summary": "3,993 tests: 3,990 passed, 3 failed. Migration 0065 applied by the real runner; the isolation, structural, dashboard and marks database tests all passed. The 3 failures were one wrong expectation in my new path test C06 on PG 16/17/18 (the test expected 1 message in a conversation that correctly holds 2); the product code was right. Fixed in the following commit; see the CI result of the branch head.",
+      "output_tail": "Ran 3993 tests in 1074.807s FAILED (failures=3, skipped=2)"
     }
   ],
   "findings_addressed": [
