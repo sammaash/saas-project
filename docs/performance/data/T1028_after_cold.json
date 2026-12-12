@@ -1,0 +1,676 @@
+{
+ "small": [
+  {
+   "route": "home",
+   "status": 200,
+   "wall_ms": 38.9,
+   "db_conn": 9,
+   "db_queries": 48,
+   "db_ms": 22.7,
+   "conn_ms": 12.5,
+   "bytes": 15664,
+   "slow": []
+  },
+  {
+   "route": "inbox",
+   "status": 200,
+   "wall_ms": 16.6,
+   "db_conn": 2,
+   "db_queries": 19,
+   "db_ms": 10.5,
+   "conn_ms": 3.1,
+   "bytes": 31822,
+   "slow": []
+  },
+  {
+   "route": "inbox_search",
+   "status": 200,
+   "wall_ms": 14.5,
+   "db_conn": 2,
+   "db_queries": 19,
+   "db_ms": 9.8,
+   "conn_ms": 2.8,
+   "bytes": 16910,
+   "slow": []
+  },
+  {
+   "route": "inbox_page5",
+   "status": 200,
+   "wall_ms": 13.8,
+   "db_conn": 2,
+   "db_queries": 19,
+   "db_ms": 9.1,
+   "conn_ms": 2.7,
+   "bytes": 16853,
+   "slow": []
+  },
+  {
+   "route": "inbox_updates(poll)",
+   "status": 200,
+   "wall_ms": 8.2,
+   "db_conn": 2,
+   "db_queries": 9,
+   "db_ms": 4.6,
+   "conn_ms": 2.7,
+   "bytes": 33,
+   "slow": []
+  },
+  {
+   "route": "catalogue",
+   "status": 200,
+   "wall_ms": 23.0,
+   "db_conn": 5,
+   "db_queries": 26,
+   "db_ms": 13.0,
+   "conn_ms": 6.9,
+   "bytes": 23512,
+   "slow": []
+  },
+  {
+   "route": "enquiries",
+   "status": 200,
+   "wall_ms": 22.0,
+   "db_conn": 5,
+   "db_queries": 26,
+   "db_ms": 12.4,
+   "conn_ms": 6.5,
+   "bytes": 19096,
+   "slow": []
+  },
+  {
+   "route": "quotations",
+   "status": 200,
+   "wall_ms": 21.2,
+   "db_conn": 5,
+   "db_queries": 25,
+   "db_ms": 12.1,
+   "conn_ms": 6.6,
+   "bytes": 14826,
+   "slow": []
+  },
+  {
+   "route": "handovers",
+   "status": 200,
+   "wall_ms": 25.0,
+   "db_conn": 6,
+   "db_queries": 30,
+   "db_ms": 14.5,
+   "conn_ms": 7.9,
+   "bytes": 14567,
+   "slow": []
+  },
+  {
+   "route": "settings",
+   "status": 200,
+   "wall_ms": 21.3,
+   "db_conn": 5,
+   "db_queries": 26,
+   "db_ms": 12.1,
+   "conn_ms": 6.7,
+   "bytes": 15163,
+   "slow": []
+  },
+  {
+   "route": "bot-quality",
+   "status": 200,
+   "wall_ms": 31.2,
+   "db_conn": 7,
+   "db_queries": 41,
+   "db_ms": 18.3,
+   "conn_ms": 9.4,
+   "bytes": 18974,
+   "slow": []
+  },
+  {
+   "route": "whatsapp",
+   "status": 200,
+   "wall_ms": 22.1,
+   "db_conn": 5,
+   "db_queries": 26,
+   "db_ms": 12.6,
+   "conn_ms": 6.9,
+   "bytes": 15026,
+   "slow": []
+  },
+  {
+   "route": "templates",
+   "status": 200,
+   "wall_ms": 23.9,
+   "db_conn": 6,
+   "db_queries": 30,
+   "db_ms": 13.5,
+   "conn_ms": 7.8,
+   "bytes": 14434,
+   "slow": []
+  },
+  {
+   "route": "broadcasts",
+   "status": 200,
+   "wall_ms": 20.4,
+   "db_conn": 5,
+   "db_queries": 25,
+   "db_ms": 11.5,
+   "conn_ms": 6.5,
+   "bytes": 14407,
+   "slow": []
+  },
+  {
+   "route": "automations",
+   "status": 200,
+   "wall_ms": 32.1,
+   "db_conn": 7,
+   "db_queries": 49,
+   "db_ms": 19.7,
+   "conn_ms": 9.6,
+   "bytes": 17824,
+   "slow": []
+  },
+  {
+   "route": "bookings",
+   "status": 404,
+   "wall_ms": 16.8,
+   "db_conn": 4,
+   "db_queries": 20,
+   "db_ms": 9.4,
+   "conn_ms": 5.3,
+   "bytes": 14115,
+   "slow": []
+  },
+  {
+   "route": "bookings/list",
+   "status": 404,
+   "wall_ms": 17.4,
+   "db_conn": 4,
+   "db_queries": 20,
+   "db_ms": 9.9,
+   "conn_ms": 5.5,
+   "bytes": 14115,
+   "slow": []
+  },
+  {
+   "route": "bookings/analytics",
+   "status": 404,
+   "wall_ms": 16.6,
+   "db_conn": 4,
+   "db_queries": 20,
+   "db_ms": 9.2,
+   "conn_ms": 5.4,
+   "bytes": 14115,
+   "slow": []
+  },
+  {
+   "route": "bookings/services",
+   "status": 404,
+   "wall_ms": 18.1,
+   "db_conn": 4,
+   "db_queries": 20,
+   "db_ms": 10.1,
+   "conn_ms": 5.5,
+   "bytes": 14115,
+   "slow": []
+  },
+  {
+   "route": "bookings/team",
+   "status": 404,
+   "wall_ms": 18.2,
+   "db_conn": 4,
+   "db_queries": 20,
+   "db_ms": 10.1,
+   "conn_ms": 5.7,
+   "bytes": 14115,
+   "slow": []
+  },
+  {
+   "route": "bookings/settings",
+   "status": 404,
+   "wall_ms": 18.4,
+   "db_conn": 4,
+   "db_queries": 20,
+   "db_ms": 10.0,
+   "conn_ms": 5.8,
+   "bytes": 14115,
+   "slow": []
+  },
+  {
+   "route": "inbox_conversation",
+   "status": 200,
+   "wall_ms": 22.0,
+   "db_conn": 2,
+   "db_queries": 38,
+   "db_ms": 14.8,
+   "conn_ms": 3.1,
+   "bytes": 40863,
+   "slow": []
+  },
+  {
+   "route": "inbox_updates(poll,open chat)",
+   "status": 200,
+   "wall_ms": 9.2,
+   "db_conn": 2,
+   "db_queries": 10,
+   "db_ms": 5.4,
+   "conn_ms": 2.9,
+   "bytes": 33,
+   "slow": []
+  },
+  {
+   "route": "enquiry_detail",
+   "status": 200,
+   "wall_ms": 29.7,
+   "db_conn": 7,
+   "db_queries": 36,
+   "db_ms": 16.8,
+   "conn_ms": 10.0,
+   "bytes": 14778,
+   "slow": []
+  }
+ ],
+ "large": [
+  {
+   "route": "home",
+   "status": 200,
+   "wall_ms": 77.1,
+   "db_conn": 9,
+   "db_queries": 48,
+   "db_ms": 58.9,
+   "conn_ms": 14.1,
+   "bytes": 15736,
+   "slow": [
+    [
+     24.4,
+     " select count(*), count(*) filter (where c.status = 'archived'), count(*) filter (where c.status <> 'archived'"
+    ]
+   ]
+  },
+  {
+   "route": "inbox",
+   "status": 200,
+   "wall_ms": 73.1,
+   "db_conn": 2,
+   "db_queries": 19,
+   "db_ms": 65.4,
+   "conn_ms": 3.7,
+   "bytes": 32711,
+   "slow": [
+    [
+     26.7,
+     " with page as ( select c.id, greatest(c.last_message_at, k.last_inbound_at, k.last_outbound_at, c.created_at) "
+    ],
+    [
+     20.4,
+     " select count(*), count(*) filter (where c.status = 'archived'), count(*) filter (where c.status <> 'archived'"
+    ]
+   ]
+  },
+  {
+   "route": "inbox_search",
+   "status": 200,
+   "wall_ms": 247.3,
+   "db_conn": 2,
+   "db_queries": 19,
+   "db_ms": 240.0,
+   "conn_ms": 3.8,
+   "bytes": 33335,
+   "slow": [
+    [
+     104.8,
+     " select count(*) from public.conversations c join public.customers cu on cu.id = c.customer_id left join later"
+    ],
+    [
+     100.5,
+     " select c.id, c.status, c.assigned_to, c.last_message_at, c.closed_at, c.created_at, c.ai_mode, c.needs_attent"
+    ],
+    [
+     23.4,
+     " select count(*), count(*) filter (where c.status = 'archived'), count(*) filter (where c.status <> 'archived'"
+    ]
+   ]
+  },
+  {
+   "route": "inbox_page5",
+   "status": 200,
+   "wall_ms": 73.4,
+   "db_conn": 2,
+   "db_queries": 19,
+   "db_ms": 66.1,
+   "conn_ms": 3.5,
+   "bytes": 32806,
+   "slow": [
+    [
+     27.2,
+     " with page as ( select c.id, greatest(c.last_message_at, k.last_inbound_at, k.last_outbound_at, c.created_at) "
+    ],
+    [
+     20.9,
+     " select count(*), count(*) filter (where c.status = 'archived'), count(*) filter (where c.status <> 'archived'"
+    ]
+   ]
+  },
+  {
+   "route": "inbox_updates(poll)",
+   "status": 200,
+   "wall_ms": 11.5,
+   "db_conn": 2,
+   "db_queries": 9,
+   "db_ms": 7.3,
+   "conn_ms": 3.2,
+   "bytes": 33,
+   "slow": []
+  },
+  {
+   "route": "catalogue",
+   "status": 200,
+   "wall_ms": 49.2,
+   "db_conn": 5,
+   "db_queries": 26,
+   "db_ms": 38.4,
+   "conn_ms": 7.8,
+   "bytes": 22367,
+   "slow": [
+    [
+     25.1,
+     " select count(*), count(*) filter (where c.status = 'archived'), count(*) filter (where c.status <> 'archived'"
+    ]
+   ]
+  },
+  {
+   "route": "enquiries",
+   "status": 200,
+   "wall_ms": 58.7,
+   "db_conn": 5,
+   "db_queries": 26,
+   "db_ms": 47.6,
+   "conn_ms": 7.6,
+   "bytes": 19013,
+   "slow": [
+    [
+     23.9,
+     " select count(*), count(*) filter (where c.status = 'archived'), count(*) filter (where c.status <> 'archived'"
+    ]
+   ]
+  },
+  {
+   "route": "quotations",
+   "status": 200,
+   "wall_ms": 52.2,
+   "db_conn": 6,
+   "db_queries": 30,
+   "db_ms": 38.5,
+   "conn_ms": 8.7,
+   "bytes": 32389,
+   "slow": [
+    [
+     24.1,
+     " select count(*), count(*) filter (where c.status = 'archived'), count(*) filter (where c.status <> 'archived'"
+    ]
+   ]
+  },
+  {
+   "route": "handovers",
+   "status": 200,
+   "wall_ms": 49.7,
+   "db_conn": 6,
+   "db_queries": 30,
+   "db_ms": 37.4,
+   "conn_ms": 9.1,
+   "bytes": 14564,
+   "slow": [
+    [
+     23.2,
+     " select count(*), count(*) filter (where c.status = 'archived'), count(*) filter (where c.status <> 'archived'"
+    ]
+   ]
+  },
+  {
+   "route": "settings",
+   "status": 200,
+   "wall_ms": 44.4,
+   "db_conn": 5,
+   "db_queries": 26,
+   "db_ms": 34.2,
+   "conn_ms": 7.2,
+   "bytes": 15159,
+   "slow": [
+    [
+     24.0,
+     " select count(*), count(*) filter (where c.status = 'archived'), count(*) filter (where c.status <> 'archived'"
+    ]
+   ]
+  },
+  {
+   "route": "bot-quality",
+   "status": 200,
+   "wall_ms": 62.7,
+   "db_conn": 7,
+   "db_queries": 41,
+   "db_ms": 42.7,
+   "conn_ms": 9.8,
+   "bytes": 18975,
+   "slow": [
+    [
+     22.4,
+     " select count(*), count(*) filter (where c.status = 'archived'), count(*) filter (where c.status <> 'archived'"
+    ]
+   ]
+  },
+  {
+   "route": "whatsapp",
+   "status": 200,
+   "wall_ms": 41.4,
+   "db_conn": 5,
+   "db_queries": 26,
+   "db_ms": 32.0,
+   "conn_ms": 7.1,
+   "bytes": 15022,
+   "slow": [
+    [
+     20.9,
+     " select count(*), count(*) filter (where c.status = 'archived'), count(*) filter (where c.status <> 'archived'"
+    ]
+   ]
+  },
+  {
+   "route": "templates",
+   "status": 200,
+   "wall_ms": 45.8,
+   "db_conn": 6,
+   "db_queries": 30,
+   "db_ms": 34.7,
+   "conn_ms": 8.4,
+   "bytes": 14431,
+   "slow": [
+    [
+     22.9,
+     " select count(*), count(*) filter (where c.status = 'archived'), count(*) filter (where c.status <> 'archived'"
+    ]
+   ]
+  },
+  {
+   "route": "broadcasts",
+   "status": 200,
+   "wall_ms": 42.3,
+   "db_conn": 5,
+   "db_queries": 25,
+   "db_ms": 32.5,
+   "conn_ms": 7.0,
+   "bytes": 14404,
+   "slow": [
+    [
+     23.3,
+     " select count(*), count(*) filter (where c.status = 'archived'), count(*) filter (where c.status <> 'archived'"
+    ]
+   ]
+  },
+  {
+   "route": "automations",
+   "status": 200,
+   "wall_ms": 54.8,
+   "db_conn": 7,
+   "db_queries": 49,
+   "db_ms": 41.6,
+   "conn_ms": 10.0,
+   "bytes": 17821,
+   "slow": [
+    [
+     21.4,
+     " select count(*), count(*) filter (where c.status = 'archived'), count(*) filter (where c.status <> 'archived'"
+    ]
+   ]
+  },
+  {
+   "route": "bookings",
+   "status": 404,
+   "wall_ms": 36.9,
+   "db_conn": 4,
+   "db_queries": 20,
+   "db_ms": 28.9,
+   "conn_ms": 5.6,
+   "bytes": 14112,
+   "slow": [
+    [
+     24.2,
+     " select count(*), count(*) filter (where c.status = 'archived'), count(*) filter (where c.status <> 'archived'"
+    ]
+   ]
+  },
+  {
+   "route": "bookings/list",
+   "status": 404,
+   "wall_ms": 38.6,
+   "db_conn": 4,
+   "db_queries": 20,
+   "db_ms": 30.7,
+   "conn_ms": 5.5,
+   "bytes": 14112,
+   "slow": [
+    [
+     20.3,
+     " select count(*), count(*) filter (where c.status = 'archived'), count(*) filter (where c.status <> 'archived'"
+    ]
+   ]
+  },
+  {
+   "route": "bookings/analytics",
+   "status": 404,
+   "wall_ms": 36.5,
+   "db_conn": 4,
+   "db_queries": 20,
+   "db_ms": 28.7,
+   "conn_ms": 5.4,
+   "bytes": 14112,
+   "slow": [
+    [
+     20.5,
+     " select count(*), count(*) filter (where c.status = 'archived'), count(*) filter (where c.status <> 'archived'"
+    ]
+   ]
+  },
+  {
+   "route": "bookings/services",
+   "status": 404,
+   "wall_ms": 37.9,
+   "db_conn": 4,
+   "db_queries": 20,
+   "db_ms": 29.6,
+   "conn_ms": 5.7,
+   "bytes": 14112,
+   "slow": [
+    [
+     20.3,
+     " select count(*), count(*) filter (where c.status = 'archived'), count(*) filter (where c.status <> 'archived'"
+    ]
+   ]
+  },
+  {
+   "route": "bookings/team",
+   "status": 404,
+   "wall_ms": 35.5,
+   "db_conn": 4,
+   "db_queries": 20,
+   "db_ms": 28.2,
+   "conn_ms": 5.1,
+   "bytes": 14112,
+   "slow": [
+    [
+     20.1,
+     " select count(*), count(*) filter (where c.status = 'archived'), count(*) filter (where c.status <> 'archived'"
+    ]
+   ]
+  },
+  {
+   "route": "bookings/settings",
+   "status": 404,
+   "wall_ms": 36.8,
+   "db_conn": 4,
+   "db_queries": 20,
+   "db_ms": 29.2,
+   "conn_ms": 5.4,
+   "bytes": 14112,
+   "slow": [
+    [
+     21.1,
+     " select count(*), count(*) filter (where c.status = 'archived'), count(*) filter (where c.status <> 'archived'"
+    ]
+   ]
+  },
+  {
+   "route": "inbox_conversation",
+   "status": 200,
+   "wall_ms": 70.4,
+   "db_conn": 2,
+   "db_queries": 38,
+   "db_ms": 63.3,
+   "conn_ms": 3.1,
+   "bytes": 52844,
+   "slow": [
+    [
+     24.6,
+     " with page as ( select c.id, greatest(c.last_message_at, k.last_inbound_at, k.last_outbound_at, c.created_at) "
+    ]
+   ]
+  },
+  {
+   "route": "inbox_updates(poll,open chat)",
+   "status": 200,
+   "wall_ms": 11.4,
+   "db_conn": 2,
+   "db_queries": 10,
+   "db_ms": 7.7,
+   "conn_ms": 2.7,
+   "bytes": 33,
+   "slow": []
+  },
+  {
+   "route": "enquiry_detail",
+   "status": 200,
+   "wall_ms": 49.7,
+   "db_conn": 7,
+   "db_queries": 36,
+   "db_ms": 37.3,
+   "conn_ms": 9.5,
+   "bytes": 14550,
+   "slow": [
+    [
+     22.3,
+     " select count(*), count(*) filter (where c.status = 'archived'), count(*) filter (where c.status <> 'archived'"
+    ]
+   ]
+  },
+  {
+   "route": "quotation_detail",
+   "status": 200,
+   "wall_ms": 51.2,
+   "db_conn": 7,
+   "db_queries": 36,
+   "db_ms": 38.3,
+   "conn_ms": 9.7,
+   "bytes": 14970,
+   "slow": [
+    [
+     21.7,
+     " select count(*), count(*) filter (where c.status = 'archived'), count(*) filter (where c.status <> 'archived'"
+    ]
+   ]
+  }
+ ]
+}

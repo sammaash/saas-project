@@ -13,6 +13,8 @@ read.
 from __future__ import annotations
 
 import contextlib
+import contextvars
+import itertools
 from typing import Any, Iterator
 
 from . import db_errors
@@ -28,6 +30,117 @@ from .db import connect
 SET_TENANT_CONTEXT_SQL = "select set_config(%s, %s, true)"
 
 
+class _SharedScope:
+    """One tenant, one connection, one READ ONLY transaction, shared by the reads of one request.
+
+    The connection is opened lazily by the first read, with exactly the checks a normal
+    ``tenant_transaction`` makes: ``connect`` (role verification), the transaction-local
+    ``app.tenant_id`` and the statement/lock limits. Each later ``tenant_transaction`` for the SAME
+    tenant and URL runs inside its own SAVEPOINT on that connection, so a failing read rolls back
+    only itself. A different tenant or URL never uses it (it opens its own connection as before).
+    """
+
+    def __init__(self, tenant_id: str, url: str | None) -> None:
+        self.tenant_id = str(tenant_id)
+        self.url = url
+        self.conn: Any = None
+        self.cursor: Any = None
+        self._ids = itertools.count(1)
+
+    def matches(self, tenant_id: str, url: str | None) -> bool:
+        return str(tenant_id) == self.tenant_id and url == self.url
+
+    def _open(self) -> Any:
+        if self.conn is not None:
+            return self.cursor
+        conn = connect(self.url)
+        try:
+            # READ ONLY is sent with the transaction's BEGIN (no statement of its own): nothing in
+            # the scope may write. It is cleared again in close() so a parked connection stays clean.
+            conn.read_only = True
+            cursor = conn.cursor()
+            # The tenant context and the statement/lock limits in ONE round trip, all
+            # transaction-local (same settings as a normal tenant_transaction).
+            cursor.execute(
+                "select set_config(%s, %s, true), set_config('statement_timeout', %s, true), "
+                "set_config('lock_timeout', %s, true)",
+                (TENANT_CONTEXT_SETTING, self.tenant_id, *db_errors.session_limits_params()),
+            )
+        except Exception:
+            conn.close()
+            raise
+        self.conn, self.cursor = conn, cursor
+        return cursor
+
+    @contextlib.contextmanager
+    def savepoint(self) -> Iterator[Any]:
+        cursor = self._open()
+        name = f"samma_sp_{next(self._ids)}"
+        cursor.execute(f"savepoint {name}")
+        try:
+            yield cursor
+        except Exception as error:
+            db_errors.note(error, "query")
+            try:
+                cursor.execute(f"rollback to savepoint {name}")
+                cursor.execute(f"release savepoint {name}")
+            except Exception as rollback_error:  # noqa: BLE001 - keep the original error
+                db_errors.note(rollback_error, "query")
+            raise
+        # No RELEASE on success: it would cost a statement per panel for nothing (the savepoints
+        # end with the transaction), and the failure path above still rolls back to its own name.
+
+    def close(self, ok: bool) -> None:
+        conn, self.conn, self.cursor = self.conn, None, None
+        if conn is None:
+            return
+        try:
+            if ok:
+                conn.commit()
+            else:
+                conn.rollback()
+        except Exception as error:  # noqa: BLE001
+            db_errors.note(error, "query")
+            if ok:
+                raise
+        finally:
+            try:
+                conn.read_only = None  # idle now; leave nothing behind for a reused connection
+            except Exception:  # noqa: BLE001
+                pass
+            conn.close()
+
+
+_SHARED: contextvars.ContextVar[_SharedScope | None] = contextvars.ContextVar(
+    "tenant_shared_scope", default=None)
+
+
+@contextlib.contextmanager
+def shared_tenant_scope(tenant_id: str | None, url: str | None = None) -> Iterator[None]:
+    """Let the READ-ONLY ``tenant_transaction`` calls made inside this block share one connection.
+
+    Use it for a request that reads several panels of ONE tenant (the chat workspace). It is not
+    a cache and holds nothing across requests: the connection and transaction end with the block
+    (``DB_POOL_MAX_IDLE`` still decides whether the closed connection is parked). Every call keeps
+    its own SAVEPOINT, so an exception in one panel is rolled back to that panel's savepoint and
+    does not abort the others. The transaction is READ ONLY, so a write attempted here fails
+    instead of silently joining a long read transaction. Writes keep using ``tenant_transaction``
+    outside any scope. The tenant authorisation (membership) check is NOT part of the scope: run
+    it before entering.
+    """
+    if not tenant_id:
+        raise ValueError("tenant_id is required; refusing to run without tenant context.")
+    scope = _SharedScope(tenant_id, url)
+    token = _SHARED.set(scope)
+    ok = False
+    try:
+        yield
+        ok = True
+    finally:
+        _SHARED.reset(token)
+        scope.close(ok)
+
+
 @contextlib.contextmanager
 def tenant_transaction(tenant_id: str | None, url: str | None = None) -> Iterator[Any]:
     """Yield a cursor scoped to exactly one tenant. Commits on success, rolls back on error.
@@ -39,6 +152,12 @@ def tenant_transaction(tenant_id: str | None, url: str | None = None) -> Iterato
     """
     if not tenant_id:
         raise ValueError("tenant_id is required; refusing to run without tenant context.")
+
+    shared = _SHARED.get()
+    if shared is not None and shared.matches(tenant_id, url):
+        with shared.savepoint() as cursor:
+            yield cursor
+        return
 
     conn = connect(url)
     try:
