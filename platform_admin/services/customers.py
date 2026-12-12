@@ -16,6 +16,9 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
+import threading
+import time
 from typing import Any
 
 from psycopg.types.json import Jsonb
@@ -903,6 +906,162 @@ _UNREAD_COUNT_SQL = """(
 )"""
 
 
+#: Same predicate as ``_UNREAD_COUNT_SQL > 0`` (T1026 r3), used by the unread badge and the
+#: "unread" filter. "Some inbound message is newer than the newest outbound one" is equivalent to
+#: "the newest message is inbound, and no outbound message shares its timestamp", so one short
+#: backward walk of ``messages_conversation_idx`` (tenant_id, conversation_id, received_at, id)
+#: per conversation answers it: ``received_at`` is NOT NULL and ``direction`` is constrained to
+#: inbound/outbound, and on a timestamp tie the outbound row sorts first (a tie is "not waiting",
+#: exactly as ``>`` in the count form). Proven identical by the differential test in
+#: ``tests/test_performance_t1026.py``. Badge query on the T1025 seed (20k conversations, 600k
+#: messages, loopback PG16, ``scripts/perf_audit/measure_queries.py``): p50 695 ms (count form) ->
+#: 508 ms (r0 ``exists``) -> 129 ms.
+_UNREAD_EXISTS_SQL = """(
+    select um.direction from public.messages um
+    where um.conversation_id = {conv}.id
+      and um.tenant_id = app.current_tenant_id()
+    order by um.received_at desc, (um.direction = 'outbound') desc
+    limit 1
+) = 'inbound'"""
+
+#: Stored form of the same predicate (T1026 r4, migration 0065): the marks table holds the newest
+#: inbound and outbound ``received_at`` of each conversation, maintained by triggers on
+#: ``public.messages``, so "waiting for a reply" needs no look into ``messages`` at all. Used only
+#: when the table exists (see ``_marks_available``); otherwise ``_UNREAD_EXISTS_SQL`` is used.
+_UNREAD_MARKS_SQL = """exists (
+    select 1 from public.conversation_message_marks uk
+    where uk.conversation_id = {conv}.id
+      and uk.tenant_id = app.current_tenant_id()
+      and uk.last_inbound_at > coalesce(uk.last_outbound_at, '-infinity'::timestamptz)
+)"""
+
+_MARKS_PROBE_SQL = (
+    "select pg_catalog.has_table_privilege(p.k, 'select') "
+    "from (select pg_catalog.to_regclass('public.conversation_message_marks') as k) p"
+)
+_MARKS_RECHECK_SECONDS = 60
+_marks_seen: dict[str, Any] = {"present": False, "checked_at": None}
+_marks_lock = threading.Lock()
+
+
+def _marks_available(cursor: Any) -> bool:
+    """Is migration 0065 applied (and readable) on this database? Probed at most once a minute
+    per process, so the code works before and after the migration without a restart, and a
+    removed table is noticed. ``INBOX_MESSAGE_MARKS=0`` forces the pre-0065 queries."""
+    if os.environ.get("INBOX_MESSAGE_MARKS", "1").strip().lower() in ("0", "false", "off", "no"):
+        return False
+    now = time.monotonic()
+    with _marks_lock:
+        checked_at = _marks_seen["checked_at"]
+        if checked_at is not None and now - checked_at < _MARKS_RECHECK_SECONDS:
+            return bool(_marks_seen["present"])
+    cursor.execute(_MARKS_PROBE_SQL)
+    row = cursor.fetchone()
+    present = bool(row) and row[0] is True
+    with _marks_lock:
+        _marks_seen["present"] = present
+        _marks_seen["checked_at"] = now
+    return present
+
+
+def reset_marks_probe() -> None:
+    """Forget the cached probe result (tests, and after applying or removing 0065)."""
+    with _marks_lock:
+        _marks_seen["present"] = False
+        _marks_seen["checked_at"] = None
+
+
+def _unread_predicate(use_marks: bool, conv: str = "c") -> str:
+    return (_UNREAD_MARKS_SQL if use_marks else _UNREAD_EXISTS_SQL).format(conv=conv)
+
+
+_INBOX_COLUMNS = """c.id, c.status, c.assigned_to, c.last_message_at, c.closed_at,
+                   c.created_at, c.ai_mode, c.needs_attention,
+                   cu.id as customer_id, {name} as customer_name, cu.wa_id,
+                   cu.phone_normalized, cu.email, cu.last_interaction_at,
+                   preview.body_text as preview_text,
+                   preview.sender_type as preview_sender,
+                   preview.direction as preview_direction,
+                   preview.received_at as preview_at,
+                   {unread_count} as unread_count"""
+
+_INBOX_PREVIEW = """left join lateral (
+                select m.body_text, m.sender_type, m.direction, m.received_at
+                from public.messages m
+                where m.conversation_id = c.id
+                  and m.tenant_id = app.current_tenant_id()
+                order by m.received_at desc, m.id desc
+                limit 1
+            ) preview on true"""
+
+
+def _inbox_counts_sql(simulator: str, *, use_marks: bool) -> str:
+    """Whole-inbox figures: every chat, the archived ones, and the ones waiting for a reply.
+    With migration 0065 the waiting test is a plain join to the stored marks (one pass over the
+    tenant's conversations); without it, the per-conversation look into ``messages``."""
+    if use_marks:
+        marks_join = """
+            left join public.conversation_message_marks k
+                   on k.conversation_id = c.id and k.tenant_id = app.current_tenant_id()"""
+        waiting = "k.last_inbound_at > coalesce(k.last_outbound_at, '-infinity'::timestamptz)"
+    else:
+        marks_join = ""
+        waiting = _UNREAD_EXISTS_SQL.format(conv="c")
+    return f"""
+            select count(*),
+                   count(*) filter (where c.status = 'archived'),
+                   count(*) filter (where c.status <> 'archived' and {waiting})
+            from public.conversations c
+            join public.customers cu on cu.id = c.customer_id{marks_join}
+            where c.tenant_id = app.current_tenant_id(){simulator}
+            """
+
+
+def _inbox_page_sql(where: str, *, paged_first: bool) -> str:
+    """The inbox list statement. ``where`` uses the aliases ``c`` / ``cu`` (and ``preview`` when
+    searching). Parameters: the ``where`` parameters, then limit and offset.
+
+    ``paged_first`` (needs migration 0065, and no text search) picks the page from stored columns
+    first and reads the newest message only for those rows: the sort key
+    ``greatest(last_message_at, newest message time, created_at)`` is the same value, taken from
+    the marks instead of from a look into ``messages`` for every conversation of the tenant.
+    """
+    columns = _INBOX_COLUMNS.format(
+        name=display_name_sql("cu."), unread_count=_UNREAD_COUNT_SQL.format(conv="c"))
+    if not paged_first:
+        return f"""
+            select {columns}
+            from public.conversations c
+            join public.customers cu on cu.id = c.customer_id
+            {_INBOX_PREVIEW}
+            {where}
+            order by c.needs_attention desc,
+                     greatest(c.last_message_at, preview.received_at, c.created_at) desc,
+                     c.id
+            limit %s offset %s
+            """
+    return f"""
+            with page as (
+                select c.id,
+                       greatest(c.last_message_at, k.last_inbound_at, k.last_outbound_at,
+                                c.created_at) as sort_at
+                from public.conversations c
+                join public.customers cu on cu.id = c.customer_id
+                left join public.conversation_message_marks k
+                       on k.conversation_id = c.id and k.tenant_id = app.current_tenant_id()
+                {where}
+                order by c.needs_attention desc, 2 desc, c.id
+                limit %s offset %s
+            )
+            select {columns}
+            from page
+            join public.conversations c
+              on c.id = page.id and c.tenant_id = app.current_tenant_id()
+            join public.customers cu on cu.id = c.customer_id
+            {_INBOX_PREVIEW}
+            order by c.needs_attention desc, page.sort_at desc, c.id
+            """
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -937,6 +1096,7 @@ def inbox_threads(
         raise ServiceError("Unknown conversation filter.", 400)
 
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        use_marks = _marks_available(cursor)
         where = "where c.tenant_id = app.current_tenant_id()"
         if hide_simulator:
             where += SIMULATOR_CUSTOMER_FILTER.format(alias="cu.")
@@ -947,8 +1107,7 @@ def inbox_threads(
         if exclude_archived and not status:
             where += " and c.status <> 'archived'"
         if view:
-            where += INBOX_VIEWS[view].format(
-                unread_exists=f"{_UNREAD_COUNT_SQL.format(conv='c')} > 0")
+            where += INBOX_VIEWS[view].format(unread_exists=_unread_predicate(use_marks))
         if search:
             like = f"%{search.lower()}%"
             where += """ and (
@@ -959,17 +1118,20 @@ def inbox_threads(
             )"""
             params.extend([like, like, like, like])
 
-        cursor.execute(
-            f"""
-            select count(*) from public.conversations c
-            join public.customers cu on cu.id = c.customer_id
+        # The newest-message lateral is only needed to search the preview text; counting rows
+        # without a search does not need it (it yields exactly one row per conversation).
+        count_preview = """
             left join lateral (
                 select m.body_text from public.messages m
                 where m.conversation_id = c.id
                   and m.tenant_id = app.current_tenant_id()
                 order by m.received_at desc, m.id desc
                 limit 1
-            ) preview on true
+            ) preview on true""" if search else ""
+        cursor.execute(
+            f"""
+            select count(*) from public.conversations c
+            join public.customers cu on cu.id = c.customer_id{count_preview}
             {where}
             """,
             params,
@@ -977,32 +1139,7 @@ def inbox_threads(
         total = cursor.fetchone()[0]
 
         cursor.execute(
-            f"""
-            select c.id, c.status, c.assigned_to, c.last_message_at, c.closed_at,
-                   c.created_at, c.ai_mode, c.needs_attention,
-                   cu.id as customer_id, {display_name_sql("cu.")} as customer_name, cu.wa_id,
-                   cu.phone_normalized, cu.email, cu.last_interaction_at,
-                   preview.body_text as preview_text,
-                   preview.sender_type as preview_sender,
-                   preview.direction as preview_direction,
-                   preview.received_at as preview_at,
-                   {_UNREAD_COUNT_SQL.format(conv="c")} as unread_count
-            from public.conversations c
-            join public.customers cu on cu.id = c.customer_id
-            left join lateral (
-                select m.body_text, m.sender_type, m.direction, m.received_at
-                from public.messages m
-                where m.conversation_id = c.id
-                  and m.tenant_id = app.current_tenant_id()
-                order by m.received_at desc, m.id desc
-                limit 1
-            ) preview on true
-            {where}
-            order by c.needs_attention desc,
-                     greatest(c.last_message_at, preview.received_at, c.created_at) desc,
-                     c.id
-            limit %s offset %s
-            """,
+            _inbox_page_sql(where, paged_first=use_marks and not search),
             [*params, page_size, offset],
         )
         rows = [_row_to_dict(cursor, row) for row in cursor.fetchall()]
@@ -1014,17 +1151,7 @@ def inbox_counts(settings: Settings, tenant_id: str, *, hide_simulator: bool = T
     the archived ones, and how many are waiting for a reply. One read-only tenant query."""
     simulator = SIMULATOR_CUSTOMER_FILTER.format(alias="cu.") if hide_simulator else ""
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
-        cursor.execute(
-            f"""
-            select count(*),
-                   count(*) filter (where c.status = 'archived'),
-                   count(*) filter (where c.status <> 'archived'
-                                    and {_UNREAD_COUNT_SQL.format(conv="c")} > 0)
-            from public.conversations c
-            join public.customers cu on cu.id = c.customer_id
-            where c.tenant_id = app.current_tenant_id(){simulator}
-            """
-        )
+        cursor.execute(_inbox_counts_sql(simulator, use_marks=_marks_available(cursor)))
         total, archived, unread = cursor.fetchone()
     return {"total": int(total), "archived": int(archived), "unread": int(unread)}
 

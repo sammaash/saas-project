@@ -1,0 +1,109 @@
+{
+  "tenant": "33333333-3333-4333-8333-333333333333",
+  "results": [
+    {
+      "query": "unread badge (inbox_counts)",
+      "variant": "before T1026: count",
+      "runs": 20,
+      "p50_ms": 695.5,
+      "p95_ms": 931.2,
+      "max_ms": 931.2
+    },
+    {
+      "query": "unread badge (inbox_counts)",
+      "variant": "r0-r2: exists",
+      "runs": 20,
+      "p50_ms": 508.0,
+      "p95_ms": 635.5,
+      "max_ms": 635.5
+    },
+    {
+      "query": "unread badge (inbox_counts)",
+      "variant": "r3: newest message",
+      "runs": 20,
+      "p50_ms": 129.2,
+      "p95_ms": 143.2,
+      "max_ms": 143.2
+    },
+    {
+      "query": "'Unread' filter rows",
+      "variant": "before T1026: count",
+      "runs": 20,
+      "p50_ms": 628.9,
+      "p95_ms": 802.7,
+      "max_ms": 802.7
+    },
+    {
+      "query": "'Unread' filter rows",
+      "variant": "r0-r2: exists",
+      "runs": 20,
+      "p50_ms": 773.1,
+      "p95_ms": 933.2,
+      "max_ms": 933.2
+    },
+    {
+      "query": "'Unread' filter rows",
+      "variant": "r3: newest message",
+      "runs": 20,
+      "p50_ms": 103.0,
+      "p95_ms": 115.1,
+      "max_ms": 115.1
+    },
+    {
+      "query": "inbox row count (no search)",
+      "variant": "before T1026: with lateral",
+      "runs": 20,
+      "p50_ms": 108.1,
+      "p95_ms": 125.3,
+      "max_ms": 125.3
+    },
+    {
+      "query": "inbox row count (no search)",
+      "variant": "T1026: no lateral",
+      "runs": 20,
+      "p50_ms": 10.3,
+      "p95_ms": 15.6,
+      "max_ms": 15.6
+    },
+    {
+      "query": "inbox page of 20 (unchanged)",
+      "variant": "current",
+      "runs": 20,
+      "p50_ms": 107.4,
+      "p95_ms": 120.8,
+      "max_ms": 120.8
+    },
+    {
+      "query": "tenant catalogue",
+      "variant": "before T1026: all 3,000",
+      "runs": 20,
+      "p50_ms": 1.8,
+      "p95_ms": 2.6,
+      "max_ms": 2.6
+    },
+    {
+      "query": "tenant catalogue",
+      "variant": "T1026: page of 26",
+      "runs": 20,
+      "p50_ms": 1.8,
+      "p95_ms": 2.4,
+      "max_ms": 2.4
+    },
+    {
+      "query": "tenant quotations",
+      "variant": "before T1026: all 5,000",
+      "runs": 20,
+      "p50_ms": 3.7,
+      "p95_ms": 5.5,
+      "max_ms": 5.5
+    },
+    {
+      "query": "tenant quotations",
+      "variant": "T1026: page of 26",
+      "runs": 20,
+      "p50_ms": 0.1,
+      "p95_ms": 0.2,
+      "max_ms": 0.2
+    }
+  ]
+}

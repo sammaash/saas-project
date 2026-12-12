@@ -1,7 +1,8 @@
 // Samma Chats: live updates, composer and panels. Progressive enhancement: the page works
 // without it (every action is a normal form post) and nothing here changes a sending rule.
 //
-// Live feel: every 3 s while the tab is visible it asks the updates endpoint for a change marker
+// Live feel: every 3 s while the tab is visible (backing off to 10 s when nothing has changed
+// for a while, and back to 3 s on any change, return to the tab or user activity) it asks the updates endpoint for a change marker
 // (no message content). When the marker changed it re-reads this same page and swaps the chat
 // list, the open conversation and the header in place, keeping the scroll position and whatever
 // is typed in the composer. Scrolled up? A "New messages" button appears instead of jumping.
@@ -12,6 +13,10 @@
   var root = document.getElementById("chats");
   if (!root) return;
   var INTERVAL = 3000;
+  var MAX_INTERVAL = 10000;
+  var QUIET_POLLS = 10; // unchanged polls (~30 s) before backing off
+  var quiet = 0;
+  var timer = null;
   var stopped = false;
   var busyFetch = false;
   var signature = root.getAttribute("data-signature");
@@ -197,6 +202,14 @@
       });
   }
 
+  function nextDelay() { return quiet >= QUIET_POLLS ? MAX_INTERVAL : INTERVAL; }
+  function schedule() {
+    if (stopped) return;
+    window.clearTimeout(timer);
+    timer = window.setTimeout(function () { poll(); schedule(); }, nextDelay());
+  }
+  function wake() { quiet = 0; schedule(); }
+
   function poll() {
     if (stopped || document.hidden || busyFetch) return;
     busyFetch = true;
@@ -208,12 +221,16 @@
         return response.ok ? response.json() : null;
       })
       .then(function (data) {
-        if (data && data.signature && data.signature !== signature) return refresh();
+        if (data && data.signature && data.signature !== signature) { quiet = 0; return refresh(); }
+        quiet += 1;
       })
       .catch(function () { /* transient network error: try again next tick */ })
       .then(function () { busyFetch = false; });
   }
 
-  window.setInterval(poll, INTERVAL);
-  document.addEventListener("visibilitychange", function () { if (!document.hidden) poll(); });
+  schedule();
+  document.addEventListener("visibilitychange", function () { if (!document.hidden) { poll(); wake(); } });
+  ["keydown", "pointerdown"].forEach(function (name) {
+    document.addEventListener(name, function () { if (quiet) wake(); }, { passive: true });
+  });
 })();

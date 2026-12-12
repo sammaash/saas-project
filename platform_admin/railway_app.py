@@ -13,6 +13,24 @@ verify_startup_database(settings)
 
 app = create_app(settings)
 
+# T1026 r5: threads only help together with connection reuse. Measured (local, 2 workers, 100 open
+# inboxes + 20 page views/s): 4 threads WITHOUT reuse took page p95 from 2.0 s to 20 s, because
+# every thread opens fresh database connections; 4 threads WITH DB_POOL_MAX_IDLE=2 gave 34 ms.
+# The Procfile default is 1 thread (the pre-T1026 sync worker); say so loudly if someone turns
+# threads on alone.
+import logging as _logging  # noqa: E402
+import os as _os  # noqa: E402
+
+try:
+    _threads = int(_os.environ.get("GUNICORN_THREADS", "1"))
+    _reuse = int(_os.environ.get("DB_POOL_MAX_IDLE", "0"))
+except ValueError:
+    _threads, _reuse = 1, 0
+if _threads > 1 and _reuse < 1:
+    _logging.getLogger("platform_admin.startup").warning(
+        "GUNICORN_THREADS=%s without DB_POOL_MAX_IDLE: threads without connection reuse were "
+        "measured 10x slower under load; set DB_POOL_MAX_IDLE=2 or GUNICORN_THREADS=1", _threads)
+
 # Broadcasts (0056): the paced sender, only when BROADCAST_SENDER_ENABLED=1 (default off).
 from platform_admin.services import broadcast_pump  # noqa: E402
 

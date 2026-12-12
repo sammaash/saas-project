@@ -1,0 +1,378 @@
+{
+ "what": "T1026 r5 load test, LOCAL and SYNTHETIC (not staging, not production)",
+ "why_not_staging": "the isolated staging database (saas-staging-isolated) is at roughly migration 0045 (32 tables; no dispatch, broadcast, booking or identity tables), so the current code cannot run there without first applying 0046-0064; that is a separate owner decision",
+ "setup": "Docker: postgres:16 (2 CPU, 2 GB, max_connections=100) with all 65 migrations + dev seed + scripts/perf_audit/seed_large_tenant.py (20,000 conversations, 600,000 messages, 0065 marks); python:3.12-slim (2 CPU, 2 GB) sharing its network namespace (loopback only) running gunicorn --workers 2 on scripts/perf_audit/serve.py with the branch code; client scripts/perf_audit/load_test.py in the same container (it competes for the same 2 CPUs, so absolute figures are pessimistic)",
+ "tenants": {
+  "large": "33333333-3333-4333-8333-333333333333 (Perf Large, synthetic)",
+  "small": "11111111-1111-4111-8111-111111111111 (dev seed)"
+ },
+ "runs": {
+  "threads1_pool0 / threads4_pool0 / threads4_pool2": "large tenant, 100 inboxes + 20 nav/s, 120 s",
+  "light_large_*": "large tenant, 10 inboxes + 2 nav/s, 60 s",
+  "small_*": "small tenant, 100 inboxes + 20 nav/s, 60 s"
+ },
+ "results": {
+  "light_large_t1": {
+   "config": {
+    "inboxes": 10,
+    "nav_rps": 2.0,
+    "duration_s": 60.0,
+    "poll_interval_s": 3.0
+   },
+   "page": {
+    "requests": 131,
+    "errors": 0,
+    "p50_ms": 73.8,
+    "p75_ms": 162.5,
+    "p95_ms": 201.7,
+    "max_ms": 356.6
+   },
+   "poll": {
+    "requests": 187,
+    "errors": 0,
+    "p50_ms": 37.5,
+    "p75_ms": 41.5,
+    "p95_ms": 68.5,
+    "max_ms": 199.9
+   },
+   "error_rate": 0.0,
+   "statuses": {
+    "200": 318
+   },
+   "db_connections": {
+    "peak": 2,
+    "samples": 29
+   },
+   "checks": {
+    "requests were made": true,
+    "page p95 <= 600 ms": true,
+    "poll p95 <= 30 ms": false,
+    "error rate < 0.5%": true,
+    "peak DB connections <= 70 (70% of 100)": true
+   },
+   "passed": false
+  },
+  "light_large_t4": {
+   "config": {
+    "inboxes": 10,
+    "nav_rps": 2.0,
+    "duration_s": 60.0,
+    "poll_interval_s": 3.0
+   },
+   "page": {
+    "requests": 131,
+    "errors": 0,
+    "p50_ms": 66.0,
+    "p75_ms": 151.2,
+    "p95_ms": 169.4,
+    "max_ms": 325.1
+   },
+   "poll": {
+    "requests": 188,
+    "errors": 0,
+    "p50_ms": 35.9,
+    "p75_ms": 40.0,
+    "p95_ms": 45.1,
+    "max_ms": 52.6
+   },
+   "error_rate": 0.0,
+   "statuses": {
+    "200": 319
+   },
+   "db_connections": {
+    "peak": 3,
+    "samples": 29
+   },
+   "checks": {
+    "requests were made": true,
+    "page p95 <= 600 ms": true,
+    "poll p95 <= 30 ms": false,
+    "error rate < 0.5%": true,
+    "peak DB connections <= 70 (70% of 100)": true
+   },
+   "passed": false
+  },
+  "light_large_t4p2": {
+   "config": {
+    "inboxes": 10,
+    "nav_rps": 2.0,
+    "duration_s": 60.0,
+    "poll_interval_s": 3.0
+   },
+   "page": {
+    "requests": 131,
+    "errors": 0,
+    "p50_ms": 51.4,
+    "p75_ms": 123.1,
+    "p95_ms": 144.1,
+    "max_ms": 309.2
+   },
+   "poll": {
+    "requests": 189,
+    "errors": 0,
+    "p50_ms": 17.6,
+    "p75_ms": 19.9,
+    "p95_ms": 24.3,
+    "max_ms": 32.0
+   },
+   "error_rate": 0.0,
+   "statuses": {
+    "200": 320
+   },
+   "db_connections": {
+    "peak": 5,
+    "samples": 29
+   },
+   "checks": {
+    "requests were made": true,
+    "page p95 <= 600 ms": true,
+    "poll p95 <= 30 ms": true,
+    "error rate < 0.5%": true,
+    "peak DB connections <= 70 (70% of 100)": true
+   },
+   "passed": true
+  },
+  "small_t1": {
+   "config": {
+    "inboxes": 100,
+    "nav_rps": 20.0,
+    "duration_s": 60.0,
+    "poll_interval_s": 3.0
+   },
+   "page": {
+    "requests": 1301,
+    "errors": 0,
+    "p50_ms": 64.6,
+    "p75_ms": 136.2,
+    "p95_ms": 1961.8,
+    "max_ms": 2700.7
+   },
+   "poll": {
+    "requests": 1782,
+    "errors": 0,
+    "p50_ms": 46.9,
+    "p75_ms": 90.6,
+    "p95_ms": 533.1,
+    "max_ms": 2585.7
+   },
+   "error_rate": 0.0,
+   "statuses": {
+    "200": 3083
+   },
+   "db_connections": {
+    "peak": 3,
+    "samples": 29
+   },
+   "checks": {
+    "requests were made": true,
+    "page p95 <= 600 ms": false,
+    "poll p95 <= 30 ms": false,
+    "error rate < 0.5%": true,
+    "peak DB connections <= 70 (70% of 100)": true
+   },
+   "passed": false
+  },
+  "small_t4": {
+   "config": {
+    "inboxes": 100,
+    "nav_rps": 20.0,
+    "duration_s": 60.0,
+    "poll_interval_s": 3.0
+   },
+   "page": {
+    "requests": 1301,
+    "errors": 0,
+    "p50_ms": 8353.3,
+    "p75_ms": 15488.8,
+    "p95_ms": 19994.1,
+    "max_ms": 21727.4
+   },
+   "poll": {
+    "requests": 442,
+    "errors": 0,
+    "p50_ms": 10309.3,
+    "p75_ms": 15576.7,
+    "p95_ms": 19836.2,
+    "max_ms": 21476.8
+   },
+   "error_rate": 0.0,
+   "statuses": {
+    "200": 1743
+   },
+   "db_connections": {
+    "peak": 9,
+    "samples": 28
+   },
+   "checks": {
+    "requests were made": true,
+    "page p95 <= 600 ms": false,
+    "poll p95 <= 30 ms": false,
+    "error rate < 0.5%": true,
+    "peak DB connections <= 70 (70% of 100)": true
+   },
+   "passed": false
+  },
+  "small_t4p2": {
+   "config": {
+    "inboxes": 100,
+    "nav_rps": 20.0,
+    "duration_s": 60.0,
+    "poll_interval_s": 3.0
+   },
+   "page": {
+    "requests": 1301,
+    "errors": 0,
+    "p50_ms": 16.6,
+    "p75_ms": 23.6,
+    "p95_ms": 33.6,
+    "max_ms": 223.1
+   },
+   "poll": {
+    "requests": 1892,
+    "errors": 0,
+    "p50_ms": 11.2,
+    "p75_ms": 13.0,
+    "p95_ms": 15.8,
+    "max_ms": 30.8
+   },
+   "error_rate": 0.0,
+   "statuses": {
+    "200": 3193
+   },
+   "db_connections": {
+    "peak": 5,
+    "samples": 29
+   },
+   "checks": {
+    "requests were made": true,
+    "page p95 <= 600 ms": true,
+    "poll p95 <= 30 ms": true,
+    "error rate < 0.5%": true,
+    "peak DB connections <= 70 (70% of 100)": true
+   },
+   "passed": true
+  },
+  "threads1_pool0": {
+   "config": {
+    "inboxes": 100,
+    "nav_rps": 20.0,
+    "duration_s": 120.0,
+    "poll_interval_s": 3.0
+   },
+   "page": {
+    "requests": 2501,
+    "errors": 0,
+    "p50_ms": 14778.7,
+    "p75_ms": 20728.8,
+    "p95_ms": 24127.1,
+    "max_ms": 24717.3
+   },
+   "poll": {
+    "requests": 775,
+    "errors": 0,
+    "p50_ms": 14722.1,
+    "p75_ms": 20133.6,
+    "p95_ms": 24038.5,
+    "max_ms": 24666.4
+   },
+   "error_rate": 0.0,
+   "statuses": {
+    "200": 3276
+   },
+   "db_connections": {
+    "peak": 3,
+    "samples": 58
+   },
+   "checks": {
+    "requests were made": true,
+    "page p95 <= 600 ms": false,
+    "poll p95 <= 30 ms": false,
+    "error rate < 0.5%": true,
+    "peak DB connections <= 70 (70% of 100)": true
+   },
+   "passed": false
+  },
+  "threads4_pool0": {
+   "config": {
+    "inboxes": 100,
+    "nav_rps": 20.0,
+    "duration_s": 120.0,
+    "poll_interval_s": 3.0
+   },
+   "page": {
+    "requests": 2501,
+    "errors": 2149,
+    "p50_ms": 30029.8,
+    "p75_ms": 30031.3,
+    "p95_ms": 30032.1,
+    "max_ms": 30065.4
+   },
+   "poll": {
+    "requests": 363,
+    "errors": 342,
+    "p50_ms": 30030.6,
+    "p75_ms": 30031.4,
+    "p95_ms": 30032.1,
+    "max_ms": 30043.9
+   },
+   "error_rate": 0.86976,
+   "statuses": {
+    "0": 2491,
+    "200": 373
+   },
+   "db_connections": {
+    "peak": 9,
+    "samples": 57
+   },
+   "checks": {
+    "requests were made": true,
+    "page p95 <= 600 ms": false,
+    "poll p95 <= 30 ms": false,
+    "error rate < 0.5%": false,
+    "peak DB connections <= 70 (70% of 100)": true
+   },
+   "passed": false
+  },
+  "threads4_pool2": {
+   "config": {
+    "inboxes": 100,
+    "nav_rps": 20.0,
+    "duration_s": 120.0,
+    "poll_interval_s": 3.0
+   },
+   "page": {
+    "requests": 2501,
+    "errors": 745,
+    "p50_ms": 21444.3,
+    "p75_ms": 30027.8,
+    "p95_ms": 30032.0,
+    "max_ms": 30049.1
+   },
+   "poll": {
+    "requests": 585,
+    "errors": 170,
+    "p50_ms": 22686.7,
+    "p75_ms": 30027.6,
+    "p95_ms": 30031.8,
+    "max_ms": 30036.9
+   },
+   "error_rate": 0.2965,
+   "statuses": {
+    "0": 915,
+    "200": 2171
+   },
+   "db_connections": {
+    "peak": 9,
+    "samples": 56
+   },
+   "checks": {
+    "requests were made": true,
+    "page p95 <= 600 ms": false,
+    "poll p95 <= 30 ms": false,
+    "error rate < 0.5%": false,
+    "peak DB connections <= 70 (70% of 100)": true
+   },
+   "passed": false
+  }
+ }
+}

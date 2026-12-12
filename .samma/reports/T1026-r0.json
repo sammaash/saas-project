@@ -1,0 +1,40 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1026",
+  "revision": 0,
+  "status": "completed",
+  "summary": "Stage 1 of the T1025 roadmap is implemented; this is not the whole T1026 scope.\n\nDone: gzip compression middleware (HTTP_COMPRESSION=0 disables it; pages stay no-store); 25-row server-side pagination for the tenant catalogue and quotations (variants and delivery state loaded only for the page; exports unchanged); inbox count query skips the latest-message lateral unless searching, and the unread badge and unread filter use EXISTS with identical semantics; inbox polling backs off from 3 s to 10 s when quiet and resets on change, focus or activity; Procfile now runs gunicorn gthread with 4 threads (GUNICORN_THREADS and WEB_CONCURRENCY override).\n\nNot done: connection pooling, open-conversation connection collapsing, shell-profile cache, inbox fragment refresh, moving AI/WhatsApp work off the web worker, admin dashboard pagination, additive last_inbound_at columns, and any real before/after timing at scale. Independent OpenAI review and staging deployment were not performed: this session has no OpenAI or staging access and deployment is outside the engineer role. Measurements in docs/performance/08_T1026_IMPLEMENTATION_REPORT.md are synthetic (static asset gzip sizes only); no p95/p75 claims are made.",
+  "changes": [
+    "platform_admin/compression.py",
+    "platform_admin/app.py",
+    "platform_admin/routes/tenant_dashboard.py",
+    "platform_admin/services/catalogue.py",
+    "platform_admin/services/quotations.py",
+    "platform_admin/services/customers.py",
+    "platform_admin/static/inbox.js",
+    "platform_admin/templates/tenant/catalogue.html",
+    "platform_admin/templates/tenant/quotations.html",
+    "platform_admin/templates/tenant/_pager.html",
+    "saas/tenant_admin.py",
+    "Procfile",
+    "tests/test_performance_t1026.py",
+    "docs/performance/08_T1026_IMPLEMENTATION_REPORT.md"
+  ],
+  "tests": [
+    {
+      "command": "python -m pytest -q tests/test_performance_t1026.py (PostgreSQL 16 test database, migrations applied)",
+      "passed": true,
+      "summary": "14 passed",
+      "output_tail": "14 passed, 10 subtests passed"
+    },
+    {
+      "command": "python -m pytest -q tests (full suite, PostgreSQL 16 test database)",
+      "passed": false,
+      "summary": "3669 passed, 228 skipped, 4 failed, 37 errors",
+      "output_tail": "4 failures in tests/test_saas_migration_runner.py also fail identically on the base commit (verified by stashing my changes). 37 errors are tests/test_migration_00xx_path.py: initdb for their own throwaway clusters fails in this root sandbox, same as T1025. No test touching changed code failed."
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "No migration. Threads change DB connection upper bound to workers x threads; set GUNICORN_THREADS=1 to restore old behaviour. Set HTTP_COMPRESSION=0 if the Railway edge already compresses. Production deployment needs explicit approval."
+}

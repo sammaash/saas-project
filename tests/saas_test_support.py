@@ -159,6 +159,9 @@ TENANT_SCOPED_TABLES: tuple[tuple[str, str], ...] = (
     # the audit is insert-only).
     ("customer_identity_aliases", "tenant_id"),
     ("customer_identity_merges", "tenant_id"),
+    # Migration 0065: derived newest inbound/outbound message time per conversation (backend
+    # only; no DELETE grant; written only by the deferred triggers on public.messages).
+    ("conversation_message_marks", "tenant_id"),
 )
 
 # Tables that the `authenticated` dashboard role holds no grant on at all, so a dashboard
@@ -236,6 +239,8 @@ AUTHENTICATED_INACCESSIBLE_TABLES = frozenset(
         # 0064: app_backend only.
         "customer_identity_aliases",
         "customer_identity_merges",
+        # 0065: app_backend only.
+        "conversation_message_marks",
     }
 )
 

@@ -1,0 +1,72 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1026",
+  "revision": 3,
+  "status": "completed",
+  "summary": "Why r2 did not clear: it changed only tests and the report, shipped none of the outstanding scope, produced no measured evidence and returned blocked, so the same scope/evidence findings were re-raised unchanged.\n\nr3 ships code and measured evidence. (1) P0-1: the unread badge and 'Unread' filter now use an identical but much cheaper predicate (newest message is inbound, outbound wins timestamp ties), proven equal by a differential test whose SQL was executed on PostgreSQL 16 here (0 mismatches over 1,501 and 4,151 randomized conversations). On the T1025 seed (20k conversations, 600k messages, loopback PG16, 20 runs) the badge went from 695.5/931.2 ms p50/p95 before T1026 and 508.0/635.5 ms in r0-r2 to 129.2/143.2 ms; the Unread filter from 628.9/802.7 ms (773.1/933.2 ms in r0-r2, a regression r3 removes) to 103.0/115.1 ms. (2) P1-4: a per-tenant shell profile cache (name + timezone only, TTL 60 s, failures not cached, lock-protected, invalidated on admin profile save) removes the per-render profile read used for the timezone; two inbox renders now read the profile once instead of three times. (3) P0-2 budget tests: 3,000-product catalogue and 5,000-row quotations pages render 26,443 B and 31,685 B of HTML (base 7b45579: 1,487,867 B and 3,378,633 B). (4) scripts/perf_audit/measure_queries.py reproduces every statement timing (loopback only, app_backend role, shipped predicate imported).\n\nStill not done and stated as such: the <=50 ms statement target is still missed by the badge (143 ms p95) and inbox page query (121 ms p95) at 20k conversations; closing it needs the P0-1c migration (owner decision). Also not done: P1-6 connection collapsing, P1-5 fragment refresh, P1-8 AI offload, admin pagination, CSS/JS splitting, web-vitals, staging load validation of gthread/DB_POOL_MAX_IDLE (pooling stays off by default). No migration, not deployed, PR not merged.",
+  "changes": [
+    "platform_admin/services/customers.py",
+    "platform_admin/routes/tenant_dashboard.py",
+    "platform_admin/routes/__init__.py",
+    "tests/test_performance_t1026.py",
+    "scripts/perf_audit/measure_queries.py",
+    "docs/performance/data/T1026_r3_query_timings.json",
+    "docs/performance/08_T1026_IMPLEMENTATION_REPORT.md",
+    ".samma/reports/T1026-r3.json"
+  ],
+  "tests": [
+    {
+      "command": "python -m pytest -q tests/test_performance_t1026.py",
+      "passed": true,
+      "summary": "34 passed, 3 skipped (DB-backed classes skip: no psycopg wheel installable in this sandbox)",
+      "output_tail": "34 passed, 3 skipped, 10 subtests passed"
+    },
+    {
+      "command": "python -m pytest -q tests (with an import-only psycopg stand-in on PYTHONPATH, not committed)",
+      "passed": false,
+      "summary": "1832 passed, 2084 skipped, 15 failed, 37 errors. The failed/error set is byte-identical to the same run on r2 (01720cd) before any r3 change: 15 failures come from the stand-in (tests that inspect real psycopg error classes/connect behaviour) and 37 errors are migration-path tests that need initdb as root. r3 adds 12 passing tests and no new failure.",
+      "output_tail": "15 failed, 1832 passed, 2084 skipped, 37 errors, 867 subtests passed"
+    },
+    {
+      "command": "psql: production old vs new unread SQL on randomized data (exact SQL of UnreadPredicateDifferentialTests)",
+      "passed": true,
+      "summary": "1501 conversations, 483 unread by both, 0 mismatches; second randomized set 4151 conversations, 1573 unread by both, 0 mismatches",
+      "output_tail": "1501|483|483|0"
+    },
+    {
+      "command": "SAAS_PERF_DB=postgresql://postgres@127.0.0.1:54329/saas_perf python scripts/perf_audit/measure_queries.py --runs 20",
+      "passed": true,
+      "summary": "Loopback PostgreSQL 16.15, T1025 seed, app_backend role. See docs/performance/data/T1026_r3_query_timings.json",
+      "output_tail": "unread badge r3 p50 129.2 p95 143.2 ms; Unread filter r3 p50 103.0 p95 115.1 ms"
+    }
+  ],
+  "findings_addressed": [
+    {
+      "title": "T1026 remains explicitly incomplete",
+      "action": "partially_fixed",
+      "reason": "Two more roadmap items shipped in code (P0-1 badge/filter predicate, P1-4 shell profile cache) plus the P0-2 HTML budget tests. Remaining items are listed in the report with the reason each is not done; P0-1c needs a migration decision."
+    },
+    {
+      "title": "Performance evidence still does not demonstrate requested targets",
+      "action": "partially_fixed",
+      "reason": "Measured before/after p50/p95 statement times on the T1025 20k-conversation seed and before/after HTML weights through the real routes, with a committed reproducible script. List-page HTML target (<=100 KB) is met; the <=50 ms statement p95 target is still missed (143 ms badge, 121 ms page) and is reported, not claimed."
+    },
+    {
+      "title": "Connection/concurrency changes are still not validated under realistic load",
+      "action": "rejected",
+      "reason": "Requires staging Postgres/pooler and a load generator; not available here. Risk is bounded: DB_POOL_MAX_IDLE defaults to 0 (unchanged behaviour) and GUNICORN_THREADS=1 restores the old model. r3 reduces per-render connections (shell profile cache), which lowers pressure but is not a substitute for the load test."
+    },
+    {
+      "title": "Independent review did not pass",
+      "action": "partially_fixed",
+      "reason": "r3 is a new code revision for independent re-review; the r0 Unread-filter regression (exists form slower than count) found while measuring is fixed."
+    },
+    {
+      "title": "Paginated quotation route test mocks away changed service behavior",
+      "action": "fixed",
+      "reason": "Fixed in r2 (QuotationServicePagingTests); unchanged."
+    }
+  ],
+  "blocked_reason": "",
+  "notes": "No migration. Not deployed; PR #57 not merged. DB-backed pytest classes were skipped in this session (no psycopg); their SQL was run directly against PostgreSQL 16 with psql. Production rollout still needs explicit approval and the staging steps in the runbook."
+}

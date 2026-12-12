@@ -1,0 +1,36 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1026",
+  "revision": 6,
+  "status": "completed",
+  "summary": "Revision 6 is a documentation fix for the r5 review (76.5, verdict comment, no critical/major findings). The top implementation table and the Revision 1 section of docs/performance/08_T1026_IMPLEMENTATION_REPORT.md still showed the r0-r4 threading defaults (GUNICORN_THREADS=4; 'safe starting defaults' 4 threads + DB_POOL_MAX_IDLE=2). Both now state the current r5 defaults (GUNICORN_THREADS=1, DB_POOL_MAX_IDLE=0, the pre-T1026 sync worker) and mark the earlier guidance as superseded, so the only operational guidance is runbook step 2: enable threads and connection reuse together after checking the pooler limit, roll back with GUNICORN_THREADS=1 / DB_POOL_MAX_IDLE=0. No code changed. The two other r5 findings (large-tenant capacity at the full target load, and staging validation) are open by design: the owner confirmed on 2026-12-12 that T1026 is Stage 1 and that they belong to follow-ups F2/F3/F4; the isolated staging database predates migration 0046, so a staging run first needs staging brought up to date (a separate task).",
+  "changes": [
+    "docs/performance/08_T1026_IMPLEMENTATION_REPORT.md: P1-7 row and Revision 1 defaults now state the r5 defaults and mark the old 4-thread guidance as superseded"
+  ],
+  "tests": [
+    {
+      "command": "no code change in r6; CI on r5 (6a06b9d) passed: isolation-tests 18m43s, ui-screenshots 5m49s",
+      "passed": true,
+      "summary": "Documentation-only revision; r5 test evidence unchanged."
+    }
+  ],
+  "findings_addressed": [
+    {
+      "title": "Report still contains stale Gunicorn threading guidance",
+      "action": "fixed",
+      "reason": "Top table and Revision 1 section updated to the r5 defaults; earlier 4-thread guidance explicitly marked superseded; the runbook is the single current guidance."
+    },
+    {
+      "title": "Large-tenant capacity target remains unmet in supplied load evidence",
+      "action": "rejected",
+      "reason": "Not claimed as met; owner-confirmed Stage 1 scope (2026-12-12) puts the capacity target in follow-ups F2/F3/F4. The report keeps the saturated numbers visible."
+    },
+    {
+      "title": "Staging validation is still absent",
+      "action": "rejected",
+      "reason": "Out of reach for this branch: the isolated staging database predates migration 0046, so staging must be brought current first (separate owner task). The runbook already forbids enabling threads, reuse or 0065 in production without that evidence."
+    }
+  ],
+  "blocked_reason": "",
+  "notes": "Owner decisions on 2026-12-12: Stage 1 split approved; staging allowed (but unusable as described)."
+}

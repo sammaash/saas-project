@@ -1,0 +1,149 @@
+{
+  "tenant": "33333333-3333-4333-8333-333333333333",
+  "results": [
+    {
+      "query": "unread badge (inbox_counts)",
+      "variant": "r4 + 0065: stored marks",
+      "runs": 40,
+      "p50_ms": 32.0,
+      "p95_ms": 35.8,
+      "max_ms": 37.6
+    },
+    {
+      "query": "'Unread' filter rows",
+      "variant": "r4 + 0065: stored marks",
+      "runs": 40,
+      "p50_ms": 19.4,
+      "p95_ms": 22.3,
+      "max_ms": 23.6
+    },
+    {
+      "query": "inbox page of 20",
+      "variant": "r3: lateral for every chat",
+      "runs": 40,
+      "p50_ms": 121.6,
+      "p95_ms": 171.8,
+      "max_ms": 185.0
+    },
+    {
+      "query": "inbox page of 20",
+      "variant": "r4 + 0065: page first",
+      "runs": 40,
+      "p50_ms": 49.3,
+      "p95_ms": 54.5,
+      "max_ms": 55.4
+    },
+    {
+      "query": "inbox page 500 (offset 9980)",
+      "variant": "r4 + 0065: page first",
+      "runs": 40,
+      "p50_ms": 39.2,
+      "p95_ms": 45.3,
+      "max_ms": 46.9
+    },
+    {
+      "query": "unread badge (inbox_counts)",
+      "variant": "before T1026: count",
+      "runs": 40,
+      "p50_ms": 733.3,
+      "p95_ms": 837.4,
+      "max_ms": 856.9
+    },
+    {
+      "query": "unread badge (inbox_counts)",
+      "variant": "r0-r2: exists",
+      "runs": 40,
+      "p50_ms": 509.5,
+      "p95_ms": 570.6,
+      "max_ms": 585.1
+    },
+    {
+      "query": "unread badge (inbox_counts)",
+      "variant": "r3: newest message",
+      "runs": 40,
+      "p50_ms": 131.7,
+      "p95_ms": 147.4,
+      "max_ms": 150.9
+    },
+    {
+      "query": "'Unread' filter rows",
+      "variant": "before T1026: count",
+      "runs": 40,
+      "p50_ms": 660.5,
+      "p95_ms": 725.4,
+      "max_ms": 744.2
+    },
+    {
+      "query": "'Unread' filter rows",
+      "variant": "r0-r2: exists",
+      "runs": 40,
+      "p50_ms": 756.1,
+      "p95_ms": 892.6,
+      "max_ms": 973.7
+    },
+    {
+      "query": "'Unread' filter rows",
+      "variant": "r3: newest message",
+      "runs": 40,
+      "p50_ms": 131.8,
+      "p95_ms": 139.2,
+      "max_ms": 139.7
+    },
+    {
+      "query": "inbox row count (no search)",
+      "variant": "before T1026: with lateral",
+      "runs": 40,
+      "p50_ms": 107.3,
+      "p95_ms": 129.1,
+      "max_ms": 135.5
+    },
+    {
+      "query": "inbox row count (no search)",
+      "variant": "T1026: no lateral",
+      "runs": 40,
+      "p50_ms": 14.9,
+      "p95_ms": 16.8,
+      "max_ms": 18.2
+    },
+    {
+      "query": "inbox page of 20",
+      "variant": "before T1026 (simplified)",
+      "runs": 40,
+      "p50_ms": 124.1,
+      "p95_ms": 134.1,
+      "max_ms": 137.5
+    },
+    {
+      "query": "tenant catalogue",
+      "variant": "before T1026: all 3,000",
+      "runs": 40,
+      "p50_ms": 1.8,
+      "p95_ms": 2.8,
+      "max_ms": 2.9
+    },
+    {
+      "query": "tenant catalogue",
+      "variant": "T1026: page of 26",
+      "runs": 40,
+      "p50_ms": 1.5,
+      "p95_ms": 2.1,
+      "max_ms": 2.4
+    },
+    {
+      "query": "tenant quotations",
+      "variant": "before T1026: all 5,000",
+      "runs": 40,
+      "p50_ms": 3.3,
+      "p95_ms": 3.5,
+      "max_ms": 4.1
+    },
+    {
+      "query": "tenant quotations",
+      "variant": "T1026: page of 26",
+      "runs": 40,
+      "p50_ms": 0.1,
+      "p95_ms": 0.2,
+      "max_ms": 0.2
+    }
+  ]
+}

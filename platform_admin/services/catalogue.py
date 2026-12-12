@@ -14,9 +14,14 @@ from .validation import ServiceError, translated
 from . import audit, validation as v
 
 
-def list_catalogue(settings: Settings, tenant_id: str) -> list[dict[str, Any]]:
+def list_catalogue(
+    settings: Settings, tenant_id: str, *, limit: int | None = None, offset: int = 0
+) -> list[dict[str, Any]]:
+    """The catalogue; with ``limit`` only one page of products (and their variants)."""
     with translated(), tenant_admin(tenant_id, settings.app_database_url) as ta:
-        return ta.list_catalogue()
+        if limit is None:
+            return ta.list_catalogue()
+        return ta.list_catalogue(limit=limit, offset=offset)
 
 
 def _product_values(form: dict[str, Any]) -> dict[str, Any]:

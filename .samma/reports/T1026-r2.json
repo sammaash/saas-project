@@ -1,0 +1,21 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1026",
+  "revision": 2,
+  "status": "blocked",
+  "summary": "Added unmocked service-level tests for the paged quotation path (real list_quotations and delivery_overview code with a recording cursor): LIMIT/OFFSET bound and clamped, tenant-scoped SQL, delivery state loaded only for the returned page's ids, unpaged path unchanged. Updated the implementation report with a Revision 2 section stating plainly that this remains a Stage 1 delivery.\n\nThe other review findings (remaining scope, staging load validation, p95/p75 evidence, independent OpenAI review, staging deployment) could not be done in this session: it has no staging, seeded-database, pooler or OpenAI access, and deploying is outside the engineer role. I did not claim them as done.",
+  "changes": ["tests/test_performance_t1026.py", "docs/performance/08_T1026_IMPLEMENTATION_REPORT.md"],
+  "tests": [
+    {"command": "pytest tests/test_performance_t1026.py -q", "passed": true, "summary": "22 passed, 2 skipped (DB-backed tests skipped: no PostgreSQL in this session)", "output_tail": "22 passed, 2 skipped, 10 subtests passed"},
+    {"command": "pytest tests -q", "passed": true, "summary": "1821 passed, 2090 skipped, 37 errors; the 37 errors are migration-path tests that need a PostgreSQL 16 server and occur identically without this change (1818 passed before)", "output_tail": "1821 passed, 2090 skipped, 37 errors, 870 subtests passed"}
+  ],
+  "findings_addressed": [
+    {"title": "Paginated quotation route test mocks away changed service behavior", "action": "fixed", "reason": "Added QuotationServicePagingTests exercising the real service SQL path and delivery_overview with page ids only."},
+    {"title": "T1026 remains explicitly incomplete", "action": "partially_fixed", "reason": "Report now states Stage 1 status explicitly and asks the owner to approve splitting the remaining items into follow-up tickets. The remaining items (pooling validation, per-request connection collapsing, shell-profile cache, inbox fragment refresh, AI offload, admin pagination, additive columns/indexes, CSS/JS splitting, web-vitals) are large, need staging/migration decisions, and were not implemented."},
+    {"title": "Connection/concurrency changes are still not validated under realistic load", "action": "rejected", "reason": "Cannot be validated here: no staging Postgres/pooler or load environment. Reuse stays off by default (DB_POOL_MAX_IDLE=0) and the report says defaults must not be set until staging evidence exists. Needs a staging run."},
+    {"title": "Performance evidence still does not demonstrate requested targets", "action": "rejected", "reason": "No seeded database or staging is available in this session, so no honest p95/p75 figures can be produced. None are claimed."},
+    {"title": "Independent review did not pass", "action": "partially_fixed", "reason": "The concrete code finding is fixed; scope and evidence findings need owner decision and staging access."}
+  ],
+  "blocked_reason": "Owner decision needed: approve splitting the remaining T1026 scope into follow-up tickets (Stage 2), and provide staging (Postgres/pooler, seeded data) plus OpenAI review access, so load validation, p95/p75 evidence, independent review and staging deployment can be done.",
+  "notes": "No migration. DB-backed tests were skipped in this session (no PostgreSQL). Production deployment still requires explicit approval."
+}
