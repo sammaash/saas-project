@@ -1,11 +1,13 @@
 """PERFORMANCE AUDIT (T1025): same instrumentation as measure_routes.py for the platform-admin console
 (including Bot Studio). Loopback DB only; needs a fake local platform_admins row."""
 import json, os, sys, time, statistics, re
-from urllib.parse import urlsplit
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+from _guard import require_loopback
+APP = require_loopback(os.environ.get("SAAS_APP_DB", ""), "SAAS_APP_DB")
+PLAT = require_loopback(os.environ.get("SAAS_PLAT_DB", ""), "SAAS_PLAT_DB")
 sys.path.insert(0, os.getcwd())
 import psycopg
-APP = os.environ["SAAS_APP_DB"]; PLAT = os.environ["SAAS_PLAT_DB"]
-for u in (APP, PLAT): assert urlsplit(u).hostname in ("127.0.0.1", "localhost")
 stats = {"conn": 0, "q": 0}
 _c = psycopg.connect
 def connect(*a, **k): stats["conn"] += 1; return _c(*a, **k)

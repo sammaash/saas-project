@@ -1,7 +1,19 @@
 -- PERFORMANCE AUDIT (T1025): synthetic, fake-data-only seed for a THROWAWAY LOCAL database.
--- Never run against a real database. Creates tenant "Perf Large" (33333333-...) with
+-- Never run against a real database. Load ONLY via seed_large_tenant.py (loopback check + session guard).
+-- As a second line of defence, the guard block below aborts unless the session sets perf.allow_seed
+-- AND the server address is loopback / a unix socket. Creates tenant "Perf Large" (33333333-...) with
 -- 20k customers/conversations, 600k messages, 5k quotations, 3k products. Owner = seeded dev owner.
 begin;
+do $guard$
+begin
+  if coalesce(current_setting('perf.allow_seed', true), '') <> 'yes-local-throwaway' then
+    raise exception 'seed_large_tenant.sql refused: use scripts/perf_audit/seed_large_tenant.py';
+  end if;
+  if inet_server_addr() is not null and not (inet_server_addr() <<= '127.0.0.0/8'::inet or inet_server_addr() = '::1'::inet) then
+    raise exception 'seed_large_tenant.sql refused: server is not loopback';
+  end if;
+end
+$guard$;
 insert into tenants (id,name,slug,status) values ('33333333-3333-4333-8333-333333333333','Perf Large','perf-large','active') on conflict do nothing;
 insert into tenant_users (tenant_id,user_id,role,status) values ('33333333-3333-4333-8333-333333333333','aaaaaaaa-0000-4000-8000-000000000001','owner','active') on conflict do nothing;
 insert into tenant_channels (id,tenant_id,channel_type,phone_number_id,waba_id,display_phone_number,status,is_default)

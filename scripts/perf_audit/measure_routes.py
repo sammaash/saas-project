@@ -10,14 +10,15 @@ Usage (the local app_backend password comes from ~/.pgpass or PGPASSWORD; never 
        python scripts/perf_audit/measure_routes.py > out.json
 """
 import json, os, re, statistics, sys, time, uuid
-from urllib.parse import urlsplit
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+from _guard import require_loopback
+URL = require_loopback(os.environ.get("SAAS_APP_DB", ""), "SAAS_APP_DB")
 sys.path.insert(0, os.getcwd())
 import psycopg
 from platform_admin.app import create_app
 from platform_admin.config import Settings
 
-URL = os.environ["SAAS_APP_DB"]
-assert urlsplit(URL).hostname in ("127.0.0.1", "localhost"), "loopback only"
 
 stats = {"conn": 0, "conn_ms": 0.0, "q": 0, "q_ms": 0.0, "slow": []}
 _orig_connect = psycopg.connect

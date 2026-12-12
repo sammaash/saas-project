@@ -41,4 +41,4 @@ the real Flask app, 2 gunicorn workers (as in the `Procfile`) and headless Chrom
   user whose previous click was more than 5 s ago.
 
 Re-run: see `scripts/perf_audit/` (`seed_large_tenant.sql`, `measure_routes.py`, `measure_admin.py`,
-`serve.py`, `measure_browser.js`). Every script refuses a non-loopback database.
+`serve.py`, `measure_browser.js`). Every script refuses a non-loopback database with an explicit check (not `assert`). Load the large seed only via `seed_large_tenant.py --i-understand-this-is-a-throwaway-local-db` (raw `psql -f` aborts on a SQL-level guard).
