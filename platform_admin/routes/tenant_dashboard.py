@@ -153,9 +153,9 @@ def _unread_total(tenant_id: str) -> int:
     settings = context().settings
     if not tenant_id or not getattr(settings, "app_database_url", None):
         return 0
-    override = g.get("chat_unread_override")  # this request's own inbox_counts (never kept)
-    if override is not None:
-        return override
+    override = g.get("chat_unread_override")  # (tenant_id, value): this request's own inbox_counts
+    if override is not None and str(override[0]) == str(tenant_id):  # never kept, never cross-tenant
+        return override[1]
     now = time.monotonic()
     cached = _UNREAD_CACHE.get(tenant_id)
     if cached and now - cached[1] < _UNREAD_TTL_SECONDS:
@@ -717,7 +717,7 @@ def _inbox_context(settings, selected_id: str | None) -> dict:
     if counts is not None:
         # The badge in the shell is the same figure (same query, same tenant, same request):
         # reuse it for this request only instead of opening another connection for it.
-        g.chat_unread_override = counts["unread"]
+        g.chat_unread_override = (str(g.tenant_id), counts["unread"])
     # Fill the shell's per-process display cache now, on this connection, instead of on a new one
     # while the template renders (same cache, same 30 s rule; a failure hides the area as before).
     _bookings_state(g.tenant_id)

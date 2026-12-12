@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import re
 import time
 import unittest
 import urllib.error
@@ -381,7 +382,9 @@ class PasswordSetupFlowTests(unittest.TestCase):
             token = self._csrf()
             response = self.client.post("/t/forgot-password", data={"csrf_token": token, "email": email})
             self.assertEqual(response.status_code, 200)
-            answers.append(response.get_data(as_text=True))
+            # The CSRF field is masked afresh on every render (T1029), so compare without it.
+            answers.append(re.sub(r'name="csrf_token" value="[^"]*"', 'name="csrf_token" value=""',
+                                  response.get_data(as_text=True)))
         self.assertEqual(answers[0], answers[1], "the page must be identical for both emails")
         self.assertIn("If an account exists", answers[0])
         self.assertEqual(self.claims, ["owner@bakery.test", "missing@bakery.test"])

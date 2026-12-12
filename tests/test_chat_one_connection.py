@@ -440,9 +440,14 @@ class ChatOneConnectionTests(unittest.TestCase):
             g.tenant_id = TENANT_ONE_ID
             with self._failing(customers_service, "inbox_counts"):
                 self.assertEqual(td._unread_total(TENANT_ONE_ID), 0)
-            g.chat_unread_override = 7  # this request's own figure: no read at all
+            g.chat_unread_override = (TENANT_ONE_ID, 7)  # this request's own figure: no read at all
             with patch.object(customers_service, "inbox_counts", side_effect=AssertionError("no read")):
                 self.assertEqual(td._unread_total(TENANT_ONE_ID), 7)
+            # an override that belongs to another tenant is never used for this one
+            with patch.object(customers_service, "inbox_counts", return_value={"unread": 2}) as other:
+                self.assertEqual(td._unread_total(TENANT_TWO_ID), 2)
+                other.assert_called_once()
+            _cold_caches()
         # and the next request, after the failure, shows the real badge again
         _cold_caches()
         _, after = self._get(self._chat_url())
@@ -618,30 +623,32 @@ class ChatOneConnectionWithoutMigration0065Tests(ChatOneConnectionTests):
             present = conn.execute("select to_regclass('public.conversation_message_marks')").fetchone()[0]
             if present is None:
                 raise unittest.SkipTest("migration 0065 is not applied to this test database")
-            cls.restore_needed = True
             with conn.transaction():
                 for statement in _ROLLBACK_0065:
                     conn.execute(statement)
+            # Registered the moment 0065 is gone (the drop is one transaction, so a failure above
+            # leaves it in place): any later setup failure still restores it, as class cleanups run
+            # even when setUpClass raises.
+            cls._admin_url = admin_url
+            cls.restore_needed = True
+            cls.addClassCleanup(cls._restore_0065)
             assert conn.execute("select to_regclass('public.conversation_message_marks')").fetchone()[0] is None
         cls._admin_url = admin_url
         return admin_url, app_url
 
     @classmethod
-    def tearDownClass(cls):
-        try:
-            if getattr(cls, "admin", None) is not None:
-                super().tearDownClass()  # removes the fixtures first, so the backfill sees none
-        finally:
-            if cls.restore_needed:
-                import psycopg  # noqa: PLC0415
-                from pathlib import Path  # noqa: PLC0415
+    def _restore_0065(cls):
+        if not cls.restore_needed:
+            return
+        import psycopg  # noqa: PLC0415
+        from pathlib import Path  # noqa: PLC0415
 
-                sql = (Path(__file__).resolve().parent.parent / "db" / "migrations"
-                       / "0065_conversation_message_marks.sql").read_text(encoding="utf-8")
-                with psycopg.connect(cls._admin_url) as conn:
-                    psycopg.ClientCursor(conn).execute(sql)  # simple protocol: a multi-statement script
-                    conn.commit()
-                cls.restore_needed = False
+        sql = (Path(__file__).resolve().parent.parent / "db" / "migrations"
+               / "0065_conversation_message_marks.sql").read_text(encoding="utf-8")
+        with psycopg.connect(cls._admin_url) as conn:
+            psycopg.ClientCursor(conn).execute(sql)  # simple protocol: a multi-statement script
+            conn.commit()
+        cls.restore_needed = False
 
     def test_the_database_really_has_no_marks_table_and_the_probe_falls_back(self):
         from platform_admin.services import customers as customers_service  # noqa: PLC0415
