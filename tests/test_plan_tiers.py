@@ -74,6 +74,10 @@ class PlanFixtureMixin:
 
     def _plan_fixture_setup(self):
         self._saved = {}
+        with superuser() as cur:                 # other suites leave counters behind: start clean
+            cur.execute("delete from public.tenant_usage_events where tenant_id = any(%s)",
+                        ([T1, T2],))
+        usage.reset_availability()
         self.addCleanup(self._plan_fixture_cleanup)
 
     def _plan_fixture_cleanup(self):

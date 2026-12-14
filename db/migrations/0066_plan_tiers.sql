@@ -70,7 +70,9 @@ on conflict (code) do update
 -- 3. Usage events
 -- ---------------------------------------------------------------------------
 create table public.tenant_usage_events (
-  id          bigint      generated always as identity primary key,
+  -- uuid, not an identity column: an identity sequence would receive the Data API roles' default
+  -- privileges (the 0041 leak), and no other tenant table here owns a sequence.
+  id          uuid        primary key default gen_random_uuid(),
   tenant_id   uuid        not null references public.tenants (id) on delete cascade,
   metric      text        not null,
   period      text        not null,

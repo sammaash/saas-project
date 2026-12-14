@@ -151,6 +151,8 @@ class _Migration0066PathTests:
         self.assertEqual(self._q(db, "select string_agg(privilege_type, ',' order by privilege_type) from "
                                      "information_schema.role_table_grants where table_name = "
                                      "'tenant_usage_events' and grantee = 'app_backend'"), [("INSERT,SELECT",)])
+        self.assertEqual(self._q(db, "select count(*) from pg_class where relkind = 'S' and relname like "
+                                     "'tenant_usage_events%%'"), [(0,)])     # no sequence for the exposed roles
         self.assertEqual(self._q(db, "select count(*) from information_schema.role_table_grants where "
                                      "table_name = 'tenant_usage_events' and grantee in ('anon', "
                                      "'authenticated', 'service_role', 'PUBLIC')"), [(0,)])
