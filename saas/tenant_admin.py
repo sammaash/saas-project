@@ -15,7 +15,7 @@ import contextlib
 from decimal import Decimal
 from typing import Any, Iterator
 
-from . import variant_resolver
+from . import paging, variant_resolver
 from .tenant_context import tenant_transaction
 
 SETTINGS_JSON_COLUMNS = ("business_rules", "bot_persona", "business_hours", "configuration")
@@ -156,6 +156,101 @@ class TenantAdmin:
         for product in products:
             product["variants"] = by_product.get(product["id"], [])
         return products
+
+    def list_catalogue_page(
+        self,
+        token: str | None,
+        size: int,
+        *,
+        search: str = "",
+        status: str = "",
+        category: str = "",
+    ) -> paging.Page:
+        """One keyset page of products (with their variants), filtered in SQL.
+
+        Same order as ``list_catalogue`` (``sort_order, name``, then ``id`` so the order is
+        total). ``search`` matches the product name, category or a variant SKU anywhere in
+        the tenant's catalogue; ``status`` is ``shown``/``hidden``; ``category`` is exact.
+        Variants are read only for the products on the page.
+        """
+        keys = [paging.Key("sort_order", "bigint", "asc"), paging.Key("name", "text", "asc"),
+                paging.Key("id", "uuid", "asc")]
+        pq = paging.PageQuery(keys, token, size)
+        where = ""
+        params: list[Any] = []
+        if search:
+            like = "%" + search.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            where += (
+                " and (lower(name) like %s or lower(coalesce(category, '')) like %s or exists ("
+                "select 1 from public.product_variants sv where sv.tenant_id = app.current_tenant_id() "
+                "and sv.product_id = public.products.id and lower(coalesce(sv.sku, '')) like %s))"
+            )
+            params.extend([like, like, like])
+        if status in ("shown", "hidden"):
+            where += " and is_active = %s"
+            params.append(status == "shown")
+        if category:
+            where += " and coalesce(category, '') = %s"
+            params.append(category)
+        products = self._all(
+            "select id, name, description, category, sort_order, attributes, is_active "
+            f"{pq.select} from public.products where tenant_id = app.current_tenant_id() "
+            f"{where} {pq.where} {pq.order} limit %s",
+            (*params, *pq.params, pq.fetch),
+        )
+        page = pq.finish(products)
+        self._attach_variants(page.rows)
+        return page
+
+    def _attach_variants(self, products: list[dict[str, Any]]) -> None:
+        variants = self._all(
+            "select id, product_id, code, name, price, attributes, sort_order, is_active, "
+            "sku, availability, stock_quantity, reorder_level "
+            "from public.product_variants where tenant_id = app.current_tenant_id() "
+            "and product_id = any(%s) order by sort_order, name, id",
+            ([product["id"] for product in products],),
+        ) if products else []
+        by_product: dict[Any, list[dict[str, Any]]] = {}
+        for variant in variants:
+            by_product.setdefault(variant["product_id"], []).append(variant)
+        for product in products:
+            product["variants"] = by_product.get(product["id"], [])
+
+    def get_catalogue_product(self, product_id: str) -> dict[str, Any] | None:
+        """One product with its variants (tenant-scoped; None for another tenant's id)."""
+        product = self.get_product(product_id)
+        if product is not None:
+            self._attach_variants([product])
+        return product
+
+    def catalogue_categories(self, limit: int = 200) -> list[str]:
+        """The tenant's distinct categories (at most ``limit``), for the filter and suggestions."""
+        self._cursor.execute(
+            "select distinct btrim(category) from public.products "
+            "where tenant_id = app.current_tenant_id() and btrim(coalesce(category, '')) <> '' "
+            "order by 1 limit %s",
+            (int(limit),),
+        )
+        return [row[0] for row in self._cursor.fetchall()]
+
+    def count_shown_products(self) -> int:
+        self._cursor.execute(
+            "select count(*) from public.products "
+            "where tenant_id = app.current_tenant_id() and is_active"
+        )
+        return int(self._cursor.fetchone()[0])
+
+    def restock_waiting_for(self, product_ids: list[str]) -> dict[str, int]:
+        """Customers waiting for a back-in-stock message, for just these products."""
+        if not product_ids:
+            return {}
+        self._cursor.execute(
+            "select product_id, count(*) from public.restock_subscriptions "
+            "where tenant_id = app.current_tenant_id() and product_id = any(%s) "
+            "and status in ('offered', 'subscribed', 'sending') group by product_id",
+            (product_ids,),
+        )
+        return {str(row[0]): int(row[1]) for row in self._cursor.fetchall()}
 
     def get_product(self, product_id: str) -> dict[str, Any] | None:
         return self._one(

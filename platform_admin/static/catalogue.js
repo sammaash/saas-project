@@ -1,4 +1,4 @@
-/* Catalogue workspace: live filtering, bulk selection, add-option rows and delete confirmation.
+/* Catalogue workspace: filters, bulk selection, add-option rows and delete confirmation.
  * Everything here is an enhancement: without JavaScript the filters submit as a GET form and
  * every delete goes through the server's confirmation page. The server always requires
  * confirm=yes before deleting anything.
@@ -9,42 +9,22 @@
   function $(selector, root) { return (root || document).querySelector(selector); }
   function $all(selector, root) { return Array.prototype.slice.call((root || document).querySelectorAll(selector)); }
 
-  /* ---- Live filter ------------------------------------------------------------------ */
+  /* ---- Filter ------------------------------------------------------------------------
+   * The search and filters run on the server over the whole catalogue (one page is shown at
+   * a time), so the form is always a plain GET. The two drop-downs just submit it. */
   function initFilter() {
     var form = $("[data-cw-filter]");
     if (!form) { return; }
-    var q = $("[data-cw-q]", form), status = $("[data-cw-status]", form), category = $("[data-cw-category]", form);
-    var count = $("[data-cw-count]"), empty = $("[data-cw-empty]");
-    var products = $all("[data-cw-product]");
     var noJs = $("[data-cw-nojs]", form);
     if (noJs) { noJs.hidden = true; }
-
-    function apply() {
-      var text = (q.value || "").trim().toLowerCase();
-      var wanted = status.value, cat = category.value, visible = 0;
-      products.forEach(function (card) {
-        var ok = (!text || card.getAttribute("data-search").indexOf(text) !== -1) &&
-          (!wanted || (wanted === "shown") === (card.getAttribute("data-shown") === "1")) &&
-          (!cat || card.getAttribute("data-category") === cat);
-        card.hidden = !ok;
-        if (ok) { visible += 1; }
-      });
-      if (count) { count.textContent = "Showing " + visible + " of " + products.length + " products."; }
-      if (empty) { empty.hidden = visible !== 0; }
-      updateBulk();
-    }
-    form.addEventListener("submit", function (event) { event.preventDefault(); apply(); });
-    [q, status, category].forEach(function (el) {
-      el.addEventListener("input", apply);
-      el.addEventListener("change", apply);
+    [$("[data-cw-status]", form), $("[data-cw-category]", form)].forEach(function (el) {
+      if (el) { el.addEventListener("change", function () { form.submit(); }); }
     });
   }
 
   /* ---- Bulk selection ---------------------------------------------------------------- */
   function picks() { return $all("[data-cw-pick]"); }
-  function visiblePicks() {
-    return picks().filter(function (box) { return !box.closest("[data-cw-product]").hidden; });
-  }
+  function visiblePicks() { return picks(); }
   function updateBulk() {
     var bar = $("[data-cw-bulk]");
     if (!bar) { return; }

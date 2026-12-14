@@ -1,10 +1,10 @@
 {% extends "base.html" %}
-{% from "_macros.html" import csrf_field %}
+{% from "_macros.html" import csrf_field, pager %}
 {% block content %}
 <h1>Operational alerts</h1>
 <p>Filter:
   {% for s in states %}
-    <a href="{{ url_for('admin.operational_alerts', state=s) }}">{{ s }}</a>
+    <a href="{{ url_for('admin.operational_alerts', state=s, page_size=request.args.get('page_size')) }}">{{ s }}</a>
   {% endfor %}</p>
 <p class="muted">Acknowledging stops repeat notifications; resolving closes the alert (a new occurrence opens a new one).
 Alerts carry codes, counts and times only.</p>
@@ -38,4 +38,5 @@ Alerts carry codes, counts and times only.</p>
   </tr>
   {% else %}<tr><td colspan="10" class="muted">No alerts.</td></tr>{% endfor %}
 </table>
+{{ pager(page, noun='alerts') }}
 {% endblock %}

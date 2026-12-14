@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_macros.html" import pager %}
 {% block content %}
 <div class="page-head">
   <div><h1>Businesses</h1><p>Every business (tenant) on the platform. Open one to work on its assistant, conversations and settings.</p></div>
@@ -9,7 +10,7 @@
 </div>
 <nav class="tabs" aria-label="Filter by status">
   {% for s in ['', 'draft', 'active', 'suspended', 'inactive'] %}
-    <a href="{{ url_for('admin.tenants', status=s) }}" class="{{ 'active' if (status or '') == s else '' }}">{{ (s or 'all') | title }}</a>
+    <a href="{{ url_for('admin.tenants', status=s, page_size=request.args.get('page_size')) }}" class="{{ 'active' if (status or '') == s else '' }}">{{ (s or 'all') | title }}</a>
   {% endfor %}
 </nav>
 <table>
@@ -24,4 +25,5 @@
   </tr>
   {% else %}<tr><td colspan="9" class="muted">No tenants yet.</td></tr>{% endfor %}
 </table>
+{{ pager(page, noun='businesses') }}
 {% endblock %}

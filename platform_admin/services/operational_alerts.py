@@ -23,6 +23,15 @@ def list_alerts(settings: Settings, admin_id: str, state: str | None) -> list[di
         return platform.list_operational_alerts(admin_id, state, 200, url=settings.platform_database_url)
 
 
+def list_alerts_page(settings: Settings, admin_id: str, state: str | None, token: str | None,
+                     size: int) -> Any:
+    if state not in STATES:
+        state = "unresolved"
+    with v.translated():
+        return platform.list_operational_alerts_page(admin_id, state, token, size,
+                                                     url=settings.platform_database_url)
+
+
 def acknowledge(settings: Settings, admin_id: str, alert_id: Any) -> None:
     alert_id = v.uuid_value(alert_id, "Alert")
     with v.translated():

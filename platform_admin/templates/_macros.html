@@ -44,3 +44,16 @@
 </nav>
 {% endif %}
 {% endmacro %}
+
+{# Newer / Older links for a keyset page (saas/paging.py). Every current query argument
+   (filters, search, page_size) is kept; only the cursor changes. #}
+{% macro pager(page, newer_label='Newer', older_label='Older', noun='rows') %}
+{% set keep = request.args.to_dict() %}
+{% set _a = keep.pop('cursor', None) %}{% set _b = keep.pop('page', None) %}
+{% set base = dict(request.view_args or {}, **keep) %}
+<nav class="pagination" aria-label="Pages">
+  {% if page.newer %}<a rel="prev" href="{{ url_for(request.endpoint, **dict(base, cursor=page.newer)) }}">&larr; {{ newer_label }}</a>{% endif %}
+  <span class="muted">{{ page.rows | length }} {{ noun }} on this page</span>
+  {% if page.older %}<a rel="next" href="{{ url_for(request.endpoint, **dict(base, cursor=page.older)) }}">{{ older_label }} &rarr;</a>{% endif %}
+</nav>
+{% endmacro %}
