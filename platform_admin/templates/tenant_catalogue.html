@@ -266,7 +266,7 @@
 <p class="muted" data-cw-count aria-live="polite">{{ page.rows | length }} product{{ 's' if page.rows | length != 1 else '' }} on this page.</p>
 {{ pager(page, newer_label='Previous', older_label='Next', noun='products') }}
 {% else %}
-{% if query or status or category %}<section class="card empty-state"><h3>No products match</h3><p class="muted">Try another search or clear the filters.</p></section>
+{% if query or status or category %}<section class="card empty-state" data-cw-empty><h3>No products match</h3><p class="muted">Try another search or clear the filters.</p></section>
 {% else %}<section class="card empty-state"><h3>No products yet</h3><p class="muted">Add your first product above, or import a workbook.</p></section>{% endif %}
 {% endif %}
 
