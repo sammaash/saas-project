@@ -1,0 +1,31 @@
+{#- Usage card (T1032): plan, each limit, used this month, reset date. Shown only while plan limits
+    are on (PLAN_ENFORCEMENT). Limits are SOFT: customers are served above 100%. -#}
+{#- A <progress> element, not an inline style: the page's CSP allows no inline styles. -#}
+{% macro bar(used, limit) %}{% if limit %}{% set pct = ((used * 100 / limit)|round|int) %}<progress class="usage-bar {{ 'over' if used > limit else ('warn' if pct >= 80 else '') }}" max="100" value="{{ [pct, 100]|min }}" aria-label="{{ pct }}% used">{{ pct }}%</progress>{% endif %}{% endmacro %}
+{% if usage and usage.enforced %}
+<div class="card" id="usage" data-usage-card>
+  <h2>Plan and usage</h2>
+  <p>Your plan: <strong>{{ usage.plan.name }}</strong>{% if usage.plan.founding %} <span class="badge ok">Founding customer: 30% off for 12 months</span>{% endif %}</p>
+  <p class="muted">Monthly counters reset on {{ usage.resets_on.strftime('%d %b %Y') }} ({{ usage.period }} so far).</p>
+  <table>
+    <thead><tr><th>What</th><th>Used</th><th>Limit</th></tr></thead>
+    <tbody>
+      {% for m in usage.metrics %}
+      <tr data-usage-row="{{ m.metric }}">
+        <td>{{ m.label }} <span class="muted">this month</span></td>
+        <td>{{ '{:,}'.format(m.used) }}{{ bar(m.used, m.limit) }}</td>
+        <td>{% if m.limit is none %}Unlimited{% elif m.limit == 0 %}Not included{% else %}{{ '{:,}'.format(m.limit) }}{% endif %}{% if m.state == 'over' %} <span class="badge bad">{{ '{:,}'.format(m.overage) }} over</span>{% endif %}</td>
+      </tr>
+      {% endfor %}
+      {% for c in usage.caps %}
+      <tr data-usage-row="{{ c.key }}">
+        <td>{{ c.label }}</td>
+        <td>{{ '{:,}'.format(c.used) }}{{ bar(c.used, c.limit) }}</td>
+        <td>{% if c.limit is none %}Unlimited{% else %}{{ '{:,}'.format(c.limit) }}{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p class="muted">Going over a monthly limit never stops your customers being served. Need more AI replies? Upgrade, or ask your Samma contact for extra replies at KES {{ usage.extra_replies_price }} per 1,000. Seats and products stop at the limit for NEW ones only; nothing you have is deleted or hidden.</p>
+</div>
+{% endif %}

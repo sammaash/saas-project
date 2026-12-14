@@ -6,6 +6,23 @@
 {% if data.subscription %}
 <p>Plan: {{ data.subscription.plan_name }} &middot; Status: {{ data.subscription.status }} &middot; Billing: {{ data.subscription.billing_method }}</p>
 {% else %}<p class="muted">No live subscription.</p>{% endif %}
+{% if data.usage %}
+<div class="card" data-admin-usage>
+  <h3>Usage this month ({{ data.usage.period }})</h3>
+  <p class="muted">Plan limits are {{ 'ON' if data.usage.enforced else 'OFF (PLAN_ENFORCEMENT)' }}. Billing is manual: nothing here charges anyone.{% if data.usage.plan.founding %} Founding tenant (30% off for 12 months, display only).{% endif %}</p>
+  <table>
+    <thead><tr><th>Metric</th><th>Used</th><th>Limit</th><th>Overage</th></tr></thead>
+    <tbody>
+      {% for m in data.usage.metrics %}
+      <tr data-admin-usage-row="{{ m.metric }}"><td>{{ m.label }}</td><td>{{ m.used }}</td><td>{{ 'Unlimited' if m.limit is none else m.limit }}</td><td>{{ m.overage }}</td></tr>
+      {% endfor %}
+      {% for c in data.usage.caps %}
+      <tr><td>{{ c.label }}</td><td>{{ c.used }}</td><td>{{ 'Unlimited' if c.limit is none else c.limit }}</td><td>&mdash;</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
 <form method="post" class="card narrow">
   {{ csrf_field() }}
   <label>Plan <select name="plan_id">{% for p in data.plans %}<option value="{{ p.id }}">{{ p.name }}</option>{% endfor %}</select></label>

@@ -40,6 +40,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from psycopg.types.json import Jsonb
 
+from saas import plans, usage
 from saas.tenant_context import tenant_transaction
 
 from ..config import Settings
@@ -770,6 +771,9 @@ def _settle(settings: Settings, tenant_id: str, recipient_id: str, *, status: st
             "and status = 'sending'",
             (status, skip_reason, message_id, wamid, (error_code or None) and error_code[:100],
              (error_message or None) and error_message[:500], status, recipient_id))
+        if status == "sent" and cursor.rowcount == 1:
+            # One broadcast recipient reached: counted once (the recipient id is the key).
+            usage.record_in_safely(cursor, usage.BROADCAST_RECIPIENTS, f"broadcast:{recipient_id}")
 
 
 def send_next(settings: Settings, tenant_id: str, *, send_template: Callable[..., str],
@@ -815,7 +819,13 @@ def send_next(settings: Settings, tenant_id: str, *, send_template: Callable[...
         return SendResult(broadcast_id, "waiting", claim["wait"])
     recipient_id = claim["id"]
 
-    # Re-check everything that can change after confirmation, just before the send.
+    # Re-check everything that can change after confirmation, just before the send. The plan is
+    # one of them: a downgrade skips (and logs) every queued recipient, nothing is sent.
+    if not plans.worker_allows(tenant_id, plans.BROADCASTS, settings.app_database_url,
+                               what="broadcast message"):
+        _settle(settings, tenant_id, recipient_id, status="skipped",
+                skip_reason=plans.SKIP_REASON)
+        return SendResult(broadcast_id, "skipped", plans.SKIP_REASON)
     template = templates.get_template(settings, tenant_id, str(broadcast["template_id"]))
     if not is_sendable(template):
         _settle(settings, tenant_id, recipient_id, status="skipped",

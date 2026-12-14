@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from urllib.parse import parse_qs, urlsplit
 
 from platform_admin.app import create_app
+from saas import plans
 from platform_admin.auth import AuthError, Authenticator, Identity
 from platform_admin.config import (
     ConfigError,
@@ -225,6 +226,12 @@ def main(environ: dict[str, str] | None = None) -> int:
         )
         return 2
 
+    # The UI checks exercise plan limits (the upgrade screen, the lock in the navigation and the
+    # Usage card), so this LOCAL-ONLY server enforces them unless the caller chose otherwise, and
+    # it reads the plan on every request so a plan change shows at once. Production
+    # (railway_app) never goes through here: there the switch is the deployment's own env.
+    os.environ.setdefault("PLAN_ENFORCEMENT", "1")
+    plans.set_cache_ttl(0)
     print(
         f"Local development dashboard: http://{LOCAL_DEV_HOST}:{LOCAL_DEV_PORT}",
         flush=True,

@@ -14,6 +14,8 @@
     <dt>Currency</dt><dd>{{ profile.settings.currency or '—' }}</dd>
   </dl>
 </div>
+{% include "tenant/_usage_notices.html" %}
+{% include "tenant/_usage_card.html" %}
 {#- Audit F-007: these details are set up by the Samma team during onboarding (they change prices,
     quotation dates and message timing), so they are shown read-only here with who to ask. -#}
 <div class="callout">

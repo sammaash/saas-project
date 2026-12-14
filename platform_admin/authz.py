@@ -5,11 +5,12 @@ from __future__ import annotations
 import time
 from functools import wraps
 
-from flask import abort, current_app, g, redirect, session, url_for
+from flask import abort, current_app, g, redirect, request, session, url_for
 
 from saas import platform as platform_db
 from saas import tenant_membership
 
+from . import plan_gate
 from .app import PlatformContext
 
 
@@ -124,6 +125,11 @@ def _tenant_guard(view, *, owner_only: bool | None):
                 abort(403)
             g.tenant_id = tenant_id
             g.tenant_role = membership["role"]
+            # One server-side plan gate for every tenant route, GET and POST (T1032). Runs only
+            # after the membership check, so a non-member learns nothing about a tenant's plan.
+            blocked = plan_gate.gate(request.endpoint, request.view_args)
+            if blocked is not None:
+                return blocked
         return view(*args, **kwargs)
 
     return wrapped

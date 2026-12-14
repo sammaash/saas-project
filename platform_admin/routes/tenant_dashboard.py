@@ -32,10 +32,12 @@ from flask import (
     url_for,
 )
 
+from saas import plans, usage
 from saas import quotations as saas_quotations
 from saas import tenant_membership
 from saas.tenant_context import shared_tenant_scope
 
+from .. import plan_gate
 from ..authz import (
     clear_tenant_session,
     context,
@@ -258,8 +260,10 @@ def tenant_home(tenant_id):
         logging.getLogger("platform_admin.tenant_dashboard").warning("overview automations failed")
         automations = None
     today_bookings = _try_bookings(bookings_service.todays_bookings)
+    usage_data = _usage_summary() if g.get("tenant_role") == "owner" else None
     return render_template(
         "tenant/overview.html", profile=profile, stats=stats, automations=automations,
+        usage_warnings=_usage_warnings(usage_data), usage=usage_data,
         today_bookings=today_bookings, when=_when_formatter(_tenant_zone(settings)),
         handovers=tenant_overview.handover_groups(summary),
         handover_labels=tenant_overview.HANDOVER_LABELS,
@@ -491,11 +495,30 @@ def handovers(tenant_id):
     )
 
 
+def _usage_summary() -> dict | None:
+    """The Usage card data (plan, limits, used this month, reset date), or None when it cannot be
+    read: the page it sits on must open regardless."""
+    try:
+        return usage.summary(g.tenant_id, context().settings.app_database_url)
+    except Exception:  # noqa: BLE001
+        logging.getLogger("platform_admin.tenant_dashboard").warning("usage summary failed")
+        return None
+
+
+def _usage_warnings(data: dict | None) -> list[dict]:
+    """Soft-limit notices (80% and 100%) for OWNERS only; nothing is ever blocked."""
+    if not data or not data.get("enforced") or g.get("tenant_role") != "owner":
+        return []
+    return usage.warnings(data)
+
+
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/settings")
 @owner_required
 def settings(tenant_id):
     profile = tenants_service.get_profile(context().settings, g.tenant_id)
-    return render_template("tenant/settings.html", profile=profile)
+    usage_data = _usage_summary()
+    return render_template("tenant/settings.html", profile=profile, usage=usage_data,
+                           usage_warnings=_usage_warnings(usage_data))
 
 
 # -- Bot quality (AI Quality policy v1, decision F): tenant OWNERS only ------------------------
@@ -1401,6 +1424,22 @@ def _kind(kind: str) -> str:
     return kind
 
 
+def _locked_automation_kinds() -> dict[str, str]:
+    """``{kind: plan that unlocks it}`` for automations this tenant's plan does not include
+    (empty while PLAN_ENFORCEMENT is off). Read-only display: the routes enforce it."""
+    if not plans.enforcement_enabled():
+        return {}
+    try:
+        info = plans.tenant_plan(g.tenant_id, context().settings.app_database_url)
+    except Exception:  # noqa: BLE001 - cosmetic; the POST routes still gate
+        return {}
+    out = {}
+    for kind, feature in plan_gate.AUTOMATION_KIND_FEATURES.items():
+        if not info.allows(feature):
+            out[kind] = plans.definition_for(plans.cheapest_plan_for(feature)).name
+    return out
+
+
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/automations")
 @member_required
 def automations(tenant_id):
@@ -1423,7 +1462,7 @@ def automations(tenant_id):
         booking_kinds=automations_service.BOOKING_KINDS,
         booking_message_labels=booking_reminders_service.KIND_LABELS,
         booking_status_labels=booking_reminders_service.STATUS_LABELS,
-        bookings_visible=bookings_visible,
+        bookings_visible=bookings_visible, locked=_locked_automation_kinds(),
         followup_after_hours=followup_hours,
         is_owner=g.get("tenant_role") == "owner")
 
@@ -1939,7 +1978,8 @@ def bookings_service_new(tenant_id):
 def bookings_service_create(tenant_id):
     try:
         service_id = bookings_service.create_service(context().settings, str(g.tenant_user_id),
-                                                     g.tenant_id, request.form)
+                                                     g.tenant_id,
+                                                     plan_gate.strip_booking_advanced(request.form))
     except ServiceError as error:
         return _form_failure(error, lambda **kw: _render_service(form=request.form, **kw))
     flash("Service created. Now choose who performs it.")
@@ -1958,7 +1998,8 @@ def bookings_service_detail(tenant_id, service_id):
 def bookings_service_update(tenant_id, service_id):
     try:
         bookings_service.update_service(context().settings, str(g.tenant_user_id), g.tenant_id,
-                                        str(service_id), request.form)
+                                        str(service_id),
+                                        plan_gate.strip_booking_advanced(request.form))
     except ServiceError as error:
         return _form_failure(error, lambda **kw: _render_service(str(service_id),
                                                                  form=request.form, **kw))
@@ -2275,7 +2316,8 @@ def bookings_settings(tenant_id):
 def bookings_settings_save(tenant_id):
     try:
         bookings_service.save_booking_settings(context().settings, str(g.tenant_user_id),
-                                               g.tenant_id, request.form)
+                                               g.tenant_id,
+                                               plan_gate.strip_booking_advanced(request.form))
     except ServiceError as error:
         return _form_failure(error, lambda **kw: _render_settings(form=request.form, **kw))
     flash("Booking settings saved.")

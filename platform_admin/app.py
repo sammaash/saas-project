@@ -199,10 +199,12 @@ def create_app(
     register_routes(app)
 
     from .routes.tenant_auth import tenant_auth_bp  # noqa: PLC0415  (avoids an import cycle)
+    from .plan_gate import plan_bp  # noqa: PLC0415
     from .routes.tenant_dashboard import tenant_dashboard_bp  # noqa: PLC0415
 
     app.register_blueprint(tenant_auth_bp)
     app.register_blueprint(tenant_dashboard_bp)
+    app.register_blueprint(plan_bp)
     app.register_blueprint(pwa_bp)
     from .routes.legal import legal_bp  # noqa: PLC0415
 

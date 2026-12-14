@@ -1,0 +1,70 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1032",
+ "revision": 1,
+ "status": "completed",
+ "summary": "Revision 1 fixes the four major review findings. PLAN_ENFORCEMENT stays OFF by default and nothing changes while it is off. Migration 0066 is unchanged and not applied; 0065 untouched.\n\n1) Starter reminders now use Samma-made templates only. Samma-made means created_by is null (a template a tenant user creates always records that user), so no schema change was needed. On a plan without message_templates, assigning a custom template to an automation is refused (403, clear message, also shown on the confirmation page), and at send time a custom template assigned earlier (for example before a downgrade) is not used: the reminder is settled skipped with reason plan_not_included and logged, nothing is sent, and the owner's choice stays stored. Growth and Business are unaffected.\n\n2) staff_see_own_only is now enforced at the point of use (the booking scope check), not only on form save. After a downgrade the stored value is kept in the database but ignored, and applies again on upgrade. If the plan cannot be read the restriction is kept (never widened). Staff alerts, daily schedule, follow-up/rebook and Insights were already gated at use or by route.\n\n3) A gated restock notification is now settled, not deferred: outcome skipped with reason plan_not_included, the subscription is closed (status cancelled, because the existing status check has no 'skipped' value and the migration is not to change), a 'skipped' audit event is written, and an upgrade later never revives it into a send.\n\n4) Hard caps are serialised per tenant. check_cap_in takes a transaction-scoped advisory lock (per tenant and resource) before counting, so product and specialist inserts in the same transaction cannot both take the last slot. Seats use plans.cap_lock, a session advisory lock on a dedicated connection held from before the count until the membership insert (and, for invitations, across the e-mail step), explicitly released so a pooled connection does not keep it. Existing rows are never touched.",
+ "changes": [
+  "platform_admin/services/automations.py",
+  "platform_admin/services/bookings.py",
+  "platform_admin/services/members.py",
+  "platform_admin/services/restock.py",
+  "saas/plans.py",
+  "tests/test_plan_tiers.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m unittest tests.test_plan_tiers (local, PostgreSQL 16 on the migrated test database)",
+   "passed": true,
+   "summary": "65 passed (54 existing + 11 new: reminder templates x5, own-calendar downgrade x3, concurrent caps x3); restock test now requires skipped",
+   "output_tail": "Ran 65 tests in 32.017s\n\nOK"
+  },
+  {
+   "command": "python -m unittest tests.test_plan_tiers.ConcurrentCapTests.test_simultaneous_product_additions_cannot_exceed_the_cap with the advisory lock temporarily removed",
+   "passed": true,
+   "summary": "Expected-failure check: the race test FAILS without the lock and passes with it (proves the test catches the regression); lock restored before commit",
+   "output_tail": "FAILED (failures=1) without the lock"
+  },
+  {
+   "command": "CI: gh api -X POST .../actions/workflows/saas-isolation.yml/dispatches ref=claude/samma-t1032 (run 49288724909, commit a880e0f) job isolation-tests",
+   "passed": true,
+   "summary": "saas_* 273 OK; platform_admin 199 OK; PG17 non-superuser 0038 12 OK; complete suite 4139 tests OK (includes the 0066 path tests on PostgreSQL 16/17/18 and tests/test_plan_tiers.py)",
+   "output_tail": "Ran 273 tests ... OK\nRan 199 tests ... OK\nRan 12 tests ... OK\nRan 4139 tests in 1008.566s (conclusion: success)"
+  },
+  {
+   "command": "CI: same run 49288724909, job ui-screenshots",
+   "passed": true,
+   "summary": "job success (upgrade screens, Usage card, nav locks captures unchanged)",
+   "output_tail": "ui-screenshots: success"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Starter booking reminders are not restricted to Samma-made templates",
+   "action": "fixed",
+   "reason": "Assignment is refused for non-Samma-made templates on a plan without message_templates, and the send path skips (plan_not_included, logged) a custom template assigned earlier. Tests: assign custom on Starter refused, Samma-made allowed, Growth/Business allowed, custom assigned then downgraded is skipped and kept, enforcement off unchanged."
+  },
+  {
+   "title": "Booking-advanced settings can remain active for Starter after downgrade",
+   "action": "fixed",
+   "reason": "staff_see_own_only is ignored at the scope check when the plan lacks booking_advanced (value retained, re-applies on upgrade; unreadable plan keeps the restriction). Other advanced behaviours (staff alerts, daily schedule, follow-up/rebook) are gated at send time and Insights by route. Tests prove the downgrade disables the behaviour without deleting data."
+  },
+  {
+   "title": "Restock notifications are held/deferred instead of skipped when gated",
+   "action": "fixed",
+   "reason": "Gated restock work is now settled skipped (reason plan_not_included, audit event, subscription closed as cancelled) and is not revived by a later upgrade; test asserts skipped and no send after upgrade."
+  },
+  {
+   "title": "Hard caps are vulnerable to concurrent additions",
+   "action": "fixed",
+   "reason": "Per-tenant advisory locking before count+insert for products and specialists (same transaction) and for seats (cap_lock held across count and membership insert). Concurrency tests show only one of two simultaneous adds succeeds and that the seat lock serialises."
+  },
+  {
+   "title": "Independent review did not pass",
+   "action": "fixed",
+   "reason": "All four major findings above are addressed; re-review requested."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "Samma-made is defined as whatsapp_templates.created_by is null; if the platform later provisions templates differently, adjust automations.custom_template_blocked. Restock settles as status cancelled because the status check has no 'skipped' value and 0057 must not change. The full local suite showed only the known sandbox errors (initdb cannot run as root: 9 PostgreSQL 16 path classes and 4 migration-runner tests), plus one order-dependent fixture in test_plan_tiers (an automations row left enabled=false by another suite) which was fixed to upsert; CI is the authority and is green. The seat lock holds a database connection during an invitation e-mail (lock_timeout 15s). Earlier notes about 0066, founding Growth, and pre-enforcement checks of tenants on a 'starter' plan code still apply."
+}

@@ -28,6 +28,7 @@ from zoneinfo import ZoneInfo
 from saas import booking_reminders as reminder_core
 from saas import booking_readiness as readiness
 from saas import bookings as core
+from saas import plans
 from saas.tenant_admin import tenant_admin
 from saas.tenant_context import tenant_transaction
 
@@ -62,6 +63,8 @@ _ERRORS: dict[type[core.BookingError], tuple[int, str]] = {
 
 
 def _service_error(error: core.BookingError) -> ServiceError:
+    if isinstance(error, core.PlanLimitReached):
+        return ServiceError(str(error), 409)   # "Your Starter plan includes 2 booking specialists ..."
     for kind, (status, message) in _ERRORS.items():
         if isinstance(error, kind):
             return ServiceError(message, status)
@@ -997,6 +1000,15 @@ def _scope(cursor: Any, tenant_id: str, viewer: Viewer | None) -> _Scope:
         return _OPEN_SCOPE
     if not core.load_settings(cursor).staff_see_own_only:
         return _OPEN_SCOPE
+    # Plan gate at the point of use: a plan without booking_advanced ignores a stored switch
+    # (kept in the database, applies again on upgrade).
+    # A plan lookup failure keeps the restriction (never widens what staff can see).
+    if plans.enforcement_enabled():
+        try:
+            if not plans.read_plan(cursor).allows(plans.BOOKING_ADVANCED):
+                return _OPEN_SCOPE
+        except Exception:  # noqa: BLE001
+            pass
     if not viewer.user_id:
         return _Scope(True, None)
     profile = core.staff_for_user(tenant_id, v.uuid_value(viewer.user_id, "User"), cursor=cursor)
