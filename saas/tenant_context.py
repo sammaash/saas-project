@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import itertools
+import json
 from typing import Any, Iterator
 
 from . import db_errors
@@ -40,9 +41,10 @@ class _SharedScope:
     only itself. A different tenant or URL never uses it (it opens its own connection as before).
     """
 
-    def __init__(self, tenant_id: str, url: str | None) -> None:
+    def __init__(self, tenant_id: str, url: str | None, user_id: str | None = None) -> None:
         self.tenant_id = str(tenant_id)
         self.url = url
+        self.user_id = user_id
         self.conn: Any = None
         self.cursor: Any = None
         self._ids = itertools.count(1)
@@ -61,11 +63,21 @@ class _SharedScope:
             cursor = conn.cursor()
             # The tenant context and the statement/lock limits in ONE round trip, all
             # transaction-local (same settings as a normal tenant_transaction).
-            cursor.execute(
-                "select set_config(%s, %s, true), set_config('statement_timeout', %s, true), "
-                "set_config('lock_timeout', %s, true)",
-                (TENANT_CONTEXT_SETTING, self.tenant_id, *db_errors.session_limits_params()),
-            )
+            if self.user_id:
+                # T1030: the verified identity rides on the same statement so the membership check
+                # can run on this connection too (see authz.member_required_shared).
+                cursor.execute(
+                    "select set_config(%s, %s, true), set_config('statement_timeout', %s, true), "
+                    "set_config('lock_timeout', %s, true), set_config('request.jwt.claims', %s, true)",
+                    (TENANT_CONTEXT_SETTING, self.tenant_id, *db_errors.session_limits_params(),
+                     json.dumps({"sub": self.user_id})),
+                )
+            else:
+                cursor.execute(
+                    "select set_config(%s, %s, true), set_config('statement_timeout', %s, true), "
+                    "set_config('lock_timeout', %s, true)",
+                    (TENANT_CONTEXT_SETTING, self.tenant_id, *db_errors.session_limits_params()),
+                )
         except Exception:
             conn.close()
             raise
@@ -116,7 +128,9 @@ _SHARED: contextvars.ContextVar[_SharedScope | None] = contextvars.ContextVar(
 
 
 @contextlib.contextmanager
-def shared_tenant_scope(tenant_id: str | None, url: str | None = None) -> Iterator[None]:
+def shared_tenant_scope(
+    tenant_id: str | None, url: str | None = None, user_id: str | None = None
+) -> Iterator[None]:
     """Let the READ-ONLY ``tenant_transaction`` calls made inside this block share one connection.
 
     Use it for a request that reads several panels of ONE tenant (the chat workspace). It is not
@@ -126,11 +140,13 @@ def shared_tenant_scope(tenant_id: str | None, url: str | None = None) -> Iterat
     does not abort the others. The transaction is READ ONLY, so a write attempted here fails
     instead of silently joining a long read transaction. Writes keep using ``tenant_transaction``
     outside any scope. The tenant authorisation (membership) check is NOT part of the scope: run
-    it before entering.
+    it before entering, unless ``user_id`` (the server-verified identity, never request input) is
+    given: the identity is then set on this same connection so the caller can run the membership
+    check here and keep a whole request to ONE connection (the inbox poll, T1030).
     """
     if not tenant_id:
         raise ValueError("tenant_id is required; refusing to run without tenant context.")
-    scope = _SharedScope(tenant_id, url)
+    scope = _SharedScope(tenant_id, url, user_id)
     token = _SHARED.set(scope)
     ok = False
     try:

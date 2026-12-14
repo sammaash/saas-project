@@ -9,6 +9,7 @@ from flask import abort, current_app, g, redirect, session, url_for
 
 from saas import platform as platform_db
 from saas import tenant_membership
+from saas.tenant_context import shared_tenant_scope, tenant_transaction
 
 from .app import PlatformContext
 
@@ -137,6 +138,46 @@ def tenant_session_required(view):
 def member_required(view):
     """Allow only an active member of the URL's tenant (re-checked every request)."""
     return _tenant_guard(view, owner_only=False)
+
+
+def member_required_shared(view):
+    """``member_required`` for a read-only view that runs on ONE database connection (T1030).
+
+    Same rules as ``member_required`` (signed-in session, active membership of the URL's tenant
+    re-checked on every request, 403 for strangers, 503 when the database cannot answer), but the
+    membership check (``app.my_tenant_membership`` under the verified user id) and every tenant
+    read the view makes share a single read-only connection. The view runs INSIDE the scope, so
+    it must not open another ``shared_tenant_scope`` and must not write.
+    """
+
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        user_id = tenant_session_user_id()
+        if user_id is None:
+            clear_tenant_session()
+            return redirect(url_for("tenant_auth.login"))
+        g.tenant_user_id = user_id
+        g.tenant_email = session.get("t_email", "")
+        tenant_id = kwargs.get("tenant_id")
+        if tenant_id is None:
+            abort(404)
+        tenant_id = str(tenant_id)
+        url = context().settings.app_database_url
+        with shared_tenant_scope(tenant_id, url, user_id=user_id):
+            try:
+                with tenant_transaction(tenant_id, url) as cursor:
+                    cursor.execute("select app.my_tenant_membership(%s)", (tenant_id,))
+                    row = cursor.fetchone()
+            except Exception:  # noqa: BLE001 - fail closed when the database is unreachable
+                abort(503)
+            role = row[0] if row else None
+            if role not in ("owner", "staff"):
+                abort(403)
+            g.tenant_id = tenant_id
+            g.tenant_role = role
+            return view(*args, **kwargs)
+
+    return wrapped
 
 
 def owner_required(view):

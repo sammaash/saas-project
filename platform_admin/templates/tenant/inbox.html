@@ -2,7 +2,8 @@
     Server-rendered. Phone: the list is one screen and a chat is the next (with a back arrow).
     Tablet/desktop: chat list | conversation | optional info panel.
     Every action posts to the endpoint it always used (mode, attention, reply, template), with CSRF.
-    Live updates (static/inbox.js) re-read this same page and swap the regions below in place. -#}
+    Live updates (static/inbox.js) ask the fragment endpoint for the regions that changed (rendered by
+    _inbox_regions.html, the same markup as here) and swap them in place. -#}
 {% extends "tenant/base.html" %}
 {% from "_nav.html" import icon %}
 {% from "_macros.html" import csrf_field %}
@@ -11,61 +12,13 @@
 {% block body_class %} chats-page{{ ' chat-open' if selected }}{% endblock %}
 
 {#- The friendly screen shown when the business has no messages at all. -#}
-{% macro no_messages_screen() %}
-<div class="empty-state" data-empty="no-messages">
-  <span class="empty-mark" aria-hidden="true">{{ icon('chat') }}</span>
-  <h2>No messages yet</h2>
-  {% if connection and connection.connected %}
-  <p>When customers message your number, their messages appear here.</p>
-  {% if connection.number %}
-  <p class="number-card">
-    <span class="number-label">Your business number</span>
-    <strong class="number-value" data-copy-source>{{ connection.number }}</strong>
-    <span class="number-actions">
-      <button type="button" class="button small secondary" data-copy="{{ connection.number }}">{{ icon('copy') }}<span>Copy</span></button>
-      {% if connection.wa_link %}<a class="button small" href="{{ connection.wa_link }}" target="_blank" rel="noopener noreferrer">Open chat link</a>{% endif %}
-    </span>
-  </p>
-  {% endif %}
-  <p class="muted">Tip: send a test message to this number from another phone to see it arrive.</p>
-  {% elif connection and connection.connected == false %}
-  <p>Connect your WhatsApp number to start receiving messages.</p>
-  {% if is_owner %}
-  <a class="button" href="{{ url_for('tenant_dashboard.whatsapp_connect', tenant_id=g.tenant_id) }}">Connect WhatsApp</a>
-  {% else %}
-  <p class="muted">Ask the owner to connect WhatsApp.</p>
-  {% endif %}
-  {% else %}
-  <p>When customers message your number, their messages appear here.</p>
-  {% endif %}
-</div>
-{% endmacro %}
-
-{% macro thread_row(thread) %}
-<li>
-  <a class="chat-row ind-{{ thread.indicator }}{{ ' active' if selected and selected.id == thread.id }}{{ ' has-unread' if thread.unread }}"
-     href="{{ url_for('tenant_dashboard.inbox_conversation', tenant_id=g.tenant_id, conversation_id=thread.id, q=search, status=status, view=view) }}"
-     data-thread-id="{{ thread.id }}"{% if selected and selected.id == thread.id %} aria-current="true"{% endif %}>
-    <span class="avatar" aria-hidden="true">{{ thread.initials }}</span>
-    <span class="thread-main">
-      <span class="thread-top">
-        <span class="thread-name">{{ thread.display_name }}</span>
-        <span class="thread-time">{{ thread.time_label }}</span>
-      </span>
-      <span class="thread-bottom">
-        <span class="thread-preview">{% if thread.preview_you %}<span class="you">You: </span>{% endif %}{{ thread.preview }}</span>
-        {% if thread.unread %}<span class="unread-badge">{{ '99+' if thread.unread > 99 else thread.unread }}<span class="sr-only"> unread messages</span></span>{% endif %}
-      </span>
-      <span class="status-mark mark-{{ thread.indicator }}" title="{{ thread.mark_title }}"><span class="dot dot-{{ thread.indicator }}" aria-hidden="true"></span>{{ thread.mark_label }}</span>
-    </span>
-  </a>
-</li>
-{% endmacro %}
-
 {% block content %}
 <div class="chats{{ ' has-selection' if selected }}" id="chats"
      data-updates-url="{{ url_for('tenant_dashboard.inbox_updates', tenant_id=g.tenant_id, c=selected.id if selected else None) }}"
      data-signature="{{ signature }}"
+     data-etag="{{ etag }}"
+     data-regions="{{ region_hashes }}"
+     data-fragment-url="{{ url_for('tenant_dashboard.inbox_fragment', tenant_id=g.tenant_id, c=selected.id if selected else None) }}"
      data-unread="{{ unread_total }}"
      data-login-url="{{ url_for('tenant_auth.login') }}">
 
@@ -73,7 +26,7 @@
   <aside class="chat-list" id="chat-list" aria-label="Chats">
     <header class="cl-head">
       <h1>Chats</h1>
-      <p class="muted cl-sub" id="chat-count">{{ total }} chat{{ '' if total == 1 else 's' }}{% if unread_total %} &middot; {{ unread_total }} waiting for a reply{% endif %}</p>
+      <p class="muted cl-sub" id="chat-count">{{ regions.count }}</p>
     </header>
     <form method="get" role="search" class="cl-search" action="{{ url_for('tenant_dashboard.inbox', tenant_id=g.tenant_id) }}">
       <label class="sr-only" for="chat-search">Search chats by name, number or message</label>
@@ -83,50 +36,14 @@
       {% if status %}<input type="hidden" name="status" value="{{ status }}">{% endif %}
     </form>
     <nav class="chips" aria-label="Filter chats">
-      {% for chip in chips %}
-      <a class="chip{{ ' active' if active_chip == chip.key }}" href="{{ url_for('tenant_dashboard.inbox', tenant_id=g.tenant_id, q=search, **chip.params) }}"{% if active_chip == chip.key %} aria-current="true"{% endif %}>{{ chip.label }}{% if chip.key == 'unread' and unread_total %} <span class="chip-count">{{ unread_total }}<span class="sr-only"> waiting</span></span>{% endif %}</a>
-      {% endfor %}
+      {{ regions.chips }}
     </nav>
     <div id="archived-slot" class="archived-slot">
-    {% if active_chip == 'archived' %}
-    <a class="archived-row" href="{{ url_for('tenant_dashboard.inbox', tenant_id=g.tenant_id, q=search) }}">{{ icon('back') }}<span>Back to all chats</span></a>
-    {% elif counts and counts.archived %}
-    <a class="archived-row" href="{{ url_for('tenant_dashboard.inbox', tenant_id=g.tenant_id, q=search, status='archived') }}">{{ icon('archive') }}<span>Archived</span><span class="chip-count">{{ counts.archived }}</span></a>
-    {% endif %}
+    {{ regions.archived }}
     </div>
 
     <div class="thread-scroll" id="thread-scroll">
-      {% if threads %}
-      <ul class="thread-list" id="thread-list" aria-label="Chats">
-        {% for thread in threads %}{{ thread_row(thread) }}{% endfor %}
-      </ul>
-      {% else %}
-      <div id="thread-list" class="thread-empty">
-        {% if no_messages %}
-        {{ no_messages_screen() }}
-        {% elif search %}
-        <div class="empty-state" data-empty="search">
-          <span class="empty-mark" aria-hidden="true">{{ icon('search') }}</span>
-          <h2>No messages match &lsquo;{{ search }}&rsquo;</h2>
-          <p class="muted">Try a different name, number or word.</p>
-          <a class="button small secondary" href="{{ url_for('tenant_dashboard.inbox', tenant_id=g.tenant_id) }}">Clear search</a>
-        </div>
-        {% elif empty_filter %}
-        <div class="empty-state" data-empty="filter">
-          <span class="empty-mark" aria-hidden="true">{{ icon('check') }}</span>
-          <h2>{{ empty_filter[0] }}</h2>
-          <p class="muted">{{ empty_filter[1] }}</p>
-          <a class="button small secondary" href="{{ url_for('tenant_dashboard.inbox', tenant_id=g.tenant_id) }}">Show all chats</a>
-        </div>
-        {% else %}
-        <div class="empty-state" data-empty="filter">
-          <span class="empty-mark" aria-hidden="true">{{ icon('chat') }}</span>
-          <h2>No chats here</h2>
-          <a class="button small secondary" href="{{ url_for('tenant_dashboard.inbox', tenant_id=g.tenant_id) }}">Show all chats</a>
-        </div>
-        {% endif %}
-      </div>
-      {% endif %}
+      {{ regions.list }}
       {% if total > page * page_size or page > 1 %}
       <nav class="inbox-pager" aria-label="Chat pages">
         {% if page > 1 %}<a href="{{ url_for('tenant_dashboard.inbox', tenant_id=g.tenant_id, q=search, status=status, view=view, page=page - 1) }}">&larr; Newer</a>{% endif %}
@@ -140,126 +57,19 @@
   <section class="conversation" id="conversation" aria-label="Conversation">
     <p class="session-ended" id="session-ended" role="alert" hidden>Your session ended. <a href="{{ url_for('tenant_auth.login') }}">Log in</a> to keep going.</p>
     {% if selected %}
-    {% set mode = selected.ai_mode or 'ai_active' %}
     <div id="conv-top">
-    <header class="conv-head ind-{{ indicator }}" id="conv-head">
-      <a class="icon-btn back-btn" href="{{ url_for('tenant_dashboard.inbox', tenant_id=g.tenant_id, q=search, status=status, view=view) }}" aria-label="Back to all chats">{{ icon('back') }}</a>
-      <span class="avatar" aria-hidden="true">{{ chat.initials }}</span>
-      <div class="conv-title">
-        <h2 class="conv-name">{{ chat.name }}</h2>
-        <p class="conv-status state-pill state-{{ indicator }}" id="conv-status" title="{{ indicator_labels[indicator] }}">
-          <span class="dot dot-{{ indicator }}" aria-hidden="true"></span>
-          {%- if indicator == 'orange' %} Customer asked for a person
-          {%- elif mode == 'ai_active' %} Samma AI is replying
-          {%- elif mode == 'paused' %} Samma AI is paused
-          {%- else %} You&rsquo;re handling this{% endif -%}
-          {%- if selected.status != 'open' %} &middot; {{ selected.status|capitalize }}{% endif %}
-        </p>
-        {% if upcoming_booking %}<a class="booking-chip" href="{{ url_for('tenant_dashboard.bookings_detail', tenant_id=g.tenant_id, booking_id=upcoming_booking.id) }}">Upcoming booking: {{ when(upcoming_booking.start_at) }} &middot; {{ upcoming_booking.service_name }}</a>{% endif %}
-      </div>
-      <div class="conv-actions">
-        {% if mode != 'human' or selected.needs_attention %}
-        <form method="post" action="{{ url_for('tenant_dashboard.inbox_set_mode', tenant_id=g.tenant_id, conversation_id=selected.id) }}" class="inline">
-          {{ csrf_field() }}<input type="hidden" name="mode" value="human">
-          <button type="submit" class="button small">Take over as human</button>
-        </form>
-        {% endif %}
-        {% if mode != 'ai_active' %}
-        <details class="resume-ai">
-          <summary class="resume-ai-button">Resume AI</summary>
-          <form method="post" action="{{ url_for('tenant_dashboard.inbox_set_mode', tenant_id=g.tenant_id, conversation_id=selected.id) }}" class="resume-confirm">
-            {{ csrf_field() }}<input type="hidden" name="mode" value="ai_active"><input type="hidden" name="confirm" value="yes">
-            <p>Resume the AI for this customer? It will answer their next message automatically.
-              Replying as staff never does this &mdash; only this button does.</p>
-            <button type="submit" class="button small">Yes, resume AI</button>
-          </form>
-        </details>
-        {% endif %}
-        <form method="post" action="{{ url_for('tenant_dashboard.inbox_set_attention', tenant_id=g.tenant_id, conversation_id=selected.id) }}" class="inline">
-          {{ csrf_field() }}<input type="hidden" name="value" value="{{ '0' if selected.needs_attention else '1' }}">
-          <button type="submit" class="icon-text-btn{{ ' on' if selected.needs_attention }}" aria-pressed="{{ 'true' if selected.needs_attention else 'false' }}" title="{{ 'Unmark' if selected.needs_attention else 'Mark' }} needs attention">{{ icon('flag') }}<span>{{ 'Unmark' if selected.needs_attention else 'Mark' }} needs attention</span></button>
-        </form>
-        {% if mode == 'ai_active' %}
-        <form method="post" action="{{ url_for('tenant_dashboard.inbox_set_mode', tenant_id=g.tenant_id, conversation_id=selected.id) }}" class="inline">
-          {{ csrf_field() }}<input type="hidden" name="mode" value="paused">
-          <button type="submit" class="icon-text-btn" title="Stop the AI from replying without taking over">{{ icon('clock') }}<span>Pause AI</span></button>
-        </form>
-        {% endif %}
-        <button type="button" class="icon-btn" data-info-toggle aria-controls="info-panel" aria-expanded="false" aria-label="Customer info" title="Customer info">{{ icon('info') }}</button>
-      </div>
-    </header>
-
-    {% if indicator == 'orange' %}
-    <p class="state-banner state-orange">This customer asked to speak to a person. The AI has stopped replying to them.
-      Reply below (you take over), or resume the AI if it should continue.</p>
-    {% elif indicator == 'red' %}
-    <p class="state-banner state-red">A person is handling this conversation. The AI will not reply to this customer until you resume it.</p>
-    {% endif %}
+    {{ regions.top }}
     </div>
 
     <div class="msg-wrap">
       <div class="msg-log" id="msg-log" role="log" aria-live="polite" aria-relevant="additions" aria-label="Messages with {{ chat.name }}" tabindex="0" data-conversation="{{ selected.id }}">
-        {% if older %}
-        <a class="load-earlier" href="{{ url_for('tenant_dashboard.inbox_conversation', tenant_id=g.tenant_id, conversation_id=selected.id, q=search, status=status, view=view, before=older) }}">Load earlier messages</a>
-        {% endif %}
-        {% if before %}
-        <a class="load-earlier" href="{{ url_for('tenant_dashboard.inbox_conversation', tenant_id=g.tenant_id, conversation_id=selected.id, q=search, status=status, view=view) }}">Jump to latest messages</a>
-        {% endif %}
-        {% for item in chat.timeline %}
-        {% if item.kind == 'day' %}
-        <div class="day-sep"><span>{{ item.label }}</span></div>
-        {% elif item.kind == 'chip' %}
-        <div class="sys-chip"><span>{{ item.text }} &middot; {{ item.time }}</span></div>
-        {% else %}
-        <div class="bubble-row {{ 'out' if item.outbound else 'in' }}">
-          <div class="bubble sender-{{ item.sender_type }}" data-mid="{{ item.id }}">
-            {% if item.outbound %}<span class="bubble-tag tag-{{ item.sender_type }}">{{ item.sender }}</span>{% endif %}
-            <p class="bubble-text">{{ item.text }}</p>
-            <span class="bubble-meta">
-              <span class="bubble-time">{{ item.time }}</span>
-              {%- if item.state %}
-              {%- if item.state.key == 'failed' %}
-              <details class="msg-fail"><summary class="msg-state failed">{{ icon('alert-circle') }}{{ item.state.label }}</summary><span class="fail-reason">{{ item.state.reason }}</span></details>
-              {%- else %}
-              <span class="msg-state {{ item.state.key }}">{% if item.state.key == 'read' or item.state.key == 'delivered' %}{{ icon('tick2') }}{% elif item.state.key == 'sent' %}{{ icon('tick') }}{% endif %}{{ item.state.label }}</span>
-              {%- endif %}
-              {%- endif %}
-            </span>
-          </div>
-        </div>
-        {% endif %}
-        {% else %}
-        <p class="muted log-empty">No messages in this conversation yet.</p>
-        {% endfor %}
+        {{ regions.log }}
       </div>
       <p class="sr-only" id="live-announce" role="status" aria-live="polite"></p>
       <button type="button" class="new-msgs" id="new-msgs" hidden>New messages {{ icon('down') }}</button>
     </div>
 
-    <div class="composer-zone" id="composer-zone" data-kind="{{ 'off' if not sending_enabled else ('window' if not chat.window_open else 'form') }}">
-      {% if not sending_enabled %}
-      <div class="composer is-disabled">
-        <label class="sr-only" for="composer-input">Message</label>
-        <textarea id="composer-input" disabled rows="1" placeholder="Replies are switched off in this environment"></textarea>
-        <button type="button" class="send-btn" disabled aria-label="Send">{{ icon('send') }}</button>
-      </div>
-      <p class="composer-note">Sending is disabled (WHATSAPP_SEND_ENABLED=0). No message is sent or simulated from this screen.</p>
-      {% elif not chat.window_open %}
-      <div class="window-bar" role="status">
-        {{ icon('clock') }}
-        <p>This chat is older than 24 hours. <a href="{{ url_for('tenant_dashboard.inbox_template', tenant_id=g.tenant_id, conversation_id=selected.id) }}">Send an approved template</a></p>
-      </div>
-      {% else %}
-      <form class="composer" method="post" action="{{ url_for('tenant_dashboard.inbox_reply', tenant_id=g.tenant_id, conversation_id=selected.id) }}">
-        {{ csrf_field() }}
-        <label class="sr-only" for="composer-input">Message</label>
-        <textarea id="composer-input" name="text" rows="1" maxlength="4096" required placeholder="Type a message" enterkeyhint="send" data-autogrow></textarea>
-        <button type="submit" class="send-btn" aria-label="Send">{{ icon('send') }}</button>
-      </form>
-      <p class="composer-note">Enter sends, Shift+Enter adds a line. Sending a reply takes over this chat; the AI stays off until you resume it.
-        <a href="{{ url_for('tenant_dashboard.inbox_template', tenant_id=g.tenant_id, conversation_id=selected.id) }}">Send an approved template</a></p>
-      {% endif %}
-    </div>
+    {{ regions.composer }}
 
     {#- Info panel: slides in from the right; read-only. -#}
     <aside class="info-panel" id="info-panel" aria-label="Customer info" hidden>
@@ -308,14 +118,8 @@
         {% if customer %}<p><a href="{{ url_for('tenant_dashboard.customer_detail', tenant_id=g.tenant_id, customer_id=customer.id) }}">Open the full customer page</a></p>{% endif %}
       </div>
     </aside>
-    {% elif no_messages %}
-    <div class="conv-placeholder" id="conv-placeholder" data-empty-kind="no-messages">{{ no_messages_screen() }}</div>
     {% else %}
-    <div class="conv-placeholder" id="conv-placeholder" data-empty-kind="select" data-empty="select">
-      <span class="brand-mark big" aria-hidden="true">S</span>
-      <h2>Select a chat to start</h2>
-      <p class="muted">Pick a conversation from the list. Samma AI keeps replying to customers until you take over.</p>
-    </div>
+    {{ regions.placeholder }}
     {% endif %}
   </section>
 </div>

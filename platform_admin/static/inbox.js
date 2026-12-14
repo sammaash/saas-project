@@ -2,12 +2,14 @@
 // without it (every action is a normal form post) and nothing here changes a sending rule.
 //
 // Live feel: every 3 s while the tab is visible (backing off to 10 s when nothing has changed
-// for a while, and back to 3 s on any change, return to the tab or user activity) it asks the updates endpoint for a change marker
-// (no message content). When the marker changed it re-reads this same page and swaps the chat
-// list, the open conversation and the header in place, keeping the scroll position and whatever
-// is typed in the composer. Scrolled up? A "New messages" button appears instead of jumping.
-// A response that is not JSON, or 401/403, means the session ended: polling stops and the
-// session banner appears; the next action asks to log in as before.
+// for a while, and back to 3 s on any change, return to the tab or user activity) it asks the
+// fragment endpoint for what changed. It sends the ETag it last saw (If-None-Match) and the hashes
+// of the regions it shows (X-Inbox-Have). Nothing changed: 304, nothing is rendered or sent. Else
+// the answer holds only the changed regions (chat list, open conversation, header), swapped in
+// place, keeping the scroll position and whatever is typed in the composer. Scrolled up? A "New
+// messages" button appears instead of jumping. A 401/403, a redirect or an answer that is not the
+// fragment means the session ended: polling stops and the session banner appears; the next action
+// asks to log in as before. Without JavaScript every action is a normal page load.
 (function () {
   "use strict";
   var root = document.getElementById("chats");
@@ -19,13 +21,46 @@
   var timer = null;
   var stopped = false;
   var busyFetch = false;
-  var signature = root.getAttribute("data-signature");
-  var updatesUrl = root.getAttribute("data-updates-url");
+  var etag = root.getAttribute("data-etag");
+  var fragmentUrl = root.getAttribute("data-fragment-url");
+  var have = parseHave(root.getAttribute("data-regions"));
   var log = document.getElementById("msg-log");
   var newBtn = document.getElementById("new-msgs");
   var params = new URLSearchParams(window.location.search);
   var pagedBack = !!params.get("before");
 
+  function parseHave(text) {
+    var out = {};
+    (text || "").split(",").forEach(function (part) { var kv = part.split("="); if (kv[1]) out[kv[0]] = kv[1]; });
+    return out;
+  }
+  // Rows and messages carry data-k (a hash of their markup). The answer sends only the ones the
+  // browser lacks; <i data-same> stands for one it already holds. Returns null when a held item is
+  // missing (then everything is asked for again), false when nothing changed, true after a change.
+  function merge(cur, fresh) {
+    var held = {}, next = [], same = true;
+    Array.prototype.forEach.call(cur.children, function (el) {
+      var k = el.getAttribute("data-k");
+      (held[k] = held[k] || []).push(el);
+    });
+    var kids = Array.prototype.slice.call(fresh.children);
+    for (var i = 0; i < kids.length; i++) {
+      var el = kids[i], node = el.hasAttribute("data-same") ? (held[el.getAttribute("data-k")] || []).shift() : document.importNode(el, true);
+      if (!node) return null;
+      if (cur.children[i] !== node) same = false;
+      next.push(node);
+    }
+    if (same && next.length === cur.children.length) return false;
+    cur.replaceChildren.apply(cur, next);
+    return true;
+  }
+  function heldKeys() {
+    var out = [];
+    [document.getElementById("thread-list"), log].forEach(function (box) {
+      if (box) Array.prototype.forEach.call(box.children, function (el) { if (el.getAttribute("data-k")) out.push(el.getAttribute("data-k")); });
+    });
+    return out.length > 400 ? "" : out.join(",");
+  }
   function atBottom(el) { return el.scrollHeight - el.scrollTop - el.clientHeight < 80; }
   function toBottom() { if (log) log.scrollTop = log.scrollHeight; }
 
@@ -133,12 +168,15 @@
   }
 
   function swap(fresh) {
+    var skipped = [], lost = false;
     // Chat list: replace the rows, keep the list's scroll position.
     var scroller = document.getElementById("thread-scroll");
     var keep = scroller ? scroller.scrollTop : 0;
     // Whole-region replacement where the element type or classes can change (empty -> list).
     var curList = document.getElementById("thread-list"), newList = fresh.getElementById("thread-list");
-    if (curList && newList && curList.outerHTML !== newList.outerHTML) curList.replaceWith(document.importNode(newList, true));
+    if (curList && newList && curList.tagName === "UL" && newList.tagName === "UL") {
+      if (merge(curList, newList) === null) lost = true;
+    } else if (curList && newList && curList.outerHTML !== newList.outerHTML) curList.replaceWith(document.importNode(newList, true));
     var count = document.getElementById("chat-count"), freshCount = fresh.getElementById("chat-count");
     if (count && freshCount && count.innerHTML !== freshCount.innerHTML) count.innerHTML = freshCount.innerHTML;
     var slot = document.getElementById("archived-slot"), freshSlot = fresh.getElementById("archived-slot");
@@ -151,11 +189,11 @@
     var top = document.getElementById("conv-top"), freshTop = fresh.getElementById("conv-top");
     if (top && freshTop && top.innerHTML !== freshTop.innerHTML && !top.querySelector("details[open]")) {
       top.innerHTML = freshTop.innerHTML;
-    }
+    } else if (top && freshTop) { skipped.push("top"); } // kept as is now: ask for it again next time
 
     // Conversation: swap the messages, then restore the reading position.
     var freshLog = fresh.getElementById("msg-log");
-    if (log && freshLog && !pagedBack && log.innerHTML !== freshLog.innerHTML) {
+    if (log && freshLog && !pagedBack) {
       var wasBottom = atBottom(log), before = log.scrollTop;
       var seen = {};
       log.querySelectorAll("[data-mid]").forEach(function (el) { seen[el.getAttribute("data-mid")] = true; });
@@ -163,11 +201,14 @@
       freshLog.querySelectorAll("[data-mid]").forEach(function (el) { if (!seen[el.getAttribute("data-mid")]) arrived = true; });
       // Swap quietly (a screen reader must not re-read the whole chat), then announce only the news.
       log.setAttribute("aria-live", "off");
-      log.innerHTML = freshLog.innerHTML;
+      var changed = merge(log, freshLog);
       window.setTimeout(function () { log.setAttribute("aria-live", "polite"); }, 50);
-      var note = document.getElementById("live-announce");
-      if (arrived && note) { note.textContent = ""; window.setTimeout(function () { note.textContent = "New message"; }, 100); }
-      if (wasBottom) { toBottom(); } else { log.scrollTop = before; if (arrived && newBtn) newBtn.hidden = false; }
+      if (changed === null) lost = true;
+      if (changed) {
+        var note = document.getElementById("live-announce");
+        if (arrived && note) { note.textContent = ""; window.setTimeout(function () { note.textContent = "New message"; }, 100); }
+        if (wasBottom) { toBottom(); } else { log.scrollTop = before; if (arrived && newBtn) newBtn.hidden = false; }
+      }
     }
     // Conversation placeholder (no messages yet -> select a chat) and composer / 24-hour bar.
     var ph = document.getElementById("conv-placeholder"), freshPh = fresh.getElementById("conv-placeholder");
@@ -181,25 +222,9 @@
       input = document.getElementById("composer-input");
       if (input && !input.disabled) { input.addEventListener("input", grow); input.addEventListener("keydown", onComposerKey); grow(); }
     }
-    setBadges(fresh.getElementById("chats").getAttribute("data-unread"));
-  }
-
-  function refresh() {
-    return fetch(window.location.href, { credentials: "same-origin", headers: { Accept: "text/html" } })
-      .then(function (response) {
-        if (response.status === 401 || response.status === 403) { sessionEnded(); return null; }
-        if (!response.ok) return null;
-        return response.text();
-      })
-      .then(function (html) {
-        if (!html) return;
-        var doc = new DOMParser().parseFromString(html, "text/html");
-        var freshRoot = doc.getElementById("chats");
-        if (!freshRoot) { sessionEnded(); return; } // redirected to the sign-in page
-        signature = freshRoot.getAttribute("data-signature");
-        updatesUrl = freshRoot.getAttribute("data-updates-url") || updatesUrl;
-        swap(doc);
-      });
+    setBadges(fresh.getElementById("inbox-fragment").getAttribute("data-unread"));
+    if (lost) skipped = null;
+    return skipped;
   }
 
   function nextDelay() { return quiet >= QUIET_POLLS ? MAX_INTERVAL : INTERVAL; }
@@ -210,20 +235,37 @@
   }
   function wake() { quiet = 0; schedule(); }
 
+  function pollUrl() {
+    var url = new URL(fragmentUrl, window.location.href);
+    params.forEach(function (value, key) { if (key !== "c") url.searchParams.set(key, value); }); // filters, page, ?before=
+    return url.pathname + url.search;
+  }
+
+  function apply(html) {
+    var doc = new DOMParser().parseFromString(html, "text/html");
+    var frag = doc.getElementById("inbox-fragment");
+    if (!frag) { sessionEnded(); return; } // the sign-in page or anything else that is not the fragment
+    quiet = 0;
+    etag = frag.getAttribute("data-etag");
+    var skipped = swap(doc);
+    have = parseHave(frag.getAttribute("data-regions"));
+    if (!skipped) { have = {}; etag = ""; return; } // a held item went missing: ask for everything next time
+    skipped.forEach(function (name) { delete have[name]; });
+  }
+
   function poll() {
     if (stopped || document.hidden || busyFetch) return;
     busyFetch = true;
-    fetch(updatesUrl, { credentials: "same-origin", headers: { Accept: "application/json" } })
+    var sent = Object.keys(have).map(function (name) { return name + "=" + have[name]; }).join(",");
+    fetch(pollUrl(), { credentials: "same-origin", headers: { Accept: "text/html", "If-None-Match": '"' + etag + '"', "X-Inbox-Have": sent, "X-Inbox-Keys": heldKeys() } })
       .then(function (response) {
         if (response.status === 401 || response.status === 403) { sessionEnded(); return null; }
+        if (response.status === 304) { quiet += 1; return null; }
         var type = response.headers.get("content-type") || "";
-        if (response.redirected || type.indexOf("json") < 0) { if (response.ok) sessionEnded(); return null; }
-        return response.ok ? response.json() : null;
+        if (response.redirected || type.indexOf("html") < 0) { if (response.ok) sessionEnded(); return null; }
+        return response.ok ? response.text() : null;
       })
-      .then(function (data) {
-        if (data && data.signature && data.signature !== signature) { quiet = 0; return refresh(); }
-        quiet += 1;
-      })
+      .then(function (html) { if (html) apply(html); })
       .catch(function () { /* transient network error: try again next tick */ })
       .then(function () { busyFetch = false; });
   }
