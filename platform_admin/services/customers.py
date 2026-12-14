@@ -823,6 +823,16 @@ def latest_messages(
     return rows, older
 
 
+def conversation_exists(settings: Settings, tenant_id: str, conversation_id: str) -> bool:
+    """Is this conversation one of THIS tenant's? (No content; another tenant's id is just False.)"""
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        cursor.execute(
+            "select 1 from public.conversations where id = %s and tenant_id = app.current_tenant_id()",
+            (conversation_id,),
+        )
+        return cursor.fetchone() is not None
+
+
 def inbox_signature(
     settings: Settings, tenant_id: str, conversation_id: str | None = None
 ) -> str:

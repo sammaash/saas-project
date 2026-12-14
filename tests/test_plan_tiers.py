@@ -353,7 +353,7 @@ OPEN_ENDPOINTS = [
         "bookings_team", "bookings_time_off_add", "bookings_time_off_edit",
         "bookings_time_off_remove", "bookings_time_off_remove_confirm",
         "bookings_time_off_save", "catalogue", "conversation_detail", "customer_detail",
-        "enquiries", "handovers", "home", "inbox", "inbox_consent", "inbox_conversation",
+        "enquiries", "handovers", "home", "inbox", "inbox_consent", "inbox_conversation", "inbox_fragment",
         "inbox_reply", "inbox_set_attention", "inbox_set_mode", "inbox_template",
         "inbox_template_send", "inbox_updates", "settings", "tenant_home", "whatsapp_connect",
         "whatsapp_connect_complete", "whatsapp_connect_resume", "whatsapp_connect_start")

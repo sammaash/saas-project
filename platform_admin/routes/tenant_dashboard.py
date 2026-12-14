@@ -9,11 +9,14 @@ adds no writes, no invitations, no member management and no messaging.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import logging
+import re
 import threading
 import time
 import uuid
+from collections import Counter
 from datetime import datetime, timezone
 from functools import wraps
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -21,9 +24,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from flask import (
     Blueprint,
     abort,
+    current_app,
     flash,
     g,
     jsonify,
+    make_response,
     redirect,
     render_template,
     request,
@@ -32,6 +37,7 @@ from flask import (
     url_for,
 )
 
+from markupsafe import Markup
 from saas import plans, usage
 from saas import quotations as saas_quotations
 from saas import tenant_membership
@@ -42,6 +48,7 @@ from ..authz import (
     clear_tenant_session,
     context,
     member_required,
+    member_required_shared,
     owner_required,
     tenant_session_required,
 )
@@ -627,6 +634,131 @@ def _waiting_in(messages: list) -> int:
     return count
 
 
+#: The regions of the chat workspace that live updates refresh (templates/tenant/_inbox_regions.html).
+INBOX_REGIONS = ("count", "chips", "archived", "list", "top", "log", "composer", "placeholder")
+_CSRF_VALUE = re.compile(r'(name="csrf_token" value=")[^"]*')
+_HAVE_ENTRY = re.compile(r"^([a-z]+)=([0-9a-f]{12})$")
+#: Query values that change what the inbox shows (so they are part of the ETag).
+_INBOX_VIEW_ARGS = ("q", "status", "view", "page", "before")
+
+
+def _render_part(template: str, **values) -> str:
+    """Render a part of the chat workspace WITHOUT the app-wide template context processors.
+
+    ``render_template`` runs them on every call and they read the business name, the bookings tab
+    and the unread badge for the app shell: ~8 extra connections on a cold cache for markup that
+    has no shell. The parts use only ``g`` (tenant id), ``request`` and Jinja globals (``url_for``,
+    ``csrf_token``), which are passed here explicitly.
+    """
+    return current_app.jinja_env.get_template(template).render(g=g, request=request, **values)
+
+
+_ITEM_START, _ITEM_END = "<!--k-->", "<!--/k-->"
+_ROOT_TAG = re.compile(r"^<([A-Za-z][A-Za-z0-9]*)")
+_HELD_KEY = re.compile(r"^[0-9a-f]{8}$")
+#: A chat row's last-message preview (message content). Fragments never carry it; see _redact_previews.
+_PREVIEW = re.compile(r'(<span class="thread-preview">)(?:<span class="you">You: </span>)?[^<]*(</span>)')
+
+
+def _redact_previews(text: str) -> str:
+    """Empty every chat-row preview. Items are keyed and hashed in this form on BOTH the full page and
+    the fragment, so a row the browser holds is recognised whichever way it arrived."""
+    return _PREVIEW.sub(r"\1\2", text)
+MAX_HELD_KEYS = 400
+
+
+def _keyed(text: str, redact: bool = False):
+    """Split a region into ``(head, [(key, html), ...], tail)`` at its item markers.
+
+    Each item (a chat row, a message, a day divider) gets ``data-k`` = a short hash of its own
+    markup, so a browser that already holds an item can be told "same as yours" instead of being
+    sent it again. ``redact`` drops chat-row previews from the markup (the key never covers them).
+    ``None`` when the region has no items (an empty-state screen): it stays whole.
+    """
+    if _ITEM_START not in text:
+        return None
+    head, _, rest = text.partition(_ITEM_START)
+    body, _, tail = rest.rpartition(_ITEM_END)
+    items = []
+    for chunk in body.split(_ITEM_START):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        plain = _redact_previews(chunk)
+        key = hashlib.sha256(plain.encode()).hexdigest()[:8]
+        keyed, count = _ROOT_TAG.subn(lambda m: f'<{m.group(1)} data-k="{key}"', plain if redact else chunk, 1)
+        if not count:
+            return None
+        items.append((key, keyed))
+    return head.strip(), items, tail.strip()
+
+
+def _render_regions(page_context: dict, skip=(), redact: bool = False) -> tuple[dict, dict, dict]:
+    """Render each refreshable region once: ``(html, content hash, keyed items)`` by name.
+
+    The hash ignores the masked CSRF token (it differs on every render), so an unchanged region
+    keeps its hash and is not sent again. ``redact`` (fragments) leaves chat-row previews out of the
+    markup: message text goes only to the open chat's log; the hash never covers previews. Empty regions (no chat open, ...) are left out.
+    """
+    html: dict = {}
+    hashes: dict = {}
+    parts: dict = {}
+    for name in INBOX_REGIONS:
+        if name in skip:
+            continue
+        text = _render_part("tenant/_inbox_regions.html", region=name, **page_context).strip()
+        keyed = _keyed(text, redact)
+        if keyed is not None:
+            head, items, tail = keyed
+            text = head + "".join(item for _, item in items) + tail
+            parts[name] = keyed
+        else:
+            text = text.replace(_ITEM_START, "").replace(_ITEM_END, "")
+        if not text:
+            continue
+        html[name] = text
+        hashes[name] = hashlib.sha256(_CSRF_VALUE.sub(r"\1", _redact_previews(text)).encode()).hexdigest()[:12]
+    return html, hashes, parts
+
+
+def _delta(keyed, held: Counter) -> str:
+    """The region with items the browser already holds replaced by ``<i data-k data-same>``."""
+    head, items, tail = keyed
+    held = Counter(held)  # a copy: each held item can stand in for one occurrence
+    out = []
+    for key, item in items:
+        if held[key] > 0:
+            held[key] -= 1
+            out.append(f'<i data-k="{key}" data-same></i>')
+        else:
+            out.append(item)
+    return head + "".join(out) + tail
+
+
+def _parse_held(header: str | None) -> Counter:
+    """``X-Inbox-Keys: 1a2b3c4d,...``: the items the browser holds (with repeats)."""
+    keys = [k.strip() for k in (header or "").split(",")[:MAX_HELD_KEYS]]
+    return Counter(k for k in keys if _HELD_KEY.match(k))
+
+
+def _inbox_etag(signature: str, selected_id: str | None, settings) -> str:
+    """The change marker for this exact view: activity signature + chat + filters + send switch."""
+    parts = [signature, selected_id or "", "1" if settings.whatsapp_send_enabled else "0",
+             "o" if _is_owner() else "s"]
+    parts.extend(request.args.get(key, "") for key in _INBOX_VIEW_ARGS)
+    return hashlib.sha256("|".join(parts).encode()).hexdigest()[:24]
+
+
+def _parse_have(header: str | None) -> dict:
+    """``X-Inbox-Have: list=0123456789ab,log=...``: the region hashes the browser already shows."""
+    have = {}
+    for entry in (header or "").split(",")[: len(INBOX_REGIONS)]:
+        match = _HAVE_ENTRY.match(entry.strip())
+        if match and match.group(1) in INBOX_REGIONS:
+            have[match.group(1)] = match.group(2)
+    return have
+
+
 def _render_inbox(selected_id: str | None):
     """The chat workspace. Authorisation (membership) has already run in the route decorator.
 
@@ -638,10 +770,17 @@ def _render_inbox(selected_id: str | None):
     settings = context().settings
     with shared_tenant_scope(g.tenant_id, settings.app_database_url):
         page_context = _inbox_context(settings, selected_id)
+    html, hashes, _ = _render_regions(page_context)
+    page_context["regions"] = {name: Markup(html.get(name, "")) for name in INBOX_REGIONS}
+    page_context["region_hashes"] = ",".join(f"{name}={value}" for name, value in hashes.items())
+    page_context["etag"] = _inbox_etag(page_context["signature"], selected_id, settings)
     return render_template("tenant/inbox.html", **page_context)
 
 
-def _inbox_context(settings, selected_id: str | None) -> dict:
+def _inbox_context(settings, selected_id: str | None, *, fragment: bool = False,
+                   signature: str | None = None) -> dict:
+    """The page data. ``fragment`` leaves out what only the info panel shows (consent, identifiers,
+    the shell's bookings state); ``signature`` reuses a marker the caller already read."""
     search = (request.args.get("q") or "").strip() or None
     status = (request.args.get("status") or "").strip() or None
     view = (request.args.get("view") or "").strip() or None
@@ -688,7 +827,8 @@ def _inbox_context(settings, selected_id: str | None) -> dict:
         if customer is not None:
             upcoming_booking = _try_bookings(
                 bookings_service.next_booking_for_customer, str(customer["id"]))
-    signature = customers_service.inbox_signature(settings, g.tenant_id, selected_id)
+    if signature is None:
+        signature = customers_service.inbox_signature(settings, g.tenant_id, selected_id)
     counts = _safe("inbox counts", lambda: customers_service.inbox_counts(settings, g.tenant_id), None)
     filtered = bool(search or status or view)
     if counts is not None:
@@ -727,9 +867,9 @@ def _inbox_context(settings, selected_id: str | None) -> dict:
             "name": chat_view.display_name(
                 (customer or {}).get("name"), (customer or {}).get("wa_id")),
             "consent": _safe("consent", lambda: templates_service.consent_state(
-                settings, g.tenant_id, str(customer["id"])), {}) if customer else {},
+                settings, g.tenant_id, str(customer["id"])), {}) if customer and not fragment else {},
             "identifiers": _safe("identifiers", lambda: identity_service.load_identifiers(
-                settings, g.tenant_id, str(customer["id"])), None) if customer else None,
+                settings, g.tenant_id, str(customer["id"])), None) if customer and not fragment else None,
             "records": records,
             "bookings_card": bookings_card,
             "waiting": waiting,
@@ -743,7 +883,8 @@ def _inbox_context(settings, selected_id: str | None) -> dict:
         g.chat_unread_override = (str(g.tenant_id), counts["unread"])
     # Fill the shell's per-process display cache now, on this connection, instead of on a new one
     # while the template renders (same cache, same 30 s rule; a failure hides the area as before).
-    _bookings_state(g.tenant_id)
+    if not fragment:
+        _bookings_state(g.tenant_id)
     chips = []
     for key, label, params in chat_view.CHIPS:
         chips.append({"key": key, "label": label, "params": params})
@@ -809,6 +950,56 @@ def inbox_updates(tenant_id):
     )
     response = jsonify(signature=signature)
     response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@tenant_dashboard_bp.get("/t/<uuid:tenant_id>/inbox/fragment")
+@member_required_shared
+def inbox_fragment(tenant_id):
+    """Live refresh (T1030): only the regions of the chat workspace that changed.
+
+    ONE database connection for the whole request (membership included). The client sends the
+    ETag it last saw (``If-None-Match``) and the hashes of the regions it shows (``X-Inbox-Have``).
+    Nothing changed: 304, no template is rendered. Otherwise a fragment with just the regions whose
+    content differs: no shell, layout, side panel or script. The message log is only ever part of
+    the answer for the open chat (``?c=``), which must belong to this tenant (else 404). Never
+    cached; any form in it carries a masked CSRF token like a full page.
+    """
+    settings = context().settings
+    selected_id = (request.args.get("c") or "").strip() or None
+    if selected_id is not None:
+        try:
+            selected_id = str(uuid.UUID(selected_id))
+        except ValueError:
+            abort(400)
+        if not customers_service.conversation_exists(settings, g.tenant_id, selected_id):
+            abort(404)  # another tenant's id looks exactly like a missing one
+    signature = customers_service.inbox_signature(settings, g.tenant_id, selected_id)
+    etag = _inbox_etag(signature, selected_id, settings)
+    if request.if_none_match.contains_weak(etag):
+        response = make_response("", 304)
+        response.set_etag(etag)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    skip = ("log",) if request.args.get("before") else ()  # a paged-back view keeps its own log
+    page_context = _inbox_context(settings, selected_id, fragment=True, signature=signature)
+    html, hashes, parts = _render_regions(page_context, skip=skip, redact=True)
+    have = _parse_have(request.headers.get("X-Inbox-Have"))
+    held = _parse_held(request.headers.get("X-Inbox-Keys"))
+    send = {}
+    for name, text in html.items():
+        if have.get(name) == hashes[name]:
+            continue  # the browser shows exactly this already
+        send[name] = Markup(_delta(parts[name], held) if name in parts and held else text)
+    body = _render_part(
+        "tenant/_inbox_fragment.html", send=send, etag=etag, signature=signature,
+        unread_total=page_context["unread_total"], selected=page_context["selected"],
+        region_hashes=",".join(f"{name}={value}" for name, value in hashes.items()),
+    )
+    response = make_response(body)
+    response.set_etag(etag)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Content-Type"] = "text/html; charset=utf-8"
     return response
 
 

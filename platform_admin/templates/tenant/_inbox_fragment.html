@@ -1,0 +1,13 @@
+{#- T1030: the answer of the inbox fragment endpoint. Only the regions that changed since the client's
+    last copy (see _inbox_regions.html); no shell, layout, side panel or script. Each region keeps
+    the id the full page gives it, so static/inbox.js swaps it exactly like before. -#}
+<div id="inbox-fragment" data-etag="{{ etag }}" data-signature="{{ signature }}" data-unread="{{ unread_total }}" data-regions="{{ region_hashes }}">
+{%- if "count" in send %}<p id="chat-count">{{ send.count }}</p>{% endif %}
+{%- if "chips" in send %}<nav class="chips">{{ send.chips }}</nav>{% endif %}
+{%- if "archived" in send %}<div id="archived-slot">{{ send.archived }}</div>{% endif %}
+{%- if "list" in send %}{{ send.list }}{% endif %}
+{%- if "top" in send %}<div id="conv-top">{{ send.top }}</div>{% endif %}
+{%- if "log" in send %}<div id="msg-log" data-conversation="{{ selected.id }}">{{ send.log }}</div>{% endif %}
+{%- if "composer" in send %}{{ send.composer }}{% endif %}
+{%- if "placeholder" in send %}{{ send.placeholder }}{% endif %}
+</div>
