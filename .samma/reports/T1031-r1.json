@@ -1,0 +1,51 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1031",
+  "revision": 1,
+  "status": "completed",
+  "summary": "No code change since revision 0. The task was BLOCKED only because CI never reported on the report-only commit 147e526 (the workflow does not start by itself for a .samma/reports change); the code commit 0dd485b passed CI (isolation-tests and ui-screenshots). This report re-submits revision 0 unchanged, with CI run on this commit. Revision 0 summary: The six unbounded platform-admin lists now render one keyset page at a time: businesses (/tenants), operational alerts (/alerts), a business's customers, the messages of one conversation, its catalogue and its quotations. One shared helper (saas/paging.py) does the paging: 50 rows by default, at most 200 (?page_size=), one extra row fetched to know whether another page exists, and an opaque ?cursor=. Newer/Older (Previous/Next, Earlier/Later) links keep the current filters, search and page size. A cursor the app did not produce is answered with a 400. Every sort order gets id as a last tie-break so keyset paging is exact.\n\nCatalogue: search (name, category or a variant SKU), status and category now run in SQL over the whole catalogue instead of in the browser, and the shown-products total and category list are SQL aggregates. To fit 50 products under 100 KB, the per-product edit form (which was 4.9 KB each even with no options) is rendered only for the one product opened with ?open=<id> (the redirects after every catalogue action already used that link); other rows show a compact header and an Edit link. The bulk bar now says it applies only to the products ticked on this page and 'Select all' means 'on this page'; the server still caps a bulk request at 200 ids and scopes every id to the tenant. catalogue.js no longer filters client-side (the two drop-downs submit the GET form).\n\nCustomers and conversation messages were already offset-paged (customers had one link per page, 146 KB at 20k customers); they are now keyset with a SQL search. Exports (catalogue template .xlsx, quotation PDF) are untouched and ignore paging arguments. No migration. The tenant-side paging (T1027), sending rules, consent and CSRF code are not touched.",
+  "changes": [
+    ".samma/reports/T1031-r1.json"
+  ],
+  "tests": [
+    {
+      "command": "python -m unittest discover -s tests -p \"test_admin_paging_t1031.py\" (local PostgreSQL 16, migrations + seed applied)",
+      "passed": true,
+      "summary": "28 tests OK: budget per page (tenants, alerts, customers, conversation, catalogue, quotations <= 100 KB at the T1025 seed sizes: 20k customers, 3k products, 5k quotations, 600 messages, 150 extra tenants, 400 alerts), page-size cap, exports, bulk, keyset stability under inserts, isolation, bounded queries, helper units",
+      "output_tail": "Ran 28 tests in 89.515s\nOK"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p \"test_catalogue_workspace.py\"",
+      "passed": true,
+      "summary": "29 passed (one test updated for server-side filters and the open-one-edit-form rule)",
+      "output_tail": "Ran 29 tests in 20.489s\nOK"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p \"test_platform_admin_app.py\"",
+      "passed": true,
+      "summary": "58 passed",
+      "output_tail": "Ran 58 tests in 26.357s\nOK"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p \"test_performance_t1026.py\"",
+      "passed": true,
+      "summary": "59 passed (tenant-side paging unchanged)",
+      "output_tail": "Ran 59 tests in 16.731s\nOK"
+    },
+    {
+      "command": "python scripts/ui_screenshots.py (local Chromium, disposable database)",
+      "passed": true,
+      "summary": "345 captures, 0 with problems, including the catalogue_workspace end-to-end check at desktop and iphone width",
+      "output_tail": "345 captures, 0 with problems."
+    },
+    {
+      "command": "gh api -X POST repos/sammaash/saas-project/actions/workflows/saas-isolation.yml/dispatches -f ref=claude/samma-t1031 (run 49301035894 on 0dd485b, before this report commit)",
+      "passed": true,
+      "summary": "CI green: job isolation-tests (full suite incl. the PG 16/17/18 matrix and isolation tests) = success; job ui-screenshots = success",
+      "output_tail": "completed success"
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "Report-only revision pushed by the operator to get a CI result on the head commit. Acceptance evidence: (1) one budget test per page in BudgetTests; (2) ExportTests, plus a manual base-vs-branch comparison of the normalised catalogue template .xlsx and a quotation PDF (the files embed creation timestamps, so raw bytes differ between any two runs) gave identical digests on 6f372ec and on this branch; (3) BulkTests; (4) StabilityTests inserts rows above, inside and below the reading position between page loads for quotations, catalogue, customers, messages, tenants and alerts (no duplicate, no missing row), IsolationTests (anonymous access denied, cross-tenant conversation/customer/quotation ids still 404, another tenant's rows and ?open= ids never shown); (5) BoundedQueryTests (every keyset statement has LIMIT page+1, no OFFSET, fetched rows bounded, statement count unchanged when the table grows by 2,000 rows, EXPLAIN root node is Limit with <= page+1 actual rows for the tenant-scoped pages); (6) CI above.\n\nIndexes that would help (not added, no migration): products (tenant_id, sort_order, name, id) for the catalogue order (today a bounded top-N sort of the tenant's products); app.platform_list_tenants and app.platform_list_operational_alerts build their whole result inside PostgreSQL before the page is cut, so only one page reaches Python but the database still does the work; a limit/keyset argument on those functions needs a migration (tenants and alerts are small tables). The alerts function caps itself at 1,000 rows, so alerts beyond the newest 1,000 by its order stay out of reach (before: 200).\n\nBehaviour changes to know about: the catalogue edit form is no longer in the list HTML (Edit is a link to ?open=<id>), so the 'Select all' checkbox, search and filters work on the server; ties on every earlier sort key are now ordered by id; catalogue search escapes % and _ (they were not wildcards before in the browser filter either). scripts/ui_screenshots.py (the CI screenshot check, not the workflow file) was updated to follow the server-side search and the Edit link; .github/workflows is untouched.\n\nLocal sandbox limits: the full local suite (python -m unittest discover -s tests -p \"test_*.py\") ran 3809 tests with 12 errors, all in tests that start their own PostgreSQL cluster with initdb as root (test_migration_00{58..65}_path PG16 classes and four test_saas_migration_runner cases); they are not claimed as passing here and the same job passed in CI. docs/performance/11_F6_REPORT.md describes the change and the suggested index."
+}
