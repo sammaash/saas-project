@@ -38,7 +38,7 @@
 {{ link(url_for('tenant_dashboard.catalogue', tenant_id=t), 'catalogue', 'Catalogue', ep.startswith('tenant_dashboard.catalogue')) }}
 {{ link(url_for('tenant_dashboard.quotations', tenant_id=t), 'quotation', 'Quotations', ep.startswith('tenant_dashboard.quotation'), '', locks.get('quotations', '')) }}
 {% endif %}
-{% if bk.visible %}{{ link(url_for('tenant_dashboard.bookings_home', tenant_id=t), 'calendar', 'Bookings', ep.startswith('tenant_dashboard.bookings')) }}{% endif %}
+{% if bk.visible or bk.setup %}{{ link(url_for('tenant_dashboard.bookings_home', tenant_id=t), 'calendar', 'Bookings', ep.startswith('tenant_dashboard.bookings')) }}{% endif %}
 <div class="nav-section">Customers</div>
 {{ link(url_for('tenant_dashboard.handovers', tenant_id=t), 'handover', 'Handovers', ep.startswith('tenant_dashboard.handover')) }}
 {{ link(url_for('tenant_dashboard.enquiries', tenant_id=t), 'customers', 'Customers', ep.startswith('tenant_dashboard.enquir') or ep in ('tenant_dashboard.customer_detail', 'tenant_dashboard.conversation_detail')) }}
@@ -78,7 +78,7 @@
   <a class="rail-brand" href="{{ url_for('tenant_dashboard.inbox', tenant_id=t) }}" aria-label="Samma Chats"><span class="brand-mark" aria-hidden="true">S</span></a>
   <div class="rail-items">
     {{ rail_item(url_for('tenant_dashboard.inbox', tenant_id=t), 'chat', 'Chats', ep.startswith('tenant_dashboard.inbox'), unread) }}
-    {% if bk.visible %}{{ rail_item(url_for('tenant_dashboard.bookings_home', tenant_id=t), 'calendar', 'Bookings', ep.startswith('tenant_dashboard.bookings')) }}{% endif %}
+    {% if bk.visible or bk.setup %}{{ rail_item(url_for('tenant_dashboard.bookings_home', tenant_id=t), 'calendar', 'Bookings', ep.startswith('tenant_dashboard.bookings')) }}{% endif %}
     {{ rail_item(url_for('tenant_dashboard.enquiries', tenant_id=t), 'customers', 'Customers', ep.startswith('tenant_dashboard.enquir') or ep in ('tenant_dashboard.customer_detail', 'tenant_dashboard.conversation_detail')) }}
     {% if owner %}{{ rail_item(url_for('tenant_dashboard.broadcasts', tenant_id=t), 'broadcast', 'Broadcasts', ep.startswith('tenant_dashboard.broadcast')) }}{% endif %}
     <button type="button" class="rail-item" data-nav-open aria-controls="sidebar" aria-expanded="false" aria-haspopup="dialog">{{ icon('more') }}<span class="rail-label">More</span></button>

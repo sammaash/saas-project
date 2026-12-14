@@ -97,6 +97,31 @@ SLOT_UNGROUNDED_TEXT = (
 )
 
 
+#: The same reply when the customer's own message already named a day or a time: only the service is
+#: asked for (the platform keeps the day for the slot offer once the service is named).
+SLOT_UNGROUNDED_SERVICE_TEXT = "Let me show you the available times. Which service would you like?"
+
+_CUSTOMER_DAY_RE = re.compile(
+    r"\b(?:today|tonight|tomorrow|tmrw|day\s+after\s+tomorrow|this\s+week|next\s+week|weekend|"
+    r"mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:r|rs|rsday)?|fri(?:day)?|sat(?:urday)?|"
+    r"sun(?:day)?|morning|afternoon|evening|noon|"
+    r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{1,2}|"
+    r"\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*|"
+    r"\d{1,2}(?::\d{2})?\s*(?:am|pm)|\d{1,2}:\d{2}|\d{4}-\d{2}-\d{2})\b", re.I)
+
+
+def customer_named_day_or_time(customer_message: str | None) -> bool:
+    """True when the customer's message already names a day or a time."""
+    return bool(_CUSTOMER_DAY_RE.search(str(customer_message or "")[:500]))
+
+
+def slot_ungrounded_text(customer_message: str | None = None) -> str:
+    """The platform reply that replaces an ungrounded date, time or name: it never asks again for a
+    day the customer already gave."""
+    return (SLOT_UNGROUNDED_SERVICE_TEXT if customer_named_day_or_time(customer_message)
+            else SLOT_UNGROUNDED_TEXT)
+
+
 @dataclass(frozen=True)
 class Finding:
     kind: str

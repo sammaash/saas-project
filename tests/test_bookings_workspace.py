@@ -771,18 +771,27 @@ class GateAndCardTests(WorkspaceCase):
                      f"/{booking_id}/reschedule"):
             self.assertEqual(self.post(path, status="completed").status_code, 404, path)
 
-    def test_with_the_flag_off_every_route_is_a_404_and_the_cards_are_hidden(self):
+    def test_with_the_flag_off_the_live_pages_are_empty_and_the_cards_are_hidden(self):
+        # T1033: a services business with bookings off gets an empty state (not a 404) on the live
+        # pages and still cannot create, move or cancel anything; the cards stay hidden.
         booking = self.book(at(MON8, 10))
         conversation = self.conversation_for(self.customer)
         self.set_config(enabled=False)
         tenant_dashboard._BOOKINGS_NAV_CACHE.clear()
-        self.hidden_everywhere(booking["id"])
+        for path in self.paths(booking["id"]):
+            response = self.get(path)
+            self.assertEqual(response.status_code, 200, path)
+            self.assertIn("Bookings are off", self.html(response), path)
+            self.assertNotIn(booking["reference"], self.html(response), path)
+        for path in ("/new", f"/{booking['id']}/status", f"/{booking['id']}/cancel",
+                     f"/{booking['id']}/note", f"/{booking['id']}/reschedule"):
+            self.assertEqual(self.post(path, status="completed").status_code, 404, path)
         self.assertNotIn("Today's bookings", self.html(self.client.get(f"/t/{T1}/")))
         self.assertNotIn("Upcoming booking", self.html(self.client.get(f"/t/{T1}/inbox/{conversation}")))
         self.assertNotIn("<h2>Bookings</h2>", self.html(self.client.get(
             f"/t/{T1}/enquiries/{self.customer}")))
 
-    def test_with_the_products_model_every_route_is_a_404_and_the_cards_are_hidden(self):
+    def test_with_the_products_model_every_route_is_a_404_and_the_cards_are_hidden(self):  # noqa: E501
         booking = self.book(at(MON8, 10))
         self.set_model("products")
         self.hidden_everywhere(booking["id"])

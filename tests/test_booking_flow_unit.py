@@ -664,7 +664,7 @@ class HandoverTests(unittest.TestCase):
     def test_staff_text_has_a_wording_for_each_real_outcome(self):
         step = new_session().run("book a haircut for a party")
         self.assertIn("I've passed your booking request to our team", step.text)
-        self.assertIn("couldn't reach our team", step.fallback_text)
+        self.assertIn("Your request is recorded", step.fallback_text)
         self.assertNotIn("passed your booking request", step.fallback_text)
         self.assertIsNone(Gate.blocked(step, allow_promises=True))
         fallback = flow.FlowStep("staff", step.fallback_text)

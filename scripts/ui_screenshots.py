@@ -143,7 +143,7 @@ BUSINESS_PAGES: tuple[Page, ...] = (
     Page("biz_bookings_settings", f"{OWNER_T}/bookings/settings"),
     # Phase 5a: the owner-only Insights page (default 30 days, then a custom range with data below).
     Page("biz_bookings_insights", f"{OWNER_T}/bookings/analytics"),
-    # Bookings are off for the seeded Cindy fixture: every bookings route is a plain 404.
+    # Bookings are off for the seeded Cindy fixture (products model): every bookings route is a 404.
     Page("staff_bookings_off", f"{STAFF_T}/bookings/services", expect_status=404),
     # The seeded Cindy fixture has no conversations: the connected, nothing-yet screen (staff view).
     Page("staff_chats_no_messages", f"{STAFF_T}/inbox"),
@@ -155,6 +155,14 @@ BUSINESS_PAGES: tuple[Page, ...] = (
 # on Starter for these pages (the upgrade screen, the lock beside gated features in the navigation,
 # the soft-limit notice and the Usage card); every other business page above is captured on Growth
 # so it still shows the real page. _use_plan() switches the plan through the application role.
+BOOKINGS_OFF_PAGES = (
+    Page("biz_bookings_off_services", f"{OWNER_T}/bookings/services"),
+    Page("biz_bookings_off_settings", f"{OWNER_T}/bookings/settings"),
+    Page("biz_bookings_off_team", f"{OWNER_T}/bookings/team"),
+    Page("biz_bookings_off_calendar", f"{OWNER_T}/bookings"),
+    Page("biz_bookings_off_new", f"{OWNER_T}/bookings/new"),
+)
+
 PLAN_PAGES: tuple[Page, ...] = (
     Page("plan_upgrade_quotations", f"{OWNER_T}/quotations"),
     Page("plan_upgrade_templates", f"{OWNER_T}/templates"),
@@ -341,14 +349,27 @@ def _enable_bookings(page, base_url: str) -> None:
     host = urlsplit(url).hostname or ""
     if host not in LOOPBACK_HOSTS:
         raise SystemExit("Refusing to switch bookings on: SAAS_DATABASE_URL is not a loopback database.")
+    _set_bookings_flag(True)
+    page.goto(f"{base_url}/tenants/{TEST_BAKERY}/bookings", wait_until="networkidle")
+
+
+def _set_bookings_flag(enabled: bool) -> None:
+    """Set ``bookings.enabled`` (hybrid model) for the seeded Test Bakery in the disposable CI
+    database; nothing is deleted. Loopback databases only."""
+    import psycopg
+
+    url = os.environ.get("SAAS_DATABASE_URL", "")
+    host = urlsplit(url).hostname or ""
+    if host not in LOOPBACK_HOSTS:
+        raise SystemExit("Refusing to change bookings: SAAS_DATABASE_URL is not a loopback database.")
     with psycopg.connect(url) as conn:
         conn.execute("select set_config('app.tenant_id', %s, true)", (TEST_BAKERY,))
         conn.execute(
             "update public.tenant_settings set configuration = configuration "
             "|| jsonb_build_object('business_model', 'hybrid') "
             "|| jsonb_build_object('bookings', coalesce(configuration->'bookings', '{}'::jsonb) "
-            "|| jsonb_build_object('enabled', true)) where tenant_id = app.current_tenant_id()")
-    page.goto(f"{base_url}/tenants/{TEST_BAKERY}/bookings", wait_until="networkidle")
+            "|| jsonb_build_object('enabled', %s::boolean)) where tenant_id = app.current_tenant_id()",
+            (enabled,))
 
 
 def _seed_bookings(page, base_url: str) -> tuple[Page, ...]:
@@ -782,6 +803,14 @@ def main() -> int:
                 original_plan = _use_plan("growth")
                 for target in BUSINESS_PAGES + _chat_pages() + _seed_bookings(page, base_url):
                     run(target)
+                # T1033: a hybrid business with bookings switched OFF: setup stays open with the
+                # "Bookings are off" banner and the readiness checklist; live pages show an empty state.
+                _set_bookings_flag(False)
+                try:
+                    for target in BOOKINGS_OFF_PAGES:
+                        run(target)
+                finally:
+                    _set_bookings_flag(True)
                 _use_plan("starter")
                 for target in PLAN_PAGES:
                     run(target)

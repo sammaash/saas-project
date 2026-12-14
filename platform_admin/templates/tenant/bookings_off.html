@@ -1,0 +1,18 @@
+{% extends "tenant/base.html" %}
+{% from "tenant/_bookings_macros.html" import subnav with context %}
+{% from "_nav.html" import icon %}
+{% block title %}Bookings{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><h1>Bookings</h1><p>Bookings are off for this business.</p></div>
+</div>
+<div class="bookings-layout">
+  {{ subnav('') }}
+  <div class="card empty-state">
+    {{ icon('calendar') }}
+    <h2>Nothing to show yet</h2>
+    <p>The calendar, booking list, new bookings and insights appear once bookings are switched on. Use Services, Team and Settings to finish the setup first.</p>
+    <a class="button" href="{{ url_for('tenant_dashboard.bookings_services', tenant_id=g.tenant_id) }}">Go to Services</a>
+  </div>
+</div>
+{% endblock %}
