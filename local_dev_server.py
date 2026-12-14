@@ -226,11 +226,9 @@ def main(environ: dict[str, str] | None = None) -> int:
         )
         return 2
 
-    # The UI checks exercise plan limits (the upgrade screen, the lock in the navigation and the
-    # Usage card), so this LOCAL-ONLY server enforces them unless the caller chose otherwise, and
-    # it reads the plan on every request so a plan change shows at once. Production
-    # (railway_app) never goes through here: there the switch is the deployment's own env.
-    os.environ.setdefault("PLAN_ENFORCEMENT", "1")
+    # PLAN_ENFORCEMENT keeps its default (off) here too; the UI-check workflow sets
+    # PLAN_ENFORCEMENT=1 when it starts this server. The plan is read on every request so a plan
+    # change shows at once.
     plans.set_cache_ttl(0)
     print(
         f"Local development dashboard: http://{LOCAL_DEV_HOST}:{LOCAL_DEV_PORT}",

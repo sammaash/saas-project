@@ -81,7 +81,7 @@ PLAN_DEFINITIONS: dict[str, dict[str, Any]] = {
     "starter": {
         "name": "Starter", "monthly_price": 2900,
         "features": [],
-        "limits": {AI_REPLIES: 1000, SEATS: 2, CATALOGUE_PRODUCTS: 50, BOOKING_SPECIALISTS: 2,
+        "limits": {AI_REPLIES: 1000, SEATS: 2, CATALOGUE_PRODUCTS: 50, BOOKING_SPECIALISTS: 3,
                    BOOKINGS: 150, BROADCAST_RECIPIENTS: 0},
     },
     "growth": {

@@ -114,7 +114,7 @@ class DefinitionTests(unittest.TestCase):
         self.assertEqual([d[c][plans.SEATS] for c in plans.PLAN_ORDER], [2, 5, 15])
         self.assertEqual([d[c][plans.CATALOGUE_PRODUCTS] for c in plans.PLAN_ORDER],
                          [50, 500, None])
-        self.assertEqual([d[c][plans.BOOKING_SPECIALISTS] for c in plans.PLAN_ORDER], [2, 5, 15])
+        self.assertEqual([d[c][plans.BOOKING_SPECIALISTS] for c in plans.PLAN_ORDER], [3, 5, 15])  # owner change 2026-12-14 (was 2)
         self.assertEqual([d[c][plans.BOOKINGS] for c in plans.PLAN_ORDER], [150, None, None])
         self.assertEqual([d[c][plans.BROADCAST_RECIPIENTS] for c in plans.PLAN_ORDER],
                          [0, 2000, 10000])
@@ -431,18 +431,21 @@ class CapTests(PlanFixtureMixin, DashboardCase):
 
     def test_a_new_specialist_over_the_cap_is_refused_and_existing_ones_stay(self):
         self.enforce()
-        self.set_plan("starter")                       # 2 specialists; the fixture already has 2
+        self.set_plan("starter")                       # 3 specialists; the fixture already has 2
+        self.assertEqual(len(self.rows("select id from public.booking_staff where tenant_id = %s",
+                                       (T1,))), 2)
+        self.assertEqual(self.post("/team/new", display_name="Third Person").status_code, 302)
         before = self.rows("select id from public.booking_staff where tenant_id = %s order by id",
                            (T1,))
-        self.assertEqual(len(before), 2)
-        response = self.post("/team/new", display_name="Third Person")
+        self.assertEqual(len(before), 3)
+        response = self.post("/team/new", display_name="Fourth Person")
         self.assertEqual(response.status_code, 409, self.html(response)[:300])   # a form error, no 500
         self.assertIn("upgrade your plan", self.html(response))
         self.assertIn("booking specialists", self.html(response))
         self.assertEqual(self.rows("select id from public.booking_staff where tenant_id = %s "
                                    "order by id", (T1,)), before)
         self.set_plan("growth")                         # 5: the same form now works
-        self.assertEqual(self.post("/team/new", display_name="Third Person").status_code, 302)
+        self.assertEqual(self.post("/team/new", display_name="Fourth Person").status_code, 302)
 
     def test_a_new_product_over_the_cap_is_refused_with_a_clear_message(self):
         self.enforce()

@@ -15,7 +15,7 @@ before, plan limits are not shown, and usage is still counted (when migration 00
 | AI replies / month (soft) | 1,000 | 5,000 | 15,000 |
 | Seats (hard cap on adding) | 2 | 5 | 15 |
 | Catalogue products (hard cap on adding) | 50 | 500 | unlimited |
-| Booking specialists (hard cap on adding) | 2 | 5 | 15 |
+| Booking specialists (hard cap on adding) | 3 | 5 | 15 |
 | Bookings / month (soft) | 150 | unlimited | unlimited |
 | Broadcast recipients / month (soft) | off (0) | 2,000 | 10,000 |
 | Quotations (+PDF, resend) | locked | yes | yes |
@@ -42,7 +42,9 @@ tenant that has none.
   200 with the "Available on <plan>" screen. A plan lookup failure answers 503 (fail closed).
 * Workers gate in their own stop-reason check (it runs again under the dispatch lock): quotation
   follow-ups, restock, booking follow-up/rebook, staff alerts and daily schedule, broadcasts. The
-  row is settled `skipped` with reason `plan_not_included` (restock: held), and logged.
+  row is settled `skipped` with reason `plan_not_included`, and logged. Restock is settled the same way: the
+  notification is `skipped` (`plan_not_included`), its subscription is closed as `cancelled` (the status check has no
+  `skipped` value) with a `skipped` audit event, and an upgrade later never revives it into a send.
 * Counting: AI reply = one per answered inbound message id; booking = booking id; broadcast
   recipient = recipient id (when sent). Retries and duplicate webhooks cannot double count.
 
