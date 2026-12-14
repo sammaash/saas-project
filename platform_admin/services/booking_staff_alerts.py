@@ -29,6 +29,7 @@ from typing import Any, Callable
 
 from saas import booking_reminders as core
 from saas import bookings as booking_core
+from saas import plans
 from saas.tenant_context import tenant_transaction
 
 from ..config import Settings
@@ -177,6 +178,8 @@ def _stop_reason(cursor: Any, table: _Table, row: dict[str, Any], configuration:
     """Every condition that ends or skips this staff message, re-read (read-only)."""
     if not booking_core.bookings_enabled(configuration):
         return "bookings_off"
+    if not plans.worker_allows_in(cursor, plans.BOOKING_ADVANCED, what="staff alert"):
+        return plans.SKIP_REASON
     if not core.staff_alerts_enabled(configuration):
         return "staff_alerts_off"
     staff = _staff(cursor, str(row["staff_id"]))

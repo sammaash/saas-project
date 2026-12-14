@@ -27,6 +27,7 @@ from flask import (
 )
 
 from .. import csrf
+from saas import usage
 from ..auth import AuthError
 from ..authz import admin_required, clear_admin_session, context
 from ..services import catalogue as catalogue_service
@@ -3091,6 +3092,10 @@ def _whatsapp_webhook_turn(state: dict):
             )
             return jsonify(ok=False, error=outcome.error_message or "Send failed."), 502
         outbound_id = outcome.wamid
+        # Meter one AI reply per answered inbound message (the inbound id is the exactly-once
+        # key, so a retried webhook never counts twice). Never blocks or alters the reply.
+        usage.record(tenant_id, usage.AI_REPLIES, f"ai:{event['message_id']}",
+                     settings.app_database_url)
         if not outbox_row and not outbox_supported and conversation:
             # Pre-0035 schema: preserve the original behaviour of recording the outbound
             # message after a successful send. Correlation is unavailable, history is not.

@@ -23,7 +23,8 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
-from saas import platform
+from saas import plans, platform
+from saas.tenant_admin import tenant_admin
 
 from ..auth_admin import AuthAdmin, AuthAdminError, AuthUser, auth_callback_url, normalize_email
 from ..config import Settings
@@ -248,6 +249,17 @@ def _membership(settings: Settings, admin_id: str, tenant_id: str, membership_id
     raise v.ServiceError("Membership not found.", 404)
 
 
+def _enforce_seat_cap(settings: Settings, tenant_id: str) -> None:
+    """Refuse a NEW seat above the plan's cap (existing members are never touched)."""
+    if not plans.enforcement_enabled():
+        return
+    with v.translated(), tenant_admin(tenant_id, settings.app_database_url) as ta:
+        ta._cursor.execute(plans._COUNT_SQL[plans.SEATS])  # noqa: SLF001 - same scoped cursor
+        current = int(ta._cursor.fetchone()[0])  # noqa: SLF001
+    with v.translated():
+        plans.check_cap(tenant_id, plans.SEATS, current, settings.app_database_url)
+
+
 def add_existing_member(
     settings: Settings, auth_admin: AuthAdmin, admin_id: str, tenant_id: str, form: dict[str, Any]
 ) -> str:
@@ -280,6 +292,7 @@ def add_existing_member(
             raise v.ServiceError("No Supabase Auth account has that user id.", 404)
     user_id, email = account.id, account.email
     full_name = full_name or account.full_name
+    _enforce_seat_cap(settings, tenant_id)
 
     with v.translated():
         platform.add_member(
@@ -300,6 +313,7 @@ def invite_member(
     with v.translated():
         if platform.get_tenant(admin_id, tenant_id, url=settings.platform_database_url) is None:
             raise v.ServiceError("Tenant not found.", 404)
+    _enforce_seat_cap(settings, tenant_id)  # before an invitation e-mail is sent
     account = _invite_new_account(settings, auth_admin, email, full_name)
     _remember_invited_account(settings, admin_id, account, full_name)
     try:

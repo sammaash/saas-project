@@ -9,6 +9,8 @@ from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation
 from typing import Any, Iterator
 
+from saas.plans import PlanLimitError
+
 
 class ServiceError(Exception):
     """A user-correctable failure. ``message`` is safe to display."""
@@ -179,6 +181,8 @@ def translated() -> Iterator[None]:
         yield
     except ServiceError:
         raise
+    except PlanLimitError as error:  # a hard plan cap (seats, products, specialists): clear 409
+        raise ServiceError(error.message, 409) from None
     except Exception as error:  # noqa: BLE001
         friendly = translate_db_error(error)
         if friendly is None:

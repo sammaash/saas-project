@@ -9,7 +9,7 @@
     <tr><th>Usable</th><td>{% if item.template_problems %}No: {{ item.template_problems|join(' ') }}{% else %}Yes{% endif %}</td></tr>
   </tbody>
 </table>
-{% if is_owner %}
+{% if is_owner and kind not in locked %}
 <form method="post" action="{{ url_for('tenant_dashboard.automations_clear', tenant_id=g.tenant_id, kind=kind) }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   <a class="button secondary small" href="{{ url_for('tenant_dashboard.templates', tenant_id=g.tenant_id) }}">Replace</a>

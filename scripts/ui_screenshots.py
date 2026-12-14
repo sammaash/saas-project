@@ -151,6 +151,19 @@ BUSINESS_PAGES: tuple[Page, ...] = (
     Page("staff_settings_denied", f"{STAFF_T}/settings", expect_status=403),
     Page("biz_not_found", f"{OWNER_T}/no-such-page", expect_status=404),
 )
+# Plan tiers (T1032): with the local server enforcing plan limits, the seeded Test Bakery is put
+# on Starter for these pages (the upgrade screen, the lock beside gated features in the navigation,
+# the soft-limit notice and the Usage card); every other business page above is captured on Growth
+# so it still shows the real page. _use_plan() switches the plan through the application role.
+PLAN_PAGES: tuple[Page, ...] = (
+    Page("plan_upgrade_quotations", f"{OWNER_T}/quotations"),
+    Page("plan_upgrade_templates", f"{OWNER_T}/templates"),
+    Page("plan_upgrade_broadcasts", f"{OWNER_T}/broadcasts"),
+    Page("plan_upgrade_automations_nav_locks", f"{OWNER_T}/automations"),
+    Page("plan_overview_usage_notice", f"{OWNER_T}/"),
+    Page("plan_settings_usage_card", f"{OWNER_T}/settings"),
+    Page("plan_more_menu_locks", f"{OWNER_T}/inbox", click="[data-nav-open]"),
+)
 PUBLIC_PAGES: tuple[Page, ...] = (
     Page("offline", "/offline"),
 )
@@ -476,6 +489,34 @@ def _seed_chats(owner_t: str = TEST_BAKERY) -> dict[str, str]:
     return ids
 
 
+def _use_plan(code: str) -> str | None:
+    """Put the seeded Test Bakery on the plan ``code`` (as the application role, for that one
+    tenant) and return the plan code it was on. Also makes sure the soft-limit notice has
+    something to show (850 of Starter's 1,000 AI replies this month; counted once per key)."""
+    import psycopg
+
+    url = os.environ.get("SAAS_DATABASE_URL", "")
+    if (urlsplit(url).hostname or "") not in LOOPBACK_HOSTS:
+        raise SystemExit("Refusing to change a plan: SAAS_DATABASE_URL is not a loopback database.")
+    with psycopg.connect(url) as conn:
+        conn.execute("select set_config('app.tenant_id', %s, true)", (TEST_BAKERY,))
+        row = conn.execute(
+            "select p.code from public.subscriptions s join public.plans p on p.id = s.plan_id "
+            "where s.tenant_id = app.current_tenant_id() "
+            "and s.status in ('trial', 'active', 'past_due', 'suspended')").fetchone()
+        conn.execute(
+            "update public.subscriptions set plan_id = (select id from public.plans where code = %s) "
+            "where tenant_id = app.current_tenant_id() "
+            "and status in ('trial', 'active', 'past_due', 'suspended')", (code,))
+        conn.execute(
+            "insert into public.tenant_usage_events (tenant_id, metric, period, event_key, qty) "
+            "values (app.current_tenant_id(), 'ai_replies', to_char(now() at time zone "
+            "coalesce((select timezone from public.tenant_settings where tenant_id = "
+            "app.current_tenant_id()), 'Africa/Nairobi'), 'YYYY-MM'), 'uicheck-ai-replies', 850) "
+            "on conflict (tenant_id, metric, event_key) do nothing")
+    return row[0] if row else None
+
+
 def _chat_pages() -> tuple[Page, ...]:
     """Conversation screens built from the seeded chats (real ids)."""
     ids = _seed_chats()
@@ -738,8 +779,13 @@ def main() -> int:
                           f"{'; '.join(workspace.problems) or 'ok'}", flush=True)
                 # Business portal: the same local identity signs in there separately.
                 _sign_in(page, base_url, email, password, path="/t/login")
+                original_plan = _use_plan("growth")
                 for target in BUSINESS_PAGES + _chat_pages() + _seed_bookings(page, base_url):
                     run(target)
+                _use_plan("starter")
+                for target in PLAN_PAGES:
+                    run(target)
+                _use_plan(original_plan or "growth")
                 if viewport != "desktop":
                     drawer = _check_drawer(page, base_url, viewport)
                     results.append(drawer)

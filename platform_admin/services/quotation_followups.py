@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone  # noqa: F401
 from typing import Any, Callable
 
+from saas import plans
 from saas.tenant_context import tenant_transaction
 
 from ..config import Settings
@@ -120,6 +121,8 @@ def _stop_reason(cursor: Any, row: dict[str, Any], today: date, *,
 
     Used before the claim AND by the dispatch guard under the conversation lock.
     """
+    if not plans.worker_allows_in(cursor, plans.AUTOMATIONS, what="quotation follow-up"):
+        return plans.SKIP_REASON
     if not automations.load(cursor, KIND)["enabled"]:
         return "automation_off"
     cursor.execute(

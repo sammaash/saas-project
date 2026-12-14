@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Callable
 
-from saas import quotation_intent
+from saas import plans, quotation_intent
 from saas.catalogue import CatalogueService
 from saas.tenant_context import tenant_transaction
 
@@ -116,6 +116,8 @@ def maybe_offer(settings: Settings, tenant_id: str, *, conversation: dict[str, A
     dispatched = False
     try:
         with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+            if not plans.worker_allows_in(cursor, plans.AUTOMATIONS, what="restock offer"):
+                return None  # a plan without automations never promises a notification
             if not automations.load(cursor, KIND)["enabled"]:
                 return None
         products = CatalogueService(tenant_id, settings.app_database_url).list_active_products()
@@ -437,6 +439,9 @@ def send_next(settings: Settings, tenant_id: str, *, send_text: Callable[..., st
             return Result(None, "idle")
         sub = dict(zip(_COLUMNS, values, strict=True))
         sub_id = str(sub["id"])
+        if not plans.worker_allows_in(cursor, plans.AUTOMATIONS, what="restock notification"):
+            _hold(cursor, sub, plans.SKIP_REASON)  # kept, never sent, logged once a day
+            return Result(sub_id, "held", plans.SKIP_REASON)
         automation = automations.load(cursor, KIND)
         if not automation["enabled"]:
             _hold(cursor, sub, "automation_off")

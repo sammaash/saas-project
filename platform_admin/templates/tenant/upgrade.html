@@ -1,0 +1,18 @@
+{% extends "tenant/base.html" %}
+{% from "_nav.html" import icon %}
+{% block title %}Available on {{ required_plan }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><h1>{{ feature_label }}</h1><p>Available on {{ required_plan }}</p></div>
+</div>
+<div class="card upgrade-card" data-plan-upgrade="{{ feature }}">
+  <h2>{{ icon('lock') }} Available on {{ required_plan }}</h2>
+  <p>{{ feature_label }} {{ 'are' if feature_label.endswith('s') else 'is' }} included in the
+    {{ required_plan }} plan{% if required_plan != 'Business' and feature == 'bot_quality_compare' %}{% endif %}.
+    {% if current_plan %}Your business is on the {{ current_plan.name }} plan.{% endif %}</p>
+  <p>Nothing has been removed: everything you have already saved is kept, and it is available again
+    as soon as your plan includes this feature.</p>
+  <p class="muted">To upgrade, message your Samma contact. Plans are billed manually.</p>
+  <p><a class="button" href="{{ url_for('tenant_dashboard.settings', tenant_id=g.tenant_id) }}">See your plan and usage</a></p>
+</div>
+{% endblock %}

@@ -62,6 +62,8 @@ _ERRORS: dict[type[core.BookingError], tuple[int, str]] = {
 
 
 def _service_error(error: core.BookingError) -> ServiceError:
+    if isinstance(error, core.PlanLimitReached):
+        return ServiceError(str(error), 409)   # "Your Starter plan includes 2 booking specialists ..."
     for kind, (status, message) in _ERRORS.items():
         if isinstance(error, kind):
             return ServiceError(message, status)
