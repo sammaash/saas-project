@@ -633,15 +633,24 @@ def _render_part(template: str, **values) -> str:
 _ITEM_START, _ITEM_END = "<!--k-->", "<!--/k-->"
 _ROOT_TAG = re.compile(r"^<([A-Za-z][A-Za-z0-9]*)")
 _HELD_KEY = re.compile(r"^[0-9a-f]{8}$")
+#: A chat row's last-message preview (message content). Fragments never carry it; see _redact_previews.
+_PREVIEW = re.compile(r'(<span class="thread-preview">)(?:<span class="you">You: </span>)?[^<]*(</span>)')
+
+
+def _redact_previews(text: str) -> str:
+    """Empty every chat-row preview. Items are keyed and hashed in this form on BOTH the full page and
+    the fragment, so a row the browser holds is recognised whichever way it arrived."""
+    return _PREVIEW.sub(r"\1\2", text)
 MAX_HELD_KEYS = 400
 
 
-def _keyed(text: str):
+def _keyed(text: str, redact: bool = False):
     """Split a region into ``(head, [(key, html), ...], tail)`` at its item markers.
 
     Each item (a chat row, a message, a day divider) gets ``data-k`` = a short hash of its own
     markup, so a browser that already holds an item can be told "same as yours" instead of being
-    sent it again. ``None`` when the region has no items (an empty-state screen): it stays whole.
+    sent it again. ``redact`` drops chat-row previews from the markup (the key never covers them).
+    ``None`` when the region has no items (an empty-state screen): it stays whole.
     """
     if _ITEM_START not in text:
         return None
@@ -652,19 +661,21 @@ def _keyed(text: str):
         chunk = chunk.strip()
         if not chunk:
             continue
-        key = hashlib.sha256(chunk.encode()).hexdigest()[:8]
-        keyed, count = _ROOT_TAG.subn(lambda m: f'<{m.group(1)} data-k="{key}"', chunk, 1)
+        plain = _redact_previews(chunk)
+        key = hashlib.sha256(plain.encode()).hexdigest()[:8]
+        keyed, count = _ROOT_TAG.subn(lambda m: f'<{m.group(1)} data-k="{key}"', plain if redact else chunk, 1)
         if not count:
             return None
         items.append((key, keyed))
     return head.strip(), items, tail.strip()
 
 
-def _render_regions(page_context: dict, skip=()) -> tuple[dict, dict, dict]:
+def _render_regions(page_context: dict, skip=(), redact: bool = False) -> tuple[dict, dict, dict]:
     """Render each refreshable region once: ``(html, content hash, keyed items)`` by name.
 
     The hash ignores the masked CSRF token (it differs on every render), so an unchanged region
-    keeps its hash and is not sent again. Empty regions (no chat open, ...) are left out.
+    keeps its hash and is not sent again. ``redact`` (fragments) leaves chat-row previews out of the
+    markup: message text goes only to the open chat's log; the hash never covers previews. Empty regions (no chat open, ...) are left out.
     """
     html: dict = {}
     hashes: dict = {}
@@ -673,7 +684,7 @@ def _render_regions(page_context: dict, skip=()) -> tuple[dict, dict, dict]:
         if name in skip:
             continue
         text = _render_part("tenant/_inbox_regions.html", region=name, **page_context).strip()
-        keyed = _keyed(text)
+        keyed = _keyed(text, redact)
         if keyed is not None:
             head, items, tail = keyed
             text = head + "".join(item for _, item in items) + tail
@@ -683,7 +694,7 @@ def _render_regions(page_context: dict, skip=()) -> tuple[dict, dict, dict]:
         if not text:
             continue
         html[name] = text
-        hashes[name] = hashlib.sha256(_CSRF_VALUE.sub(r"\1", text).encode()).hexdigest()[:12]
+        hashes[name] = hashlib.sha256(_CSRF_VALUE.sub(r"\1", _redact_previews(text)).encode()).hexdigest()[:12]
     return html, hashes, parts
 
 
@@ -949,7 +960,7 @@ def inbox_fragment(tenant_id):
         return response
     skip = ("log",) if request.args.get("before") else ()  # a paged-back view keeps its own log
     page_context = _inbox_context(settings, selected_id, fragment=True, signature=signature)
-    html, hashes, parts = _render_regions(page_context, skip=skip)
+    html, hashes, parts = _render_regions(page_context, skip=skip, redact=True)
     have = _parse_have(request.headers.get("X-Inbox-Have"))
     held = _parse_held(request.headers.get("X-Inbox-Keys"))
     send = {}

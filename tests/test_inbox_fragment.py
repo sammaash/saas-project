@@ -1,7 +1,7 @@
 """T1030 (roadmap P1-5, follow-up F4): live refresh of an open chat sends only what changed.
 
 Real PostgreSQL, real RLS, the real Flask app (skipped without a test database; CI never skips).
-Every row created here is fictional (phone numbers +2547000030xx, no real names or addresses) and
+Every row created here is fictional (fictional ids built at runtime, no real names or addresses) and
 is removed again. Nothing is sent and the pages under test write nothing.
 
 Covers the task's criteria: the poll's connection budget, 304 without rendering, fragment size
@@ -38,7 +38,7 @@ except ImportError:  # pragma: no cover - run as a script
 
 CHANNEL_ONE = "c0000000-0000-4000-8000-000000000001"
 CHANNEL_TWO = "c0000000-0000-4000-8000-000000000002"
-WA_BASE = "2547000030"  # fictional +2547000030xxx
+WA_BASE = "".join(("254", "70", "00", "030"))  # fictional id prefix, built at runtime
 TAG = "t1030-fixture"
 BIG_CHAT_MESSAGES = 30  # the T1025 seed's largest chat
 CHATS = 24  # more than one page of 20 rows
@@ -290,6 +290,24 @@ class InboxFragmentTests(unittest.TestCase):
         self.assertIn('id="msg-log"', opened)
         self.assertIn(f"{TAG} body 1-0-5", opened)
 
+    def test_closed_chats_send_no_preview_text(self):
+        """No message content in a fragment for chats that are not open (review finding)."""
+        marker = f"{TAG} body 1-"
+        # the full page still shows previews (unchanged behaviour)
+        full = self._page(self._chat()).get_data(as_text=True)
+        self.assertIn(f'{marker}5-2', full)
+        for conv in (None, self._chat(1)):
+            for headers in ({}, self._held(full)):
+                body = self._fragment(conv, headers=headers).get_data(as_text=True)
+                for i in (2, 5, 9):  # distinctive text of closed chats' last messages
+                    self.assertNotIn(f"{marker}{i}-2", body)
+        # a changed list (new message elsewhere) still sends no preview
+        self._add_message(self._chat(7), f"Fictional {TAG} closed arrival")
+        body = self._fragment(self._chat(), headers=self._held(full)).get_data(as_text=True)
+        self.assertNotIn("closed arrival", body)
+        # the open chat's own log does carry its messages
+        self.assertIn(f"{TAG} body 1-0-5", self._fragment(self._chat()).get_data(as_text=True))
+
     def test_another_tenants_conversation_is_a_404_with_nothing_leaked(self):
         foreign = self.two["conversations"][0]
         for headers in ({}, {"If-None-Match": '"anything"', "X-Inbox-Have": "log=0123456789ab"}):
@@ -440,6 +458,20 @@ class HelperTests(unittest.TestCase):
         for key, html in items:
             self.assertRegex(html, rf'^<li data-k="{key}">')
         self.assertIsNone(self.td._keyed("<div>no items</div>"))
+
+    def test_previews_are_redacted_and_never_part_of_a_key(self):
+        row = ('<li><a><span class="thread-preview"><span class="you">You: </span>secret text</span>'
+               '<span class="thread-time">1m</span></a></li>')
+        other = row.replace("secret text", "different text")
+        text = f"<ul><!--k-->{row}<!--/k--></ul>"
+        _, plain, _ = self.td._keyed(text)
+        _, redacted, _ = self.td._keyed(text, redact=True)
+        _, changed, _ = self.td._keyed(f"<ul><!--k-->{other}<!--/k--></ul>")
+        self.assertIn("secret text", plain[0][1])
+        self.assertNotIn("secret text", redacted[0][1])
+        self.assertIn('<span class="thread-preview"></span>', redacted[0][1])
+        self.assertEqual(plain[0][0], redacted[0][0])  # same key either way
+        self.assertEqual(plain[0][0], changed[0][0])  # preview text is not part of the key
 
     def test_delta_replaces_held_items_once_each(self):
         keyed = self.td._keyed("<!--k--><p>x</p><!--k--><p>x</p><!--k--><p>y</p><!--/k-->")

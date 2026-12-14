@@ -175,7 +175,18 @@
     // Whole-region replacement where the element type or classes can change (empty -> list).
     var curList = document.getElementById("thread-list"), newList = fresh.getElementById("thread-list");
     if (curList && newList && curList.tagName === "UL" && newList.tagName === "UL") {
-      if (merge(curList, newList) === null) lost = true;
+      // The answer never carries message previews of chats: rows keep the preview already on screen.
+      var previews = {};
+      curList.querySelectorAll("[data-thread-id]").forEach(function (a) {
+        var p = a.querySelector(".thread-preview");
+        if (p) previews[a.getAttribute("data-thread-id")] = p.innerHTML;
+      });
+      var merged = merge(curList, newList);
+      if (merged === null) lost = true;
+      else curList.querySelectorAll("[data-thread-id]").forEach(function (a) {
+        var p = a.querySelector(".thread-preview"), old = previews[a.getAttribute("data-thread-id")];
+        if (p && !p.textContent && old) p.innerHTML = old;
+      });
     } else if (curList && newList && curList.outerHTML !== newList.outerHTML) curList.replaceWith(document.importNode(newList, true));
     var count = document.getElementById("chat-count"), freshCount = fresh.getElementById("chat-count");
     if (count && freshCount && count.innerHTML !== freshCount.innerHTML) count.innerHTML = freshCount.innerHTML;
