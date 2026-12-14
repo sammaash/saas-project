@@ -1048,7 +1048,8 @@ class BotResponseEngine:
             else:
                 grounding_result.findings.extend(slot_result.findings)
             if not slot_result.passed:
-                final_text, output_blocked = _grounding.SLOT_UNGROUNDED_TEXT, "ungrounded_slot"
+                final_text, output_blocked = (
+                    _grounding.slot_ungrounded_text(customer_message), "ungrounded_slot")
         if output_blocked:
             logger.warning(
                 "Customer output blocked tenant=%s channel=%s reason=%s tool_call_rounds=%d",

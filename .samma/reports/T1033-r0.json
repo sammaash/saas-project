@@ -1,0 +1,108 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1033",
+  "revision": 0,
+  "status": "completed",
+  "summary": "A. Setup while bookings are off: saas/bookings.py gets a separate setup guard (_require_setup). Setup writes (services, specialists, working hours, closures/time off, settings, specialist verification, staff alerts, service-staff assignment) and their reads are allowed while bookings are off for a services or hybrid business (and, as before, for any business with bookings on). Every customer-facing path still uses _require_enabled; shared readers (list_services, get_service, list_staff, get_staff, ...) only take the setup guard when the dashboard passes setup=True, so the WhatsApp flow, bot tools, slot offers, booking create/move/cancel and the reminder/alert workers still refuse or do nothing while off. Dashboard: module_state gets a 'setup' flag; setup routes use new bookings_setup_required / bookings_setup_owner_required; live pages (calendar, list, new booking, insights, booking detail) answer GET with a 'Bookings are off' empty state (200) and their POSTs stay 404; a products tenant is still 404 everywhere. Nav/rail show Bookings, and every bookings page shows the banner 'Bookings are off: finish the setup, then switch on' with the readiness checklist. The readiness gate (a)-(e), _guard_live_enable and the Studio evaluation rule are untouched; switching off is unchanged.\n\nB/C/D/F (platform_admin/services/booking_flow.py): B - _manage_text now switches to the other action when a message clearly asks for it (cancel words without reschedule words inside a move, or the reverse inside a cancel) and goes to _manage_selected for that booking at every stage; a move message with a day/time uses it for the slot offer; nothing changes until the action's own button is tapped. C - a leading abandon phrase (never mind / forget it / no thanks / leave it / start over + comma, full stop, 'and' or 'just') closes the open brief and handles the rest as a fresh turn; 'never mind' alone still stops; bare 'cancel' inside a cancel brief is unchanged. D - new followup_intent() recognises 'Move again', 'change it', 'reschedule that one', 'cancel that one' ...; _followup_start uses the booking the last flow exchange was about (kept for 24h), else the only upcoming booking, else the existing PICK list; with no booking the customer gets the honest 'no upcoming bookings' text. F1 - confirm details say 'with <name>' when the slot token carries a specialist, otherwise 'with the first available specialist' (the done message already names the assigned specialist). F2 - the offer spreads the ten rows across the day (first to last time, not the earliest ten) and ends with 'Reply with a time, e.g. 3pm, or another day.'; a typed time without a day keeps the day being offered. F5 - the stale-button reply always includes the current booking details after 'Here it is as it is now.' F12 - the guard reply is 'Let me show you the available times. Which service would you like?' when the customer's message already named a day or time (saas/quality/grounding.py + saas/bot.py), and the day is remembered (seed_day_brief, a small service-stage brief written by the webhook) so naming the service goes straight to that day's times.\n\nE. STAFF_FAILED_TAIL is now 'Your request is recorded, and a member of our team will reply in this chat as soon as they can.' (never 'try again'). The Handovers list already receives the record before any notification is attempted; the booking handover now also stores the customer's own words in details.customer_message. New readiness line 'handover' (saas/booking_readiness.py, in TENANT_KEYS) is OK only when a handover contact (human_handover_number or escalation WhatsApp, the same two settings the notification uses) is configured and looks like a phone number; switching on is refused without it with 'Add a team contact who gets handover alerts ...'. It shows on the platform-admin bookings page and on the setup checklist.\n\nG. The new-booking page ticks the radio when the search returns exactly one customer; every entered value is kept on a validation error (covered by a test).\n\nRoot cause D (silent pause): 'Move again' matched none of manage_intent's patterns, so the booking flow ignored it and the general AI took it; the model recorded a handover with reason customer_request, and the webhook pauses the conversation for every customer_request handover (source ai_handover_tool). The tenant had no reachable staff contact, so deliver() failed and the customer got the 'logged for the team' text while nobody was alerted; every later message was ignored until Resume. Fixed at the source (the flow now answers follow-ups) and by the readiness line (a tenant cannot switch bookings on without a handover contact); any remaining AI handover still returns platform wording and the pause is only taken with that reply (tested).\n\nRoot cause E (why the booking handover 'failed' while the generic one 'worked'): both go through the same _handle_human_request -> handover_service.request_staff_assistance -> deliver() -> staff_target(). Samma Demo had no human_handover_number and no escalation WhatsApp, so deliver() returned False for both. The generic path never told the customer: it sends a fixed acknowledgement regardless of the outcome, whereas the booking path chose its wording by the real outcome and used the 'try again' text. Nothing differs in the route; test_t1033_handover_and_webhook.py pins that both call the same functions with the same arguments.",
+  "changes": [
+    "platform_admin/routes/__init__.py",
+    "platform_admin/routes/tenant_dashboard.py",
+    "platform_admin/services/booking_flow.py",
+    "platform_admin/services/bookings.py",
+    "platform_admin/templates/_nav.html",
+    "platform_admin/templates/tenant/_bookings_macros.html",
+    "platform_admin/templates/tenant/bookings_new.html",
+    "platform_admin/templates/tenant/bookings_off.html",
+    "saas/booking_readiness.py",
+    "saas/bookings.py",
+    "saas/bot.py",
+    "saas/quality/grounding.py",
+    "scripts/ui_screenshots.py",
+    "tests/test_booking_enable_gate.py",
+    "tests/test_booking_flow_startup_errors.py",
+    "tests/test_booking_flow_unit.py",
+    "tests/test_booking_flow_webhook.py",
+    "tests/test_booking_manage_unit.py",
+    "tests/test_booking_manage_webhook.py",
+    "tests/test_bookings_dashboard.py",
+    "tests/test_bookings_insights.py",
+    "tests/test_bookings_workspace.py",
+    "tests/test_t1033_booking_flow_fixes.py",
+    "tests/test_t1033_handover_and_webhook.py",
+    "tests/test_t1033_setup_while_off.py"
+  ],
+  "tests": [
+    {
+      "command": "python -m pytest tests -q -p no:cacheprovider --ignore-glob=\"tests/test_migration_*\" --deselect tests/test_saas_migration_runner.py (local PostgreSQL 16, whole repository suite)",
+      "passed": true,
+      "summary": "3868 passed, 22 skipped, 0 failed (migration-path and migration-runner tests excluded locally: the sandbox cannot run initdb as root; they ran in CI)",
+      "output_tail": "........................................................................ [92%]\n............................................................. [94%]\n.................................................... [95%]\n............................................................. [97%]\n......................................................................................................... [100%]\n(0 FAILED, 0 ERROR lines in the output)"
+    },
+    {
+      "command": "python -m pytest tests/test_t1033_booking_flow_fixes.py tests/test_t1033_handover_and_webhook.py tests/test_t1033_setup_while_off.py -q (new tests)",
+      "passed": true,
+      "summary": "71 passed. Against the base commit the flow/webhook tests failed first (38 of 50 in test_t1033_booking_flow_fixes.py, 4 of 8 in the webhook/handover file) and pass with the fix",
+      "output_tail": "71 passed, 64 subtests passed in 6.13s"
+    },
+    {
+      "command": "GitHub Actions workflow saas-isolation.yml, run 49309938266, ref claude/samma-t1033 at commit 7916cec2abed0d1efe834a4c2833a991e0679849 (workflow_dispatch)",
+      "passed": true,
+      "summary": "conclusion success: isolation-tests (PostgreSQL 16 service, 16/17/18 permission-model and PG17 non-superuser migration steps, complete repository suite) and ui-screenshots (including the new setup-while-off pages) both succeeded",
+      "output_tail": "isolation-tests: Run the complete repository test suite - success; ui-screenshots: Capture and check pages - success"
+    }
+  ],
+  "findings_addressed": [
+    {
+      "title": "A. Setup while bookings are off (enable deadlock)",
+      "action": "fixed",
+      "reason": "Setup guard split from the customer-facing guard; setup routes/pages open for services and hybrid while off, live pages show an empty state, products still 404; readiness gate and Studio evaluation rule unchanged. Tests in test_t1033_setup_while_off.py (setup steps through the dashboard routes while off, customer-facing core calls/live POSTs/flow routing still refuse, products 404, nav + banner + checklist)."
+    },
+    {
+      "title": "B. Explicit cancel/move request must win over an open request (findings 3, 8)",
+      "action": "fixed",
+      "reason": "_manage_text switches intent via _other_action at every stage and goes to _manage_selected; tests for date, slots and confirm stages, the list stage, 'move it to Friday' and 'move it to Friday 10am' from the cancel question; the old confirm button changes nothing after a switch."
+    },
+    {
+      "title": "C. 'Never mind' followed by a new request (finding 9)",
+      "action": "fixed",
+      "reason": "_ABANDON_RE closes the brief and re-runs the rest as a fresh turn; 'never mind' alone still stops; bare 'cancel' in a cancel brief unchanged (tests)."
+    },
+    {
+      "title": "D. 'Move again' / follow-up change after a completed move (finding 4)",
+      "action": "fixed",
+      "reason": "Root cause: 'Move again' was not recognised by manage_intent, so the general AI took it, recorded a customer_request handover (which pauses the chat) and, with no reachable staff contact, nobody was alerted. followup_intent/_followup_start now start the manage flow for the booking just discussed, the only upcoming booking, or the PICK list; no-booking gets the honest NONE_TEXT. Webhook test: 'Move again' after a completed move is answered by the flow, no model call, no handover, no pause; handle_turn test: a paused chat always carries platform wording. A bare 'cancel it' with nothing to anchor it is deliberately left to the normal bot (it may be about an order)."
+    },
+    {
+      "title": "E. Honest handover wording when no team member can be notified (finding 11)",
+      "action": "fixed",
+      "reason": "Root cause: booking and generic handover share one route; Samma Demo had no handover contact so both failed, but only the booking path reported it, with 'try again' while the chat was paused. New text never says try again; handover recorded with reason and the customer's words whether or not notified (DB tests for no contact, failed send, delivered); new 'handover' TENANT_KEYS readiness line with the plain message blocks switching on (shown on the setup checklist and the platform-admin bookings page)."
+    },
+    {
+      "title": "F1. Confirm details name who (finding 1)",
+      "action": "fixed",
+      "reason": "'with <name>' for a specialist token, 'with the first available specialist' otherwise; the done message names the assigned specialist (tests)."
+    },
+    {
+      "title": "F2. Times list covers the day and invites another time (finding 2)",
+      "action": "fixed",
+      "reason": "Ten rows spread first-to-last across the day plus 'Reply with a time, e.g. 3pm, or another day.'; a typed '3pm' keeps the day and shows 15:00 (tests with a 19-slot day)."
+    },
+    {
+      "title": "F5. Stale-button reply shows booking details (finding 5)",
+      "action": "fixed",
+      "reason": "For a reschedule the current _booking_detail follows 'Here it is as it is now.'; for a cancel the details are in the 'Please check the booking' block that follows (tests for both)."
+    },
+    {
+      "title": "F12. Guard reply keeps a given day (finding 12)",
+      "action": "fixed",
+      "reason": "slot_ungrounded_text asks only for the service when the message names a day or time, and the day is kept through a seeded service-stage brief (tests, including 'Haircut' then goes straight to that day's times)."
+    },
+    {
+      "title": "G. New booking page (finding 10)",
+      "action": "fixed",
+      "reason": "A single search result is pre-ticked; entered values (service, specialist, date, notes, source, search) are kept on a validation error (tests). The reported reset did not reproduce at the HTTP level: the server already re-rendered those values, so the fix is the auto-select; a test now pins the kept values. ui-screenshots has the existing new-booking pages; the search POST is not part of that script."
+    }
+  ],
+  "blocked_reason": "",
+  "notes": "No migration; 0065 and 0066 untouched. Existing tests changed (all because the specified behaviour changed): the five tests asserting the old 'couldn't reach our team' text now assert the new text; test_bookings_dashboard/test_bookings_insights/test_bookings_workspace tests that expected a 404 for a services business with bookings off now expect setup pages/empty states (the 404 cases moved to a products tenant); test_booking_enable_gate's fixture gives the test tenant a fictional handover contact because 'ready' now includes the handover line. The readiness/evaluation assertions themselves are unchanged. Existing tenants: any tenant that has no human_handover_number and no escalation WhatsApp can no longer have bookings switched on until one is added (Samma Demo is already live, so nothing changes for it, but its readiness checklist will show the line as missing). A specialist cannot finish WhatsApp number verification (the inbound VERIFY reply) until bookings are on, because that inbound message is a customer-facing path; the owner can still request the code while off. Follow-up recognition for 'cancel it' needs an anchor (last booking exchange within 24h, or the word 'again'); 'change it' / 'move it' work with exactly one upcoming booking. ui-screenshots: new pages biz_bookings_off_* (services, settings, team, calendar empty state, new booking) are captured with the hybrid Test Bakery switched off, then switched back on. PostgreSQL 17/18 were not run in this sandbox; the CI run above covers them. The report lists only the evidence above."
+}

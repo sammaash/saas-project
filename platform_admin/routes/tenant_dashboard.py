@@ -1733,7 +1733,7 @@ def automations_cancel_subscription(tenant_id, subscription_id):
 # services take it as an argument and never read it from a form.
 _BOOKINGS_NAV_TTL_SECONDS = 30
 _BOOKINGS_NAV_CACHE: dict[str, tuple[dict, float]] = {}
-_NO_BOOKINGS = {"visible": False, "enabled": False, "model": "products"}
+_NO_BOOKINGS = {"visible": False, "enabled": False, "setup": False, "model": "products"}
 
 
 def _bookings_state(tenant_id: str, *, fresh: bool = False) -> dict:
@@ -1757,7 +1757,17 @@ def _bookings_state(tenant_id: str, *, fresh: bool = False) -> dict:
 @tenant_dashboard_bp.app_context_processor
 def _bookings_nav() -> dict:
     tenant_id = g.get("tenant_id")
-    return {"bookings_nav": _bookings_state(tenant_id) if tenant_id else dict(_NO_BOOKINGS)}
+    return {"bookings_nav": _bookings_state(tenant_id) if tenant_id else dict(_NO_BOOKINGS),
+            "bookings_checklist": _bookings_checklist}
+
+
+def _bookings_checklist() -> list:
+    """The readiness lines shown with the "bookings are off" banner (never raises)."""
+    try:
+        return bookings_service.setup_checklist(context().settings, g.tenant_id)
+    except Exception:  # noqa: BLE001 - the page renders without it
+        logging.getLogger("platform_admin.tenant_dashboard").warning("bookings checklist failed")
+        return []
 
 
 def bookings_required(view):
@@ -1765,7 +1775,26 @@ def bookings_required(view):
 
     @wraps(view)
     def wrapped(*args, **kwargs):
-        if not _bookings_state(g.tenant_id, fresh=True)["visible"]:
+        state = _bookings_state(g.tenant_id, fresh=True)
+        if not state["visible"]:
+            if state.get("setup") and request.method == "GET":
+                # A services/hybrid business with bookings off: an empty state that points at the
+                # setup, not a 404. Changes (POST) still need bookings on.
+                return render_template("tenant/bookings_off.html", active_tab=None), 200
+            abort(404)
+        return view(*args, **kwargs)
+
+    return wrapped
+
+
+def bookings_setup_required(view):
+    """Setup screens (services, team, closures, settings): open for a services or hybrid business
+    even while bookings are switched off, so the owner can finish the setup the readiness gate
+    asks for. A products business still gets a plain 404."""
+
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if not _bookings_state(g.tenant_id, fresh=True)["setup"]:
             abort(404)
         return view(*args, **kwargs)
 
@@ -1783,6 +1812,20 @@ def bookings_owner_required(view):
 
     @member_required
     @bookings_required
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if not _is_owner():
+            abort(403)
+        return view(*args, **kwargs)
+
+    return wrapped
+
+
+def bookings_setup_owner_required(view):
+    """``bookings_owner_required`` for the setup screens (see ``bookings_setup_required``)."""
+
+    @member_required
+    @bookings_setup_required
     @wraps(view)
     def wrapped(*args, **kwargs):
         if not _is_owner():
@@ -2151,7 +2194,7 @@ def _render_service(service_id=None, form=None, error=None, status=200):
 
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bookings/services")
 @member_required
-@bookings_required
+@bookings_setup_required
 def bookings_services(tenant_id):
     services = bookings_service.services_overview(context().settings, g.tenant_id)
     return render_template("tenant/bookings_services.html", services=services,
@@ -2159,13 +2202,13 @@ def bookings_services(tenant_id):
 
 
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bookings/services/new")
-@bookings_owner_required
+@bookings_setup_owner_required
 def bookings_service_new(tenant_id):
     return _render_service()
 
 
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/services/new")
-@bookings_owner_required
+@bookings_setup_owner_required
 def bookings_service_create(tenant_id):
     try:
         service_id = bookings_service.create_service(context().settings, str(g.tenant_user_id),
@@ -2179,13 +2222,13 @@ def bookings_service_create(tenant_id):
 
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bookings/services/<uuid:service_id>")
 @member_required
-@bookings_required
+@bookings_setup_required
 def bookings_service_detail(tenant_id, service_id):
     return _render_service(str(service_id))
 
 
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/services/<uuid:service_id>")
-@bookings_owner_required
+@bookings_setup_owner_required
 def bookings_service_update(tenant_id, service_id):
     try:
         bookings_service.update_service(context().settings, str(g.tenant_user_id), g.tenant_id,
@@ -2199,7 +2242,7 @@ def bookings_service_update(tenant_id, service_id):
 
 
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/services/<uuid:service_id>/<action>")
-@bookings_owner_required
+@bookings_setup_owner_required
 def bookings_service_state(tenant_id, service_id, action):
     if action not in ("archive", "restore"):
         abort(404)
@@ -2211,7 +2254,7 @@ def bookings_service_state(tenant_id, service_id, action):
 
 
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/services/<uuid:service_id>/staff")
-@bookings_owner_required
+@bookings_setup_owner_required
 def bookings_service_staff(tenant_id, service_id):
     try:
         bookings_service.save_service_staff(context().settings, str(g.tenant_user_id),
@@ -2238,7 +2281,7 @@ def _render_team(error=None, status=200, form=None, **_):
 
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bookings/team")
 @member_required
-@bookings_required
+@bookings_setup_required
 def bookings_team(tenant_id):
     return _render_team()
 
@@ -2303,13 +2346,13 @@ def _render_staff(staff_id, error=None, status=200, form=None, hours_error=None,
 
 
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bookings/team/new")
-@bookings_owner_required
+@bookings_setup_owner_required
 def bookings_staff_new(tenant_id):
     return _render_staff_form()
 
 
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/team/new")
-@bookings_owner_required
+@bookings_setup_owner_required
 def bookings_staff_create(tenant_id):
     try:
         staff_id = bookings_service.create_staff(context().settings, str(g.tenant_user_id),
@@ -2322,13 +2365,13 @@ def bookings_staff_create(tenant_id):
 
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bookings/team/<uuid:staff_id>")
 @member_required
-@bookings_required
+@bookings_setup_required
 def bookings_staff_detail(tenant_id, staff_id):
     return _render_staff(str(staff_id))
 
 
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/team/<uuid:staff_id>")
-@bookings_owner_required
+@bookings_setup_owner_required
 def bookings_staff_update(tenant_id, staff_id):
     try:
         bookings_service.update_staff(context().settings, str(g.tenant_user_id), g.tenant_id,
@@ -2341,7 +2384,7 @@ def bookings_staff_update(tenant_id, staff_id):
 
 
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/team/<uuid:staff_id>/verify")
-@bookings_owner_required
+@bookings_setup_owner_required
 def bookings_staff_verify(tenant_id, staff_id):
     """Phase 3b: a one-time code the specialist sends as ``VERIFY <code>`` from their number."""
     try:
@@ -2356,7 +2399,7 @@ def bookings_staff_verify(tenant_id, staff_id):
 
 
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/team/<uuid:staff_id>/alerts")
-@bookings_owner_required
+@bookings_setup_owner_required
 def bookings_staff_alerts(tenant_id, staff_id):
     try:
         bookings_service.save_staff_alerts(context().settings, str(g.tenant_user_id),
@@ -2368,7 +2411,7 @@ def bookings_staff_alerts(tenant_id, staff_id):
 
 
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/team/<uuid:staff_id>/<action>")
-@bookings_owner_required
+@bookings_setup_owner_required
 def bookings_staff_state(tenant_id, staff_id, action):
     if action not in ("deactivate", "activate"):
         abort(404)
@@ -2380,7 +2423,7 @@ def bookings_staff_state(tenant_id, staff_id, action):
 
 
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/team/<uuid:staff_id>/hours")
-@bookings_owner_required
+@bookings_setup_owner_required
 def bookings_staff_hours(tenant_id, staff_id):
     try:
         bookings_service.save_weekly_hours(context().settings, str(g.tenant_user_id), g.tenant_id,
@@ -2395,7 +2438,7 @@ def bookings_staff_hours(tenant_id, staff_id):
 # ----- time off and closures
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/team/<uuid:staff_id>/time-off")
 @member_required
-@bookings_required
+@bookings_setup_required
 def bookings_time_off_add(tenant_id, staff_id):
     try:
         bookings_service.save_time_off(context().settings, str(g.tenant_user_id), g.tenant_id,
@@ -2408,7 +2451,7 @@ def bookings_time_off_add(tenant_id, staff_id):
 
 
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/closures")
-@bookings_owner_required
+@bookings_setup_owner_required
 def bookings_closure_add(tenant_id):
     try:
         bookings_service.save_time_off(context().settings, str(g.tenant_user_id), g.tenant_id,
@@ -2434,14 +2477,14 @@ def _render_time_off_edit(entry_id, form=None, error=None, status=200):
 
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bookings/time-off/<uuid:entry_id>")
 @member_required
-@bookings_required
+@bookings_setup_required
 def bookings_time_off_edit(tenant_id, entry_id):
     return _render_time_off_edit(str(entry_id))
 
 
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/time-off/<uuid:entry_id>")
 @member_required
-@bookings_required
+@bookings_setup_required
 def bookings_time_off_save(tenant_id, entry_id):
     try:
         bookings_service.save_time_off(context().settings, str(g.tenant_user_id), g.tenant_id,
@@ -2458,7 +2501,7 @@ def bookings_time_off_save(tenant_id, entry_id):
 
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bookings/time-off/<uuid:entry_id>/remove")
 @member_required
-@bookings_required
+@bookings_setup_required
 def bookings_time_off_remove_confirm(tenant_id, entry_id):
     # A normal page (no JavaScript dialog): it shows what will be removed and posts to the route
     # below. Who may remove is the same rule as editing (a staff login: only its own entries).
@@ -2474,7 +2517,7 @@ def bookings_time_off_remove_confirm(tenant_id, entry_id):
 
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/time-off/<uuid:entry_id>/remove")
 @member_required
-@bookings_required
+@bookings_setup_required
 def bookings_time_off_remove(tenant_id, entry_id):
     staff_id = bookings_service.delete_time_off(context().settings, str(g.tenant_user_id),
                                                 g.tenant_id, g.tenant_role, str(entry_id))
@@ -2497,13 +2540,13 @@ def _render_settings(form=None, error=None, status=200):
 
 
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bookings/settings")
-@bookings_owner_required
+@bookings_setup_owner_required
 def bookings_settings(tenant_id):
     return _render_settings()
 
 
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/settings")
-@bookings_owner_required
+@bookings_setup_owner_required
 def bookings_settings_save(tenant_id):
     try:
         bookings_service.save_booking_settings(context().settings, str(g.tenant_user_id),

@@ -263,7 +263,7 @@ class CutoffTests(unittest.TestCase):
             self.assertNotRegex(step.text + step.fallback_text, r"(?i)has been (cancelled|rescheduled)|is cancelled")
             self.assertIn("not been changed", step.text)
             self.assertIn("passed your booking request to our team", step.text)
-            self.assertIn("couldn't reach our team", step.fallback_text)
+            self.assertIn("Your request is recorded", step.fallback_text)
 
     def test_the_tenants_own_cutoff_hours_are_used(self):
         config = {"bookings": {"enabled": True, "cancellation_cutoff_hours": 48}}

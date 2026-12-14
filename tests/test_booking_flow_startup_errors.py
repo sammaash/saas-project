@@ -23,7 +23,7 @@ class StartupFailureTests(unittest.TestCase):
         self.assertEqual((step.kind, step.reason, step.details["why"]),
                          ("staff", "booking_request", "busy"))
         self.assertIn("passed your booking request", step.text)
-        self.assertIn("couldn't reach our team", step.fallback_text)
+        self.assertIn("Your request is recorded", step.fallback_text)
         self.assertIsNone(session.store.load().brief)
         self.assertEqual(session.backend.bookings, [])
 

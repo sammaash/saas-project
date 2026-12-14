@@ -2115,6 +2115,10 @@ def _booking_text_turn(
         return None, open_brief
     if step is None:
         return None, open_brief
+    if step.kind == "staff":
+        # The Handovers list (and the staff alert) show what the customer actually asked, whether or not
+        # anyone could be notified.
+        step.details = {**step.details, "customer_message": " ".join(str(text).split())[:200]}
     response = _send_booking_step(
         settings, step, tenant_id=tenant_id, channel=channel, channel_id=channel_id,
         phone_number_id=phone_number_id, conversation=conversation, customer=customer,
@@ -2967,6 +2971,21 @@ def _whatsapp_webhook_turn(state: dict):
                 event["message_id"],
                 blocked,
             )
+
+        if conversation and getattr(response, "output_blocked", None) == "ungrounded_slot":
+            # The reply asks only for the service (the customer already gave a day or time): keep
+            # that day for the slot offer once the service is named.
+            try:
+                document = menu_service.load_document(settings, tenant_id) or {}
+                if booking_flow_service.enabled(document.get("configuration")):
+                    booking_flow_service.seed_day_brief(
+                        _booking_context(settings, tenant_id=tenant_id, conversation=conversation,
+                                         customer_key=customer_key,
+                                         message_id=event["message_id"], document=document),
+                        event["text"])
+            except Exception as error:  # noqa: BLE001 - the reply still goes out
+                logger.info("Booking day not remembered tenant=%s error=%s", tenant_id,
+                            type(error).__name__)
 
         # Record the intent to reply BEFORE sending. The partial unique index on
         # (tenant_id, channel_id, reply_to_provider_message_id) is what makes a second
