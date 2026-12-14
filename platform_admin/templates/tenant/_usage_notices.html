@@ -1,0 +1,10 @@
+{% for w in usage_warnings or [] %}
+<div class="card plan-notice {{ 'limit' if w.level == 'limit' else '' }}" role="status" data-usage-notice="{{ w.metric }}" data-level="{{ w.level }}">
+  {% if w.level == 'warn' %}
+  <p><strong>{{ w.label }}: {{ '{:,}'.format(w.used) }} of {{ '{:,}'.format(w.limit) }} used this month (80% or more).</strong></p>
+  {% else %}
+  <p><strong>{{ w.label }}: you have used {{ '{:,}'.format(w.used) }} of {{ '{:,}'.format(w.limit) }} this month.</strong> Your customers are still being served.</p>
+  {% endif %}
+  <p class="muted"><a href="{{ url_for('tenant_dashboard.settings', tenant_id=g.tenant_id) }}#usage">Upgrade / buy extra {{ 'replies' if w.metric == 'ai_replies' else 'capacity' }}</a>. Counters reset on {{ usage.resets_on.strftime('%d %b') }}.</p>
+</div>
+{% endfor %}

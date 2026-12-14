@@ -19,6 +19,7 @@ but no automated message goes out until the platform operator switches the autom
 {% set r = data.restock %}
 
 <div class="card">
+  {% if 'quotation_followup' in locked %}<p class="callout">Available on {{ locked['quotation_followup'] }}. Your existing settings are kept and shown read-only.</p>{% endif %}
   <h2>Quotation follow-ups <span class="badge {{ 'ok' if q.enabled else 'draft' }}">{{ 'On' if q.enabled else 'Off' }}</span></h2>
   <p class="muted">After a quotation is delivered on WhatsApp, Samma checks in once while the
   customer can still be messaged freely (within 24 hours of their last message). Optionally, a
@@ -26,7 +27,7 @@ but no automated message goes out until the platform operator switches the autom
   updates. Follow-ups stop as soon as the customer replies, orders, opts out, the quotation is
   cancelled or expires, or staff take over the chat.</p>
   {% if q.attention %}<p class="flash error">{{ q.attention }}</p>{% endif %}
-  {% if is_owner %}
+  {% if is_owner and 'quotation_followup' not in locked %}
   <form method="post" action="{{ url_for('tenant_dashboard.automations_settings', tenant_id=g.tenant_id, kind='quotation_followup') }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <label class="check"><input type="checkbox" name="enabled" value="1" {{ 'checked' if q.enabled }}> Follow up on quotations automatically</label>
@@ -72,12 +73,13 @@ but no automated message goes out until the platform operator switches the autom
 
 <div class="card">
   <h2>Restock notifications <span class="badge {{ 'ok' if r.state == 'Ready' else ('draft' if r.state != 'Paused due to an issue' else 'bad') }}">{{ r.state }}</span></h2>
+  {% if 'restock' in locked %}<p class="callout">Available on {{ locked['restock'] }}. Your existing settings are kept and shown read-only.</p>{% endif %}
   <p class="muted">When a customer asks for a product that is out of stock, Samma asks whether they
   want a message when it is available again. Customers who tap "Yes, notify me" get one message
   when the product is back. That agreement covers only that product; it is not permission for
   other promotions. If the customer's 24-hour window has closed, an approved template is needed.</p>
   {% if r.attention %}<p class="flash error">{{ r.attention }}</p>{% endif %}
-  {% if is_owner %}
+  {% if is_owner and 'restock' not in locked %}
   <form method="post" action="{{ url_for('tenant_dashboard.automations_settings', tenant_id=g.tenant_id, kind='restock') }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <label class="check"><input type="checkbox" name="enabled" value="1" {{ 'checked' if r.enabled }}> Offer and send restock notifications</label>
@@ -131,8 +133,9 @@ but no automated message goes out until the platform operator switches the autom
   {% set item = data[kind] %}
   <section class="automation-kind">
     <h3>{{ kind_labels[kind] }} <span class="badge {{ 'ok' if item.state == 'Ready' else ('bad' if item.state == 'Paused due to an issue' else 'draft') }}">{{ item.state }}</span></h3>
+    {% if kind in locked %}<p class="callout">Available on {{ locked[kind] }}. Your existing settings are kept and shown read-only.</p>{% endif %}
     {% if item.attention %}<p class="flash error">{{ item.attention }}</p>{% endif %}
-    {% if is_owner %}
+    {% if is_owner and kind not in locked %}
     <form method="post" action="{{ url_for('tenant_dashboard.automations_settings', tenant_id=g.tenant_id, kind=kind) }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <label class="check"><input type="checkbox" name="enabled" value="1" {{ 'checked' if item.enabled }}> Send {{ use_labels[kind] }}</label>

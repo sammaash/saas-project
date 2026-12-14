@@ -49,7 +49,7 @@ from decimal import Decimal
 from typing import Any, Iterator, Sequence
 from uuid import UUID
 
-from . import booking_reminders, db_errors
+from . import booking_reminders, db_errors, plans, usage
 from .tenant_context import tenant_transaction
 
 UTC = timezone.utc
@@ -66,6 +66,12 @@ class BookingError(Exception):
 
     def __init__(self, message: str | None = None):
         super().__init__(message or self.code)
+
+
+class PlanLimitReached(BookingError):
+    """A hard plan cap (booking specialists) stops a NEW row; the message is safe to show."""
+
+    code = "plan_limit_reached"
 
 
 class BookingsDisabled(BookingError):
@@ -1176,6 +1182,8 @@ def _insert_booking(
         detail = {"start_at": _iso(booking["start_at"]), "staff_id": str(member["id"]),
                   "service_id": str(service["id"]), "source": source}
         _event(cursor, str(booking["id"]), "created", actor, detail)
+        # Meter one booking per created booking (the booking id is the exactly-once key).
+        usage.record_in_safely(cursor, usage.BOOKINGS, f"booking:{booking['id']}")
         booking_reminders.run_safely(cursor, booking_reminders.on_created, booking,
                                      settings.staff_alerts, settings.tzinfo, _now(None))
         if status == "confirmed":
@@ -1646,6 +1654,10 @@ def create_staff(
     user_id = _uuid(user_id, "user_id") if user_id else None
     with _translated(), _session(tenant_id, cursor, url) as cur:
         _require_enabled(cur)
+        try:
+            plans.check_cap_in(cur, plans.BOOKING_SPECIALISTS)  # hard cap on NEW specialists
+        except plans.PlanLimitError as error:
+            raise PlanLimitReached(error.message) from None
         cur.execute(
             "insert into public.booking_staff (tenant_id, display_name, user_id, sort_order, "
             "wa_number) values (app.current_tenant_id(), %s, %s, %s, %s) "

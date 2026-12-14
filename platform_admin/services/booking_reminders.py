@@ -34,6 +34,7 @@ from zoneinfo import ZoneInfo
 
 from saas import booking_reminders as core
 from saas import bookings as booking_core
+from saas import plans
 from saas.tenant_context import tenant_transaction
 
 from ..config import Settings
@@ -192,6 +193,9 @@ def _stop_reason(cursor: Any, row: dict[str, Any], ctx: dict[str, Any] | None,
         return "booking_cancelled"
     if not booking_core.bookings_enabled(ctx["configuration"]):
         return "bookings_off"
+    if kind in core.POST_VISIT_KINDS and not plans.worker_allows_in(
+            cursor, plans.BOOKING_ADVANCED, what="booking follow-up/rebook"):
+        return plans.SKIP_REASON
     if not automations.load(cursor, core.automation_kind(kind))["enabled"]:
         return "automation_off"
     status = ctx["status"]
