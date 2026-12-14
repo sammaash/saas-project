@@ -191,7 +191,8 @@ jobs:
 
       - name: Start the dashboard
         run: |
-          python local_dev_server.py > /tmp/dashboard.log 2>&1 &
+          # The UI checks exercise plan limits (upgrade screen, nav lock, Usage card).
+          PLAN_ENFORCEMENT=1 python local_dev_server.py > /tmp/dashboard.log 2>&1 &
           for i in $(seq 1 60); do
             curl -sf -o /dev/null http://127.0.0.1:5055/login && exit 0
             sleep 1
