@@ -1,0 +1,75 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1032",
+  "revision": 0,
+  "status": "completed",
+  "summary": "Plan tiers are built and OFF by default (PLAN_ENFORCEMENT unset): with it off every page and worker behaves as before, plan limits and the Usage card are not shown, and usage is still counted when migration 0066 exists. The app also runs with 0066 absent (counters quietly disabled, nothing limited, every tenant resolves to Growth).\n\nWhat was built. saas/plans.py holds the Starter / Growth / Business definitions (2,900 / 7,500 / 18,000 KES, the approved limits, a versioned and validated `{version, features, limits}` shape), the single gate plan_allows(tenant, feature) / plan_limit(tenant, key), and the hard-cap check. platform_admin/plan_gate.py maps every tenant endpoint to a feature and runs from the tenant auth guard after the membership check, so every gated route answers GET and POST with the 'Available on Growth' screen (HTTP 200, no 500; a failed plan lookup answers 503, fail closed). The navigation keeps gated items visible with a lock. The senders gate inside their own stop-reason check, which also runs again under the dispatch lock: quotation follow-ups, restock (and the restock offer), booking follow-up/rebook, staff alerts and daily schedule, and the broadcast sender. Queued work is settled skipped with reason plan_not_included (restock is held) and logged; nothing is sent. Platform admin sets a tenant's plan with the existing Subscription page, which now also shows the month's usage and overage counts.\n\nUsage and limits. saas/usage.py counts AI replies (one per answered inbound message id), broadcast recipients (one per recipient sent) and bookings (one per created booking) into public.tenant_usage_events, UNIQUE per (tenant, metric, event key), by month in the tenant timezone. Limits are soft: the owner sees a notice at 80% and at 100% with 'Upgrade / buy extra replies' (KES 600/500/400 per 1,000), customers are still served above 100%, and there is no charging code. Seats, catalogue products and booking specialists are hard caps on adding NEW rows (clear message, existing rows untouched). Settings has a Usage card (plan, each limit, used this month, reset date).\n\nMigration 0066 (additive, NOT applied, 0065 untouched): the usage table with forced RLS and select+insert grants for app_backend only, three display-only founding columns on subscriptions, the three plan rows (upsert by code), and a backfill that puts every tenant with no live subscription on an active founding Growth subscription (30% off, 12 months, display only), with an asserted row count.",
+  "changes": [
+    "db/migrations/0066_plan_tiers.sql",
+    "docs/PLAN_TIERS.md",
+    "local_dev_server.py",
+    "platform_admin/app.py",
+    "platform_admin/authz.py",
+    "platform_admin/plan_gate.py",
+    "platform_admin/routes/__init__.py",
+    "platform_admin/routes/tenant_dashboard.py",
+    "platform_admin/services/booking_reminders.py",
+    "platform_admin/services/booking_staff_alerts.py",
+    "platform_admin/services/bookings.py",
+    "platform_admin/services/broadcasts.py",
+    "platform_admin/services/members.py",
+    "platform_admin/services/quotation_followups.py",
+    "platform_admin/services/restock.py",
+    "platform_admin/services/tenant_config.py",
+    "platform_admin/services/validation.py",
+    "platform_admin/static/app.css",
+    "platform_admin/templates/_icons.html",
+    "platform_admin/templates/_nav.html",
+    "platform_admin/templates/tenant/_automation_template.html",
+    "platform_admin/templates/tenant/_usage_card.html",
+    "platform_admin/templates/tenant/_usage_notices.html",
+    "platform_admin/templates/tenant/automations.html",
+    "platform_admin/templates/tenant/overview.html",
+    "platform_admin/templates/tenant/settings.html",
+    "platform_admin/templates/tenant/upgrade.html",
+    "platform_admin/templates/tenant_subscription.html",
+    "saas/bookings.py",
+    "saas/plans.py",
+    "saas/tenant_admin.py",
+    "saas/usage.py",
+    "scripts/ui_screenshots.py",
+    "tests/saas_test_support.py",
+    "tests/test_migration_0066_path.py",
+    "tests/test_plan_tiers.py",
+    ".samma/reports/T1032-r0.json"
+  ],
+  "tests": [
+    {
+      "command": "python -m unittest tests.test_plan_tiers (local, PostgreSQL 16, enforcement toggled per test)",
+      "passed": true,
+      "summary": "54 passed: owner matrix, route matrix (every feature x every plan, GET and POST), differential with enforcement off, nav locks, worker gates (broadcast, quotation follow-up, restock, staff alert, daily schedule, follow-up, rebook), exactly-once counters, tenant-timezone month boundary, soft limits, caps, downgrade, isolation, Growth default",
+      "output_tail": "Ran 54 tests in 15.013s\n\nOK"
+    },
+    {
+      "command": "python -m unittest tests.test_migration_0066_path.Migration0066PathPg16Tests (local, non-superuser operator, run as the postgres OS user)",
+      "passed": true,
+      "summary": "6 passed: clean apply, re-apply no-op, founding-Growth backfill, additive-only snapshot, failure rollback, usage table once-per-key and tenant-scoped",
+      "output_tail": "Ran 6 tests in 2.142s\n\nOK"
+    },
+    {
+      "command": "CI: gh api -X POST .../actions/workflows/saas-isolation.yml/dispatches ref=claude/samma-t1032 (run 49276970445, commit d78ca02) job isolation-tests",
+      "passed": true,
+      "summary": "saas_* tests 273 OK; platform_admin tests 199 OK; PG17 non-superuser 0038 tests 12 OK; complete suite 4128 tests OK, including the 0066 path tests on PostgreSQL 16, 17 and 18 (18 passing cases) and tests/test_plan_tiers.py",
+      "output_tail": "Ran 273 tests ... OK\nRan 199 tests ... OK\nRan 12 tests ... OK\nRan 4128 tests in 1138.030s (run conclusion: success)"
+    },
+    {
+      "command": "CI: same run 49276970445, job ui-screenshots (python scripts/ui_screenshots.py)",
+      "passed": true,
+      "summary": "job success; includes the new plan_upgrade_quotations/templates/broadcasts, plan_upgrade_automations_nav_locks, plan_overview_usage_notice, plan_settings_usage_card and plan_more_menu_locks captures at desktop, tablet, android and iphone widths, with no HTTP, console/CSP or overflow problems",
+      "output_tail": "desktop plan_upgrade_quotations      ok\ndesktop plan_settings_usage_card     ok\ntablet  plan_upgrade_quotations      ok\ntablet  plan_settings_usage_card     ok"
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "Decisions and assumptions for the owner/reviewer:\n1. Booking specialists are treated as a hard cap on adding (like seats and products); the brief only named seats and products as hard caps. Easy to turn soft if you prefer.\n2. 'Read-only' on downgrade: a gated feature shows the upgrade screen on every route (GET and POST), as the acceptance criteria require, so its data is kept in the database but not viewable until the plan includes it again. Over-cap seats, products and specialists stay visible and editable; only adding is refused.\n3. Not gated (outside the brief's routes and workers): the customer-facing WhatsApp quotation flow and the bot itself; the inbox template send (inbox is open to all plans); booking confirmation/24h/2h/cancellation/reschedule messages. On Starter, advanced booking fields (follow-up hours, rebook days, staff alerts form, own-calendar switch) are ignored on save while the rest of the form saves; existing values keep applying.\n4. BEFORE turning PLAN_ENFORCEMENT on in production: tenants that already have a subscription are not touched by 0066, so any tenant whose subscription points at a plan with code 'starter' (e.g. a dev/trial plan) will become Starter. Check `select tenant, plan` first. Plans with an unknown code resolve to Growth. 0066 updates plan rows with codes starter/growth/business in place (name, price, limits).\n5. 0065 is in the repo but not applied in production; 0066 does not depend on it. Because the migration backfill needs to see every tenant, 0066 pre-checks that the migration role bypasses RLS (as 0065 does).\n6. Plan lookups are cached per process for 15 seconds (the process that changes a plan sees it at once; others within 15 s). Seats count active and invited members.\n7. The usage table uses a uuid key, not an identity column: CI's PG17 non-superuser test showed an identity sequence inherits the Data API roles' default privileges.\n8. local_dev_server.py (local-only UI-check server, never production) now defaults PLAN_ENFORCEMENT=1 with no plan cache, and scripts/ui_screenshots.py switches the seeded Test Bakery to Growth for the existing pages and to Starter for the new plan pages, then restores it. No workflow file was changed.\n9. Local sandbox: the full suite also ran locally with only the known environment errors (initdb cannot run as root: 9 PostgreSQL-16 path classes and 4 migration-runner tests; the same 12 happen on the base commit). The PostgreSQL 16/17/18 path tests ran green in CI (listed above); 0066's PG16 path test also ran green locally as the postgres OS user. Not listed as test evidence here because they did not run to completion locally.\n10. Dispatching CI used the REST workflow-dispatch endpoint (gh api), equivalent to gh workflow run."
+}
