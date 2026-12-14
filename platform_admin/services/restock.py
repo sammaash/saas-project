@@ -64,7 +64,7 @@ _AVAILABLE_SQL = (
 @dataclass(frozen=True)
 class Result:
     subscription_id: str | None
-    outcome: str  # idle | sent | held | cancelled | failed | unknown | waiting
+    outcome: str  # idle | sent | held | skipped | cancelled | failed | unknown | waiting
     reason: str | None = None
 
 
@@ -440,8 +440,13 @@ def send_next(settings: Settings, tenant_id: str, *, send_text: Callable[..., st
         sub = dict(zip(_COLUMNS, values, strict=True))
         sub_id = str(sub["id"])
         if not plans.worker_allows_in(cursor, plans.AUTOMATIONS, what="restock notification"):
-            _hold(cursor, sub, plans.SKIP_REASON)  # kept, never sent, logged once a day
-            return Result(sub_id, "held", plans.SKIP_REASON)
+            # Settled, not deferred: the status check has no 'skipped', so the row is closed as
+            # 'cancelled' with the plan reason and a 'skipped' audit event. An upgrade later
+            # never revives it into a send.
+            _finish(cursor, sub, "cancelled", plans.SKIP_REASON)
+            automations.record_event(cursor, KIND, "skipped", subject_id=sub_id,
+                                     reason=plans.SKIP_REASON)
+            return Result(sub_id, "skipped", plans.SKIP_REASON)
         automation = automations.load(cursor, KIND)
         if not automation["enabled"]:
             _hold(cursor, sub, "automation_off")

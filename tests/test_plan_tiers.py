@@ -681,7 +681,8 @@ class DowngradeTests(GateCase):
         self.set_plan("growth")
         with superuser() as cur:
             cur.execute("insert into public.messaging_automations (tenant_id, kind, enabled) "
-                        "values (%s, 'restock', true) on conflict do nothing", (T1,))
+                        "values (%s, 'restock', true) on conflict (tenant_id, kind) do update "
+                        "set enabled = true", (T1,))
         before = self.counts()
         self.enforce()
         self.set_plan("starter")
@@ -824,7 +825,7 @@ class QuotationFollowupWorkerGate(PlanFixtureMixin, ta.QuotationFollowupTests):
 
 @only_own_tests
 class RestockWorkerGate(PlanFixtureMixin, ta.RestockTests):
-    def test_a_starter_tenants_restock_work_is_held_and_never_sent(self):
+    def test_a_starter_tenants_restock_work_is_skipped_and_never_sent(self):
         self._plan_fixture_setup()
         sub_id = self._subscribe()
         sent_before = len(self.sent)
@@ -834,9 +835,13 @@ class RestockWorkerGate(PlanFixtureMixin, ta.RestockTests):
         self.enforce()
         self.set_plan("starter", T2)
         result = self._send()
-        self.assertEqual((result.outcome, result.reason), ("held", plans.SKIP_REASON))
+        self.assertEqual((result.outcome, result.reason), ("skipped", plans.SKIP_REASON))
         self.assertEqual(len(self.sent), sent_before)
-        self.assertEqual(self._subs()[0][1], "subscribed")        # kept, not cancelled or sent
+        self.assertEqual(self._subs()[0][1], "cancelled")         # settled, never sent
+        # Upgrading later must not revive the settled notification into a send.
+        self.set_plan("growth", T2)
+        self.assertEqual(self._send().outcome, "idle")
+        self.assertEqual(len(self.sent), sent_before)
 
     def test_a_starter_tenant_is_never_offered_a_restock_notification(self):
         self._plan_fixture_setup()
@@ -908,3 +913,205 @@ class FollowupRebookWorkerGate(PlanFixtureMixin, tfr.PostVisitSenderCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ===========================================================================================
+# Review round 1 (T1032 r1): reminder templates, booking-advanced at the point of use, caps under
+# concurrency.
+from tests import test_booking_reminders as tbr                      # noqa: E402
+from tests import test_bookings_own_calendar as toc                  # noqa: E402
+from platform_admin.services import automations as automations_service  # noqa: E402
+from platform_admin.services.validation import ServiceError          # noqa: E402
+
+CUSTOM_AUTHOR = "aaaaaaaa-0000-4000-8000-000000000001"              # a tenant user id (seed owner)
+
+
+@only_own_tests
+class StarterReminderTemplateTests(PlanFixtureMixin, tbr.SenderCase):
+    """Booking reminders are on every plan, but Starter uses Samma-made templates only. Samma-made
+    = created_by is null (a template a tenant user creates always records that user)."""
+
+    KIND = core_kind = "booking_reminder_24h"
+
+    def setUp(self):
+        super().setUp()
+        self._plan_fixture_setup()
+
+    def _custom(self):
+        template_id = self.template()
+        self.write("update public.whatsapp_templates set created_by = %s where id = %s",
+                   (CUSTOM_AUTHOR, template_id))
+        return template_id
+
+    def _assign(self, template_id):
+        automations_service.assign_template(self.settings, self.TENANT, CUSTOM_AUTHOR, self.KIND,
+                                            template_id)
+
+    def test_starter_cannot_assign_its_own_template_but_can_assign_a_samma_made_one(self):
+        self.enforce()
+        self.set_plan("starter", self.TENANT)
+        with self.assertRaises(ServiceError) as raised:
+            self._assign(self._custom())
+        self.assertEqual(raised.exception.status, 403)
+        self.assertIn("Samma-made", raised.exception.message)
+        samma = self.template()                                   # created_by is null
+        self._assign(samma)
+        self.assertEqual(self.rows("select template_id::text from public.messaging_automations "
+                                   "where tenant_id = %s and kind = %s", (self.TENANT, self.KIND)),
+                         [(samma,)])
+
+    def test_growth_and_business_may_assign_their_own_template(self):
+        self.enforce()
+        for code in ("growth", "business"):
+            self.set_plan(code, self.TENANT)
+            self._assign(self._custom())
+
+    def test_a_custom_template_assigned_before_a_downgrade_is_not_sent_but_is_kept(self):
+        custom = self._custom()
+        self.set_plan("growth", self.TENANT)
+        self.enable("reminder_24h", template_id=custom)
+        self.consent()
+        rid = self.row(self.booking(), "reminder_24h")
+        self.enforce()
+        self.set_plan("starter", self.TENANT)
+        self.assertEqual(self.send().reason, plans.SKIP_REASON)
+        self.assertEqual(self.state(rid)[:2], ("skipped", plans.SKIP_REASON))
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.rows("select template_id::text from public.messaging_automations "
+                                   "where tenant_id = %s and kind = %s", (self.TENANT, self.KIND)),
+                         [(custom,)])                              # the choice is kept
+
+    def test_a_samma_made_template_is_still_sent_on_starter(self):
+        self.enable("reminder_24h", template_id=self.template())
+        self.consent()
+        self.row(self.booking(), "reminder_24h")
+        self.enforce()
+        self.set_plan("starter", self.TENANT)
+        self.assertEqual(self.send().outcome, "sent")
+        self.assertEqual(len(self.sent), 1)
+
+    def test_with_enforcement_off_a_custom_template_is_sent_as_before(self):
+        self.enable("reminder_24h", template_id=self._custom())
+        self.consent()
+        self.row(self.booking(), "reminder_24h")
+        self.enforce(False)
+        self.set_plan("starter", self.TENANT)
+        self.assertEqual(self.send().outcome, "sent")
+
+
+@only_own_tests
+class OwnCalendarDowngradeTests(PlanFixtureMixin, toc.OwnCalendarCase):
+    """staff_see_own_only is a booking-advanced behaviour: enforced where it applies."""
+
+    def setUp(self):
+        super().setUp()
+        self._plan_fixture_setup()
+
+    def test_after_a_downgrade_the_stored_switch_is_ignored_but_kept_then_applies_again(self):
+        self.rule(True)
+        self.set_plan("growth")
+        self.enforce()
+        self.login(toc.STAFF_USER)
+        self.assertEqual(self.get(f"/{self.theirs_id}").status_code, 404)    # Growth: rule applies
+        self.set_plan("starter")
+        self.assertEqual(self.get(f"/{self.theirs_id}").status_code, 200)    # Starter: ignored
+        self.assertIs(self.config()["bookings"]["staff_see_own_only"], True)  # value kept
+        self.set_plan("business")
+        self.assertEqual(self.get(f"/{self.theirs_id}").status_code, 404)
+
+    def test_with_enforcement_off_the_switch_applies_on_every_plan(self):
+        self.rule(True)
+        self.enforce(False)
+        self.set_plan("starter")
+        self.login(toc.STAFF_USER)
+        self.assertEqual(self.get(f"/{self.theirs_id}").status_code, 404)
+
+    def test_an_unreadable_plan_keeps_the_restriction(self):
+        self.rule(True)
+        self.enforce()
+        self.login(toc.STAFF_USER)
+        with patch.object(plans, "read_plan", side_effect=RuntimeError("boom")):
+            self.assertEqual(self.get(f"/{self.theirs_id}").status_code, 404)
+
+
+class ConcurrentCapTests(PlanFixtureMixin, DashboardCase):
+    """Two simultaneous additions must not both pass the last free slot."""
+
+    def setUp(self):
+        super().setUp()
+        self._plan_fixture_setup()
+        self.addCleanup(plans.clear_cache)
+        self.url = app_backend_test_url()
+
+    def test_simultaneous_product_additions_cannot_exceed_the_cap(self):
+        import threading  # noqa: PLC0415
+        import time  # noqa: PLC0415
+
+        self.enforce()
+        existing = self.rows("select count(*) from public.products where tenant_id = %s", (T1,))[0][0]
+        starter = plans.definition_for("starter")
+        one_left = plans.PlanInfo("starter", "Starter", starter.features,
+                                  {**starter.limits, plans.CATALOGUE_PRODUCTS: existing + 1})
+        real = plans.read_plan
+
+        def slow_read(cursor):
+            info = real(cursor)
+            time.sleep(0.4)             # widen the window between the check and the insert
+            return one_left
+
+        names = [f"Race Cake {uuid.uuid4().hex[:8]}" for _ in range(2)]
+        self.addCleanup(self.write, "delete from public.products where name = any(%s)", (names,))
+        outcomes, barrier = [], threading.Barrier(2)
+
+        def add(name):
+            barrier.wait()
+            try:
+                with tenant_admin(T1, self.url) as admin:
+                    admin.create_product(name)
+                outcomes.append("added")
+            except plans.PlanLimitError:
+                outcomes.append("refused")
+
+        with patch.object(plans, "read_plan", side_effect=slow_read):
+            threads = [threading.Thread(target=add, args=(n,)) for n in names]
+            [t.start() for t in threads]
+            [t.join(30) for t in threads]
+        self.assertEqual(sorted(outcomes), ["added", "refused"])
+        self.assertEqual(self.rows("select count(*) from public.products where tenant_id = %s",
+                                   (T1,))[0][0], existing + 1)
+
+    def test_the_seat_lock_serialises_simultaneous_additions_for_one_tenant(self):
+        import threading  # noqa: PLC0415
+        import time  # noqa: PLC0415
+
+        from tests.saas_test_support import platform_admin_test_url  # noqa: PLC0415
+
+        url = platform_admin_test_url()
+        if not url:
+            self.skipTest("no platform-admin test connection")
+        self.enforce()
+        inside, overlap, barrier = [], [], threading.Barrier(2)
+
+        def work():
+            barrier.wait()
+            with plans.cap_lock(T1, plans.SEATS, url):
+                inside.append(1)
+                if len(inside) > 1:
+                    overlap.append(True)
+                time.sleep(0.5)
+                inside.pop()
+
+        threads = [threading.Thread(target=work) for _ in range(2)]
+        [t.start() for t in threads]
+        [t.join(30) for t in threads]
+        self.assertEqual(overlap, [])
+        # The lock is released afterwards (even on a parked connection): taking it again is instant.
+        started = time.monotonic()
+        with plans.cap_lock(T1, plans.SEATS, url):
+            pass
+        self.assertLess(time.monotonic() - started, 5)
+
+    def test_the_seat_lock_is_a_noop_while_enforcement_is_off(self):
+        self.enforce(False)
+        with plans.cap_lock(T1, plans.SEATS, "postgresql://nobody@127.0.0.1:1/never"):
+            pass

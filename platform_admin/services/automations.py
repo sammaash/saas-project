@@ -25,6 +25,7 @@ from typing import Any
 
 from psycopg.types.json import Jsonb
 
+from saas import plans
 from saas.tenant_context import tenant_transaction
 
 from ..config import Settings
@@ -293,6 +294,8 @@ def assignment_preview(settings: Settings, tenant_id: str, kind: str,
     _check_kind(kind)
     template = templates.get_template(settings, tenant_id, template_id)  # RLS: own tenant only
     problems = template_problems(template, kind, channel_ids(settings, tenant_id))
+    if custom_template_blocked(settings, tenant_id, str(template["id"])):
+        problems.append(CUSTOM_TEMPLATE_MESSAGE)
     current = get(settings, tenant_id, kind)
     names = list(dict.fromkeys(templates.placeholders(template.get("header_text"))
                                + templates.placeholders(template.get("body_text"))))
@@ -305,6 +308,32 @@ def assignment_preview(settings: Settings, tenant_id: str, kind: str,
             "preview": templates.render_preview(template)}
 
 
+CUSTOM_TEMPLATE_REASON = "plan_not_included"
+CUSTOM_TEMPLATE_MESSAGE = ("Your plan uses Samma-made templates only. Upgrade to Growth to use "
+                           "templates you create yourself.")
+
+
+def custom_template_blocked(settings: Settings, tenant_id: str, template_id: str) -> bool:
+    """True when the plan lacks message_templates (Starter) and this template was NOT made by
+    Samma. Samma-made = provisioned by the platform, i.e. ``created_by`` is null (every template
+    a tenant user creates records that user). Always False while enforcement is off; fails
+    closed (True) when the plan or the template cannot be read."""
+    if not plans.enforcement_enabled():
+        return False
+    try:
+        if plans.plan_allows(tenant_id, plans.MESSAGE_TEMPLATES, settings.app_database_url):
+            return False
+        with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+            cursor.execute("select created_by from public.whatsapp_templates where id = %s "
+                           "and tenant_id = app.current_tenant_id()", (template_id,))
+            row = cursor.fetchone()
+        return row is None or row[0] is not None
+    except Exception as error:  # noqa: BLE001
+        logger.warning("custom template check failed; blocking tenant=%s error=%s", tenant_id,
+                       type(error).__name__)
+        return True
+
+
 def assign_template(settings: Settings, tenant_id: str, user_id: str, kind: str,
                     template_id: str) -> None:
     """Owner, after the confirmation page: use this template for this automation.
@@ -314,6 +343,8 @@ def assign_template(settings: Settings, tenant_id: str, user_id: str, kind: str,
     """
     _check_kind(kind)
     template = templates.get_template(settings, tenant_id, template_id)
+    if custom_template_blocked(settings, tenant_id, str(template["id"])):
+        raise ServiceError(CUSTOM_TEMPLATE_MESSAGE, 403)
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
         problems = template_problems(template, kind, _channel_ids(cursor))
         if problems:
@@ -350,6 +381,9 @@ def assigned_template(settings: Settings, tenant_id: str, automation: dict[str, 
     problems = template_problems(template, automation["kind"], {str(channel_id)})
     if problems:
         return None, "template_unavailable"
+    # Send time: a custom template assigned before a downgrade to Starter is not used (kept).
+    if custom_template_blocked(settings, tenant_id, str(template["id"])):
+        return None, CUSTOM_TEMPLATE_REASON
     return template, None
 
 

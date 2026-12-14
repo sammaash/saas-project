@@ -292,13 +292,15 @@ def add_existing_member(
             raise v.ServiceError("No Supabase Auth account has that user id.", 404)
     user_id, email = account.id, account.email
     full_name = full_name or account.full_name
-    _enforce_seat_cap(settings, tenant_id)
 
-    with v.translated():
-        platform.add_member(
-            admin_id, tenant_id, user_id, role, status,
-            email=email, full_name=full_name, url=settings.platform_database_url,
-        )
+    # Count and insert under one per-tenant lock, so two simultaneous adds cannot both pass.
+    with plans.cap_lock(tenant_id, plans.SEATS, settings.platform_database_url):
+        _enforce_seat_cap(settings, tenant_id)
+        with v.translated():
+            platform.add_member(
+                admin_id, tenant_id, user_id, role, status,
+                email=email, full_name=full_name, url=settings.platform_database_url,
+            )
     return f"Added {email} as {role}."
 
 
@@ -313,20 +315,23 @@ def invite_member(
     with v.translated():
         if platform.get_tenant(admin_id, tenant_id, url=settings.platform_database_url) is None:
             raise v.ServiceError("Tenant not found.", 404)
-    _enforce_seat_cap(settings, tenant_id)  # before an invitation e-mail is sent
-    account = _invite_new_account(settings, auth_admin, email, full_name)
-    _remember_invited_account(settings, admin_id, account, full_name)
-    try:
-        with v.translated():
-            platform.add_member(
-                admin_id, tenant_id, account.id, role, "active",
-                email=account.email, full_name=full_name, invited=True,
-                url=settings.platform_database_url,
-            )
-    except v.ServiceError as error:
-        raise v.ServiceError(
-            _recovery_message(error.message, account.email, True, "membership"), error.status
-        ) from None
+    # The cap is checked before the invitation e-mail is sent, and the lock is held until the
+    # membership exists, so two simultaneous invitations cannot both fit the last seat.
+    with plans.cap_lock(tenant_id, plans.SEATS, settings.platform_database_url):
+        _enforce_seat_cap(settings, tenant_id)
+        account = _invite_new_account(settings, auth_admin, email, full_name)
+        _remember_invited_account(settings, admin_id, account, full_name)
+        try:
+            with v.translated():
+                platform.add_member(
+                    admin_id, tenant_id, account.id, role, "active",
+                    email=account.email, full_name=full_name, invited=True,
+                    url=settings.platform_database_url,
+                )
+        except v.ServiceError as error:
+            raise v.ServiceError(
+                _recovery_message(error.message, account.email, True, "membership"), error.status
+            ) from None
     return f"Invitation sent to {account.email}; they were added as {role}."
 
 

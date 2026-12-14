@@ -22,12 +22,13 @@ No payment or charging code lives here: billing stays manual.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any, Iterator, Mapping
 
 logger = logging.getLogger("saas.plans")
 
@@ -326,6 +327,52 @@ _COUNT_SQL = {
 }
 
 
+_LOCK_SQL = "select pg_advisory_xact_lock(hashtextextended(%s, 0))"
+
+
+def _lock_key(tenant_id: str, key: str) -> str:
+    return f"plan_cap:{tenant_id}:{key}"
+
+
+@contextlib.contextmanager
+def cap_lock(tenant_id: str, key: str, url: str | None = None) -> Iterator[None]:
+    """Serialise additions of a capped resource for ONE tenant across processes, for callers
+    whose count and insert cannot share a tenant transaction (seats: the membership insert runs
+    in the platform transaction). Holds a session-level advisory lock on a dedicated connection
+    from before the count until after the insert; closing the connection also releases it. No-op
+    while enforcement is off (nothing is checked, nothing to serialise)."""
+    if key not in HARD_CAPS:
+        raise KeyError(f"not a hard cap: {key}")
+    if not enforcement_enabled():
+        yield
+        return
+    from .db import connect_platform  # noqa: PLC0415
+
+    conn = connect_platform(url)
+    locked = False
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute("set lock_timeout = '15s'")
+            cursor.execute("select pg_advisory_lock(hashtextextended(%s, 0))",
+                           (_lock_key(str(tenant_id), key),))
+            locked = True
+        conn.commit()
+        yield
+    finally:
+        try:
+            if locked:
+                # Explicit: a pooled connection is parked, not closed, so the session lock
+                # would otherwise outlive this block.
+                conn.rollback()
+                with conn.cursor() as cursor:
+                    cursor.execute("select pg_advisory_unlock_all()")
+                conn.commit()
+        except Exception:  # noqa: BLE001 - a broken connection is really closed below
+            logger.warning("cap lock release failed")
+        finally:
+            conn.close()
+
+
 def check_cap_in(cursor: Any, key: str, *, adding: int = 1) -> None:
     """``check_cap`` inside an open tenant transaction: reads the plan and the current count
     itself, so the check and the insert that follows share one transaction. No queries at all
@@ -334,6 +381,10 @@ def check_cap_in(cursor: Any, key: str, *, adding: int = 1) -> None:
         raise KeyError(f"not a hard cap: {key}")
     if not enforcement_enabled():
         return
+    # Per-tenant, per-resource transaction lock: a concurrent add waits here until this
+    # transaction commits, then counts the committed row, so the cap cannot be exceeded.
+    cursor.execute(_LOCK_SQL.replace("%s", "'plan_cap:' || app.current_tenant_id()::text || %s"),
+                   (":" + key,))
     info = read_plan(cursor)
     limit = info.limit(key)
     if limit is None:
