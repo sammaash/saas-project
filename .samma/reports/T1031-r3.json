@@ -1,0 +1,80 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1031",
+  "revision": 3,
+  "status": "completed",
+  "summary": "Revision 3 fixes what can be fixed without a migration. (1) Exports: the .xlsx export test now freezes the clocks the format depends on (openpyxl created/modified, zip file times) and compares the whole response archive as raw bytes against the generator output, including with paging/search arguments on the URL. The PDF test is unchanged (raw bytes with reportlab invariant mode). (2) Cursors: they are not signed, so the documented contract (comments in saas/paging.py and the route) is now 'malformed cursor -> 400', and a new test shows a well-formed hand-made cursor is accepted and can only move the window inside the tenant's own rows (no other-tenant rows appear). No signing was added: it would need a new secret/config and gives no isolation benefit because every query is tenant-scoped.\n\nThree findings need a migration or an owner decision and are recorded as rejected/partially fixed so the reviewer re-examines them; the task forbids migrations.",
+  "changes": [
+    "tests/test_admin_paging_t1031.py",
+    "saas/paging.py",
+    "platform_admin/routes/__init__.py",
+    "docs/performance/11_F6_REPORT.md",
+    ".samma/reports/T1031-r3.json"
+  ],
+  "tests": [
+    {
+      "command": "python -m unittest discover -s tests -p test_admin_paging_t1031.py (local PostgreSQL 16, migrations + seed applied)",
+      "passed": true,
+      "summary": "31 tests OK (new: raw-byte xlsx, forged well-formed cursor)",
+      "output_tail": "Ran 31 tests in 21.931s\nOK"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p test_platform_admin_app.py",
+      "passed": true,
+      "summary": "58 passed",
+      "output_tail": "Ran 58 tests in 17.597s\nOK"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p test_catalogue_workspace.py",
+      "passed": true,
+      "summary": "29 passed",
+      "output_tail": "Ran 29 tests in 12.813s\nOK"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p test_performance_t1026.py",
+      "passed": true,
+      "summary": "59 passed (tenant-side paging unchanged)",
+      "output_tail": "Ran 59 tests in 11.613s\nOK"
+    },
+    {
+      "command": "gh api -X POST repos/sammaash/saas-project/actions/workflows/saas-isolation.yml/dispatches -f ref=claude/samma-t1031 (run 49374670347 on 2e163f8)",
+      "passed": true,
+      "summary": "CI green: isolation-tests (full suite, PG matrix) = success; ui-screenshots = success",
+      "output_tail": "completed success"
+    }
+  ],
+  "findings_addressed": [
+    {
+      "title": "Operational alerts are still capped at 1,000 and older alerts are unreachable",
+      "action": "rejected",
+      "reason": "The only authorised read path is the security-definer function app.platform_list_operational_alerts (the platform role has no table privileges on operational_alerts) and its 1,000-row cap is inside the function body. Lifting it needs a new migration, which this task forbids. The page states when the cap is reached and the state filter narrows the list. Owner decision needed: approve a follow-up migration adding cursor/limit parameters to the function (described in docs/performance/11_F6_REPORT.md)."
+    },
+    {
+      "title": "Tenant and alert paging are not truly database-bounded",
+      "action": "rejected",
+      "reason": "Same cause: platform_list_tenants and platform_list_operational_alerts build their full result inside PostgreSQL. Pushing the keyset/LIMIT in needs a migration. Only one page reaches Python and the outer query has LIMIT page+1 with no OFFSET (tests prove it); I do not claim the in-database bound for these two lists. Both tables are small today. Criterion 5 therefore holds for customers, messages, catalogue and quotations, and only partially for tenants and alerts until the follow-up migration."
+    },
+    {
+      "title": "Separate admin paging helper remains despite reuse instruction",
+      "action": "partially_fixed",
+      "reason": "The tenant-side T1027 helper is limit/offset inside TenantAdmin; the admin lists need keyset for stable paging (criterion 4), and the task forbids changing the tenant-side paging. The two share the page-size rule (50 default, 200 cap) and one variant loader (TenantAdmin._attach_variants). Merging them into one helper would change T1027 code, so it is left as an explicit deviation for the owner to approve or schedule."
+    },
+    {
+      "title": "Well-formed forged cursors are accepted despite 'app-produced cursor' claim",
+      "action": "fixed",
+      "reason": "Contract softened to 'malformed cursor -> 400' in saas/paging.py, the route comment and the test name; documented that cursors are unsigned and safe because every query is tenant-scoped. Added test_a_well_formed_hand_made_cursor_is_accepted_and_stays_scoped. Signing was not added (needs a new secret, no isolation benefit)."
+    },
+    {
+      "title": "Export test is still not strict byte-for-byte archive equality",
+      "action": "fixed",
+      "reason": "The xlsx test freezes the openpyxl and zip clocks and compares the entire response bytes to the generator output, for the plain URL and for one carrying paging/search arguments. No stripping of core.xml any more. The reference is the unchanged generator called directly; the export code is not touched by this task."
+    },
+    {
+      "title": "Independent review did not pass",
+      "action": "partially_fixed",
+      "reason": "Every item that can be done without a migration is done. The remaining majors (alert cap, in-database bound for tenants/alerts, single helper) need an owner waiver or a follow-up migration; they are not claimed as met."
+    }
+  ],
+  "blocked_reason": "",
+  "notes": "Owner decision needed: approve a follow-up migration that adds cursor/limit parameters to app.platform_list_tenants and app.platform_list_operational_alerts (additive: new function signatures, old ones kept), or waive criterion 5 and the alert cap for those two lists. No migration, index or CI change was added. Local PostgreSQL 16 was used for the tests; PG 17/18 coverage comes from the CI matrix run linked above."
+}
