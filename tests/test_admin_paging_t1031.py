@@ -14,12 +14,15 @@ admin dashboard tests. Tests are grouped by acceptance criterion:
 from __future__ import annotations
 
 import html
-import io
+import contextlib
 import json
 import re
+import time
+import types
 import unittest
 import uuid
 import zipfile
+from datetime import datetime, timezone
 from unittest import mock
 
 import psycopg
@@ -279,44 +282,58 @@ class BudgetTests(PagingCase):
 # =========================================================================================
 # 2. Exports stay unpaged and unchanged
 # =========================================================================================
-def _members(data: bytes) -> dict[str, bytes]:
-    """The raw bytes of every part of an .xlsx (a zip file)."""
-    archive = zipfile.ZipFile(io.BytesIO(data))
-    return {name: archive.read(name) for name in archive.namelist()}
+@contextlib.contextmanager
+def _frozen_xlsx_clock():
+    """Freeze every clock an .xlsx file depends on, so two exports are raw-byte comparable.
 
+    openpyxl stamps created/modified into ``docProps/core.xml`` (two modules) and the zip
+    entries carry a file time (zipfile's clock and ``ZipInfo.from_file``; the web session's own clock is left alone). Nothing else varies.
+    """
+    import openpyxl.packaging.core as props  # noqa: PLC0415
+    import openpyxl.writer.excel as writer  # noqa: PLC0415
 
-def _timestamps_removed(core_xml: bytes) -> bytes:
-    return re.sub(rb"(<dcterms:(?:created|modified)[^>]*>)[^<]*", rb"\1", core_xml)
+    class _Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 1, 2, 3, 4, 5, tzinfo=tz)
+
+    clock = types.SimpleNamespace(datetime=_Clock, timezone=timezone)
+    original = zipfile.ZipInfo.from_file.__func__
+
+    def from_file(cls, *args, **kwargs):
+        info = original(cls, *args, **kwargs)
+        info.date_time = (2026, 1, 2, 3, 4, 4)
+        return info
+
+    with mock.patch.object(props, "datetime", clock), mock.patch.object(writer, "datetime", clock), \
+            mock.patch.object(zipfile, "time", types.SimpleNamespace(
+                time=lambda: 1767323045.0, localtime=time.localtime, gmtime=time.gmtime)), \
+            mock.patch.object(zipfile.ZipInfo, "from_file", classmethod(from_file)):
+        yield
 
 
 class ExportTests(PagingCase):
-    """Exports are unchanged. Raw byte equality is asserted wherever the format allows it.
+    """Exports are unchanged: with the clock frozen, the raw response bytes are compared.
 
-    Two things in these files depend on the clock, so a raw comparison of two *separate* requests
-    can never hold: the .xlsx writes its creation time into ``docProps/core.xml`` (and the zip
-    entries carry a file time), and a PDF writes ``/CreationDate`` and a random ``/ID``.
-    So: every other part of the .xlsx is compared byte for byte, ``core.xml`` is compared with only the
-    two timestamps removed, and the PDF is compared byte for byte with reportlab's own
-    ``invariant`` switch on (it exists to make the output reproducible).
+    A real export depends on the clock (xlsx: created/modified time and zip file times; PDF:
+    ``/CreationDate`` and a random ``/ID``). So the .xlsx is compared as raw archive bytes with the
+    clock frozen, and the PDF as raw bytes with reportlab's own ``invariant`` switch on. The
+    reference is the generator called directly (no web layer, no paging arguments); the export
+    code itself is not touched by this task.
     """
 
-    def test_template_xlsx_is_unchanged_byte_for_byte_apart_from_the_clock(self):
+    def test_template_xlsx_is_raw_byte_identical(self):
         from platform_admin.services.catalogue_import import template_bytes  # noqa: PLC0415
 
         self.seed_quotations(self.tenant, 120)
         base = f"/tenants/{self.tenant}/catalogue/template.xlsx"
-        plain = self.client.get(base)
-        paged = self.client.get(base + "?page_size=1&cursor=garbage&q=zzz")
+        with _frozen_xlsx_clock():
+            reference = template_bytes()
+            plain = self.client.get(base)
+            paged = self.client.get(base + "?page_size=1&cursor=garbage&q=zzz")
         self.assertEqual(plain.status_code, 200)
-        reference = _members(template_bytes())  # what the generator produces, no web layer
-        for served in (plain, paged):
-            parts = _members(served.data)
-            self.assertEqual(sorted(parts), sorted(reference))
-            for name, raw in parts.items():
-                if name == "docProps/core.xml":
-                    self.assertEqual(_timestamps_removed(raw), _timestamps_removed(reference[name]))
-                else:
-                    self.assertEqual(raw, reference[name], name)
+        self.assertEqual(plain.data, reference)   # the whole archive, byte for byte
+        self.assertEqual(paged.data, reference)   # paging/search arguments change nothing
 
     def test_quotation_pdf_is_unchanged_byte_for_byte(self):
         from reportlab import rl_config  # noqa: PLC0415
@@ -522,12 +539,26 @@ class StabilityTests(PagingCase):
         page = self.get("/alerts?state=open&page_size=5")
         self.assertIn("state=open", self.next_link(page))
 
-    def test_a_cursor_we_did_not_produce_is_a_400_not_a_500(self):
+    def test_a_malformed_cursor_is_a_400_not_a_500(self):
         for bad in ("garbage", "e30", "WyJhZnRlciIsW10", "x" * 1500,
                     paging.encode_cursor("after", ["not-a-date", "x"])):
             for path in (f"/tenants/{self.tenant}/catalogue", f"/tenants/{self.tenant}/quotations",
                          f"/tenants/{self.tenant}/customers", "/tenants", "/alerts"):
                 self.assertEqual(self.client.get(f"{path}?cursor={bad}").status_code, 400, (path, bad))
+
+    def test_a_well_formed_hand_made_cursor_is_accepted_and_stays_scoped(self):
+        """Cursors are not signed (documented in saas/paging.py). A forged but well-formed one only
+        moves the window: it is a 200, and no row of another tenant can appear."""
+        self.seed_quotations(self.tenant, 5)
+        self.seed_quotations(self.other, 5)
+        theirs = {row[0] for row in _run("select id::text from public.quotations where tenant_id = %s",
+                                         (self.other,))}
+        forged = paging.encode_cursor("after", ["2999-01-01T00:00:00+00:00", str(uuid.uuid4())])
+        response = self.client.get(f"/tenants/{self.tenant}/quotations?cursor={forged}")
+        self.assertEqual(response.status_code, 200)
+        body = response.get_data(as_text=True)
+        for quotation_id in theirs:
+            self.assertNotIn(quotation_id, body)
 
 
 class IsolationTests(PagingCase):

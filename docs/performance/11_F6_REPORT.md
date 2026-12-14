@@ -54,3 +54,9 @@ Raw byte equality cannot hold between two separate requests: the .xlsx writes it
 `docProps/core.xml` (and zip entry times), and a PDF writes `/CreationDate` and a random `/ID`. The tests
 therefore compare every .xlsx part byte for byte (only the two timestamps in `core.xml` removed), and compare the
 PDF byte for byte with reportlab's `invariant` mode on. The export code is untouched.
+
+## Revision 3 notes
+
+- **Cursors are not signed.** The cursor only carries sort-key values and every query stays tenant-scoped, so a hand-made, well-formed cursor can only move the window inside rows the admin may already see. The contract is now "malformed cursor -> 400"; a test covers a forged well-formed cursor (200, no other-tenant rows).
+- **Exports:** the .xlsx test freezes the clocks the format depends on and compares the whole archive as raw bytes; the PDF is raw-byte compared with reportlab's `invariant` mode.
+- **Owner decisions still open (need a migration, which this task forbids):** push the keyset/limit into `app.platform_list_tenants` and `app.platform_list_operational_alerts` (removes the 1,000-alert cap and makes those two queries DB-bounded); and, if wanted, fold the tenant-side limit/offset catalogue helper (T1027, must stay unchanged here) and `saas/paging.py` into one helper in a follow-up.

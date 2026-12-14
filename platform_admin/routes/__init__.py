@@ -3252,7 +3252,8 @@ def _page_size_arg(default: int = paging.DEFAULT_PAGE_SIZE) -> int:
 
 def _cursor_arg() -> str | None:
     """The keyset cursor of the page being viewed (validated by the list that decodes it;
-    a link this app did not produce is answered with a 400)."""
+    a malformed link is answered with a 400; a well-formed hand-made one is accepted and
+    only moves the window within the rows this admin may already see)."""
     return (request.args.get("cursor") or "")[:1000] or None
 
 

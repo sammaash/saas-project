@@ -33,7 +33,12 @@ _CASTS = {"timestamptz", "uuid", "text", "int", "bigint", "boolean"}
 
 
 class PageCursorError(ValueError):
-    """The ``cursor`` query argument is not one this app produced (route turns it into a 400)."""
+    """The ``cursor`` query argument is malformed (route turns it into a 400).
+
+    Cursors are NOT signed: a well-formed token a user builds by hand is accepted. That is safe
+    because a cursor only carries sort-key values; every query stays scoped to the tenant (RLS +
+    explicit filter), so a forged cursor can only move the window within rows the user may see.
+    """
 
 
 def page_size_arg(raw: Any, default: int = DEFAULT_PAGE_SIZE) -> int:
