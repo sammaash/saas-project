@@ -381,6 +381,10 @@ def list_unattached_accounts(
 # ---------------------------------------------------------------------------
 # Operational alerts (migration 0052, S6-11)
 # ---------------------------------------------------------------------------
+#: The database function's own maximum (migration 0052).
+ALERT_FUNCTION_CAP = 1000
+
+
 def list_operational_alerts(
     admin_user_id: str, state: str | None = None, limit: int = 200, url: str | None = None
 ) -> list[dict[str, Any]]:
@@ -394,7 +398,11 @@ def list_operational_alerts_page(
 ) -> Any:
     """One keyset page of alerts in the order ``list_operational_alerts`` returns them.
 
-    The database function caps its own result at 1000 alerts; pages are cut from that.
+    The only authorised read path is the database function (the platform role has no table
+    privilege on ``operational_alerts``), and the function caps its own result at
+    ``ALERT_FUNCTION_CAP`` rows; the page is cut from that. ``page.capped`` is true when the
+    function hit its cap, so the page can say that older alerts exist beyond it. Lifting the cap
+    needs a migration (not part of this task).
     """
     from . import paging
 
@@ -408,11 +416,18 @@ def list_operational_alerts_page(
     pq = paging.PageQuery(keys, token, size)
     with platform_transaction(admin_user_id, url) as cursor:
         cursor.execute(
-            f"select * {pq.select} from app.platform_list_operational_alerts(%s, 1000) "
+            f"select * {pq.select} from (select f.*, count(*) over () as _fn_total "
+            f"from app.platform_list_operational_alerts(%s, %s) f) a "
             f"where true {pq.where} {pq.order} limit %s",
-            (state, *pq.params, pq.fetch),
+            (state, ALERT_FUNCTION_CAP, *pq.params, pq.fetch),
         )
-        return pq.finish(_rows(cursor))
+        rows = _rows(cursor)
+    capped = any(int(row.get("_fn_total") or 0) >= ALERT_FUNCTION_CAP for row in rows)
+    for row in rows:
+        row.pop("_fn_total", None)
+    page = pq.finish(rows)
+    page.capped = capped
+    return page
 
 
 def acknowledge_operational_alert(admin_user_id: str, alert_id: str, url: str | None = None) -> None:

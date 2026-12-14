@@ -38,5 +38,6 @@ Alerts carry codes, counts and times only.</p>
   </tr>
   {% else %}<tr><td colspan="10" class="muted">No alerts.</td></tr>{% endfor %}
 </table>
+{% if page.capped %}<p class="muted" role="status">The alert list is limited to {{ 1000 }} alerts in this order (critical first); use the state filter to narrow it. Older alerts beyond that are not listed here.</p>{% endif %}
 {{ pager(page, noun='alerts') }}
 {% endblock %}

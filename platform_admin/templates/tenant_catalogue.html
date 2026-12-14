@@ -143,6 +143,10 @@
 </form>
 
 {% set keep = request.args.to_dict() %}
+{% if open_missing %}
+<p class="card muted" role="status">“{{ open_missing.name }}” is not on this page.
+  <a href="{{ url_for('admin.tenant_catalogue', tenant_id=tenant.id, q=open_missing.name, open=open_missing.id) }}">Find it to edit</a></p>
+{% endif %}
 <div class="cw-list" data-cw-list>
 {% for product in products %}
   <section class="card cw-product{{ '' if product.is_active else ' is-hidden' }}" id="product-{{ product.id }}"

@@ -117,6 +117,7 @@ class Page:
     older: str | None  # cursor for the next page in sort order (None on the last page)
     newer: str | None  # cursor for the previous page (None on the first page)
     page_size: int
+    capped: bool = False  # the source itself is capped (alerts), so more rows may exist beyond it
 
 
 @dataclass

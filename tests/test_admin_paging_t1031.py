@@ -204,6 +204,15 @@ class BudgetTests(PagingCase):
         page = self.under_budget("/tenants", rows_marker=r'href="/tenants/[0-9a-f-]{36}">')
         self.assertIn('rel="next"', page)
 
+    def test_alerts_page_says_when_the_database_function_cap_hides_older_alerts(self):
+        # 400 alerts are seeded: below the function's 1,000 cap, so no notice.
+        self.assertNotIn("limited to", self.get("/alerts"))
+        self.seed_alerts(900, tag="pa-cap")  # >1,000 unresolved: the function stops at 1,000
+        page = self.get("/alerts")
+        self.assertIn("limited to 1000 alerts", page)
+        # Narrowing by state brings the count back under the cap and the notice goes away.
+        self.assertNotIn("limited to", self.get("/alerts?state=resolved"))
+
     def test_alerts_page_is_within_budget(self):
         page = self.under_budget("/alerts", rows_marker=r"<td>pa-alert-\d+</td>")
         self.assertIn('rel="next"', page)
@@ -226,12 +235,29 @@ class BudgetTests(PagingCase):
         base = f"/tenants/{self.tenant}/catalogue"
         page = self.under_budget(base, rows_marker=r'id="product-[0-9a-f-]{36}"')
         self.assertIn('rel="next"', page)
-        # Opening one product's edit form still fits, and an id past the first page is found.
+        card = r'id="product-[0-9a-f-]{36}"'
+        # An opened product that is on the page gets its edit form, and the page still fits.
+        near = _run("select id::text from public.products where tenant_id = %s and name = %s",
+                    (self.tenant, "Fake Product 000003"))[0][0]
+        opened_here = self.under_budget(f"{base}?open={near}")
+        self.assertIn('data-confirm="product"', opened_here)
+        # Pager links never carry ``open`` (it names one row, not a page).
+        self.assertNotIn("open=", re.search(r'rel="next" href="([^"]+)"', opened_here).group(1))
+        # An opened product that is NOT on the page is never added to it: the cap holds at the
+        # default and at 200, nothing is rendered as an edit form, and a link finds it by name.
         far = _run("select id::text from public.products where tenant_id = %s and name = %s",
                    (self.tenant, "Fake Product 002999"))[0][0]
-        opened = self.under_budget(f"{base}?open={far}")
-        self.assertIn("Fake Product 002999", opened)
-        self.assertIn('data-confirm="product"', opened)
+        for size, expected in ((None, 50), (200, 200)):
+            url = f"{base}?open={far}" + (f"&page_size={size}" if size else "")
+            page = self.get(url)
+            self.assertEqual(len(re.findall(card, page)), expected, url)
+            self.assertNotIn('data-confirm="product"', page)
+            self.assertNotIn('id="product-' + far + '"', page)
+            self.assertIn("is not on this page", page)
+        self.assertLessEqual(len(self.get(f"{base}?open={far}").encode()), 100 * 1024)
+        # The link it offers opens the editor for that product.
+        found = self.get(f"{base}?q=Fake+Product+002999&open={far}")
+        self.assertIn('data-confirm="product"', found)
         # Search and filters run over all 3,000 products.
         # 2500 % 20 == 0, so the product is in cat0: found with that category, not with cat1.
         self.assertIn("Fake Product 002500",
@@ -253,36 +279,60 @@ class BudgetTests(PagingCase):
 # =========================================================================================
 # 2. Exports stay unpaged and unchanged
 # =========================================================================================
-def _normalised(data: bytes) -> bytes:
-    """An export without its creation timestamps (the .xlsx and the PDF embed the clock)."""
-    if data[:2] == b"PK":
-        archive = zipfile.ZipFile(io.BytesIO(data))
-        return b"".join(name.encode() + archive.read(name) for name in sorted(archive.namelist())
-                        if name != "docProps/core.xml")
-    data = re.sub(rb"/(CreationDate|ModDate)\s*\(.*?\)", b"", data)
-    return re.sub(rb"/ID\s*\[.*?\]", b"", data)
+def _members(data: bytes) -> dict[str, bytes]:
+    """The raw bytes of every part of an .xlsx (a zip file)."""
+    archive = zipfile.ZipFile(io.BytesIO(data))
+    return {name: archive.read(name) for name in archive.namelist()}
+
+
+def _timestamps_removed(core_xml: bytes) -> bytes:
+    return re.sub(rb"(<dcterms:(?:created|modified)[^>]*>)[^<]*", rb"\1", core_xml)
 
 
 class ExportTests(PagingCase):
-    def test_exports_ignore_paging_arguments_and_stay_unchanged(self):
+    """Exports are unchanged. Raw byte equality is asserted wherever the format allows it.
+
+    Two things in these files depend on the clock, so a raw comparison of two *separate* requests
+    can never hold: the .xlsx writes its creation time into ``docProps/core.xml`` (and the zip
+    entries carry a file time), and a PDF writes ``/CreationDate`` and a random ``/ID``.
+    So: every other part of the .xlsx is compared byte for byte, ``core.xml`` is compared with only the
+    two timestamps removed, and the PDF is compared byte for byte with reportlab's own
+    ``invariant`` switch on (it exists to make the output reproducible).
+    """
+
+    def test_template_xlsx_is_unchanged_byte_for_byte_apart_from_the_clock(self):
         from platform_admin.services.catalogue_import import template_bytes  # noqa: PLC0415
 
         self.seed_quotations(self.tenant, 120)
         base = f"/tenants/{self.tenant}/catalogue/template.xlsx"
         plain = self.client.get(base)
-        paged = self.client.get(base + "?page_size=1&cursor=garbage")
+        paged = self.client.get(base + "?page_size=1&cursor=garbage&q=zzz")
         self.assertEqual(plain.status_code, 200)
-        self.assertEqual(_normalised(plain.data), _normalised(paged.data))
-        self.assertEqual(_normalised(plain.data), _normalised(template_bytes()))
+        reference = _members(template_bytes())  # what the generator produces, no web layer
+        for served in (plain, paged):
+            parts = _members(served.data)
+            self.assertEqual(sorted(parts), sorted(reference))
+            for name, raw in parts.items():
+                if name == "docProps/core.xml":
+                    self.assertEqual(_timestamps_removed(raw), _timestamps_removed(reference[name]))
+                else:
+                    self.assertEqual(raw, reference[name], name)
 
+    def test_quotation_pdf_is_unchanged_byte_for_byte(self):
+        from reportlab import rl_config  # noqa: PLC0415
+
+        self.seed_quotations(self.tenant, 120)
         quotation = _run("select id::text from public.quotations where tenant_id = %s limit 1",
                          (self.tenant,))[0][0]
-        pdf = self.client.get(f"/tenants/{self.tenant}/quotations/{quotation}.pdf")
-        pdf_paged = self.client.get(
-            f"/tenants/{self.tenant}/quotations/{quotation}.pdf?page_size=1&cursor=x")
-        self.assertEqual(pdf.status_code, 200)
-        self.assertTrue(pdf.data.startswith(b"%PDF"))
-        self.assertEqual(_normalised(pdf.data), _normalised(pdf_paged.data))
+        url = f"/tenants/{self.tenant}/quotations/{quotation}.pdf"
+        with mock.patch.object(rl_config, "invariant", 1):
+            plain = self.client.get(url)
+            again = self.client.get(url)
+            paged = self.client.get(url + "?page_size=1&cursor=x")
+        self.assertEqual(plain.status_code, 200)
+        self.assertTrue(plain.data.startswith(b"%PDF"))
+        self.assertEqual(plain.data, again.data)   # reproducible, so raw equality is meaningful
+        self.assertEqual(plain.data, paged.data)   # paging arguments change nothing
 
 
 # =========================================================================================

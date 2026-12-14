@@ -767,13 +767,15 @@ def workspace(
     """Everything the catalogue workspace shows, read in one tenant transaction.
 
     One keyset page of products (filters and search run in SQL over the whole catalogue),
-    never the whole table. ``open_product`` (an id from ``?open=``) is loaded as well, even
-    when it is not on this page, so its edit form can be shown.
+    never the whole table. ``open_product`` (an id from ``?open=``) opens its edit form only
+    when that product is on this page; an off-page product is never added to the page (the
+    page-size cap holds), the page gets a link that finds it by name instead.
     """
     with v.translated(), tenant_admin(tenant_id, settings.app_database_url) as ta:
         page = ta.list_catalogue_page(token, size, search=search, status=status, category=category)
         products = page.rows
         opened = None
+        open_missing = None
         if open_product:
             try:
                 open_product = v.uuid_value(open_product, "Product")
@@ -782,10 +784,9 @@ def workspace(
         if open_product:
             opened = next((p for p in products if str(p["id"]) == open_product), None)
             if opened is None:
-                opened = ta.get_catalogue_product(open_product)
-                if opened is not None:
-                    products = [opened, *products]
-                    page.rows = products
+                off_page = ta.get_catalogue_product(open_product)
+                if off_page is not None:
+                    open_missing = {"id": str(off_page["id"]), "name": off_page["name"]}
         currency = str((ta.get_settings() or {}).get("currency") or "")
         waiting = ta.restock_waiting_for([str(p["id"]) for p in products])
         categories = ta.catalogue_categories()
@@ -838,8 +839,8 @@ def workspace(
     return {
         "products": products,
         "page": page,
-        "open_product": open_product if (opened is not None or any(
-            str(p["id"]) == open_product for p in products)) else "",
+        "open_product": open_product if opened is not None else "",
+        "open_missing": open_missing,
         "categories": sorted(categories, key=str.lower),
         "recently_deleted": entries[:RECENT_SHOWN],
         "recently_deleted_more": max(0, len(entries) - RECENT_SHOWN),
