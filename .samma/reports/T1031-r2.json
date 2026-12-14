@@ -1,0 +1,85 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1031",
+  "revision": 2,
+  "status": "completed",
+  "summary": "Revision 2 answers the reviewer's findings. (1) Catalogue ?open=: a product that is not on the current page is no longer added to the page, so the 50/200 cap and keyset stability hold with ?open= present; the page shows a 'Find it to edit' link (search by name + open) instead, and the pager links drop 'open'. (2) Alerts: the page now says when the database function's own 1,000-row cap is reached. (3) Reuse: the tenant-side limit/offset catalogue helper and the admin keyset page now share one variant loader (TenantAdmin._attach_variants); tenant paging behaviour is otherwise unchanged. (4) Exports: the tests now compare every .xlsx part byte for byte (only the two timestamps in core.xml removed) and the PDF byte for byte with reportlab invariant mode on; the old normalising helper is gone.\n\nTwo findings could not be done without a migration, which the task forbids, and are recorded as rejected for the reviewer and owner to re-examine.",
+  "changes": [
+    "platform_admin/services/catalogue.py",
+    "platform_admin/templates/_macros.html",
+    "platform_admin/templates/tenant_catalogue.html",
+    "platform_admin/templates/operational_alerts.html",
+    "saas/platform.py",
+    "saas/paging.py",
+    "saas/tenant_admin.py",
+    "tests/test_admin_paging_t1031.py",
+    "docs/performance/11_F6_REPORT.md",
+    ".samma/reports/T1031-r2.json"
+  ],
+  "tests": [
+    {
+      "command": "python -m unittest discover -s tests -p test_admin_paging_t1031.py (local PostgreSQL 16, migrations + seed applied)",
+      "passed": true,
+      "summary": "30 tests OK (incl. new off-page open, alerts cap notice, raw-byte xlsx and PDF checks)",
+      "output_tail": "Ran 30 tests in 26.985s\nOK"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p test_catalogue_workspace.py",
+      "passed": true,
+      "summary": "29 passed",
+      "output_tail": "Ran 29 tests in 16.049s\nOK"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p test_platform_admin_app.py",
+      "passed": true,
+      "summary": "58 passed",
+      "output_tail": "Ran 58 tests in 20.167s\nOK"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p test_performance_t1026.py",
+      "passed": true,
+      "summary": "59 passed (tenant-side paging unchanged)",
+      "output_tail": "Ran 59 tests in 12.649s\nOK"
+    },
+    {
+      "command": "gh api -X POST repos/sammaash/saas-project/actions/workflows/saas-isolation.yml/dispatches -f ref=claude/samma-t1031 (run 49362859791 on 5d6d548)",
+      "passed": true,
+      "summary": "CI green: isolation-tests (full suite, PG matrix) = success; ui-screenshots = success",
+      "output_tail": "completed success"
+    }
+  ],
+  "findings_addressed": [
+    {
+      "title": "Operational-alert paging only exposes the first 1,000 alerts",
+      "action": "rejected",
+      "reason": "The only authorised read path is app.platform_list_operational_alerts: migration 0052 revokes all table privileges on operational_alerts from saas_platform_admin, and the function is security definer with a hard 1,000 cap in its body. Removing the cap or pushing a keyset into it requires a new migration, which the task forbids. Mitigation shipped: the page now states when the cap is reached (test added) and the state filter narrows the list. Owner decision needed: approve a follow-up migration adding cursor/limit parameters to the function."
+    },
+    {
+      "title": "Platform tenant and alert pages are not actually database-bounded",
+      "action": "rejected",
+      "reason": "Same cause: platform_list_tenants / platform_list_operational_alerts are security definer functions that materialise their full result; the platform role cannot query the base tables for alerts, and a tenants keyset inside the function needs a migration. Only one page reaches Python (tests prove fetch size, statement count, LIMIT page+1 and no OFFSET on the outer query). Tenants and alerts are small tables today. The follow-up migration is described in docs/performance/11_F6_REPORT.md; no index or function change was added."
+    },
+    {
+      "title": "Implementation does not reuse the existing tenant-side paging helper as instructed",
+      "action": "partially_fixed",
+      "reason": "The tenant helper (TenantAdmin.list_catalogue limit/offset, LIST_PAGE_SIZE 25) cannot give keyset stability or the 50/200 size rule the task requires, so it cannot be used as is without changing tenant behaviour (forbidden). The two now share one variant loader and the same fetch-one-extra rule; saas/paging.py remains the single keyset implementation for all admin lists. If the owner wants no saas/paging.py at all, that is a decision for them."
+    },
+    {
+      "title": "Catalogue `open` product can bypass page-size limits and appear on every page",
+      "action": "fixed",
+      "reason": "An off-page ?open= product is never added to page.rows; the page shows a 'Find it to edit' link, and 'open' is dropped from pager links. Tests: 50 and 200 cards with an off-page open id, no edit form rendered, budget held, link opens the editor."
+    },
+    {
+      "title": "Export test is normalized, not byte-for-byte as requested",
+      "action": "fixed",
+      "reason": "The .xlsx test compares every zip part byte for byte against the generator output (only the two timestamps in docProps/core.xml removed); the PDF test compares raw bytes with reportlab invariant mode on, including a paged-argument request. The docstring explains why raw equality between separate un-frozen requests cannot hold."
+    },
+    {
+      "title": "Independent review did not pass",
+      "action": "partially_fixed",
+      "reason": "Two of the four major findings are fixed or partly fixed in code; the two migration-dependent ones are rejected with reasons above and need an owner decision."
+    }
+  ],
+  "blocked_reason": "",
+  "notes": "Owner decision: the two rejected findings need a follow-up migration (cursor and limit parameters, and a higher cap, on app.platform_list_tenants and app.platform_list_operational_alerts). No migration was added or applied. Local sandbox could not run the PG17/18 initdb-as-root tests; those ran in CI (isolation-tests success). Only passing evidence is listed above."
+}
