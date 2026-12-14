@@ -121,7 +121,11 @@ def _timezone_line(timezone_name: Any) -> Line:
 def handover_contacts(configuration: Any, business_rules: Any) -> list[str]:
     """The handover alert numbers the platform would use (same two settings as
     ``platform_admin.services.handover.staff_numbers``): the explicit human handover number, then the
-    escalation WhatsApp number. Only values that look like a phone number count (7 to 15 digits)."""
+    escalation WhatsApp number. Only values that look like a phone number count (7 to 15 digits).
+
+    Limit: whether a number is reachable cannot be known without sending a message, which a check
+    must never do. "Working" therefore means a configured, well-formed number; a wrong number is
+    found by the first handover (which is still recorded in the Handovers list)."""
     config = configuration.get("config") if isinstance(configuration, dict) else None
     rules = business_rules if isinstance(business_rules, dict) else {}
     escalation = rules.get("escalation")
@@ -143,7 +147,8 @@ def _handover_line(cursor: Any, configuration: Any, business_rules: Any) -> Line
         row = cursor.fetchone()
         business_rules = row[0] if row else None
     if handover_contacts(configuration, business_rules):
-        return _line("handover", True, "A team contact gets handover alerts.")
+        return _line("handover", True,
+                     "A team contact is set to get handover alerts (the number is not test-called).")
     return _line("handover", False,
                  "Add a team contact who gets handover alerts (the human handover number in "
                  "Settings, or the escalation WhatsApp number). Without one, a customer who asks "

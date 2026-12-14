@@ -2060,9 +2060,9 @@ def delete_time_off(tenant_id: str, time_off_id: str, actor: Actor, *, cursor: A
     time_off_id = _uuid(time_off_id, "time_off_id")
     with _translated(), _session(tenant_id, cursor, url) as cur:
         _require_setup(cur)
-        entry = get_time_off(tenant_id, time_off_id, cursor=cur)
+        entry = get_time_off(tenant_id, time_off_id, cursor=cur, setup=True)
         if actor.type not in ("owner", "system"):
-            mine = (staff_for_user(tenant_id, actor.user_id, cursor=cur)
+            mine = (staff_for_user(tenant_id, actor.user_id, cursor=cur, setup=True)
                     if actor.type == "staff" and actor.user_id else None)
             if entry["staff_id"] is None or mine is None or str(mine["id"]) != str(entry["staff_id"]):
                 raise NotAllowed("you can only remove your own time off")

@@ -253,11 +253,34 @@ class FollowUpTests(unittest.TestCase):
         step = s.run("Move again")
         self.assertEqual(step.text, flow.NONE_TEXT)
 
-    def test_a_bare_verb_or_a_cancel_with_nothing_to_anchor_it_is_not_a_follow_up(self):
+    def test_a_bare_verb_is_not_a_follow_up(self):
         for text in ("cancel", "move", "change", "hello again", "move to Friday"):
             self.assertIsNone(flow.followup_intent(text), text)
-        s = seeded()
-        self.assertIsNone(s.run("cancel it"))  # may be about an order: the normal bot answers
+
+    def test_cancel_follow_ups_with_one_booking_and_no_earlier_context(self):
+        for text in ("cancel it", "cancel that one", "cancel the booking"):
+            with self.subTest(text=text):
+                s = seeded()
+                step = s.run(text)
+                self.assertIsNotNone(step, text)
+                self.assertEqual(brief(s)["intent"], "cancel")
+                self.assertEqual(brief(s)["reference"], "BK-SBX01")
+                self.assertTrue(cancel_button(step))
+                self.assertEqual(s.backend.changes, 0)
+
+    def test_cancel_follow_ups_with_several_bookings_ask_which_one(self):
+        for text in ("cancel it", "cancel that one", "cancel the booking"):
+            with self.subTest(text=text):
+                s = sandbox.FlowSession(TODAY)
+                s.run("event:seed")
+                base = own(s)
+                s.backend.existing.append({**base, "id": "00000000-0000-4000-8000-000000000009",
+                                           "reference": "BK-EXT09",
+                                           "start_at": base["start_at"] + timedelta(days=1)})
+                step = s.run(text)
+                self.assertIsNotNone(step, text)
+                self.assertEqual((step.kind, step.reply), ("ask", "list"))
+                self.assertEqual(s.backend.changes, 0)
 
     def test_follow_ups_are_not_routed_when_bookings_are_off(self):
         for configuration in (None, {}, {"bookings": {"enabled": False}}):

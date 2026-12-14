@@ -1627,8 +1627,8 @@ def _followup_start(ctx: FlowContext, st: _State, intent: str, text: str) -> Flo
     * the booking the last booking-flow message was about, if it is still one of this customer's
       upcoming bookings: that booking;
     * otherwise the customer's only upcoming booking, or, with several, the usual "which booking?"
-      list (the existing PICK flow). A cancel with nothing to anchor it ("cancel it" may be about an
-      order) is left to the normal bot.
+      list (the existing PICK flow). A bare "cancel" never gets here (``followup_intent`` needs an
+      object or "again").
     Nothing changes until the action's own button is tapped."""
     last = _last_booking_id(ctx, st)
     brief = _new_manage_brief(ctx.now, intent)
@@ -1640,8 +1640,6 @@ def _followup_start(ctx: FlowContext, st: _State, intent: str, text: str) -> Flo
         for row in mine:
             if str(row["id"]) == last:
                 return _manage_selected(ctx, st, brief, row, text)
-    if intent == "cancel" and not (last or re.search(r"\bagain\b", text, re.I)):
-        return None
     return _manage_locate(ctx, st, brief, text)
 
 

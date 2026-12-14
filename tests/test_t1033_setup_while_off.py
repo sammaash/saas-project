@@ -68,6 +68,37 @@ class SetupWhileOffTests(OffCase):
         self.assertEqual(self.rows("select wa_verify_code_hash is not null from public.booking_staff "
                                    "where id = %s", (staff,)), [(True,)])
 
+    def test_a_closure_can_be_removed_while_off(self):
+        closure = self.post("/closures", start_date="2027-12-25", end_date="2027-12-26",
+                            all_day="1", reason="Holiday")
+        self.assertEqual(closure.status_code, 302, self.html(closure)[:300])
+        entry = self.rows("select id from public.booking_time_off where tenant_id = %s", (T1,))[0][0]
+        page = self.get(f"/time-off/{entry}/remove")
+        self.assertEqual(page.status_code, 200, self.html(page)[:300])
+        removed = self.post(f"/time-off/{entry}/remove")
+        self.assertEqual(removed.status_code, 302, self.html(removed)[:300])
+        self.assertEqual(self.rows("select count(*) from public.booking_time_off where "
+                                   "tenant_id = %s", (T1,)), [(0,)])
+        self.assertFalse(self.config()["bookings"]["enabled"])
+
+    def test_core_delete_time_off_works_off_for_the_owner_and_the_staff_own_entry(self):
+        staff = self.new_staff("Own Entry Specialist", wa_number="+254700000012")
+        for _ in range(2):
+            self.post(f"/team/{staff}/time-off", start_date="2027-12-27", end_date="2027-12-27",
+                      all_day="1", reason="Away")
+        ids = [r[0] for r in self.rows("select id from public.booking_time_off where staff_id = %s",
+                                       (staff,))]
+        self.assertTrue(ids)
+        owner = b.Actor(type="owner", user_id=None)
+        self.off_core(b.delete_time_off, str(ids[0]), owner)
+        # a staff login removes its OWN specialist's entry (the nested lookups also run in setup mode)
+        self.off_core(b.update_staff, staff, display_name="Own Entry Specialist",
+                      user_id=TENANT_ONE_STAFF_USER_ID, wa_number="+254700000012")
+        mine = b.Actor(type="staff", user_id=TENANT_ONE_STAFF_USER_ID)
+        self.off_core(b.delete_time_off, str(ids[1]), mine)
+        self.assertEqual(self.rows("select count(*) from public.booking_time_off where staff_id = %s",
+                                   (staff,)), [(len(ids) - 2,)])
+
     def test_the_setup_pages_open_with_the_banner_and_the_checklist(self):
         for path in ("/services", "/team", "/settings", "/services/new", "/team/new"):
             with self.subTest(path=path):
