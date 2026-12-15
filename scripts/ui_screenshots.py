@@ -117,6 +117,9 @@ BUSINESS_PAGES: tuple[Page, ...] = (
     Page("biz_chats_search_empty", f"{OWNER_T}/inbox?q=zzz-no-such-chat"),
     Page("biz_more_menu", f"{OWNER_T}/inbox", click="[data-nav-open]"),
     Page("biz_overview", f"{OWNER_T}/"),
+    # T1034: the reply-time page (empty state on the seeded fixture; the card is on biz_overview).
+    Page("biz_response_times", f"{OWNER_T}/insights/response-times"),
+    Page("biz_response_times_90d", f"{OWNER_T}/insights/response-times?days=90"),
     Page("biz_catalogue", f"{OWNER_T}/catalogue"),
     Page("biz_quotations", f"{OWNER_T}/quotations"),
     Page("biz_handovers", f"{OWNER_T}/handovers"),

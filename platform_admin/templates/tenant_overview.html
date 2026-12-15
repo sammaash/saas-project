@@ -9,6 +9,11 @@
       <td>{{ 'Done' if check.ok else 'Missing' }}</td></tr>
   {% endfor %}
 </table>
+<h2>Reply times</h2>
+<table>
+  <tr><td>Last 7 days</td>
+      <td>{% if reply_times is none %}<span class="muted">Unavailable right now</span>{% elif reply_times.text %}{{ reply_times.text }}{% if reply_times.ai.total.unanswered or reply_times.staff.total.unanswered %} <span class="muted">· {{ reply_times.ai.total.unanswered }} AI and {{ reply_times.staff.total.unanswered }} staff not answered in time</span>{% endif %}{% else %}<span class="muted">No replies to measure</span>{% endif %}</td></tr>
+</table>
 <h2>Status</h2>
 {% if tenant.status != 'active' %}
 <form method="post" action="{{ url_for('admin.tenant_status', tenant_id=tenant.id) }}" class="card narrow">

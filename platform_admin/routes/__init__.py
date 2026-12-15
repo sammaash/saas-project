@@ -42,6 +42,7 @@ from ..services import identity as identity_service
 from ..services import conversation_control
 from ..services import quotation_followups
 from ..services import restock as restock_service
+from ..services import response_times as response_times_service
 from ..services import booking_reminders as booking_reminders_service
 from ..services import automations as automations_service
 from ..services import degraded as degraded_service
@@ -3747,7 +3748,13 @@ def tenant_new():
 def tenant_overview(tenant_id):
     tenant = _tenant(tenant_id)
     readiness = tenant_service.readiness(context().settings, g.admin_id, tenant["id"])
-    return render_template("tenant_overview.html", tenant=tenant, readiness=readiness, tab="overview")
+    try:
+        reply_times = response_times_service.last_seven_days(context().settings, tenant["id"])
+    except Exception:  # noqa: BLE001 - one row must never break the tenant page
+        logging.getLogger("platform_admin.routes").warning("reply-time row failed")
+        reply_times = None
+    return render_template("tenant_overview.html", tenant=tenant, readiness=readiness,
+                           tab="overview", reply_times=reply_times)
 
 
 @admin_bp.post("/tenants/<tenant_id>/status")
