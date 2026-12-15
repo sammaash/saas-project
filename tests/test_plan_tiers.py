@@ -250,10 +250,11 @@ GATED_ROUTES = {
 }
 OPEN_PAGES = ["/insights/response-times", "/inbox", "/enquiries", "/catalogue", "/handovers", "/settings", "/whatsapp",
               "/automations", "/bookings", "/bookings/list", "/bookings/services",
-              "/bookings/team", "/bookings/settings"]
+              "/bookings/team", "/bookings/settings", "/insights/feedback"]
 OPEN_POSTS = ["/automations/booking_confirmation/settings",
               "/automations/booking_reminder_24h/settings",
-              "/automations/booking_reminder_2h/settings", "/bookings/settings"]
+              "/automations/booking_reminder_2h/settings", "/bookings/settings",
+              "/insights/feedback/prompt"]
 MARK = 'data-plan-upgrade="'
 
 
@@ -355,7 +356,8 @@ OPEN_ENDPOINTS = [
         "bookings_time_off_save", "catalogue", "conversation_detail", "customer_detail",
         "enquiries", "handovers", "home", "inbox", "inbox_consent", "inbox_conversation", "inbox_fragment",
         "inbox_reply", "inbox_set_attention", "inbox_set_mode", "inbox_template",
-        "inbox_template_send", "inbox_updates", "response_times", "settings", "tenant_home", "whatsapp_connect",
+        "inbox_template_send", "inbox_updates", "insights_feedback", "insights_feedback_prompt",
+        "response_times", "settings", "tenant_home", "whatsapp_connect",
         "whatsapp_connect_complete", "whatsapp_connect_resume", "whatsapp_connect_start")
 ]
 

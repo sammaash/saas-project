@@ -164,6 +164,9 @@ TENANT_SCOPED_TABLES: tuple[tuple[str, str], ...] = (
     ("conversation_message_marks", "tenant_id"),
     # Migration 0066: monthly usage events (backend only: select + insert, no UPDATE/DELETE).
     ("tenant_usage_events", "tenant_id"),
+    # Migration 0067: current customer emoji reaction per message (backend only: select, insert,
+    # delete, and update of three columns).
+    ("message_reactions", "tenant_id"),
     # Migration 0068: lead qualification profile per customer (backend only: select, insert,
     # update; no DELETE; removed with its customer by the FK cascade).
     ("lead_profiles", "tenant_id"),
@@ -248,6 +251,8 @@ AUTHENTICATED_INACCESSIBLE_TABLES = frozenset(
         "conversation_message_marks",
         # 0066: app_backend only.
         "tenant_usage_events",
+        # 0067: app_backend only.
+        "message_reactions",
         # 0068: app_backend only.
         "lead_profiles",
     }

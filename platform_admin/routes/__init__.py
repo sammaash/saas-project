@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import io
 from typing import Any, Callable
@@ -38,6 +39,7 @@ from ..services import bookings as bookings_admin_service
 from ..services import channels as channel_service
 from ..services import channel_activation as activation_service
 from ..services import customers as customer_service
+from ..services import feedback as feedback_service
 from ..services import identity as identity_service
 from ..services import conversation_control
 from ..services import quotation_followups
@@ -201,6 +203,7 @@ def _record_menu_outbound(
     conversation_id: str | None,
     inbound_message_id: str,
     reply: "menu_service.MenuReply",
+    message_key: str | None = None,
 ) -> tuple[dict | None, str]:
     """Record the outbound intent before sending, reusing the existing message service.
 
@@ -216,7 +219,8 @@ def _record_menu_outbound(
         "sender_type": "assistant",
         "message_type": message_type,
         "body_text": reply.text,
-        "payload": {"menu": {"kind": reply.kind}},
+        "payload": ({"menu": {"kind": reply.kind}} if not message_key
+                    else {"menu": {"kind": reply.kind}, "message_key": message_key}),
     }
     try:
         try:
@@ -1273,6 +1277,9 @@ def _quotation_or_delivery_turn(
                     reason=step.reason or "custom_order", details=step.details,
                 ):
                     reply = STAFF_HANDOVER_FAILED_TEXT
+            if step.kind == "quotation" and step.quotation:
+                # Optional feedback line (T1035), off unless the owner switched it on.
+                reply = feedback_service.with_prompt_line(reply, configuration)
             sent = _send_platform_text(settings, text=reply, kind=f"quotation_{step.kind}",
                                        **common)
             delivery = None
@@ -2060,8 +2067,17 @@ def _send_booking_step(
                                               else (step.fallback_text or step.text)),
             ack_kind="booking_handover_ack", reason=step.reason, details=step.details)
     reply = _booking_menu_reply(step, notice=notice)
+    if step.message_key == "booking_confirmation" and reply.kind == "text" \
+            and reply.text != output_safety.FALLBACK_TEXT:
+        # Optional feedback line (T1035), off unless the owner switched it on: plain text only, a
+        # message with buttons is never touched. The setting is read only for this one message.
+        configuration = (menu_service.load_document(settings, tenant_id) or {}).get("configuration")
+        if feedback_service.prompt_enabled(configuration):
+            reply = dataclasses.replace(reply, text=feedback_service.with_prompt_line(
+                reply.text, configuration))
     outbox_row, outbox_state = _record_menu_outbound(
-        settings, tenant_id, channel_id, str(conversation["id"]), message_id, reply)
+        settings, tenant_id, channel_id, str(conversation["id"]), message_id, reply,
+        message_key=step.message_key)
     if outbox_state == "already_sent":
         whatsapp_service.update_event(
             settings, tenant_id, message_id, "processed",
@@ -2327,6 +2343,12 @@ def _whatsapp_webhook_turn(state: dict):
         event = whatsapp_service.parse_event(payload)
     except (TypeError, ValueError):
         event = None
+    # Customer reactions (T1035) are feedback only: stored on their own, best effort, and never part
+    # of how the rest of the delivery is handled (a text beside one is still handled normally; a
+    # reaction alone is still acknowledged as ignored, exactly as before).
+    reactions = whatsapp_service.parse_reaction_events(payload)
+    if reactions:
+        feedback_service.capture(settings, reactions)
     if event is not None and not _batched_template_opt_outs(settings, payload, event):
         # Nothing of this delivery was accepted yet: Meta redelivers it all (fail closed).
         return jsonify(ok=False, error="Temporarily unavailable."), 503
@@ -2923,6 +2945,7 @@ def _whatsapp_webhook_turn(state: dict):
         # model's text out: its answer was produced without the state it needed.
         _db_gate("model_turn")
         handover_outcome: dict = {}
+        reply_marker: dict = {}
         # A turn that needs a human handover is answered with wording the platform owns,
         # chosen from whether the staff notification actually succeeded. Handover trouble
         # must never silence the bot, so it falls back to the honest apology instead.
@@ -2952,12 +2975,17 @@ def _whatsapp_webhook_turn(state: dict):
             reply_text = handover_reply
         elif isinstance(response.quotation, dict):
             # Platform-owned wording built from the persisted row, never the model's.
+            reply_marker = {"kind": "quotation_summary"}  # recorded so a reaction can be labelled
             try:
                 reply_text = saas_quotations.format_customer_summary(response.quotation)
             except Exception:  # noqa: BLE001
                 reply_text = saas_quotations.fallback_customer_summary(
                     response.quotation
                 )
+            # Optional feedback line (T1035): off unless the owner switched it on.
+            reply_text = feedback_service.with_prompt_line(
+                reply_text,
+                (menu_service.load_document(settings, tenant_id) or {}).get("configuration"))
         elif response.quotation_failed is True:
             reply_text = QUOTATION_FAILED_TEXT
         else:
@@ -3005,7 +3033,7 @@ def _whatsapp_webhook_turn(state: dict):
                     sender_type="assistant",
                     message_type="text",
                     body_text=reply_text,
-                    payload={"text": reply_text},
+                    payload={"text": reply_text, **reply_marker},
                     reply_to_provider_message_id=event["message_id"],
                 )
             except customer_service.DuplicateReplyError:
@@ -3130,7 +3158,7 @@ def _whatsapp_webhook_turn(state: dict):
                     provider_message_id=outbound_id,
                     message_type="text",
                     body_text=reply_text,
-                    payload={"text": reply_text},
+                    payload={"text": reply_text, **reply_marker},
                     delivery_status="sent",
                 )
             except Exception as error:  # noqa: BLE001 - non-fatal

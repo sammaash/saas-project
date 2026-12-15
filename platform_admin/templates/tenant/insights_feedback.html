@@ -1,0 +1,72 @@
+{% extends "tenant/base.html" %}
+{% from "_nav.html" import icon %}
+{% block title %}Customer feedback{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><h1>Customer feedback</h1><p>How customers react to your messages on WhatsApp. Numbers by kind of message; no phone numbers are shown here.</p></div>
+</div>
+
+<form method="get" class="card" aria-label="Choose a period">
+  <label>Period
+    <select name="days" onchange="this.form.submit()">
+      {% for window in windows %}<option value="{{ window }}" {{ 'selected' if data.days == window }}>Last {{ window }} days</option>{% endfor %}
+    </select></label>
+  <noscript><button type="submit">Show</button></noscript>
+</form>
+
+{% if not data.enabled %}
+<div class="card empty-state" role="status" id="feedback-unavailable">
+  {{ icon('info') }}
+  <h2>Feedback is not switched on yet</h2>
+  <p>Reactions will appear here once Samma has finished setting up this feature for your account.</p>
+</div>
+{% else %}
+<div class="card" id="feedback-counts">
+  <h2>Reactions by kind of message</h2>
+  <p class="hint">Customers can react to any message you send with an emoji. WhatsApp does not allow a button, so a reaction is the feedback you get. If a customer changes or removes a reaction, only the latest one counts.</p>
+  {% if not data.kinds %}
+  <p class="muted" role="status">No reactions in the last {{ data.days }} days.</p>
+  {% else %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Kind of message</th><th>&#128077;</th><th>&#128078;</th><th>Other emoji</th></tr></thead>
+    <tbody>
+    {% for row in data.kinds %}
+      <tr data-kind="{{ row.key }}"><td>{{ row.label }}</td><td>{{ row.up }}</td><td>{{ row.down }}</td><td>{{ row.other }}</td></tr>
+    {% endfor %}
+    </tbody>
+    <tfoot><tr><th>All messages</th><th>{{ data.totals.up }}</th><th>{{ data.totals.down }}</th><th>{{ data.totals.other }}</th></tr></tfoot>
+  </table></div>
+  {% endif %}
+</div>
+
+<div class="card" id="feedback-downs">
+  <h2>&#128078; reactions</h2>
+  {% if not data.downs %}
+  <p class="muted" role="status">No &#128078; reactions in the last {{ data.days }} days.</p>
+  {% else %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>When</th><th>Kind of message</th><th>Message</th><th></th></tr></thead>
+    <tbody>
+    {% for item in data.downs %}
+      <tr><td>{{ item.when }}</td><td>{{ item.kind_label }}</td><td>{{ item.excerpt }}</td>
+        <td><a href="{{ url_for('tenant_dashboard.inbox_conversation', tenant_id=g.tenant_id, conversation_id=item.conversation_id) }}">Open conversation</a></td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% if data.downs_truncated %}<p class="hint">Showing the newest {{ data.downs|length }}.</p>{% endif %}
+  {% endif %}
+</div>
+{% endif %}
+
+{% if g.tenant_role == 'owner' %}
+<div class="card" id="feedback-setting">
+  <h2>Ask for feedback</h2>
+  <form method="post" action="{{ url_for('tenant_dashboard.insights_feedback_prompt', tenant_id=g.tenant_id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label class="check"><input type="checkbox" name="enabled" value="1" {{ 'checked' if prompt_on }}> {{ prompt_label }}</label>
+    <p class="hint">Off by default. When on, one plain line, &ldquo;{{ prompt_line }}&rdquo;, is added to the end of order, quotation and booking confirmations. It is never added to messages that have buttons, and nothing else changes.</p>
+    <button type="submit">Save</button>
+  </form>
+</div>
+{% endif %}
+{% endblock %}

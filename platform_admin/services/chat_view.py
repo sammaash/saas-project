@@ -185,6 +185,8 @@ def build_timeline(
             "outbound": outbound, "sender": sender_tag(message) if outbound else "",
             "sender_type": message.get("sender_type"), "text": body_text(message),
             "time": clock(at, zone), "state": delivery_state(message),
+            # The customer's emoji reactions to this message (T1035), shown under it.
+            "reactions": list(message.get("reactions") or []),
         })
     floor = items[0]["at"] if items else None
     labels = event_labels or {}

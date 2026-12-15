@@ -1,0 +1,51 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1035",
+  "revision": 0,
+  "status": "completed",
+  "summary": "Customer reactions are now captured as feedback. parse_reaction_events reads WhatsApp reaction messages separately from parse_event (which still ignores them), so a reaction cannot start an AI turn, take over a booking step, count as a reply for usage, reopen a conversation or act as STOP/consent; a text in the same payload is handled as before. feedback.capture looks up the reacted message by provider_message_id in the same tenant and channel, stores it only when the message is outbound from assistant or staff and belongs to the reacting customer's conversation, replaces a changed emoji, deletes the row on removal, never creates a customer, and logs counts only.\n\nMigration 0067 creates public.message_reactions (composite tenant FKs, unique (message_id, customer_id), forced RLS with per-command tenant policies like 0064/0066, app_backend: select/insert/delete and update of emoji, reacted_at, updated_at only). It was applied only to a throwaway local PostgreSQL 16, never to a shared or production database.\n\nKinds are derived from markers on the message row: booking-flow messages now carry payload.message_key (stamped from a new FlowStep.message_key), quotation summaries carry payload.kind=quotation_summary, plus existing markers (reminder_kind, broadcast_id, template, quotation_followup/restock kinds, sender_type, text-only payload = AI reply). Anything else is 'other'. The inbox shows reactions under the message (they ride the existing statements and the 0065 probe, so the chat statement budget is unchanged, and the chat change marker includes reactions so the T1030 fragment refresh updates). /t/<tenant>/insights/feedback shows 30/90-day counts per kind and a thumbs-down list linking to conversations; it and its owner-only switch are registered as open in the T1032 test map. The optional line (configuration.feedback_prompt.enabled, off by default, owner switch on the feedback page) appends 'React 👍 if this helped' only to plain-text booking confirmations, the AI quotation summary and the quotation-flow quotation; messages with buttons are never touched. A golden test generated on the base commit proves byte-identical output with the setting off.",
+  "changes": [
+    "db/migrations/0067_message_reactions.sql",
+    "platform_admin/services/feedback.py",
+    "platform_admin/services/whatsapp.py",
+    "platform_admin/services/booking_flow.py",
+    "platform_admin/services/customers.py",
+    "platform_admin/services/chat_view.py",
+    "platform_admin/routes/__init__.py",
+    "platform_admin/routes/tenant_dashboard.py",
+    "platform_admin/templates/tenant/insights_feedback.html",
+    "platform_admin/templates/tenant/_inbox_regions.html",
+    "platform_admin/templates/tenant/settings.html",
+    "platform_admin/templates/_nav.html",
+    "platform_admin/static/inbox.css",
+    "docs/CUSTOMER_FEEDBACK.md",
+    "tests/test_message_reactions.py",
+    "tests/test_feedback_prompt_golden.py",
+    "tests/feedback_prompt_off_golden.json",
+    "tests/saas_test_support.py",
+    "tests/test_plan_tiers.py"
+  ],
+  "tests": [
+    {
+      "command": "python -m unittest tests.test_message_reactions tests.test_feedback_prompt_golden tests.test_chat_one_connection tests.test_plan_tiers tests.test_inbox_fragment (local PG16, app_backend role)",
+      "passed": true,
+      "summary": "all passed (new: 46 reaction tests + 3 golden tests)",
+      "output_tail": "OK (skipped=2)"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p 'test_chat_workspace.py' / 'test_performance_t1026.py' / 'test_migration_numbering.py' / 'test_s6_0048_security_inventory'",
+      "passed": true,
+      "summary": "all passed, including the S6 security inventory tests",
+      "output_tail": "OK"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p 'test_*.py' (full suite, 3999 tests, run twice; last full run before the final 1-line probe fix)",
+      "passed": false,
+      "summary": "Only environment errors remain: 9 setUpClass errors in test_migration_0058..0066_path Pg16 tests and 4 in test_saas_migration_runner (need non-root throwaway PG clusters; the runner errors reproduce identically on the base commit). The 6 test_performance_t1026 errors seen in that run were fixed afterwards and that file now passes (59 tests); the full suite was not re-run after that fix.",
+      "output_tail": "Ran 3999 tests; errors=19 (13 environmental, 6 since fixed), failures 0 beyond log lines of the environmental tests"
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "MIGRATION 0067 - NOT applied anywhere shared. Rollback as a new forward migration: drop table public.message_reactions; (nothing depends on it; the app ignores the table while absent).\n\nNot done / caveats: (1) Screenshots of the inbox reaction and feedback page were NOT captured. (2) CI was not run (cannot trigger it); the 0058-0066 PG16 path tests and migration-runner tests could not run here as root and still need CI. (3) By the stated rule (sender_type assistant or staff only), reactions to broadcasts, automated booking messages/reminders and consent acks (all sender_type 'system') are NOT stored, so those kinds will rarely appear; labels for them exist but only matter if that rule is widened - owner decision. (4) Booking-flow and quotation-summary messages sent before this change have no marker, so reactions to them label as 'Other' (or AI reply for text-only AI rows). (5) The feedback page link is in Settings (a nav item broke the T1024 nav test). (6) I added statements nowhere on the hot chat path: the reactions probe shares the 0065 probe query."
+}
