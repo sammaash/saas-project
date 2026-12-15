@@ -129,11 +129,25 @@ alter table public.tenant_usage_events add constraint tenant_usage_events_metric
 -- ---------------------------------------------------------------------------
 -- 4. Plans: lead_qualification on Growth and Business (features array only)
 -- ---------------------------------------------------------------------------
-update public.plans p
-   set limits = jsonb_set(
-         p.limits, '{features}',
-         (select coalesce(jsonb_agg(f order by f), '[]'::jsonb)
-            from (select distinct f
-                    from (select jsonb_array_elements_text(coalesce(p.limits -> 'features', '[]'::jsonb)) as f
-                          union all select 'lead_qualification') u) d))
- where p.code in ('growth', 'business');
+do $plans$
+declare
+  v_expected bigint;
+  v_rows     bigint;
+begin
+  select count(*) into v_expected from public.plans where code in ('growth', 'business');
+  update public.plans p
+     set limits = jsonb_set(
+           p.limits, '{features}',
+           (select coalesce(jsonb_agg(f order by f), '[]'::jsonb)
+              from (select distinct f
+                      from (select jsonb_array_elements_text(coalesce(p.limits -> 'features', '[]'::jsonb)) as f
+                            union all select 'lead_qualification') u) d))
+   where p.code in ('growth', 'business');
+  get diagnostics v_rows = row_count;
+  -- 0066 upserts both rows, so exactly two exist; anything else means the plan data is not as expected.
+  if v_rows <> v_expected or v_rows <> 2 then
+    raise exception using errcode = '23514', message = pg_catalog.format(
+      '0068 plans: expected rows: 2 (growth and business), found %s and updated %s', v_expected, v_rows);
+  end if;
+end
+$plans$;
