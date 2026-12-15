@@ -1,0 +1,64 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1039",
+ "revision": 0,
+ "status": "completed",
+ "summary": "Part 1 of the prospect chat audit, with no migration, no DB writes, nothing saved to disk and no external calls.\n\nEngine (saas/chat_audit.py): deterministic and source independent; its only input is normalised Message values (conversation_key, sender, tz-aware sent_at, text, kind). It produces response times (median, p90, slowest; business vs after hours; within 5 min / 1 h / same day), replied vs missed (24 h rule, by hour and weekday), missed calls, a weekday x hour grid, rule-based topics (one TOPIC_RULES table; English/Swahili/Sheng) with redacted examples shown as 'Customer N', new vs returning (a customer message 7+ days after the last message), customers who went quiet after an unanswered question, a monthly volume estimate and a plan + feature recommendation where each item cites its metric. Plan prices and reply limits are read from public.plans (read-only transaction as app_backend), never hard-coded; revenue at risk appears only when both order value and conversion rate are entered.\n\nParser (saas/chat_export.py): pure Python. Android and iPhone formats, 12/24 h, dd/mm vs mm/dd from the data with override, multi-line, system/media/deleted/missed-call lines, business auto-detection (name in most chats, or file-name hint) with override. Max 20 files, 10 MB upload, 30 MB uncompressed; only .txt zip members are read; zip bombs and ../ or absolute paths are skipped before expansion; bad files are listed as skipped, never a 500.\n\nPage: /prospect-audit (admin_required, same as /tenants), nav link, how-to text, inputs (hours default Mon-Sat 08:00-18:00 Africa/Nairobi, chats per month, optional order value and conversion, required consent), two sample buttons, a print-CSS HTML report with a data note at the top, and a CSV of aggregates as a data: link (no server state). A small Request subclass (platform_admin/upload_limits.py) lets only signed-in admins POST up to 10 MB to this one path and keeps uploads in memory instead of Werkzeug temp files; CSRF middleware is unchanged.\n\nFixtures: scripts/gen_chat_audit_fixtures.py writes committed fictitious data to saas/chat_audit_data/ (10 Android chats 'Mama Njeri Cakes', 10 iPhone chats 'Glow Studio Salon', a 300-conversation 90-day normalised set) plus expected.json computed from the script, not the engine. A test fails if the committed files drift from the generator.",
+ "changes": [
+  "saas/chat_audit.py",
+  "saas/chat_export.py",
+  "saas/chat_audit_samples.py",
+  "saas/chat_audit_data/",
+  "scripts/gen_chat_audit_fixtures.py",
+  "platform_admin/routes/prospect_audit.py",
+  "platform_admin/routes/__init__.py",
+  "platform_admin/services/prospect_audit.py",
+  "platform_admin/upload_limits.py",
+  "platform_admin/app.py",
+  "platform_admin/templates/prospect_audit.html",
+  "platform_admin/templates/prospect_audit_report.html",
+  "platform_admin/templates/_nav.html",
+  "platform_admin/static/prospect_audit.css",
+  "platform_admin/static/prospect_audit.js",
+  "scripts/ui_screenshots.py",
+  "tests/test_chat_audit.py",
+  "tests/test_chat_export.py",
+  "tests/test_platform_admin_prospect_audit.py",
+  ".samma/screenshots/T1039/"
+ ],
+ "tests": [
+  {
+   "command": "python scripts/gen_chat_audit_fixtures.py --check",
+   "passed": true,
+   "summary": "fixtures are up to date",
+   "output_tail": "fixtures are up to date"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p \"test_chat_*.py\" (engine 51, parser 43, plus existing chat tests)",
+   "passed": true,
+   "summary": "200 tests OK (2 skipped, pre-existing)",
+   "output_tail": "Ran 200 tests in 9.124s\nOK (skipped=2)"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p \"test_platform_admin_*.py\" (against local PostgreSQL 16 with migrations and seed; includes 26 new access/CSRF/consent/privacy/report tests)",
+   "passed": true,
+   "summary": "225 tests OK",
+   "output_tail": "Ran 225 tests in 36.484s\nOK"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p \"test_*.py\" (full suite)",
+   "passed": false,
+   "summary": "4254 tests, 14 errors, all in tests that start throwaway PostgreSQL clusters with initdb (test_migration_00xx_path, test_saas_migration_runner variants); initdb refuses to run as root in this sandbox. Not related to this change; CI runs them as a normal user.",
+   "output_tail": "Ran 4254 tests in 585.407s\nFAILED (errors=14, skipped=37)"
+  },
+  {
+   "command": "UI check driven with Playwright against local_dev_server.py (the new _check_prospect_audit in scripts/ui_screenshots.py, desktop/tablet/iphone widths)",
+   "passed": true,
+   "summary": "upload page, both sample reports and a real multi-file upload: HTTP 200, no console errors, no horizontal scroll; print layout captured at desktop. The full ui_screenshots.py run was not executed here (only the new checks).",
+   "output_tail": "desktop/tablet/iphone: form [], sample_upload ok, sample_history ok, uploaded ok"
+  }
+ ],
+ "findings_addressed": [],
+ "blocked_reason": "",
+ "notes": "No migration. Known answers (asserted in tests): Mama Njeri Cakes median 510 s, p90 45300 s, 2 of 16 missed, 2 missed calls, top topics price/order/product, plan Growth; Glow Studio Salon median 450 s, p90 3600 s, 2 of 12 missed, 1 missed call, top topics booking/price/product, plan Starter; history: 587 turns, 104 missed, median 4221 s, p90 54960 s, 20 missed calls, plan Growth.\n\nDecisions to review: (1) response stats use answered turns only (reply within 24 h); a reply after 24 h counts as missed. (2) 'Waited until morning' counts after-hours questions answered during business hours plus never-answered ones, and the detail line says how many were never answered. (3) 'Returning' = a customer message 7+ days after the previous message. (4) Sample buttons live inside the upload form so they use the hours/time zone entered, need no files or consent, and default order value 3,500 and conversion 20% (fictitious) to show revenue at risk. (5) Only the CSV is a data: URI link because nothing may be stored server-side. (6) Screenshots committed under .samma/screenshots/T1039 are from my local run; CI's ui-screenshots job should be the authority. (7) ui_screenshots.py now also posts the sample buttons and a real upload; CI workflow files were not changed."
+}

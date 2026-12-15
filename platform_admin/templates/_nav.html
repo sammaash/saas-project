@@ -17,6 +17,7 @@
 {{ link(url_for('admin.bot_quality_leaderboard'), 'evaluation', 'Evaluations', ep.startswith('admin.bot_quality')) }}
 <div class="nav-section">Operations</div>
 {{ link(url_for('admin.operational_alerts'), 'alert', 'Alerts', ep.startswith('admin.operational_alert') or ep.startswith('admin.alert')) }}
+{{ link(url_for('admin.prospect_audit'), 'insights', 'Prospect audit', ep.startswith('admin.prospect_audit')) }}
 <div class="nav-section">Platform</div>
 {{ link(url_for('admin.members'), 'people', 'People & access', ep.startswith('admin.member')) }}
 {% endmacro %}
