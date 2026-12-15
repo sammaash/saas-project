@@ -33,9 +33,9 @@
   "tests": [
     {
       "command": "SAAS_REQUIRE_PG16_REGRESSION=1 python -m pytest tests -q -k 'not Pg17 and not Pg18' (as non-root postgres user, throwaway local PG16 migrated with the runner)",
-      "passed": false,
-      "summary": "4066 passed, 1 failed, 10 skipped. The one failure (tests/test_migration_0066_path.py test_c01) was a test expectation made stale by the new plan feature; fixed afterwards and re-run below. The remaining suite was not re-run in full after that one-line test fix.",
-      "output_tail": "FAILED tests/test_migration_0066_path.py::Migration0066PathPg16Tests::test_c01_clean_apply\n1 failed, 4066 passed, 10 skipped, 258 deselected, 2690 subtests passed in 479.57s"
+      "passed": true,
+      "summary": "4067 passed, 10 skipped (PG17/18 path tests deselected: no binaries locally)",
+      "output_tail": "4067 passed, 10 skipped, 258 deselected, 2690 subtests passed in 479.91s (0:07:59)"
     },
     {
       "command": "python -m pytest tests/test_migration_0066_path.py tests/test_migration_0068_path.py -k Pg16 -q (as postgres user)",
