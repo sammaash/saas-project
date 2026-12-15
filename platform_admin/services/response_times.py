@@ -51,8 +51,6 @@ STAFF_UNANSWERED_AFTER = timedelta(hours=4)
 AI_SLOW_SECONDS = 30
 STAFF_SLOW_SECONDS = 15 * 60
 SLOWEST_LIMIT = 10
-#: Customer messages this long before the range can still start a turn that runs into it.
-LOOKBACK = timedelta(hours=24)
 #: How far past the end of the range a reply is looked for.
 REPLY_HORIZON = timedelta(days=2)
 DEFAULT_ZONE = "Africa/Nairobi"
@@ -61,17 +59,21 @@ _SCOPE = "tenant_id = app.current_tenant_id() and tenant_id = %s"
 
 #: Outbound rows that are not replies: templates (broadcasts and the inbox template send) and the
 #: automation sends that are recorded as ``assistant`` messages.
-_NOT_AUTOMATION = """
-  and (m.direction = 'inbound' or m.message_type <> 'template')
+_NOT_AUTOMATION_TEMPLATE = """
+  and (@m.direction = 'inbound' or @m.message_type <> 'template')
   and not exists (select 1 from public.quotation_followups q
-                  where q.message_id = m.id and q.tenant_id = m.tenant_id)
+                  where q.message_id = @m.id and q.tenant_id = @m.tenant_id)
   and not exists (select 1 from public.restock_subscriptions r
-                  where (r.message_id = m.id or r.offer_message_id = m.id) and r.tenant_id = m.tenant_id)
+                  where (r.message_id = @m.id or r.offer_message_id = @m.id) and r.tenant_id = @m.tenant_id)
   and not exists (select 1 from public.booking_reminders b
-                  where b.message_id = m.id and b.tenant_id = m.tenant_id)
+                  where b.message_id = @m.id and b.tenant_id = @m.tenant_id)
   and not exists (select 1 from public.broadcast_recipients br
-                  where br.message_id = m.id and br.tenant_id = m.tenant_id)
+                  where br.message_id = @m.id and br.tenant_id = @m.tenant_id)
 """
+
+
+def _not_automation(alias: str) -> str:
+    return _NOT_AUTOMATION_TEMPLATE.replace("@m.", alias + ".")
 
 
 # --------------------------------------------------------------------------- range / zone helpers
@@ -305,29 +307,48 @@ def _load(cursor: Any, tenant_id: str, first: date, last: date) -> tuple[ZoneInf
 
     # Conversation-driven so the (tenant_id, conversation_id, received_at) index serves the
     # message lookup: only conversations that had a customer message in the range are read.
+    # ``anchor`` is the send time of the conversation's last real reply before the range. Messages
+    # are read from there on, so a customer turn that was already open when the range began (no
+    # matter how long before) keeps its true start instead of being cut off by a fixed lookback.
+    # ``at`` is the time the message happened: received_at for customer messages, created_at (the
+    # time the reply was recorded for sending) for assistant and staff replies.
+    # A reply "reached the customer" only with a provider_message_id and no failed delivery.
+    at = "case when m.direction = 'inbound' then m.received_at else m.created_at end"
     cursor.execute(
-        """
+        f"""
         with active as (
           select distinct m.conversation_id
           from public.messages m
           where m.tenant_id = app.current_tenant_id() and m.tenant_id = %s
             and m.direction = 'inbound' and m.sender_type = 'customer'
-            and m.received_at >= %s and m.received_at < %s)
-        select m.conversation_id, m.direction, m.sender_type, m.received_at,
-               m.provider_message_id is not null,
+            and m.received_at >= %s and m.received_at < %s),
+        anchored as (
+          select a.conversation_id,
+                 (select max(p.created_at) from public.messages p
+                  where p.tenant_id = app.current_tenant_id() and p.tenant_id = %s
+                    and p.conversation_id = a.conversation_id
+                    and p.direction = 'outbound' and p.sender_type in ('assistant', 'staff')
+                    and p.provider_message_id is not null
+                    and coalesce(p.delivery_status, '') <> 'failed'
+                    and p.created_at < %s
+                    {_not_automation("p")}) as anchor
+          from active a)
+        select m.conversation_id, m.direction, m.sender_type, {at} as at,
+               m.provider_message_id is not null and coalesce(m.delivery_status, '') <> 'failed',
                m.suppression_reason is not null or m.dispatch_state = 'suppressed',
                c.ai_mode
-        from active a
+        from anchored a
         join public.messages m on m.conversation_id = a.conversation_id
         join public.conversations c on c.id = m.conversation_id and c.tenant_id = m.tenant_id
         where m.tenant_id = app.current_tenant_id() and m.tenant_id = %s
           and c.tenant_id = app.current_tenant_id()
-          and m.received_at >= %s and m.received_at < %s
+          and ({at}) >= coalesce(a.anchor, '-infinity'::timestamptz)
+          and ({at}) < %s
           and m.sender_type in ('customer', 'assistant', 'staff')
           and ((m.direction = 'inbound' and m.sender_type = 'customer')
                or (m.direction = 'outbound' and m.sender_type in ('assistant', 'staff')))
-        """ + _NOT_AUTOMATION + " order by m.conversation_id, m.received_at, m.id",
-        (tenant_id, start - LOOKBACK, end, tenant_id, start - LOOKBACK, end + REPLY_HORIZON))
+        """ + _not_automation("m") + f" order by m.conversation_id, {at}, m.id",
+        (tenant_id, start, end, tenant_id, start, tenant_id, end + REPLY_HORIZON))
     rows = [{"conversation_id": r[0], "direction": r[1], "sender_type": r[2], "at": r[3],
              "delivered": bool(r[4]), "suppressed": bool(r[5]), "ai_mode": r[6]}
             for r in cursor.fetchall()]

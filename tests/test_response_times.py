@@ -273,16 +273,17 @@ class DatabaseTests(SaasDatabaseTestCase):
                            (mode, str(conversation["id"])))
         return str(conversation["id"])
 
-    def _message(self, tenant, conversation, kind, at, *, delivered=True, message_type="text"):
+    def _message(self, tenant, conversation, kind, at, *, delivered=True, message_type="text",
+                 received_at=None, delivery_status=None):
         direction = "inbound" if kind == "customer" else "outbound"
         provider = f"wamid.T1034.{uuid.uuid4().hex}" if delivered else None
         with as_superuser() as cursor:
             cursor.execute(
                 "insert into public.messages (tenant_id, channel_id, conversation_id, direction, "
-                "sender_type, provider_message_id, message_type, body_text, received_at, created_at) "
-                "values (%s, %s, %s, %s, %s, %s, %s, 'test', %s, %s) returning id",
+                "sender_type, provider_message_id, message_type, body_text, received_at, created_at, "
+                "delivery_status) values (%s, %s, %s, %s, %s, %s, %s, 'test', %s, %s, %s) returning id",
                 (tenant, self.channels[tenant], conversation, direction, kind, provider,
-                 message_type, at, at))
+                 message_type, received_at or at, at, delivery_status))
             return str(cursor.fetchone()[0])
 
     def test_live_rows_give_the_figures_and_other_tenants_never_see_them(self):
@@ -319,6 +320,39 @@ class DatabaseTests(SaasDatabaseTestCase):
         data = rt.last_seven_days(self.settings, TENANT_TWO_ID, now=self.now)
         mine = [r for r in data["slowest_ai"] if r["conversation_id"] == conv]
         self.assertEqual([r["answered"] for r in mine], [False])  # nothing counted as an answer
+
+    def test_outbound_reply_is_timed_by_created_at_not_received_at(self):
+        conv = self._conversation(TENANT_TWO_ID)
+        start = self.now - timedelta(hours=3)
+        self._message(TENANT_TWO_ID, conv, "customer", start)
+        # received_at differs wildly from the send time (created_at): created_at wins
+        self._message(TENANT_TWO_ID, conv, "assistant", start + timedelta(seconds=17),
+                      received_at=start + timedelta(hours=2))
+        data = rt.last_seven_days(self.settings, TENANT_TWO_ID, now=self.now)
+        mine = [r for r in data["slowest_ai"] if r["conversation_id"] == conv]
+        self.assertEqual([(r["seconds"], r["answered"]) for r in mine], [(17, True)])
+
+    def test_a_failed_reply_with_a_provider_id_is_not_an_answer(self):
+        conv = self._conversation(TENANT_TWO_ID)
+        start = self.now - timedelta(hours=3)
+        self._message(TENANT_TWO_ID, conv, "customer", start)
+        self._message(TENANT_TWO_ID, conv, "assistant", start + timedelta(seconds=5),
+                      delivery_status="failed")
+        data = rt.last_seven_days(self.settings, TENANT_TWO_ID, now=self.now)
+        mine = [r for r in data["slowest_ai"] if r["conversation_id"] == conv]
+        self.assertEqual([r["answered"] for r in mine], [False])
+
+    def test_a_turn_open_for_more_than_a_day_before_the_range_is_not_restarted(self):
+        conv = self._conversation(TENANT_TWO_ID)
+        opened = self.now - timedelta(days=10)        # well beyond any 24 h lookback
+        inside = self.now - timedelta(days=5)         # inside the 7-day range below
+        self._message(TENANT_TWO_ID, conv, "customer", opened)
+        self._message(TENANT_TWO_ID, conv, "customer", inside)
+        self._message(TENANT_TWO_ID, conv, "assistant", inside + timedelta(seconds=30))
+        data = rt.response_times(self.settings, TENANT_TWO_ID,
+                                 (self.now - timedelta(days=6)).date(), self.now.date(), now=self.now)
+        # the turn started before the range, so it is not an in-range turn at all
+        self.assertNotIn(conv, [r["conversation_id"] for r in data["slowest_ai"] + data["slowest_staff"]])
 
     def test_handover_wait_from_real_rows(self):
         conv = self._conversation(TENANT_TWO_ID, mode="human")
