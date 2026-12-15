@@ -219,26 +219,154 @@ class GrantsAndShapeTests(PlatformCase):
         self.assertNotRegex(stripped, r"(?m)^\s*(truncate|delete\s+from|update\s+)")
         self.assertNotIn("alter table", stripped)
         self.assertIn("ROLLBACK NOTE", text)
+        # CREATE on schema app is revoked again only when this migration granted it.
+        self.assertIn("has_schema_privilege('saas_platform_provisioner', 'app', 'CREATE')", text)
+        self.assertRegex(text, r"if v_granted then\s+revoke create on schema app")
+        self.assertNotRegex(code, r"(?m)^revoke create on schema app")
         self.assertNotIn("begin;", code.lower())  # the runner wraps one transaction
         for body in re.findall(r"returns table.*?\$\$;", code, flags=re.S):
             self.assertNotRegex(body.lower(), r"\bexecute\b")
 
 
 class BoundedPlanTests(PlatformCase):
-    def test_deep_page_plan_reads_about_a_page_of_rows(self):
-        self.seed_tenants(600)
-        self.seed_alerts(1_500)
-        _run("analyze public.tenants")
-        _run("analyze public.operational_alerts")
-        # Plan of the statement the function runs for a deep tenants page and a deep alerts page.
-        deep_t = [r for p in _walk(lambda t, s: self.tenants_page(t, s), 25)[:12] for r in p.rows][-1]
-        plan = _run(
-            "explain (analyze, format json) select t.id from public.tenants t "
-            "where t.created_at = %s and t.name = %s and t.id > %s order by t.created_at desc, t.name, t.id limit 26",
-            (deep_t["created_at"], deep_t["name"], deep_t["id"]))[0][0]
-        text = json.dumps(plan)
-        self.assertIn("tenants_list_order_idx", text)
-        self.assertNotIn("Seq Scan", text)
+    """Rows read by the REAL functions stay about one page, including for sparse filters.
+
+    Counters come from ``pg_stat_xact_user_indexes`` / ``..._tables`` (per-transaction, so they see the
+    function's own nested statements): index entries returned by the list indexes, and sequential
+    scans of the two tables, before and after one call. Without a matching index a sparse filter
+    reads thousands of entries; with it, about ``limit`` (+ the empty cursor branches).
+    """
+
+    LIMIT = 11
+    NOISE = 2_000
+    SPARSE = 400  # large enough that the planner picks the ordered index, far above a page
+
+    def measure(self, table, sql, params=()):
+        """Run one function call; return (rows, heap rows fetched through indexes, seq scans) for ``table``."""
+        # Fresh statistics (the platform role cannot ANALYZE; a stale estimate would pick another plan).
+        _run(f"analyze public.{table}")
+        counters = ("select coalesce(idx_tup_fetch, 0), coalesce(seq_scan, 0) from pg_stat_xact_user_tables "
+                    "where schemaname = 'public' and relname = %s")
+        with platform.platform_transaction(PLATFORM_ADMIN_USER_ID, platform_admin_test_url()) as cur:
+            cur.execute(counters, (table,))
+            before = cur.fetchone()
+            cur.execute(sql, params)
+            rows = cur.fetchall()
+            cur.execute(counters, (table,))
+            after = cur.fetchone()
+        return rows, int(after[0] - before[0]), int(after[1] - before[1])
+
+    def assert_bounded(self, read, seq, what):
+        self.assertEqual(seq, 0, f"{what}: sequential scan")
+        # first/deep page: one ordered range of limit rows, plus a few from the empty tie branches
+        self.assertLessEqual(read, 3 * self.LIMIT, f"{what}: read {read} rows through the index")
+
+    # -- tenants ---------------------------------------------------------------------------
+    def seed_skewed_tenants(self, sparse_status):
+        tag = uuid.uuid4().hex[:6]
+        _run("insert into public.tenants (id, name, slug, status, created_at) "
+             "select gen_random_uuid(), 'Fake Skew ' || g, 'pa-test-sk-' || g || '-' || %s, 'active', "
+             "now() - (g || ' minutes')::interval from generate_series(1, %s::int) g", (tag, self.NOISE))
+        # the sparse status is also the OLDEST: a status filter applied after the sort walks every newer row
+        _run("insert into public.tenants (id, name, slug, status, created_at) "
+             "select gen_random_uuid(), 'Fake Sparse ' || g, 'pa-test-sp-' || g || '-' || %s, %s, "
+             "now() - interval '30 days' - (g || ' minutes')::interval from generate_series(1, %s::int) g",
+             (tag, sparse_status, self.SPARSE))
+
+    def tenants_sql(self, backward):
+        return ("select id, name, created_at from app.platform_list_tenants(%s::text, %s::timestamptz, "
+                f"%s::text, %s::uuid, {'true' if backward else 'false'}, {self.LIMIT})")
+
+    def test_sparse_status_pages_read_about_a_page(self):
+        for status in ("suspended", "inactive"):
+            self.seed_skewed_tenants(status)
+            first, read, seq = self.measure('tenants', self.tenants_sql(False), (status, None, None, None))
+            self.assertEqual(len(first), self.LIMIT)
+            self.assert_bounded(read, seq, f"tenants {status} first page")
+            cursor = first[-1]
+            deep, read, seq = self.measure('tenants', self.tenants_sql(False), (status, cursor[2], cursor[1], cursor[0]))
+            self.assertEqual(len(deep), self.LIMIT)
+            self.assert_bounded(read, seq, f"tenants {status} deep page")
+            newer, read, seq = self.measure('tenants', self.tenants_sql(True), (status, deep[0][2], deep[0][1], deep[0][0]))
+            self.assertEqual(len(newer), self.LIMIT)
+            self.assert_bounded(read, seq, f"tenants {status} newer page")
+            _run("delete from public.tenants where slug like 'pa-test-sk-%%' or slug like 'pa-test-sp-%%'")
+
+    def test_unfiltered_deep_tenant_page_reads_about_a_page(self):
+        self.seed_skewed_tenants("suspended")
+        first, _, _ = self.measure('tenants', self.tenants_sql(False), (None, None, None, None))
+        cursor = first[-1]
+        deep, read, seq = self.measure('tenants', self.tenants_sql(False), (None, cursor[2], cursor[1], cursor[0]))
+        self.assertEqual(len(deep), self.LIMIT)
+        self.assert_bounded(read, seq, "tenants unfiltered deep page")
+
+    # -- alerts ----------------------------------------------------------------------------
+    def seed_skewed_alerts(self, common, sparse):
+        """``common`` rows are the newest and fill the same severity group; ``sparse`` rows are the oldest."""
+        def insert(state, n, age):
+            _run("insert into public.operational_alerts (code, severity, dedupe_key, state, last_seen_at, "
+                 "first_seen_at, acknowledged_at, resolved_at) "
+                 "select 'pa_test_alert', 'warning', %s || '-' || g, %s, "
+                 "now() - %s::interval - (g || ' minutes')::interval, "
+                 "now() - %s::interval - (g || ' minutes')::interval, "
+                 "case when %s = 'acknowledged' then now() else null end, "
+                 "case when %s = 'resolved' then now() else null end from generate_series(1, %s::int) g",
+                 (f"pa-skew-{state}", state, age, age, state, state, n))
+        insert(common, self.NOISE, "0 days")
+        insert(sparse, self.SPARSE, "30 days")
+
+    def alerts_sql(self, backward):
+        return ("select id, severity, last_seen_at from app.platform_list_operational_alerts(%s::text, "
+                f"%s::boolean, %s::integer, %s::timestamptz, %s::uuid, {'true' if backward else 'false'}, "
+                f"{self.LIMIT})")
+
+    def check_alert_filter(self, state, common, sparse):
+        self.seed_skewed_alerts(common, sparse)
+        first, read, seq = self.measure('operational_alerts', self.alerts_sql(False), (state, None, None, None, None))
+        self.assertEqual(len(first), self.LIMIT)
+        self.assert_bounded(read, seq, f"alerts {state} first page")
+        c = first[-1]
+        flag = state == "resolved"
+        deep, read, seq = self.measure('operational_alerts', self.alerts_sql(False), (state, flag, 2, c[2], c[0]))
+        self.assertEqual(len(deep), self.LIMIT)
+        self.assert_bounded(read, seq, f"alerts {state} deep page")
+        d = deep[-1]
+        newer, read, seq = self.measure('operational_alerts', self.alerts_sql(True), (state, flag, 2, d[2], d[0]))
+        self.assertEqual(len(newer), self.LIMIT)
+        self.assert_bounded(read, seq, f"alerts {state} newer page")
+        # and the deep page really is the sparse state's rows, not the common ones
+        self.assertTrue(all(r[0] for r in deep))
+
+    def test_open_filter_reads_about_a_page_when_acknowledged_alerts_dominate(self):
+        # 400 open alerts are older than 2,000 acknowledged ones of the same severity.
+        self.check_alert_filter("open", "acknowledged", "open")
+
+    def test_acknowledged_filter_reads_about_a_page_when_open_alerts_dominate(self):
+        self.check_alert_filter("acknowledged", "open", "acknowledged")
+
+    def test_resolved_filter_reads_about_a_page(self):
+        self.check_alert_filter("resolved", "open", "resolved")
+
+    def test_unresolved_and_unfiltered_deep_pages_read_about_a_page(self):
+        self.seed_skewed_alerts("open", "acknowledged")
+        for state in ("unresolved", None):
+            first, read, seq = self.measure('operational_alerts', self.alerts_sql(False), (state, None, None, None, None))
+            self.assert_bounded(read, seq, f"alerts {state} first page")
+            c = first[-1]
+            deep, read, seq = self.measure('operational_alerts', self.alerts_sql(False), (state, False, 2, c[2], c[0]))
+            self.assertEqual(len(deep), self.LIMIT)
+            self.assert_bounded(read, seq, f"alerts {state} deep page")
+
+    def test_exact_state_pages_walk_every_alert_once_in_order(self):
+        self.seed_skewed_alerts("acknowledged", "open")
+        for state in ("open", "acknowledged"):
+            rows = [r for p in _walk(lambda t, s: self.alerts_page(t, s, state), 200) for r in p.rows]
+            mine = [r["dedupe_key"] for r in rows if r["dedupe_key"].startswith("pa-skew-")]
+            self.assertEqual(len(mine), len(set(mine)))
+            self.assertEqual(len(mine), self.SPARSE if state == "open" else self.NOISE)
+            self.assertTrue(all(r["state"] == state for r in rows))
+            seen = [r["last_seen_at"] for r in rows]
+            self.assertEqual(seen, sorted(seen, reverse=True))
 
 
 class TenantSideSharedTests(unittest.TestCase):

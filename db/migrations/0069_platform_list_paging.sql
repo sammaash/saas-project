@@ -33,11 +33,24 @@
 -- app.platform_list_operational_alerts(text, integer) are kept as they are (nothing is dropped
 -- or replaced); the argument lists differ, so existing calls resolve to the old functions.
 --
--- Also here (additive, so a deep page does not scan the table): two plain indexes whose column
--- order is exactly the sort above. They hold no new data and change no behaviour. The alert
--- index uses a CASE expression because array_position() is not immutable.
---   public.tenants_list_order_idx            on public.tenants (created_at desc, name, id)
---   public.operational_alerts_list_order_idx on public.operational_alerts (...)
+-- Also here (additive, so a deep page - filtered or not - does not scan or skip rows): four plain
+-- indexes whose column order is exactly the sort above, one pair per filter shape. They hold no
+-- new data and change no behaviour. The alert indexes use a CASE expression because
+-- array_position() is not immutable. Each filter is a leading index column / equality, and the
+-- function has one query branch per shape so the planner can use it (a "p_status is null or ..."
+-- predicate cannot be indexed):
+--   tenants, no status filter     public.tenants_list_order_idx         (created_at desc, name, id)
+--   tenants, ?status=<x>          public.tenants_list_status_order_idx  (status, created_at desc, name, id)
+--   alerts, null / 'unresolved'   public.operational_alerts_list_order_idx
+--                                   (resolved flag, severity rank, last_seen_at desc, id)
+--                                 ('unresolved' reads only flag 0; null reads flag 0 then 1)
+--   alerts, open / acknowledged / resolved
+--                                 public.operational_alerts_list_state_idx
+--                                   (state, severity rank, last_seen_at desc, id)
+-- With an exact state the resolved flag is constant, so the cursor's flag is not needed.
+--
+-- Schema privileges: the migration does not leave app.CREATE changed for saas_platform_provisioner
+-- (it is granted only if the role lacked it, for the ownership change, and revoked again only then).
 --
 -- Locking: CREATE INDEX takes a SHARE lock (writes wait, reads continue) for the length of the
 -- build; both tables are small (thousands of rows), so this is momentary.
@@ -47,7 +60,9 @@
 --     drop function app.platform_list_operational_alerts(text, boolean, integer, timestamptz, uuid,
 --                                                       boolean, integer);
 --     drop index public.tenants_list_order_idx;
+--     drop index public.tenants_list_status_order_idx;
 --     drop index public.operational_alerts_list_order_idx;
+--     drop index public.operational_alerts_list_state_idx;
 -- and the application then needs the previous release (it calls the new overloads).
 -- ============================================================================
 
@@ -70,6 +85,16 @@ $$;
 -- ---------------------------------------------------------------------------
 create index if not exists tenants_list_order_idx
   on public.tenants (created_at desc, name, id);
+
+create index if not exists tenants_list_status_order_idx
+  on public.tenants (status, created_at desc, name, id);
+
+create index if not exists operational_alerts_list_state_idx
+  on public.operational_alerts (
+    state,
+    (case severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end),
+    last_seen_at desc,
+    id);
 
 create index if not exists operational_alerts_list_order_idx
   on public.operational_alerts (
@@ -116,7 +141,8 @@ begin
     raise exception using errcode = '22023', message = 'platform_list_tenants: incomplete page cursor';
   end if;
 
-  if not coalesce(p_backward, false) then
+  if p_status is null then
+    if not coalesce(p_backward, false) then
     return query
     select pg.id, pg.name, pg.slug, pg.status, pg.created_at, pg.updated_at,
            (select count(*) from public.products p where p.tenant_id = pg.id),
@@ -133,14 +159,116 @@ begin
           from (
       (select t.id, t.name, t.slug, t.status, t.created_at, t.updated_at
          from public.tenants t
-        where (p_status is null or t.status = p_status)
+        where p_after_id is null
+        order by t.created_at desc, t.name, t.id
+        limit v_limit)
+      union all
+      (select t.id, t.name, t.slug, t.status, t.created_at, t.updated_at
+         from public.tenants t
+        where p_after_id is not null
+          and t.created_at < p_after_created_at
+        order by t.created_at desc, t.name, t.id
+        limit v_limit)
+      union all
+      (select t.id, t.name, t.slug, t.status, t.created_at, t.updated_at
+         from public.tenants t
+        where p_after_id is not null
+          and t.created_at = p_after_created_at
+          and t.name > p_after_name
+        order by t.created_at desc, t.name, t.id
+        limit v_limit)
+      union all
+      (select t.id, t.name, t.slug, t.status, t.created_at, t.updated_at
+         from public.tenants t
+        where p_after_id is not null
+          and t.created_at = p_after_created_at
+          and t.name = p_after_name
+          and t.id > p_after_id
+        order by t.created_at desc, t.name, t.id
+        limit v_limit)
+          ) u
+         order by u.created_at desc, u.name, u.id
+         limit v_limit
+      ) pg
+     order by pg.created_at desc, pg.name, pg.id;
+
+    else
+    return query
+    select pg.id, pg.name, pg.slug, pg.status, pg.created_at, pg.updated_at,
+           (select count(*) from public.products p where p.tenant_id = pg.id),
+           (select count(*) from public.product_variants v where v.tenant_id = pg.id and v.is_active),
+           (select count(*) from public.tenant_users u
+             where u.tenant_id = pg.id and u.role = 'owner' and u.status = 'active'),
+           (select c.status from public.tenant_channels c
+             where c.tenant_id = pg.id order by c.is_default desc, c.created_at limit 1),
+           (select s.status from public.subscriptions s
+             where s.tenant_id = pg.id
+               and s.status in ('trial', 'active', 'past_due', 'suspended') limit 1)
+      from (
+        select u.id, u.name, u.slug, u.status, u.created_at, u.updated_at
+          from (
+      (select t.id, t.name, t.slug, t.status, t.created_at, t.updated_at
+         from public.tenants t
+        where p_after_id is null
+        order by t.created_at asc, t.name desc, t.id desc
+        limit v_limit)
+      union all
+      (select t.id, t.name, t.slug, t.status, t.created_at, t.updated_at
+         from public.tenants t
+        where p_after_id is not null
+          and t.created_at > p_after_created_at
+        order by t.created_at asc, t.name desc, t.id desc
+        limit v_limit)
+      union all
+      (select t.id, t.name, t.slug, t.status, t.created_at, t.updated_at
+         from public.tenants t
+        where p_after_id is not null
+          and t.created_at = p_after_created_at
+          and t.name < p_after_name
+        order by t.created_at asc, t.name desc, t.id desc
+        limit v_limit)
+      union all
+      (select t.id, t.name, t.slug, t.status, t.created_at, t.updated_at
+         from public.tenants t
+        where p_after_id is not null
+          and t.created_at = p_after_created_at
+          and t.name = p_after_name
+          and t.id < p_after_id
+        order by t.created_at asc, t.name desc, t.id desc
+        limit v_limit)
+          ) u
+         order by u.created_at asc, u.name desc, u.id desc
+         limit v_limit
+      ) pg
+     order by pg.created_at asc, pg.name desc, pg.id desc;
+
+    end if;
+  else
+    if not coalesce(p_backward, false) then
+    return query
+    select pg.id, pg.name, pg.slug, pg.status, pg.created_at, pg.updated_at,
+           (select count(*) from public.products p where p.tenant_id = pg.id),
+           (select count(*) from public.product_variants v where v.tenant_id = pg.id and v.is_active),
+           (select count(*) from public.tenant_users u
+             where u.tenant_id = pg.id and u.role = 'owner' and u.status = 'active'),
+           (select c.status from public.tenant_channels c
+             where c.tenant_id = pg.id order by c.is_default desc, c.created_at limit 1),
+           (select s.status from public.subscriptions s
+             where s.tenant_id = pg.id
+               and s.status in ('trial', 'active', 'past_due', 'suspended') limit 1)
+      from (
+        select u.id, u.name, u.slug, u.status, u.created_at, u.updated_at
+          from (
+      (select t.id, t.name, t.slug, t.status, t.created_at, t.updated_at
+         from public.tenants t
+        where t.status = p_status
           and p_after_id is null
         order by t.created_at desc, t.name, t.id
         limit v_limit)
       union all
       (select t.id, t.name, t.slug, t.status, t.created_at, t.updated_at
          from public.tenants t
-        where (p_status is null or t.status = p_status)
+        where t.status = p_status
           and p_after_id is not null
           and t.created_at < p_after_created_at
         order by t.created_at desc, t.name, t.id
@@ -148,7 +276,7 @@ begin
       union all
       (select t.id, t.name, t.slug, t.status, t.created_at, t.updated_at
          from public.tenants t
-        where (p_status is null or t.status = p_status)
+        where t.status = p_status
           and p_after_id is not null
           and t.created_at = p_after_created_at
           and t.name > p_after_name
@@ -157,7 +285,7 @@ begin
       union all
       (select t.id, t.name, t.slug, t.status, t.created_at, t.updated_at
          from public.tenants t
-        where (p_status is null or t.status = p_status)
+        where t.status = p_status
           and p_after_id is not null
           and t.created_at = p_after_created_at
           and t.name = p_after_name
@@ -170,7 +298,7 @@ begin
       ) pg
      order by pg.created_at desc, pg.name, pg.id;
 
-  else
+    else
     return query
     select pg.id, pg.name, pg.slug, pg.status, pg.created_at, pg.updated_at,
            (select count(*) from public.products p where p.tenant_id = pg.id),
@@ -187,14 +315,14 @@ begin
           from (
       (select t.id, t.name, t.slug, t.status, t.created_at, t.updated_at
          from public.tenants t
-        where (p_status is null or t.status = p_status)
+        where t.status = p_status
           and p_after_id is null
         order by t.created_at asc, t.name desc, t.id desc
         limit v_limit)
       union all
       (select t.id, t.name, t.slug, t.status, t.created_at, t.updated_at
          from public.tenants t
-        where (p_status is null or t.status = p_status)
+        where t.status = p_status
           and p_after_id is not null
           and t.created_at > p_after_created_at
         order by t.created_at asc, t.name desc, t.id desc
@@ -202,7 +330,7 @@ begin
       union all
       (select t.id, t.name, t.slug, t.status, t.created_at, t.updated_at
          from public.tenants t
-        where (p_status is null or t.status = p_status)
+        where t.status = p_status
           and p_after_id is not null
           and t.created_at = p_after_created_at
           and t.name < p_after_name
@@ -211,7 +339,7 @@ begin
       union all
       (select t.id, t.name, t.slug, t.status, t.created_at, t.updated_at
          from public.tenants t
-        where (p_status is null or t.status = p_status)
+        where t.status = p_status
           and p_after_id is not null
           and t.created_at = p_after_created_at
           and t.name = p_after_name
@@ -224,6 +352,7 @@ begin
       ) pg
      order by pg.created_at asc, pg.name desc, pg.id desc;
 
+    end if;
   end if;
 end;
 $$;
@@ -269,7 +398,9 @@ begin
     raise exception using errcode = '22023', message = 'operational_alert: incomplete page cursor';
   end if;
 
-  if not coalesce(p_backward, false) then
+  if p_state in ('open', 'acknowledged', 'resolved') then
+    -- exact state: read the (state, severity rank, last_seen_at desc, id) index
+    if not coalesce(p_backward, false) then
     return query
     select pg.id, pg.code, pg.severity, pg.tenant_id,
            (select t.name from public.tenants t where t.id = pg.tenant_id), pg.dedupe_key, pg.state,
@@ -283,10 +414,9 @@ begin
               a.acknowledged_by, a.resolved_at, a.resolved_by,
               case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end as rank
          from public.operational_alerts a
-        where (p_state is null or (p_state = 'unresolved' and a.state <> 'resolved') or a.state = p_state)
-          and (case when a.state = 'resolved' then 1 else 0 end) between v_min_flag and v_max_flag
+        where a.state = p_state
           and p_after_id is null
-        order by (case when a.state = 'resolved' then 1 else 0 end), case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end, a.last_seen_at desc, a.id
+        order by (case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end), a.last_seen_at desc, a.id
         limit v_limit)
       union all
       (select a.id, a.code, a.severity, a.tenant_id, a.dedupe_key, a.state, a.first_seen_at, a.last_seen_at,
@@ -294,11 +424,133 @@ begin
               a.acknowledged_by, a.resolved_at, a.resolved_by,
               case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end as rank
          from public.operational_alerts a
-        where (p_state is null or (p_state = 'unresolved' and a.state <> 'resolved') or a.state = p_state)
-          and (case when a.state = 'resolved' then 1 else 0 end) between v_min_flag and v_max_flag
+        where a.state = p_state
+          and p_after_id is not null
+          and case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end > p_after_rank
+        order by (case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end), a.last_seen_at desc, a.id
+        limit v_limit)
+      union all
+      (select a.id, a.code, a.severity, a.tenant_id, a.dedupe_key, a.state, a.first_seen_at, a.last_seen_at,
+              a.occurrence_count, a.notified_level, a.last_notified_at, a.acknowledged_at,
+              a.acknowledged_by, a.resolved_at, a.resolved_by,
+              case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end as rank
+         from public.operational_alerts a
+        where a.state = p_state
+          and p_after_id is not null
+          and case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end = p_after_rank
+          and a.last_seen_at < p_after_last_seen_at
+        order by (case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end), a.last_seen_at desc, a.id
+        limit v_limit)
+      union all
+      (select a.id, a.code, a.severity, a.tenant_id, a.dedupe_key, a.state, a.first_seen_at, a.last_seen_at,
+              a.occurrence_count, a.notified_level, a.last_notified_at, a.acknowledged_at,
+              a.acknowledged_by, a.resolved_at, a.resolved_by,
+              case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end as rank
+         from public.operational_alerts a
+        where a.state = p_state
+          and p_after_id is not null
+          and case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end = p_after_rank
+          and a.last_seen_at = p_after_last_seen_at
+          and a.id > p_after_id
+        order by (case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end), a.last_seen_at desc, a.id
+        limit v_limit)
+          ) u
+         order by u.rank, u.last_seen_at desc, u.id
+         limit v_limit
+      ) pg
+     order by pg.rank, pg.last_seen_at desc, pg.id;
+
+    else
+    return query
+    select pg.id, pg.code, pg.severity, pg.tenant_id,
+           (select t.name from public.tenants t where t.id = pg.tenant_id), pg.dedupe_key, pg.state,
+           pg.first_seen_at, pg.last_seen_at, pg.occurrence_count, pg.notified_level,
+           pg.last_notified_at, pg.acknowledged_at, pg.acknowledged_by, pg.resolved_at, pg.resolved_by
+      from (
+        select u.*
+          from (
+      (select a.id, a.code, a.severity, a.tenant_id, a.dedupe_key, a.state, a.first_seen_at, a.last_seen_at,
+              a.occurrence_count, a.notified_level, a.last_notified_at, a.acknowledged_at,
+              a.acknowledged_by, a.resolved_at, a.resolved_by,
+              case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end as rank
+         from public.operational_alerts a
+        where a.state = p_state
+          and p_after_id is null
+        order by (case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end) desc, a.last_seen_at asc, a.id desc
+        limit v_limit)
+      union all
+      (select a.id, a.code, a.severity, a.tenant_id, a.dedupe_key, a.state, a.first_seen_at, a.last_seen_at,
+              a.occurrence_count, a.notified_level, a.last_notified_at, a.acknowledged_at,
+              a.acknowledged_by, a.resolved_at, a.resolved_by,
+              case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end as rank
+         from public.operational_alerts a
+        where a.state = p_state
+          and p_after_id is not null
+          and case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end < p_after_rank
+        order by (case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end) desc, a.last_seen_at asc, a.id desc
+        limit v_limit)
+      union all
+      (select a.id, a.code, a.severity, a.tenant_id, a.dedupe_key, a.state, a.first_seen_at, a.last_seen_at,
+              a.occurrence_count, a.notified_level, a.last_notified_at, a.acknowledged_at,
+              a.acknowledged_by, a.resolved_at, a.resolved_by,
+              case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end as rank
+         from public.operational_alerts a
+        where a.state = p_state
+          and p_after_id is not null
+          and case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end = p_after_rank
+          and a.last_seen_at > p_after_last_seen_at
+        order by (case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end) desc, a.last_seen_at asc, a.id desc
+        limit v_limit)
+      union all
+      (select a.id, a.code, a.severity, a.tenant_id, a.dedupe_key, a.state, a.first_seen_at, a.last_seen_at,
+              a.occurrence_count, a.notified_level, a.last_notified_at, a.acknowledged_at,
+              a.acknowledged_by, a.resolved_at, a.resolved_by,
+              case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end as rank
+         from public.operational_alerts a
+        where a.state = p_state
+          and p_after_id is not null
+          and case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end = p_after_rank
+          and a.last_seen_at = p_after_last_seen_at
+          and a.id < p_after_id
+        order by (case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end) desc, a.last_seen_at asc, a.id desc
+        limit v_limit)
+          ) u
+         order by u.rank desc, u.last_seen_at asc, u.id desc
+         limit v_limit
+      ) pg
+     order by pg.rank desc, pg.last_seen_at asc, pg.id desc;
+
+    end if;
+  else
+    -- null or 'unresolved': one or both sides of the (resolved flag, rank, last_seen_at desc, id) index
+    if not coalesce(p_backward, false) then
+    return query
+    select pg.id, pg.code, pg.severity, pg.tenant_id,
+           (select t.name from public.tenants t where t.id = pg.tenant_id), pg.dedupe_key, pg.state,
+           pg.first_seen_at, pg.last_seen_at, pg.occurrence_count, pg.notified_level,
+           pg.last_notified_at, pg.acknowledged_at, pg.acknowledged_by, pg.resolved_at, pg.resolved_by
+      from (
+        select u.*
+          from (
+      (select a.id, a.code, a.severity, a.tenant_id, a.dedupe_key, a.state, a.first_seen_at, a.last_seen_at,
+              a.occurrence_count, a.notified_level, a.last_notified_at, a.acknowledged_at,
+              a.acknowledged_by, a.resolved_at, a.resolved_by,
+              case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end as rank
+         from public.operational_alerts a
+        where (case when a.state = 'resolved' then 1 else 0 end) between v_min_flag and v_max_flag
+          and p_after_id is null
+        order by (case when a.state = 'resolved' then 1 else 0 end), (case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end), a.last_seen_at desc, a.id
+        limit v_limit)
+      union all
+      (select a.id, a.code, a.severity, a.tenant_id, a.dedupe_key, a.state, a.first_seen_at, a.last_seen_at,
+              a.occurrence_count, a.notified_level, a.last_notified_at, a.acknowledged_at,
+              a.acknowledged_by, a.resolved_at, a.resolved_by,
+              case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end as rank
+         from public.operational_alerts a
+        where (case when a.state = 'resolved' then 1 else 0 end) between v_min_flag and v_max_flag
           and p_after_id is not null
           and (case when a.state = 'resolved' then 1 else 0 end) > v_after_flag
-        order by (case when a.state = 'resolved' then 1 else 0 end), case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end, a.last_seen_at desc, a.id
+        order by (case when a.state = 'resolved' then 1 else 0 end), (case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end), a.last_seen_at desc, a.id
         limit v_limit)
       union all
       (select a.id, a.code, a.severity, a.tenant_id, a.dedupe_key, a.state, a.first_seen_at, a.last_seen_at,
@@ -306,12 +558,11 @@ begin
               a.acknowledged_by, a.resolved_at, a.resolved_by,
               case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end as rank
          from public.operational_alerts a
-        where (p_state is null or (p_state = 'unresolved' and a.state <> 'resolved') or a.state = p_state)
-          and (case when a.state = 'resolved' then 1 else 0 end) between v_min_flag and v_max_flag
+        where (case when a.state = 'resolved' then 1 else 0 end) between v_min_flag and v_max_flag
           and p_after_id is not null
           and (case when a.state = 'resolved' then 1 else 0 end) = v_after_flag
           and case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end > p_after_rank
-        order by (case when a.state = 'resolved' then 1 else 0 end), case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end, a.last_seen_at desc, a.id
+        order by (case when a.state = 'resolved' then 1 else 0 end), (case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end), a.last_seen_at desc, a.id
         limit v_limit)
       union all
       (select a.id, a.code, a.severity, a.tenant_id, a.dedupe_key, a.state, a.first_seen_at, a.last_seen_at,
@@ -319,13 +570,12 @@ begin
               a.acknowledged_by, a.resolved_at, a.resolved_by,
               case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end as rank
          from public.operational_alerts a
-        where (p_state is null or (p_state = 'unresolved' and a.state <> 'resolved') or a.state = p_state)
-          and (case when a.state = 'resolved' then 1 else 0 end) between v_min_flag and v_max_flag
+        where (case when a.state = 'resolved' then 1 else 0 end) between v_min_flag and v_max_flag
           and p_after_id is not null
           and (case when a.state = 'resolved' then 1 else 0 end) = v_after_flag
           and case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end = p_after_rank
           and a.last_seen_at < p_after_last_seen_at
-        order by (case when a.state = 'resolved' then 1 else 0 end), case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end, a.last_seen_at desc, a.id
+        order by (case when a.state = 'resolved' then 1 else 0 end), (case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end), a.last_seen_at desc, a.id
         limit v_limit)
       union all
       (select a.id, a.code, a.severity, a.tenant_id, a.dedupe_key, a.state, a.first_seen_at, a.last_seen_at,
@@ -333,14 +583,13 @@ begin
               a.acknowledged_by, a.resolved_at, a.resolved_by,
               case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end as rank
          from public.operational_alerts a
-        where (p_state is null or (p_state = 'unresolved' and a.state <> 'resolved') or a.state = p_state)
-          and (case when a.state = 'resolved' then 1 else 0 end) between v_min_flag and v_max_flag
+        where (case when a.state = 'resolved' then 1 else 0 end) between v_min_flag and v_max_flag
           and p_after_id is not null
           and (case when a.state = 'resolved' then 1 else 0 end) = v_after_flag
           and case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end = p_after_rank
           and a.last_seen_at = p_after_last_seen_at
           and a.id > p_after_id
-        order by (case when a.state = 'resolved' then 1 else 0 end), case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end, a.last_seen_at desc, a.id
+        order by (case when a.state = 'resolved' then 1 else 0 end), (case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end), a.last_seen_at desc, a.id
         limit v_limit)
           ) u
          order by (u.state = 'resolved'), u.rank, u.last_seen_at desc, u.id
@@ -348,7 +597,7 @@ begin
       ) pg
      order by (pg.state = 'resolved'), pg.rank, pg.last_seen_at desc, pg.id;
 
-  else
+    else
     return query
     select pg.id, pg.code, pg.severity, pg.tenant_id,
            (select t.name from public.tenants t where t.id = pg.tenant_id), pg.dedupe_key, pg.state,
@@ -362,8 +611,7 @@ begin
               a.acknowledged_by, a.resolved_at, a.resolved_by,
               case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end as rank
          from public.operational_alerts a
-        where (p_state is null or (p_state = 'unresolved' and a.state <> 'resolved') or a.state = p_state)
-          and (case when a.state = 'resolved' then 1 else 0 end) between v_min_flag and v_max_flag
+        where (case when a.state = 'resolved' then 1 else 0 end) between v_min_flag and v_max_flag
           and p_after_id is null
         order by (case when a.state = 'resolved' then 1 else 0 end) desc, (case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end) desc, a.last_seen_at asc, a.id desc
         limit v_limit)
@@ -373,8 +621,7 @@ begin
               a.acknowledged_by, a.resolved_at, a.resolved_by,
               case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end as rank
          from public.operational_alerts a
-        where (p_state is null or (p_state = 'unresolved' and a.state <> 'resolved') or a.state = p_state)
-          and (case when a.state = 'resolved' then 1 else 0 end) between v_min_flag and v_max_flag
+        where (case when a.state = 'resolved' then 1 else 0 end) between v_min_flag and v_max_flag
           and p_after_id is not null
           and (case when a.state = 'resolved' then 1 else 0 end) < v_after_flag
         order by (case when a.state = 'resolved' then 1 else 0 end) desc, (case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end) desc, a.last_seen_at asc, a.id desc
@@ -385,8 +632,7 @@ begin
               a.acknowledged_by, a.resolved_at, a.resolved_by,
               case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end as rank
          from public.operational_alerts a
-        where (p_state is null or (p_state = 'unresolved' and a.state <> 'resolved') or a.state = p_state)
-          and (case when a.state = 'resolved' then 1 else 0 end) between v_min_flag and v_max_flag
+        where (case when a.state = 'resolved' then 1 else 0 end) between v_min_flag and v_max_flag
           and p_after_id is not null
           and (case when a.state = 'resolved' then 1 else 0 end) = v_after_flag
           and case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end < p_after_rank
@@ -398,8 +644,7 @@ begin
               a.acknowledged_by, a.resolved_at, a.resolved_by,
               case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end as rank
          from public.operational_alerts a
-        where (p_state is null or (p_state = 'unresolved' and a.state <> 'resolved') or a.state = p_state)
-          and (case when a.state = 'resolved' then 1 else 0 end) between v_min_flag and v_max_flag
+        where (case when a.state = 'resolved' then 1 else 0 end) between v_min_flag and v_max_flag
           and p_after_id is not null
           and (case when a.state = 'resolved' then 1 else 0 end) = v_after_flag
           and case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end = p_after_rank
@@ -412,8 +657,7 @@ begin
               a.acknowledged_by, a.resolved_at, a.resolved_by,
               case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end as rank
          from public.operational_alerts a
-        where (p_state is null or (p_state = 'unresolved' and a.state <> 'resolved') or a.state = p_state)
-          and (case when a.state = 'resolved' then 1 else 0 end) between v_min_flag and v_max_flag
+        where (case when a.state = 'resolved' then 1 else 0 end) between v_min_flag and v_max_flag
           and p_after_id is not null
           and (case when a.state = 'resolved' then 1 else 0 end) = v_after_flag
           and case a.severity when 'critical' then 1 when 'warning' then 2 when 'info' then 3 else 99 end = p_after_rank
@@ -427,6 +671,7 @@ begin
       ) pg
      order by (pg.state = 'resolved') desc, pg.rank desc, pg.last_seen_at asc, pg.id desc;
 
+    end if;
   end if;
 end;
 $$;
@@ -434,12 +679,25 @@ $$;
 -- ---------------------------------------------------------------------------
 -- 4. Ownership and EXECUTE grants (the 0021 / 0052 contract: provisioner-owned, one caller role)
 -- ---------------------------------------------------------------------------
-grant create on schema app to saas_platform_provisioner;
-alter function app.platform_list_tenants(text, timestamptz, text, uuid, boolean, integer)
-  owner to saas_platform_provisioner;
-alter function app.platform_list_operational_alerts(text, boolean, integer, timestamptz, uuid, boolean, integer)
-  owner to saas_platform_provisioner;
-revoke create on schema app from saas_platform_provisioner;
+-- ALTER FUNCTION ... OWNER needs CREATE on the schema for the new owner. Grant it only when the role
+-- lacks it, and revoke only what this block granted, so a pre-existing privilege is never removed.
+do $$
+declare
+  v_granted boolean := false;
+begin
+  if not has_schema_privilege('saas_platform_provisioner', 'app', 'CREATE') then
+    grant create on schema app to saas_platform_provisioner;
+    v_granted := true;
+  end if;
+  alter function app.platform_list_tenants(text, timestamptz, text, uuid, boolean, integer)
+    owner to saas_platform_provisioner;
+  alter function app.platform_list_operational_alerts(text, boolean, integer, timestamptz, uuid, boolean, integer)
+    owner to saas_platform_provisioner;
+  if v_granted then
+    revoke create on schema app from saas_platform_provisioner;
+  end if;
+end
+$$;
 
 do $$
 declare
