@@ -898,9 +898,7 @@ def _inbox_context(settings, selected_id: str | None, *, fragment: bool = False,
         chat = {
             "timeline": chat_view.build_timeline(
                 messages, zone=zone, now=now, events=events, extra_chips=extra,
-                event_labels=customers_service.EVENT_CHIP_LABELS,
-                reactions=_safe("reactions", lambda: feedback_service.for_messages(
-                    settings, g.tenant_id, [str(m["id"]) for m in messages if m.get("id")]), {})),
+                event_labels=customers_service.EVENT_CHIP_LABELS),
             "window_open": True if window is None else bool(window["open"]),
             "name": chat_view.display_name(
                 (customer or {}).get("name"), (customer or {}).get("wa_id")),

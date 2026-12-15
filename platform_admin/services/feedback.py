@@ -245,30 +245,6 @@ def capture(settings: Settings, events: list[dict[str, str]]) -> dict[str, int]:
 
 
 # --------------------------------------------------------------------------- reading
-def reactions_by_message(cursor: Any, message_ids: list[str]) -> dict[str, list[str]]:
-    """``{message id: [emoji, ...]}`` for the given messages of the current tenant, oldest
-    reaction first. ``{}`` while the table is absent. Used by the inbox thread."""
-    if not message_ids or not available(cursor):
-        return {}
-    cursor.execute(
-        "select message_id, emoji from public.message_reactions "
-        "where tenant_id = app.current_tenant_id() and message_id = any(%s::uuid[]) "
-        "order by reacted_at, id", (message_ids,))
-    out: dict[str, list[str]] = {}
-    for message_id, emoji in cursor.fetchall():
-        out.setdefault(str(message_id), []).append(str(emoji))
-    return out
-
-
-def for_messages(settings: Settings, tenant_id: str, message_ids: list[str]) -> dict[str, list[str]]:
-    """``reactions_by_message`` in its own tenant transaction (a savepoint inside the inbox page's
-    shared one). ``{}`` while the table is absent."""
-    if not message_ids:
-        return {}
-    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
-        return reactions_by_message(cursor, message_ids)
-
-
 def resolve_days(raw: Any) -> int:
     try:
         value = int(raw)

@@ -792,14 +792,19 @@ def latest_messages(
         keyset = " and (received_at, id) < (%s::timestamptz, %s::uuid)"
         params.extend([stamp, row_id])
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        # A customer's emoji reactions (T1035) ride in the same statement once 0067 is applied.
+        reactions_sql = (
+            ", (select array_agg(r.emoji order by r.reacted_at, r.id) from public.message_reactions r "
+            "where r.message_id = m.id and r.tenant_id = app.current_tenant_id()) as reactions"
+            if reactions_available(cursor) else "")
         try:
             cursor.execute(
                 f"""
                 select id, tenant_id, channel_id, conversation_id, direction, sender_type,
                        provider_message_id, message_type, body_text, payload,
                        provider_timestamp, received_at, delivery_status,
-                       error_code, error_message, created_at, updated_at
-                from public.messages
+                       error_code, error_message, created_at, updated_at{reactions_sql}
+                from public.messages m
                 where conversation_id = %s and tenant_id = app.current_tenant_id()
                 {keyset}
                 order by received_at desc, id desc
@@ -867,8 +872,7 @@ def inbox_signature(
             # A customer reaction (T1035) shows under its message, so a new, changed or removed one
             # must change this marker. Only once migration 0067 is applied; the marker is unchanged
             # until then, and while no reaction exists for the chat.
-            cursor.execute("select to_regclass('public.message_reactions') is not null")
-            if cursor.fetchone()[0]:
+            if reactions_available(cursor):
                 cursor.execute(
                     "select count(*), coalesce(max(updated_at), 'epoch'::timestamptz) "
                     "from public.message_reactions "
@@ -960,11 +964,13 @@ _UNREAD_MARKS_SQL = """exists (
 )"""
 
 _MARKS_PROBE_SQL = (
-    "select pg_catalog.has_table_privilege(p.k, 'select') "
+    "select pg_catalog.has_table_privilege(p.k, 'select'), "
+    # 0067 (T1035) rides on this one statement so the chat's statement budget does not grow.
+    "pg_catalog.to_regclass('public.message_reactions') is not null "
     "from (select pg_catalog.to_regclass('public.conversation_message_marks') as k) p"
 )
 _MARKS_RECHECK_SECONDS = 60
-_marks_seen: dict[str, Any] = {"present": False, "checked_at": None}
+_marks_seen: dict[str, Any] = {"present": False, "reactions": False, "checked_at": None}
 _marks_lock = threading.Lock()
 
 
@@ -975,23 +981,34 @@ def _marks_available(cursor: Any) -> bool:
     if os.environ.get("INBOX_MESSAGE_MARKS", "1").strip().lower() in ("0", "false", "off", "no"):
         return False
     now = time.monotonic()
+    return _probe(cursor)["present"]
+
+
+def _probe(cursor: Any) -> dict[str, Any]:
+    now = time.monotonic()
     with _marks_lock:
         checked_at = _marks_seen["checked_at"]
         if checked_at is not None and now - checked_at < _MARKS_RECHECK_SECONDS:
-            return bool(_marks_seen["present"])
+            return dict(_marks_seen)
     cursor.execute(_MARKS_PROBE_SQL)
     row = cursor.fetchone()
-    present = bool(row) and row[0] is True
     with _marks_lock:
-        _marks_seen["present"] = present
+        _marks_seen["present"] = bool(row) and row[0] is True
+        _marks_seen["reactions"] = bool(row) and row[1] is True
         _marks_seen["checked_at"] = now
-    return present
+        return dict(_marks_seen)
+
+
+def reactions_available(cursor: Any) -> bool:
+    """Is migration 0067 (customer reactions) applied? Same once-a-minute probe as 0065."""
+    return _probe(cursor)["reactions"]
 
 
 def reset_marks_probe() -> None:
     """Forget the cached probe result (tests, and after applying or removing 0065)."""
     with _marks_lock:
         _marks_seen["present"] = False
+        _marks_seen["reactions"] = False
         _marks_seen["checked_at"] = None
 
 
