@@ -1,0 +1,12 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1037",
+  "revision": 0,
+  "status": "blocked",
+  "summary": "No code was changed. The task builds on T1031 (saas/paging.py, list_tenants_page, list_operational_alerts_page, ALERT_FUNCTION_CAP) and T1027 (tenant-side paging helper in saas/tenant_admin.py), but neither exists at base_commit 0cd7cb69. At that commit saas/paging.py is missing, none of those functions or constants exist, and the newest migration is 0066. The T1031 work is only on origin/claude/samma-t1031, which contains the base commit and is not merged. T1027 is only on origin/claude/samma-t1027.",
+  "changes": [],
+  "tests": [],
+  "findings_addressed": [],
+  "blocked_reason": "Owner decision needed: the prerequisites (T1027, T1031) are not in base_commit. Please either (a) merge T1027 and T1031 into main and re-fire with a new base_commit, or (b) tell me to stack this branch on origin/claude/samma-t1031 (plus T1027). Also, migration 0069 needs 0067 and 0068 to exist first, because tests/test_migration_numbering.py requires contiguous numbers. 0068 is on origin/claude/samma-t1036 and 0067 is not at base. Please confirm which branches or commits should supply 0067 and 0068.",
+  "notes": "Nothing was run: no tests, no migration and no EXPLAIN. Hard rule 2 says to start from base_commit, so I did not merge unreviewed branches into it myself."
+}
