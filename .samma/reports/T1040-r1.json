@@ -1,0 +1,16 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1040",
+  "revision": 1,
+  "status": "completed",
+  "summary": "The only CI failure was isolation-tests: test_bookings_workspace.GateAndCardTests.test_pages_render_without_inline_scripts_styles_or_external_assets failed on path '/new' with \"'cdn' unexpectedly found\". The page contained a randomly generated CSRF token (zvr3ocdtcdnpup-...) that happened to include the letters 'cdn'. It is a pre-existing flaky assertion, not caused by the audit change (the page has no CDN reference).\n\nThe fix is test-only: the check now removes the values of hidden inputs (CSRF/form tokens) before looking for 'cdn', so real CDN references are still caught. No production code changed in this revision; the r0 audit changes (complaint/payment keywords, after-hours wording) are untouched.",
+  "changes": ["tests/test_bookings_workspace.py"],
+  "tests": [
+    {"command": "python -m pytest -q tests/test_chat_audit.py tests/test_platform_admin_prospect_audit.py tests/test_bookings_workspace.py", "passed": true, "summary": "55 passed, 99 skipped (database-backed tests skip without Postgres, including the bookings test)", "output_tail": "55 passed, 99 skipped in 1.29s"}
+  ],
+  "findings_addressed": [
+    {"title": "isolation-tests CI failure (test_bookings_workspace cdn assertion)", "action": "fixed", "reason": "Flaky substring match against random CSRF token; token values are now stripped before the 'cdn' check."}
+  ],
+  "blocked_reason": "",
+  "notes": "The fixed bookings test needs Postgres and was skipped locally, so I only checked the token-stripping regex by hand; CI must confirm. The chance of the flake was a few percent per run, so a green rerun alone would not have proved the fix."
+}
