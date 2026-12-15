@@ -252,7 +252,8 @@ def _read_zip(name: str, data: bytes, budget: int, out: list[tuple[str, bytes, s
             budget -= len(payload)
             out.append((info.filename, payload, name))
         if ignored:
-            result.warnings.append(f"{shown}: {ignored} non-text file(s) in the zip were ignored.")
+            # Never name the zip: its filename can carry a contact's name.
+            result.warnings.append(f"{ignored} non-text file(s) in an uploaded zip were ignored.")
     return budget
 
 

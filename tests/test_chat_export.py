@@ -297,6 +297,14 @@ class ZipHandling(unittest.TestCase):
         self.assertEqual(r.skipped, [])
         self.assertTrue(any("3 non-text file(s)" in w for w in r.warnings))
 
+    def test_zip_warning_never_contains_the_zip_filename(self):
+        z = make_zip([("_chat.txt", ANDROID_24), ("IMG-1.jpg", b"\xff\xd8")])
+        r = parse_uploads([("WhatsApp Chat with Alice Smith.zip", z)], business_name="Biz Shop")
+        self.assertTrue(r.warnings)
+        blob = " ".join(r.warnings) + repr(r.skipped)
+        self.assertNotIn("Alice", blob)
+        self.assertNotIn("Smith", blob)
+
     def test_path_traversal_members_are_skipped(self):
         z = make_zip([("../evil.txt", ANDROID_24), ("a/../../evil2.txt", ANDROID_24),
                       ("/abs/evil3.txt", ANDROID_24), ("C:\\evil4.txt", ANDROID_24),

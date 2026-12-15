@@ -183,6 +183,19 @@ class ProspectAuditPageTests(DashboardTestCase):
         self.assertNotIn("Alice", html)
         self.assertNotIn("Smith", html)
 
+    def test_zip_warnings_never_show_the_zip_file_name(self):
+        self.sign_in()
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("_chat.txt", "x")
+            zf.writestr("IMG-1.jpg", b"\xff\xd8")
+        files = _upload_files() + [(io.BytesIO(buf.getvalue()),
+                                    "WhatsApp Chat with Alice Smith.zip")]
+        html = self.upload(files=files).get_data(as_text=True)
+        self.assertIn("non-text file(s) in an uploaded zip were ignored", html)
+        self.assertNotIn("Alice", html)
+        self.assertNotIn("Smith", html)
+
     def test_bad_hours_and_options_are_form_errors_not_500s(self):
         self.sign_in()
         for extra in ({"open_0": "1", "from_0": "18:00", "to_0": "08:00"},
