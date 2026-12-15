@@ -194,3 +194,7 @@
 }
 
 .archived-slot { display: contents; }
+
+/* A customer's emoji reaction, shown under the message it was on (T1035). */
+.bubble-reactions { display: flex; gap: .25rem; margin: .25rem 0 .1rem; }
+.reaction-chip { display: inline-flex; align-items: center; padding: 0 .4rem; min-height: 1.4rem; border-radius: 999px; background: var(--surface); border: 1px solid var(--border); font-size: .95rem; line-height: 1; }

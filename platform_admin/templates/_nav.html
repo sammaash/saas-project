@@ -48,6 +48,7 @@
 {% if owner %}{{ link(url_for('tenant_dashboard.broadcasts', tenant_id=t), 'broadcast', 'Broadcasts', ep.startswith('tenant_dashboard.broadcast'), '', locks.get('broadcasts', '')) }}{% endif %}
 <div class="nav-section">Your business</div>
 {{ link(url_for('tenant_dashboard.tenant_home', tenant_id=t), 'insights', 'Insights', ep == 'tenant_dashboard.tenant_home') }}
+{{ link(url_for('tenant_dashboard.insights_feedback', tenant_id=t), 'insights', 'Customer feedback', ep.startswith('tenant_dashboard.insights_feedback')) }}
 {% if owner %}
 {{ link(url_for('tenant_dashboard.bot_quality', tenant_id=t), 'studio', 'Bot Studio', ep.startswith('tenant_dashboard.bot_quality'), '', locks.get('bot_quality', '')) }}
 {{ link(url_for('tenant_dashboard.whatsapp_connect', tenant_id=t), 'connection', 'WhatsApp connection', ep.startswith('tenant_dashboard.whatsapp')) }}

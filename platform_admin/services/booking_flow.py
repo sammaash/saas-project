@@ -140,6 +140,10 @@ class FlowStep:
     booking: dict[str, Any] | None = None
     #: True only for the confirmation written from a created booking row.
     allow_booking_claims: bool = False
+    #: Which booking message this is, for the confirmations written from a booking row only
+    #: (``booking_confirmation`` / ``booking_reschedule`` / ``booking_cancellation``). Stored on the
+    #: outbound message so reactions to it can be labelled (T1035); it never changes the text.
+    message_key: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1079,7 +1083,7 @@ def _done_step(ctx: FlowContext, row: Mapping[str, Any]) -> FlowStep:
     except Exception as error:  # noqa: BLE001 - the row is what matters; wording degrades
         logger.warning("Booking confirmation lookups failed error=%s", type(error).__name__)
     return FlowStep("done", confirmation_text(row, tz, currency, staff_name), booking=dict(row),
-                    allow_booking_claims=True)
+                    allow_booking_claims=True, message_key="booking_confirmation")
 
 
 # --------------------------------------------------------------------------- limits
@@ -2059,7 +2063,8 @@ def _manage_done_step(ctx: FlowContext, intent: str, row: Mapping[str, Any],
     if intent == "cancel" and row.get("status") == "cancelled":
         text = (f"Your {service} appointment on {date_label(start)} at {start:%H:%M} has been "
                 f"cancelled. Reference: {ref}.")
-        return FlowStep("done", text, booking=dict(row), allow_booking_claims=True)
+        return FlowStep("done", text, booking=dict(row), allow_booking_claims=True,
+                        message_key="booking_cancellation")
     previous = row.get("rescheduled_from_start_at")
     if previous is None and old_start:
         try:
@@ -2072,7 +2077,8 @@ def _manage_done_step(ctx: FlowContext, intent: str, row: Mapping[str, Any],
         text = (f"Your {service} appointment has been rescheduled from {date_label(old)} at "
                 f"{old:%H:%M} to {date_label(start)} at {start:%H:%M}"
                 f"{f' with {who}' if who else ''}. Reference: {ref}.")
-        return FlowStep("done", text, booking=dict(row), allow_booking_claims=True)
+        return FlowStep("done", text, booking=dict(row), allow_booking_claims=True,
+                        message_key="booking_reschedule")
     return FlowStep("unavailable", "I couldn't confirm that change, so please check with our team "
                     "before relying on it. Reply \"talk to a person\" and they will help.")
 

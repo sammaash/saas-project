@@ -168,6 +168,7 @@ def build_timeline(
     events: list[dict[str, Any]] | None = None,
     extra_chips: list[dict[str, Any]] | None = None,
     event_labels: dict[str, str] | None = None,
+    reactions: dict[str, list[str]] | None = None,
 ) -> list[dict[str, Any]]:
     """Messages, control events and record chips in time order, with day separators.
 
@@ -185,6 +186,8 @@ def build_timeline(
             "outbound": outbound, "sender": sender_tag(message) if outbound else "",
             "sender_type": message.get("sender_type"), "text": body_text(message),
             "time": clock(at, zone), "state": delivery_state(message),
+            # The customer's emoji reactions to this message (T1035), shown under it.
+            "reactions": (reactions or {}).get(str(message.get("id") or ""), []),
         })
     floor = items[0]["at"] if items else None
     labels = event_labels or {}

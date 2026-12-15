@@ -864,6 +864,20 @@ def inbox_signature(
                 (conversation_id,),
             )
             parts.extend(str(value) for value in cursor.fetchone())
+            # A customer reaction (T1035) shows under its message, so a new, changed or removed one
+            # must change this marker. Only once migration 0067 is applied; the marker is unchanged
+            # until then, and while no reaction exists for the chat.
+            cursor.execute("select to_regclass('public.message_reactions') is not null")
+            if cursor.fetchone()[0]:
+                cursor.execute(
+                    "select count(*), coalesce(max(updated_at), 'epoch'::timestamptz) "
+                    "from public.message_reactions "
+                    "where conversation_id = %s and tenant_id = app.current_tenant_id()",
+                    (conversation_id,),
+                )
+                reactions = cursor.fetchone()
+                if reactions[0]:
+                    parts.extend(["r"] + [str(value) for value in reactions])
     return hashlib.sha256("|".join(parts).encode()).hexdigest()[:16]
 
 
