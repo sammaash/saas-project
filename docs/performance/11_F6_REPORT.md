@@ -60,3 +60,12 @@ PDF byte for byte with reportlab's `invariant` mode on. The export code is untou
 - **Cursors are not signed.** The cursor only carries sort-key values and every query stays tenant-scoped, so a hand-made, well-formed cursor can only move the window inside rows the admin may already see. The contract is now "malformed cursor -> 400"; a test covers a forged well-formed cursor (200, no other-tenant rows).
 - **Exports:** the .xlsx test freezes the clocks the format depends on and compares the whole archive as raw bytes; the PDF is raw-byte compared with reportlab's `invariant` mode.
 - **Owner decisions still open (need a migration, which this task forbids):** push the keyset/limit into `app.platform_list_tenants` and `app.platform_list_operational_alerts` (removes the 1,000-alert cap and makes those two queries DB-bounded); and, if wanted, fold the tenant-side limit/offset catalogue helper (T1027, must stay unchanged here) and `saas/paging.py` into one helper in a follow-up.
+
+## Owner waiver (2026-12-15)
+
+The owner waived, for T1031 only: the 1,000-row cap on operational alerts; acceptance criterion 5
+(in-database bound) for the businesses and alerts lists; and the "reuse the tenant-side paging helper"
+constraint. These move to a follow-up task allowed one additive migration (cursor/limit parameters on
+`app.platform_list_tenants` and `app.platform_list_operational_alerts`, old signatures kept; no alert cap;
+one shared page-size rule in `saas/paging.py`). Criterion 5 holds as delivered for customers, messages,
+catalogue and quotations.
