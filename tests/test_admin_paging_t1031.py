@@ -224,7 +224,7 @@ class BudgetTests(PagingCase):
         page = self.under_budget(f"/tenants/{self.tenant}/customers",
                                  rows_marker=r"/customers/[0-9a-f-]{36}\"><strong>")
         self.assertIn('rel="next"', page)
-        self.assertIn(f"{SEED_CUSTOMERS + 1} customers total", page)  # the total is still shown
+        self.assertIn(f"{paging.count_label(SEED_CUSTOMERS + 1)} customers total", page)  # capped total ("10,000+")
         # Search runs over the whole table, not the visible page.
         found = self.under_budget(f"/tenants/{self.tenant}/customers?search=Fake+Customer+19999")
         self.assertIn("Fake Customer 19999", found)
