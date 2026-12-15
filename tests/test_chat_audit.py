@@ -102,7 +102,7 @@ class KnownAnswersMamaNjeriCakes(unittest.TestCase):
         self.assertEqual([f["key"] for f in rec["features"]],
                          ["ai_24_7", "catalogue", "quotations", "follow_ups"])
         self.assertEqual(self.r["volume"]["estimated_ai_replies_per_month"], 510)
-        self.assertIn("4 of 4 after-hours questions waited until morning",
+        self.assertIn("4 questions came in after hours: all waited until the next opening; 2 waited more than 24 hours (counted as missed); 2 never answered",
                       rec["features"][0]["reason"])
         for f in rec["features"]:                       # every item cites its metric
             self.assertTrue(f["metric"] and f["value"] and f["reason"])
@@ -196,7 +196,7 @@ class KnownAnswersNormalisedHistory(unittest.TestCase):
         self.assertEqual(rec["plan"]["name"], "Growth")
         self.assertEqual([f["key"] for f in rec["features"]],
                          ["ai_24_7", "catalogue", "quotations", "follow_ups"])
-        self.assertIn("225 of 231 after-hours questions waited until morning",
+        self.assertIn("231 questions came in after hours: 225 waited until the next opening;",
                       rec["features"][0]["reason"])
 
     def test_heat_grid_and_hours_add_up(self):
@@ -321,8 +321,8 @@ class Topics(unittest.TestCase):
         self.assertEqual(table["delivery"], {"deliver", "delivery", "location", "where are you", "wapi", "mko wapi"})
         self.assertEqual(table["booking"], {"book", "appointment", "slot", "available", "nafasi"})
         self.assertEqual(table["hours"], {"open", "close", "hours", "saa ngapi"})
-        self.assertEqual(table["payment"], {"mpesa", "m-pesa", "till", "paybill", "lipa"})
-        self.assertEqual(table["complaint"], {"late", "wrong", "bad", "refund", "complain", "mbaya"})
+        self.assertTrue({"mpesa", "m-pesa", "till", "paybill", "lipa"} <= table["payment"])   # T1040 adds more
+        self.assertTrue({"late", "wrong", "bad", "refund", "complain", "mbaya"} <= table["complaint"])
 
     def test_word_boundaries(self):
         for text in ("a customer wrote", "ordering soon", "the platelet", "it is bookish",
@@ -378,7 +378,7 @@ class Recommendations(unittest.TestCase):
         self.assertIn("ai_24_7", keys)                   # 1 of 4 after hours = 25 %
         self.assertNotIn("ai_24_7", self.feature_keys(night + self.answered(4, "hello")))
         r = run(night + self.answered(3, "hello"))
-        self.assertIn("1 of 1 after-hours questions waited until morning",
+        self.assertIn("1 question came in after hours: it waited until the next opening; 0 waited more than 24 hours (counted as missed); 0 never answered",
                       r["recommendation"]["features"][0]["reason"])
         missed = [msg("m", "customer", "2025-11-03 10:00")]
         self.assertIn("ai_24_7", self.feature_keys(missed + self.answered(5, "hello")))      # 1/6 = 16.7 % >= 15
@@ -543,3 +543,46 @@ class Fixtures(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TopicKeywordFixesT1040(unittest.TestCase):
+    def topics(self, text):
+        m = [msg("a", "customer", "2025-11-03 10:00", text), msg("a", "business", "2025-11-03 10:01", "ok")]
+        rows = run(m)["topics"]["rows"] if "rows" in run(m).get("topics", {}) else run(m)["topics"]
+        return {r["key"]: r for r in rows if r["turns"]}
+
+    def test_complaint_lines(self):
+        for line in ("The brake pads you sent yesterday doesn't fit my Toyota Vitz",
+                     "Delivery bado haijafika, it's been 2 days",
+                     "Mbona hamjibu? I've been waiting since morning",
+                     "The part is damaged", "Item imeharibika", "I want to exchange it"):
+            self.assertIn("complaint", self.topics(line), line)
+
+    def test_no_overbroad_complaint_or_payment(self):
+        for line in ("bado", "waiting", "pole", "ok"):
+            self.assertEqual(self.topics(line), {}, line)
+
+    def test_payment_lines_and_code_stays_redacted(self):
+        self.assertIn("payment", self.topics("Ok nataka. How do I pay?"))
+        self.assertIn("order", self.topics("Ok nataka. How do I pay?"))
+        t = self.topics("QK7XYZ12AB Confirmed. Ksh5,000.00 paid to SHOP NAME.")
+        self.assertIn("payment", t)
+        for ex in t["payment"]["examples"]:
+            self.assertNotIn("QK7XYZ12AB", ex["text"])
+
+    def test_ksh_amount_alone_is_not_payment(self):
+        for line in ("Ksh5,000 for the brake pads?", "Is it Ksh 5000 or less?",
+                     "Appointment confirmed. Ksh500 deposit"):
+            self.assertNotIn("payment", self.topics(line), line)
+
+    def test_mpesa_confirmation_shape_is_payment(self):
+        t = self.topics("QK7XYZ12AB Confirmed. Ksh5,000.00 sent to SHOP NAME.")
+        self.assertIn("payment", t)
+        for ex in t["payment"]["examples"]:
+            self.assertNotIn("QK7XYZ12AB", ex["text"])
+
+    def test_after_hours_sentence_separates_three_numbers(self):
+        self.assertEqual(
+            ca._after_hours_sentence(28, 28, 8, 1),
+            "28 questions came in after hours: all waited until the next opening; "
+            "8 waited more than 24 hours (counted as missed); 1 never answered")

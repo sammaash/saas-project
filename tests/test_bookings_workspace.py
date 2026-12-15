@@ -855,7 +855,11 @@ class GateAndCardTests(WorkspaceCase):
                 page = self.html(response)
                 self.assertIsNone(re.search(r"<script(?![^>]*\bsrc=)", page))
                 self.assertIsNone(re.search(r"\sstyle=|\son[a-z]+=", page))
-                self.assertNotIn("cdn", page.lower())
+                # Random CSRF tokens can contain "cdn" by chance, so blank only those inputs
+                # (either attribute order); any other hidden value is still scanned.
+                without_tokens = re.sub(
+                    r'<input\b(?=[^>]*\bname="csrf_token")[^>]*>', "<input>", page)
+                self.assertNotIn("cdn", without_tokens.lower())
                 self.assertIn('class="subnav"', page)
                 self.assertIn(">Calendar<", page)
                 self.assertIn(">List<", page)

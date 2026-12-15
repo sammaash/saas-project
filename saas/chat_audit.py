@@ -64,9 +64,26 @@ TOPIC_RULES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
                                           "wapi", "mko wapi")),
     ("booking", "Booking", ("book", "appointment", "slot", "available", "nafasi")),
     ("hours", "Opening hours", ("open", "close", "hours", "saa ngapi")),
-    ("payment", "Payment", ("mpesa", "m-pesa", "till", "paybill", "lipa")),
-    ("complaint", "Complaint", ("late", "wrong", "bad", "refund", "complain", "mbaya")),
+    ("payment", "Payment", ("mpesa", "m-pesa", "till", "paybill", "lipa",
+                            "pay", "paid", "payment", "how do i pay", "how to pay",
+                            "send money", "nitume pesa", "nikutumie pesa", "tuma pesa",
+                            "account number")),
+    ("complaint", "Complaint", ("late", "wrong", "bad", "refund", "complain", "mbaya",
+                                "doesn't fit", "doesnt fit", "does not fit", "not fit",
+                                "don't fit", "do not fit",
+                                "not arrived", "hasn't arrived", "haven't arrived",
+                                "has not arrived", "have not arrived", "haijafika",
+                                "hazijafika", "still waiting", "been waiting", "waiting since",
+                                "hamjibu", "mbona hamjibu", "hujibu", "hamjajibu",
+                                "broken", "faulty", "damaged", "spoilt", "imeharibika", "mbovu",
+                                "return", "exchange", "disappointed")),
 )
+# Extra regex shapes per topic (M-Pesa confirmation messages: "<code> Confirmed." / "Ksh5,000").
+TOPIC_EXTRA_REGEX: dict[str, tuple[str, ...]] = {
+    # One shape only: an M-Pesa code (upper-case, with a digit) + "Confirmed" + a Ksh amount in
+    # the same message. A plain "Ksh5,000" price or quote is not a payment.
+    "payment": (r"(?-i:\b(?=[A-Z0-9]*\d)[A-Z0-9]{8,12})\s+confirmed\b[\s\S]{0,200}?\bksh\.?\s?\d",),
+}
 # Words that point to a quotation need (not a topic row: used by the Quotations recommendation).
 QUOTE_KEYWORDS = ("quote", "quotation", "bulk", "wholesale", "custom")
 # Topics that show buying intent (revenue at risk) and topics that make a message a question.
@@ -83,11 +100,20 @@ def default_hours() -> dict[int, tuple[time, time] | None]:
 
 
 def _compile(keywords: Iterable[str]) -> re.Pattern[str]:
-    parts = [r"\s+".join(re.escape(w) for w in kw.split()) for kw in keywords]
+    parts = [r"\s+".join(re.escape(w).replace("'", "['\u2019]") for w in kw.split())
+             for kw in keywords]
     return re.compile(r"(?<!\w)(?:" + "|".join(parts) + r")(?!\w)", re.IGNORECASE)
 
 
-_TOPIC_PATTERNS = {key: _compile(words) for key, _label, words in TOPIC_RULES}
+def _compile_topic(key: str, words: Iterable[str]) -> re.Pattern[str]:
+    base = _compile(words).pattern
+    extra = TOPIC_EXTRA_REGEX.get(key, ())
+    if extra:
+        base = "(?:" + base + "|" + "|".join(extra) + ")"
+    return re.compile(base, re.IGNORECASE)
+
+
+_TOPIC_PATTERNS = {key: _compile_topic(key, words) for key, _label, words in TOPIC_RULES}
 _TOPIC_LABELS = {key: label for key, label, _words in TOPIC_RULES}
 _QUOTE_PATTERN = _compile(QUOTE_KEYWORDS)
 
@@ -469,6 +495,17 @@ def _plan_views(rows: Sequence[Mapping[str, Any]]) -> list[_Plan]:
     return sorted(out, key=lambda p: (p.price, p.code))
 
 
+def _after_hours_sentence(came: int, waited: int, late: int, never: int) -> str:
+    """Distinguish three different numbers: came in after hours, waited more than 24 h
+    (counted as missed), never answered."""
+    q = "question" if came == 1 else "questions"
+    wait_part = ("it waited until the next opening" if came == 1 and waited == came
+                 else "all waited until the next opening" if waited == came
+                 else f"{waited} waited until the next opening")
+    return (f"{came} {q} came in after hours: {wait_part}; "
+            f"{late} waited more than 24 hours (counted as missed); {never} never answered")
+
+
 def _recommend(summary: Mapping[str, Any], metrics: Mapping[str, Any], volume: Mapping[str, Any],
                plan_rows: Sequence[Mapping[str, Any]], settings: AuditSettings,
                turns: Sequence[_Turn], turn_topics: Sequence[set[str]]) -> dict[str, Any]:
@@ -491,9 +528,11 @@ def _recommend(summary: Mapping[str, Any], metrics: Mapping[str, Any], volume: M
                   or summary["missed_percent"] >= MISSED_SHARE * 100):
         bits = []
         if after_n:
-            bits.append(f"{waited} of {after_n} after-hours questions waited until morning")
-            if summary["after_hours_unanswered"]:
-                bits.append(f"{summary['after_hours_unanswered']} of them were never answered")
+            tz = ZoneInfo(settings.timezone)
+            late = sum(1 for t in turns if not t.answered
+                       and not _is_open(settings.hours, t.start.astimezone(tz)))
+            bits.append(_after_hours_sentence(after_n, waited, late,
+                                              summary["after_hours_unanswered"]))
         bits.append(f"{summary['missed']} of {total} customer questions "
                     f"({summary['missed_percent']}%) were missed")
         add("ai_24_7", "24/7 AI replies", "after_hours_percent / missed_percent",

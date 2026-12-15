@@ -84,7 +84,7 @@
     <tr><td>1 hour</td><td>{{ r.within_1_hour.count }}</td><td>{{ r.within_1_hour.percent }}%</td></tr>
     <tr><td>the same day</td><td>{{ r.same_day.count }}</td><td>{{ r.same_day.percent }}%</td></tr>
   </table>
-  {% if s.after_hours_turns %}<p>{{ s.after_hours_waited }} of {{ s.after_hours_turns }} after-hours questions waited until morning{% if s.after_hours_unanswered %} ({{ s.after_hours_unanswered }} never answered){% endif %}.</p>{% endif %}
+  {% if s.after_hours_turns %}<p>{{ s.after_hours_turns }} question{{ '' if s.after_hours_turns == 1 else 's' }} came in after hours: {% if s.after_hours_waited == s.after_hours_turns %}{{ 'it' if s.after_hours_turns == 1 else 'all' }} waited until the next opening{% else %}{{ s.after_hours_waited }} waited until the next opening{% endif %}; {{ r.after_hours.missed }} waited more than 24 hours (counted as missed); {{ s.after_hours_unanswered }} never answered.</p>{% endif %}
 </section>
 
 <section class="card" data-missed>
