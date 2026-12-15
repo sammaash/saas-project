@@ -37,12 +37,12 @@
 {% macro thread_row(thread) %}
 <li>
   <a class="chat-row ind-{{ thread.indicator }}{{ ' active' if selected and selected.id == thread.id }}{{ ' has-unread' if thread.unread }}"
-     href="{{ url_for('tenant_dashboard.inbox_conversation', tenant_id=g.tenant_id, conversation_id=thread.id, q=search, status=status, view=view) }}"
+     href="{{ url_for('tenant_dashboard.inbox_conversation', tenant_id=g.tenant_id, conversation_id=thread.id, q=search, status=status, view=view, temp=temp, sort=sort) }}"
      data-thread-id="{{ thread.id }}"{% if selected and selected.id == thread.id %} aria-current="true"{% endif %}>
     <span class="avatar" aria-hidden="true">{{ thread.initials }}</span>
     <span class="thread-main">
       <span class="thread-top">
-        <span class="thread-name">{{ thread.display_name }}</span>
+        <span class="thread-name">{{ thread.display_name }}{% if thread.lead_temperature %} <span class="lead-temp lead-{{ thread.lead_temperature }}" title="Lead score {{ thread.lead_score }}">{{ thread.lead_temperature|capitalize }}</span>{% endif %}</span>
         <span class="thread-time">{{ thread.time_label }}</span>
       </span>
       <span class="thread-bottom">
@@ -61,6 +61,13 @@
       {% for chip in chips %}
       <a class="chip{{ ' active' if active_chip == chip.key }}" href="{{ url_for('tenant_dashboard.inbox', tenant_id=g.tenant_id, q=search, **chip.params) }}"{% if active_chip == chip.key %} aria-current="true"{% endif %}>{{ chip.label }}{% if chip.key == 'unread' and unread_total %} <span class="chip-count">{{ unread_total }}<span class="sr-only"> waiting</span></span>{% endif %}</a>
       {% endfor %}
+      {% if lead_state == 'on' %}
+      <span class="chip-sep" role="separator" aria-hidden="true"></span>
+      <a class="chip{{ ' active' if sort == 'hot' }}" data-lead-sort href="{{ url_for('tenant_dashboard.inbox', tenant_id=g.tenant_id, q=search, status=status, view=view, temp=temp, sort=None if sort == 'hot' else 'hot') }}"{% if sort == 'hot' %} aria-current="true"{% endif %}>Hot first</a>
+      {% for key, label in (('hot', 'Hot'), ('warm', 'Warm'), ('cold', 'Cold')) %}
+      <a class="chip{{ ' active' if temp == key }}" data-lead-filter="{{ key }}" href="{{ url_for('tenant_dashboard.inbox', tenant_id=g.tenant_id, q=search, status=status, view=view, sort=sort, temp=None if temp == key else key) }}"{% if temp == key %} aria-current="true"{% endif %}>{{ label }}</a>
+      {% endfor %}
+      {% endif %}
 {%- elif region == "archived" -%}
     {% if active_chip == 'archived' %}
     <a class="archived-row" href="{{ url_for('tenant_dashboard.inbox', tenant_id=g.tenant_id, q=search) }}">{{ icon('back') }}<span>Back to all chats</span></a>

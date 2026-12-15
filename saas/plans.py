@@ -44,9 +44,10 @@ AUTOMATIONS = "automations"
 BOOKING_ADVANCED = "booking_advanced"
 BOT_QUALITY = "bot_quality"
 BOT_QUALITY_COMPARE = "bot_quality_compare"
+LEAD_QUALIFICATION = "lead_qualification"
 
 GATED_FEATURES = (QUOTATIONS, MESSAGE_TEMPLATES, BROADCASTS, AUTOMATIONS, BOOKING_ADVANCED,
-                  BOT_QUALITY, BOT_QUALITY_COMPARE)
+                  BOT_QUALITY, BOT_QUALITY_COMPARE, LEAD_QUALIFICATION)
 
 #: Features every plan has (documented so the matrix test covers them).
 OPEN_FEATURES = ("inbox", "handover", "enquiries", "customers", "bot_studio", "whatsapp_connect",
@@ -87,14 +88,14 @@ PLAN_DEFINITIONS: dict[str, dict[str, Any]] = {
     "growth": {
         "name": "Growth", "monthly_price": 7500,
         "features": [QUOTATIONS, MESSAGE_TEMPLATES, BROADCASTS, AUTOMATIONS, BOOKING_ADVANCED,
-                     BOT_QUALITY],
+                     BOT_QUALITY, LEAD_QUALIFICATION],
         "limits": {AI_REPLIES: 5000, SEATS: 5, CATALOGUE_PRODUCTS: 500, BOOKING_SPECIALISTS: 5,
                    BOOKINGS: UNLIMITED, BROADCAST_RECIPIENTS: 2000},
     },
     "business": {
         "name": "Business", "monthly_price": 18000,
         "features": [QUOTATIONS, MESSAGE_TEMPLATES, BROADCASTS, AUTOMATIONS, BOOKING_ADVANCED,
-                     BOT_QUALITY, BOT_QUALITY_COMPARE],
+                     BOT_QUALITY, BOT_QUALITY_COMPARE, LEAD_QUALIFICATION],
         "limits": {AI_REPLIES: 15000, SEATS: 15, CATALOGUE_PRODUCTS: UNLIMITED,
                    BOOKING_SPECIALISTS: 15, BOOKINGS: UNLIMITED, BROADCAST_RECIPIENTS: 10000},
     },
@@ -105,6 +106,7 @@ FEATURE_LABELS = {
     QUOTATIONS: "Quotations", MESSAGE_TEMPLATES: "Message templates", BROADCASTS: "Broadcasts",
     AUTOMATIONS: "Automations", BOOKING_ADVANCED: "Advanced booking tools",
     BOT_QUALITY: "Bot quality", BOT_QUALITY_COMPARE: "Bot quality comparison",
+    LEAD_QUALIFICATION: "Lead qualification",
 }
 
 

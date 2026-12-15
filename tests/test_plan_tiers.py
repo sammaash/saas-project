@@ -248,7 +248,7 @@ GATED_ROUTES = {
                         ("GET", f"/bot-quality/evaluations/{U}")],
     plans.BOT_QUALITY_COMPARE: [("GET", "/bot-quality/compare")],
 }
-OPEN_PAGES = ["/inbox", "/enquiries", "/catalogue", "/handovers", "/settings", "/whatsapp",
+OPEN_PAGES = ["/insights/response-times", "/inbox", "/enquiries", "/catalogue", "/handovers", "/settings", "/whatsapp",
               "/automations", "/bookings", "/bookings/list", "/bookings/services",
               "/bookings/team", "/bookings/settings", "/insights/feedback"]
 OPEN_POSTS = ["/automations/booking_confirmation/settings",
@@ -357,7 +357,7 @@ OPEN_ENDPOINTS = [
         "enquiries", "handovers", "home", "inbox", "inbox_consent", "inbox_conversation", "inbox_fragment",
         "inbox_reply", "inbox_set_attention", "inbox_set_mode", "inbox_template",
         "inbox_template_send", "inbox_updates", "insights_feedback", "insights_feedback_prompt",
-        "settings", "tenant_home", "whatsapp_connect",
+        "response_times", "settings", "tenant_home", "whatsapp_connect",
         "whatsapp_connect_complete", "whatsapp_connect_resume", "whatsapp_connect_start")
 ]
 

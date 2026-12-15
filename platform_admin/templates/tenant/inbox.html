@@ -34,6 +34,8 @@
       <input id="chat-search" type="search" name="q" value="{{ search or '' }}" placeholder="Search name, number or message" autocomplete="off">
       {% if view %}<input type="hidden" name="view" value="{{ view }}">{% endif %}
       {% if status %}<input type="hidden" name="status" value="{{ status }}">{% endif %}
+      {% if temp %}<input type="hidden" name="temp" value="{{ temp }}">{% endif %}
+      {% if sort %}<input type="hidden" name="sort" value="{{ sort }}">{% endif %}
     </form>
     <nav class="chips" aria-label="Filter chats">
       {{ regions.chips }}
@@ -46,8 +48,8 @@
       {{ regions.list }}
       {% if total > page * page_size or page > 1 %}
       <nav class="inbox-pager" aria-label="Chat pages">
-        {% if page > 1 %}<a href="{{ url_for('tenant_dashboard.inbox', tenant_id=g.tenant_id, q=search, status=status, view=view, page=page - 1) }}">&larr; Newer</a>{% endif %}
-        {% if total > page * page_size %}<a href="{{ url_for('tenant_dashboard.inbox', tenant_id=g.tenant_id, q=search, status=status, view=view, page=page + 1) }}">Older &rarr;</a>{% endif %}
+        {% if page > 1 %}<a href="{{ url_for('tenant_dashboard.inbox', tenant_id=g.tenant_id, q=search, status=status, view=view, temp=temp, sort=sort, page=page - 1) }}">&larr; Newer</a>{% endif %}
+        {% if total > page * page_size %}<a href="{{ url_for('tenant_dashboard.inbox', tenant_id=g.tenant_id, q=search, status=status, view=view, temp=temp, sort=sort, page=page + 1) }}">Older &rarr;</a>{% endif %}
       </nav>
       {% endif %}
     </div>
@@ -106,6 +108,47 @@
           {% else %}<li class="muted">No bookings yet.</li>{% endfor %}
         </ul>
         {% endif %}
+        {% if lead_state == 'on' %}
+        {% set lead = chat.lead %}
+        <details class="lead-info" data-lead="on"{{ ' open' if lead and lead.temperature == 'hot' }}>
+          <summary>Lead qualification</summary>
+          {% if lead %}
+          <dl class="kv">
+            <dt>Score</dt><dd>{{ lead.score }} / 100</dd>
+            <dt>Temperature</dt><dd><span class="lead-temp lead-{{ lead.temperature }}">{{ lead.temperature_label }}</span></dd>
+            <dt>Stage</dt><dd>{{ lead.stage_label }}{% if lead.stage_manual %} <span class="muted">(set by hand)</span>{% endif %}</dd>
+          </dl>
+          <h3>Why this score</h3>
+          <ul class="lead-reasons">{% for reason in lead.reasons %}<li>{{ reason }}</li>{% endfor %}</ul>
+          <h3>What the customer said</h3>
+          {% if lead.fact_rows %}
+          <dl class="lead-facts">
+            {% for fact in lead.fact_rows %}<dt>{{ fact.label }}</dt><dd>{{ fact.value }}<blockquote class="lead-quote">&ldquo;{{ fact.quote }}&rdquo;</blockquote></dd>{% endfor %}
+          </dl>
+          {% else %}<p class="muted">Nothing specific yet. A detail appears only with the customer&rsquo;s own words.</p>{% endif %}
+          {% else %}
+          <p class="muted">Not scored yet. A score appears after the next background check.</p>
+          {% endif %}
+          {% if customer %}
+          <form method="post" class="lead-stage-form" action="{{ url_for('tenant_dashboard.inbox_lead_stage', tenant_id=g.tenant_id, customer_id=customer.id) }}">
+            {{ csrf_field() }}
+            <input type="hidden" name="conversation_id" value="{{ selected.id }}">
+            <label for="lead-stage">Stage</label>
+            <select id="lead-stage" name="stage">
+              {% for key, label in lead_stages %}<option value="{{ key }}"{{ ' selected' if lead and lead.stage == key }}>{{ label }}</option>{% endfor %}
+              <option value="auto">Automatic (let the rules decide)</option>
+            </select>
+            <button type="submit" class="button small secondary">Save stage</button>
+          </form>
+          {% endif %}
+        </details>
+        {% elif lead_state == 'locked' %}
+        <details class="lead-info" data-lead="locked">
+          <summary>Lead qualification</summary>
+          <p data-plan-upgrade="lead_qualification">{{ icon('lock') }} <strong>Available on {{ lead_required_plan }}</strong></p>
+          <p class="muted">Lead scores, the facts customers state and why each lead is hot or cold come with the {{ lead_required_plan }} plan. Nothing is lost: your chats work as before.</p>
+        </details>
+        {% else %}
         <details class="lead-info">
           <summary>Lead qualification</summary>
           <dl class="kv">
@@ -115,6 +158,7 @@
           </dl>
           <p class="muted">No scoring engine is connected yet; nothing here is estimated or invented.</p>
         </details>
+        {% endif %}
         {% if customer %}<p><a href="{{ url_for('tenant_dashboard.customer_detail', tenant_id=g.tenant_id, customer_id=customer.id) }}">Open the full customer page</a></p>{% endif %}
       </div>
     </aside>

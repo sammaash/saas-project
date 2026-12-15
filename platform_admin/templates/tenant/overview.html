@@ -39,6 +39,18 @@
 {% endif %}
 {% endif %}
 
+{% if reply_times is not none %}
+<div class="card" aria-label="Reply times" id="reply-times-card">
+  <div class="card-head"><h2>Reply times</h2><a href="{{ url_for('tenant_dashboard.response_times', tenant_id=t) }}">See details</a></div>
+  {% if reply_times.text %}
+  <p>{{ reply_times.text }}</p>
+  <p class="muted">Last 7 days{% if reply_times.ai.total.unanswered or reply_times.staff.total.unanswered %}; {{ reply_times.ai.total.unanswered + reply_times.staff.total.unanswered }} not answered in time{% endif %}.</p>
+  {% else %}
+  <p class="muted">No customer replies to measure in the last 7 days.</p>
+  {% endif %}
+</div>
+{% endif %}
+
 {% if today_bookings is not none %}
 <div class="card" aria-label="Today's bookings">
   <div class="card-head"><h2>Today's bookings</h2><a href="{{ url_for('tenant_dashboard.bookings_home', tenant_id=t) }}">Open calendar</a></div>

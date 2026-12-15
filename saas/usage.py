@@ -29,6 +29,10 @@ AI_REPLIES = "ai_replies"
 BROADCAST_RECIPIENTS = "broadcast_recipients"
 BOOKINGS = "bookings"
 METRICS = (AI_REPLIES, BROADCAST_RECIPIENTS, BOOKINGS)
+#: A usage KIND that is logged but is not one of the metered plan limits (T1036, migration 0068):
+#: one row per lead-qualification AI call. Never part of METRICS, so it is never summed against
+#: the AI-reply allowance and never shown on the usage card.
+LEAD_EXTRACTIONS = "lead_extractions"
 #: metric -> the plan limit key it is measured against.
 LIMIT_FOR_METRIC = {AI_REPLIES: plans.AI_REPLIES, BROADCAST_RECIPIENTS: plans.BROADCAST_RECIPIENTS,
                     BOOKINGS: plans.BOOKINGS}
@@ -98,7 +102,7 @@ def record_in(cursor: Any, metric: str, event_key: str, *, at: datetime | None =
               qty: int = 1) -> bool:
     """Count one event inside an open tenant transaction. True when newly counted, False when
     this ``event_key`` was already counted. Raises on database errors (see ``record``)."""
-    if metric not in METRICS:
+    if metric not in METRICS and metric != LEAD_EXTRACTIONS:
         raise KeyError(f"unknown usage metric: {metric}")
     if not event_key:
         raise ValueError("event_key is required for exactly-once counting")

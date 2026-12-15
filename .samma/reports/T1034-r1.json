@@ -1,0 +1,59 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1034",
+  "revision": 1,
+  "status": "completed",
+  "summary": "Revision 1 fixes the three review findings in platform_admin/services/response_times.py; nothing else changed.\n\n1) Timing: each message's time is now chosen by direction. Customer messages use received_at; assistant/staff replies use created_at (the time the reply was recorded for sending). The range filter, ordering and the wait calculation all use that time. Note: in the schema received_at is NOT NULL (default now()), so it is never null on outbound rows, but it can differ from created_at; the new DB test gives an outbound row a received_at two hours off and checks the 17 s wait is still measured from created_at.\n\n2) Failed replies: a reply counts as answered only when provider_message_id is set AND delivery_status is not 'failed'. New DB test: a reply with a provider id and delivery_status='failed' stays unanswered.\n\n3) Fixed 24 h lookback removed. For every conversation with a customer message in the range, the query finds the send time of its last real reply (delivered assistant/staff, not template/automation) before the range and reads messages from that point on. A customer turn left open for any length of time before the range keeps its true start, so later in-range messages are not counted as a new turn; the turn is outside the range and is left out. New DB test: turn opened 10 days before a 7-day range, more messages inside the range, reply inside the range: no in-range turn is produced.",
+  "changes": [
+    ".samma/screenshots/T1034/biz_overview.png",
+    ".samma/screenshots/T1034/biz_response_times.png",
+    "platform_admin/routes/__init__.py",
+    "platform_admin/routes/tenant_dashboard.py",
+    "platform_admin/services/response_times.py",
+    "platform_admin/templates/tenant/overview.html",
+    "platform_admin/templates/tenant/response_times.html",
+    "platform_admin/templates/tenant_overview.html",
+    "scripts/ui_screenshots.py",
+    "tests/test_plan_tiers.py",
+    "tests/test_response_times.py",
+    "tests/test_saas_response_times_isolation.py"
+  ],
+  "tests": [
+    {
+      "command": "python -m unittest tests.test_saas_isolation tests.test_response_times tests.test_saas_response_times_isolation tests.test_plan_tiers",
+      "passed": true,
+      "summary": "132 tests OK (34 in the T1034 modules, incl. 3 new DB tests that fail on the r0 code)",
+      "output_tail": "Ran 132 tests in 21.361s\n\nOK"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p 'test_*.py'  (PG16 local, migrated + seeded)",
+      "passed": false,
+      "summary": "Ran 3984 tests, 13 errors, 35 skipped, 4 failures. The 13 errors are throwaway-cluster migration tests whose initdb refuses to run as root in this sandbox (same as r0, unrelated to T1034). The 4 failures were test_saas_isolation row-count checks (2 != 1) caused by the 60,000-message EXPLAIN seed I had added to the same database (an extra tenant_channels row); I deleted the seed and re-ran test_saas_isolation: it passes (see first command). Lines starting 'FAIL: Current database ...' in the log are expected output of identity-check tests, not failures.",
+      "output_tail": "Ran 3984 tests in 604.865s\n\nFAILED (failures=4, errors=13, skipped=35)"
+    }
+  ],
+  "findings_addressed": [
+    {
+      "title": "Outbound reply timing appears to use received_at instead of created_at",
+      "action": "fixed",
+      "reason": "Outbound replies are now timed by created_at, customer messages by received_at, in the select, range filter and ordering. DB test with a divergent outbound received_at added. (received_at is NOT NULL in the schema, so the null case cannot occur.)"
+    },
+    {
+      "title": "Failed replies with provider_message_id can be counted as answered",
+      "action": "fixed",
+      "reason": "Answered now requires provider_message_id is not null and delivery_status is distinct from 'failed' (same predicate as degraded.py). DB test added."
+    },
+    {
+      "title": "24-hour lookback can create false turns at the start of a period",
+      "action": "fixed",
+      "reason": "LOOKBACK removed; messages are read from the conversation's last real reply before the range, so an old open turn keeps its true start. DB boundary test added (turn opened 10 days before the range)."
+    },
+    {
+      "title": "Independent review did not pass",
+      "action": "fixed",
+      "reason": "All three major findings addressed above; tests re-run."
+    }
+  ],
+  "blocked_reason": "",
+  "notes": "EXPLAIN ANALYZE of the main message query, 90-day range, local PG16, one tenant with 60,000 messages / 6,000 conversations, run as app_backend with RLS: Execution Time ~306 ms (whole service call 0.62 s). Plan: Sort <- Nested Loop Anti Join (automation exclusions) <- Hash Join conversations <- Nested Loop from the 'active' CTE (HashAggregate over Seq Scan on messages, filter received_at range, 30,000 of 60,000 rows) with a per-conversation SubPlan for the last-reply anchor: Index Scan using messages_dispatch_identity_key (tenant_id, conversation_id ...), 60,000 loops, ~0 rows each. Handover query unchanged (index scan on handover_requests).\nMISSING INDEXES (no migration added, as instructed): public.messages has no (tenant_id, received_at) index, so the 'active conversations' range step seq-scans (or uses messages_tenant_idx then filters) - a (tenant_id, received_at) or partial (tenant_id, received_at) where direction='inbound' index would fix it. The anchor subquery adds one indexed per-conversation probe, which is the extra cost over r0 (129 ms -> ~306 ms on this seed). quotation_followups, restock_subscriptions, booking_reminders and broadcast_recipients have no index on message_id, so the automation exclusions are anti-joins over each tenant's rows of those tables (small today; broadcast_recipients is seq-scanned).\nCaveats unchanged from r0: no mode history, so 'AI paused' is inferred; replies later than 2 days after range end are not looked for; waiting turns inside 15 min / 4 h are left out; screenshots from r0 are unchanged (no UI change in r1). Multi-tenant-sized tables were not tested. No PR opened, CI not run here."
+}

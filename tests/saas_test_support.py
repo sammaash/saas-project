@@ -167,6 +167,9 @@ TENANT_SCOPED_TABLES: tuple[tuple[str, str], ...] = (
     # Migration 0067: current customer emoji reaction per message (backend only: select, insert,
     # delete, and update of three columns).
     ("message_reactions", "tenant_id"),
+    # Migration 0068: lead qualification profile per customer (backend only: select, insert,
+    # update; no DELETE; removed with its customer by the FK cascade).
+    ("lead_profiles", "tenant_id"),
 )
 
 # Tables that the `authenticated` dashboard role holds no grant on at all, so a dashboard
@@ -250,6 +253,8 @@ AUTHENTICATED_INACCESSIBLE_TABLES = frozenset(
         "tenant_usage_events",
         # 0067: app_backend only.
         "message_reactions",
+        # 0068: app_backend only.
+        "lead_profiles",
     }
 )
 
