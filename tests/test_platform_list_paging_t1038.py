@@ -118,8 +118,10 @@ class TenantPagingTests(PlatformCase):
         _run("insert into public.tenants (id, name, slug, status, created_at) "
              "select gen_random_uuid(), 'Fake Tie ' || (g %% 3), 'pa-test-tie-' || g, 'draft', "
              "timestamptz '2026-01-01 00:00:00+00' from generate_series(1, 40) g")
-        old = [str(r["id"]) for r in platform.list_tenants(
-            PLATFORM_ADMIN_USER_ID, "draft", url=platform_admin_test_url())]
+        # The old function has no id tie-break (its order among exact ties is arbitrary); the new
+        # one is T1031's order: created_at desc, name, id.
+        old = [r[0] for r in _run("select id::text from public.tenants where status = 'draft' "
+                                  "order by created_at desc, name, id")]
         got = [str(r["id"]) for p in _walk(lambda t, s: self.tenants_page(t, s, "draft"), 7) for r in p.rows]
         self.assertEqual(got, old)
 
