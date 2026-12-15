@@ -342,6 +342,9 @@ def parse_uploads(files: Sequence[tuple[str, bytes]], *, timezone: str = DEFAULT
         result.messages.extend(msgs)
     result.chats = index
     result.business_name = business_display
+    # File names can carry a customer's name ("WhatsApp Chat with Jane Doe.txt"); never show them.
+    for number, entry in enumerate(result.skipped, 1):
+        entry["file"] = f"Skipped file {number}"
     if index and not result.date_order_detected:
         result.warnings.append("The dates could not be told apart (dd/mm or mm/dd); dd/mm was "
                                "assumed. Use the date-order option if this is wrong.")

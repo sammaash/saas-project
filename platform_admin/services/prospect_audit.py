@@ -24,8 +24,6 @@ TIMEZONES = ("Africa/Nairobi", "Africa/Kampala", "Africa/Dar_es_Salaam", "Africa
              "Africa/Lagos", "Africa/Johannesburg", "UTC")
 MAX_CHATS_PER_MONTH = 1_000_000
 SAMPLE_UPLOAD_CHATS_PER_MONTH = 300
-SAMPLE_ORDER_VALUE = 3500.0
-SAMPLE_CONVERSION = 20.0
 
 
 def default_form() -> dict[str, Any]:
@@ -155,8 +153,8 @@ def audit_sample(app_settings: Settings, kind: str, form: Mapping[str, str]) -> 
         settings = chat_audit.AuditSettings(
             timezone=base.timezone, hours=base.hours,
             chats_per_month=base.chats_per_month or SAMPLE_UPLOAD_CHATS_PER_MONTH,
-            average_order_value=base.average_order_value or SAMPLE_ORDER_VALUE,
-            conversion_rate=base.conversion_rate or SAMPLE_CONVERSION, source="upload",
+            average_order_value=base.average_order_value,
+            conversion_rate=base.conversion_rate, source="upload",
             sample_label="Sample: 10 exported chats from a made-up cake business (fictitious data)")
         return _finish(app_settings, settings, parsed.messages, parsed.skipped, parsed.warnings,
                        parsed.chats)
@@ -164,8 +162,8 @@ def audit_sample(app_settings: Settings, kind: str, form: Mapping[str, str]) -> 
         messages, tz = samples.history_sample()
         settings = chat_audit.AuditSettings(
             timezone=tz, hours=base.hours, chats_per_month=base.chats_per_month,
-            average_order_value=base.average_order_value or SAMPLE_ORDER_VALUE,
-            conversion_rate=base.conversion_rate or SAMPLE_CONVERSION, source="history",
+            average_order_value=base.average_order_value,
+            conversion_rate=base.conversion_rate, source="history",
             sample_label="Sample: 90 days of synced chat history from a made-up cake business "
                          "(fictitious data)")
         return _finish(app_settings, settings, messages, [], [], None)

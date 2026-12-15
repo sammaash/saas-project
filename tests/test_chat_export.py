@@ -243,9 +243,10 @@ class BadFiles(unittest.TestCase):
     def test_binary_and_unsupported_files(self):
         r, reasons = self.reasons([("a.txt", b"\x00\x01\x02\x03" * 50), ("photo.jpg", b"\xff\xd8"),
                                    ("doc.pdf", b"%PDF")])
-        by_file = {s["file"]: s["reason"] for s in r.skipped}
-        self.assertEqual(by_file["a.txt"], "not a text file")
-        self.assertTrue(all("unsupported" in by_file[f] for f in ("photo.jpg", "doc.pdf")))
+        self.assertEqual(sorted(s["file"] for s in r.skipped),
+                         ["Skipped file 1", "Skipped file 2", "Skipped file 3"])
+        self.assertEqual(sorted(reasons).count("not a text file"), 1)
+        self.assertEqual(sum("unsupported" in x for x in reasons), 2)
 
     def test_one_bad_file_does_not_stop_the_good_ones(self):
         files = BusinessDetection().chats(3) + [("empty.txt", b""), ("junk.txt", b"hello")]
@@ -275,12 +276,11 @@ class BadFiles(unittest.TestCase):
         r = parse_uploads(files)
         self.assertNotIn(marker, repr(r.skipped) + repr(r.warnings))
 
-    def test_file_names_shown_back_are_cleaned(self):
-        r = parse_uploads([("../../WhatsApp Chat with +254 712 345 678.txt\x07", b"")])
-        shown = r.skipped[0]["file"]
-        self.assertNotIn("712 345 678", shown)
-        self.assertNotIn("..", shown)
-        self.assertTrue(shown.isprintable())
+    def test_file_names_shown_back_are_neutral_labels(self):
+        r = parse_uploads([("../../WhatsApp Chat with +254 712 345 678.txt\x07", b""),
+                           ("WhatsApp Chat with Alice Smith.txt", b"hello")])
+        self.assertEqual([s["file"] for s in r.skipped], ["Skipped file 1", "Skipped file 2"])
+        self.assertNotIn("Alice", repr(r.skipped))
 
 
 class ZipHandling(unittest.TestCase):

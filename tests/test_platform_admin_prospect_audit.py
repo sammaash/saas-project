@@ -163,6 +163,26 @@ class ProspectAuditPageTests(DashboardTestCase):
         both = self.upload(data=dict(base, aov="3500", conversion="20")).get_data(as_text=True)
         self.assertIn("data-revenue", both)
 
+    def test_sample_buttons_show_revenue_at_risk_only_with_both_inputs(self):
+        self.sign_in()
+        for kind in ("upload", "history"):
+            blank = self.post(PATH, {"sample": kind}).get_data(as_text=True)
+            self.assertNotIn("data-revenue", blank, kind)
+            one = self.post(PATH, {"sample": kind, "aov": "3500"})
+            self.assertEqual(one.status_code, 400, kind)
+            both = self.post(PATH, {"sample": kind, "aov": "3500",
+                                    "conversion": "20"}).get_data(as_text=True)
+            self.assertIn("data-revenue", both, kind)
+
+    def test_skipped_customer_file_names_are_never_shown(self):
+        self.sign_in()
+        files = _upload_files() + [
+            (io.BytesIO(b"not a chat"), "WhatsApp Chat with Alice Smith.txt")]
+        html = self.upload(files=files).get_data(as_text=True)
+        self.assertIn("Skipped file 1", html)
+        self.assertNotIn("Alice", html)
+        self.assertNotIn("Smith", html)
+
     def test_bad_hours_and_options_are_form_errors_not_500s(self):
         self.sign_in()
         for extra in ({"open_0": "1", "from_0": "18:00", "to_0": "08:00"},
