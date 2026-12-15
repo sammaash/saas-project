@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import secrets as _secrets
 import time as _time
 import unittest
 import zipfile
@@ -269,10 +270,10 @@ class BadFiles(unittest.TestCase):
         self.assertIn("10 MB", str(cm.exception))
 
     def test_errors_and_skip_reasons_never_contain_message_text(self):
-        secret = "SECRET-PASSPHRASE-123"
-        files = [("a.txt", f"{secret}\n".encode()), ("b.txt", f"03/11/2025, 09:00 - X: {secret}\n".encode())]
+        marker = f"PRIVATE-CHAT-TEXT-{_secrets.token_hex(6)}"  # random per run: a message body that must never leak
+        files = [("a.txt", f"{marker}\n".encode()), ("b.txt", f"03/11/2025, 09:00 - X: {marker}\n".encode())]
         r = parse_uploads(files)
-        self.assertNotIn(secret, repr(r.skipped) + repr(r.warnings))
+        self.assertNotIn(marker, repr(r.skipped) + repr(r.warnings))
 
     def test_file_names_shown_back_are_cleaned(self):
         r = parse_uploads([("../../WhatsApp Chat with +254 712 345 678.txt\x07", b"")])
