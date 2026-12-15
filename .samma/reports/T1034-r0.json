@@ -1,0 +1,44 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1034",
+  "revision": 0,
+  "status": "completed",
+  "summary": "Added a read-only service platform_admin/services/response_times.py that turns messages and handover_requests into reply-time figures per day in the tenant timezone: turns, median, p90, slowest, share over 30 s (AI) / 15 min (staff), unanswered (15 min / 4 h). AI turns start at the first unreplied customer message and end at the next delivered assistant message; failed/suppressed/unsent replies are not answers. Staff time runs from handover_requests.created_at to the first delivered staff message after it. Turns inside a handover window are excluded from AI; paused turns and turns staff answered first go under staff. System messages, templates (broadcasts, inbox templates) and automation sends (quotation follow-ups, restock, booking reminders, broadcast recipients) are excluded.\n\nTenant UI: an Overview card (last 7 days, e.g. 'Replies: AI median 6 s \u00b7 92% under 30 s \u00b7 staff median 12 min') and page /t/<tenant_id>/insights/response-times with 7/30/90-day choice, daily tables (no chart library), the 10 slowest AI turns and 10 slowest staff waits linking to the chat, and an empty state. The route is open on every plan and registered in the T1032 open-endpoint list (tests/test_plan_tiers.py OPEN_ENDPOINTS/OPEN_PAGES). Platform admin tenant page has a 7-day row. Every query takes a date range (max 90 days, enforced) and is scoped by tenant_id = app.current_tenant_id() and an explicit tenant_id.\n\nNo migration, no writes, no change to sending, AI replies, handover, STOP, consent, CSRF, plan gating logic, bookings or PLAN_ENFORCEMENT.",
+  "changes": [
+    "platform_admin/services/response_times.py",
+    "platform_admin/routes/tenant_dashboard.py",
+    "platform_admin/routes/__init__.py",
+    "platform_admin/templates/tenant/response_times.html",
+    "platform_admin/templates/tenant/overview.html",
+    "platform_admin/templates/tenant_overview.html",
+    "scripts/ui_screenshots.py",
+    "tests/test_response_times.py",
+    "tests/test_saas_response_times_isolation.py",
+    "tests/test_plan_tiers.py",
+    ".samma/screenshots/T1034/biz_overview.png",
+    ".samma/screenshots/T1034/biz_response_times.png"
+  ],
+  "tests": [
+    {
+      "command": "python -m unittest tests.test_response_times tests.test_saas_response_times_isolation",
+      "passed": true,
+      "summary": "31 tests OK (turn cases, Nairobi day boundaries, isolation, card/page render with and without data)",
+      "output_tail": "OK"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p 'test_*.py'  (PG16, migrated + seeded)",
+      "passed": false,
+      "summary": "Ran 3981 tests, errors=13, skipped=35. All 13 errors are throwaway-cluster tests (migration_00NN_path PG16 variants and test_saas_migration_runner variants) whose initdb refuses to run as root in this sandbox ('initdb: cannot be run as root'); test_migration_0066_path fails the same way on the untouched base commit. No failure in any test touching this change, including test_plan_tiers (route matrix + endpoint classification), test_tenant_overview, test_platform_admin_*, test_saas_*.",
+      "output_tail": "Ran 3981 tests in 518.000s\nFAILED (errors=13, skipped=35)"
+    },
+    {
+      "command": "python scripts/ui_screenshots.py (local_dev_server, PLAN_ENFORCEMENT=1, Chromium; run via a copy adding executable_path/--no-sandbox)",
+      "passed": true,
+      "summary": "401 captures, 0 with problems, including new biz_response_times and biz_response_times_90d at 4 widths",
+      "output_tail": "401 captures, 0 with problems."
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "EXPLAIN (90-day range, seeded):\nSeeded local PostgreSQL 16 DB: 60,000 messages (30,000 customer + 30,000 assistant) / 6,000 conversations for one tenant over 90 days, run as app_backend with RLS.\nMain message query (EXPLAIN ANALYZE, 90-day range): Execution Time 129 ms. Plan: Sort (external merge, 5 MB) <- Hash Anti Joins against quotation_followups / restock_subscriptions / booking_reminders / broadcast_recipients <- Hash Join conversations <- Hash Join on the 'active' conversations CTE <- Seq Scan on messages (60000 rows, filter received_at range + tenant).\nHandover query: Index Scan using handover_requests_tenant_dedupe_unique, 0.03 ms.\nWhole service call for 90 days: 0.43 s wall, 29,789 AI turns.\n\nMISSING INDEX (no migration added, as instructed): public.messages has no index on (tenant_id, received_at). The queries are conversation-driven but the 'active conversations' step range-filters messages by received_at; on this single-tenant seed the planner seq-scans, and on a shared multi-tenant table it can only use messages_tenant_idx (tenant_id) then filter by date. A (tenant_id, received_at) index, or (tenant_id, direction, received_at) partial on customer rows, would make the range scan cheap. I did not test a multi-tenant-sized table. Also, quotation_followups, restock_subscriptions, booking_reminders and broadcast_recipients have no index on message_id, so the automation exclusion is a hash anti-join over each tenant's rows of those tables (small today).\n\nCaveats: (1) there is no mode history, so 'AI paused' is inferred from a suppressed assistant row, current conversation ai_mode (paused/human) with no reply, or staff answering first; a paused turn without a handover is measured from the customer's first message. (2) Replies later than 2 days after the range end are not looked for; customer messages up to 24 h before the range are read so a turn that began just before it is not miscounted. (3) A turn still inside its 15 min / 4 h limit is 'waiting' and left out of figures; shares are of answered turns. (4) Slowest lists include unanswered turns with their wait so far. (5) The screenshots were captured against the seeded fixture plus whatever earlier tests left; CI will produce its own set. (6) I did not rerun the CI workflow itself; no PR was opened."
+}

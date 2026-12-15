@@ -76,6 +76,7 @@ from ..services import (
     outbound_dispatch,
     quotations as quotations_service,
     tenant_overview,
+    response_times as response_times_service,
     tenants as tenants_service,
     whatsapp as whatsapp_service,
 )
@@ -267,14 +268,41 @@ def tenant_home(tenant_id):
         logging.getLogger("platform_admin.tenant_dashboard").warning("overview automations failed")
         automations = None
     today_bookings = _try_bookings(bookings_service.todays_bookings)
+    try:
+        reply_times = response_times_service.last_seven_days(settings, g.tenant_id)
+    except Exception:  # noqa: BLE001 - a card must never break the Overview
+        logging.getLogger("platform_admin.tenant_dashboard").warning("reply-time card failed")
+        reply_times = None
     usage_data = _usage_summary() if g.get("tenant_role") == "owner" else None
     return render_template(
-        "tenant/overview.html", profile=profile, stats=stats, automations=automations,
+        "tenant/overview.html", reply_times=reply_times, profile=profile, stats=stats, automations=automations,
         usage_warnings=_usage_warnings(usage_data), usage=usage_data,
         today_bookings=today_bookings, when=_when_formatter(_tenant_zone(settings)),
         handovers=tenant_overview.handover_groups(summary),
         handover_labels=tenant_overview.HANDOVER_LABELS,
     )
+
+
+@tenant_dashboard_bp.get("/t/<uuid:tenant_id>/insights/response-times")
+@member_required
+def response_times(tenant_id):
+    """How fast customers get answers (T1034): read-only, open to every plan."""
+    settings = context().settings
+    zone = _tenant_zone(settings)
+    period = response_times_service.resolve_period(
+        request.args.get("days"), _utcnow().astimezone(zone).date())
+    try:
+        data = response_times_service.response_times(
+            settings, g.tenant_id, period["first"], period["last"], now=_utcnow())
+    except Exception:  # noqa: BLE001
+        logging.getLogger("platform_admin.tenant_dashboard").warning("reply-time page failed")
+        data = None
+    has_data = bool(data) and any(
+        data[kind]["total"]["turns"] or data[kind]["total"]["waiting"] for kind in ("ai", "staff"))
+    return render_template(
+        "tenant/response_times.html", data=data, has_data=has_data, period=period,
+        choices=response_times_service.PERIOD_CHOICES, rt=response_times_service,
+        when=_when_formatter(zone)), (200 if data is not None else 503)
 
 
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/catalogue")
