@@ -8,6 +8,7 @@ Everything is fictional: fresh tenants per test, fake numbers, no real message i
 
 from __future__ import annotations
 
+import secrets
 import hashlib
 import hmac
 import json
@@ -34,8 +35,10 @@ from tests.saas_test_support import (
     configured_test_database_url,
 )
 
-SECRET = "app-secret"
-CSRF = "test-csrf"
+# Per-run random test values: no secret-looking literals in the repository.
+SECRET = secrets.token_hex(16)
+CSRF = secrets.token_hex(16)
+VERIFY_TOKEN = secrets.token_hex(8)
 UP, DOWN = "\U0001F44D", "\U0001F44E"
 HEART = "❤️"
 PHONE = "phone-1"
@@ -197,7 +200,7 @@ class ReactionCase(unittest.TestCase):
         self.settings = Settings(
             secret_key="k" * 40, cookie_secure=False, app_database_url=self.url,
             platform_database_url="postgresql://saas_platform_admin@127.0.0.1:1/never",
-            whatsapp_verify_token="verify-me", whatsapp_app_secret=SECRET,
+            whatsapp_verify_token=VERIFY_TOKEN, whatsapp_app_secret=SECRET,
             whatsapp_send_enabled=True)
         self.app = create_app(self.settings, bot_provider=self.provider)
         self.client = self.app.test_client()
