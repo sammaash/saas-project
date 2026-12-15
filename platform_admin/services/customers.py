@@ -994,7 +994,7 @@ def _probe(cursor: Any) -> dict[str, Any]:
     row = cursor.fetchone()
     with _marks_lock:
         _marks_seen["present"] = bool(row) and row[0] is True
-        _marks_seen["reactions"] = bool(row) and row[1] is True
+        _marks_seen["reactions"] = bool(row) and len(row) > 1 and row[1] is True
         _marks_seen["checked_at"] = now
         return dict(_marks_seen)
 
