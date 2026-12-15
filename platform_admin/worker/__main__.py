@@ -170,6 +170,19 @@ def main(argv: list[str] | None = None) -> int:
             logger.error("worker_startup code=CONFIG_ERROR worker_id=%s %s", worker_id, error)
             return 2
 
+    lead_provider = None
+    if "j9_leads" in config.worker_jobs:
+        from saas import lead_qualification  # noqa: PLC0415
+
+        if lead_qualification.globally_enabled():
+            try:
+                lead_provider = lead_qualification.build_provider()
+            except ValueError as error:
+                logger.error("worker_startup code=CONFIG_ERROR worker_id=%s j9_leads %s", worker_id, error)
+                return 2
+        else:
+            logger.info("worker_startup code=J9_IDLE worker_id=%s LEAD_QUALIFICATION_ENABLED is off", worker_id)
+
     try:
         verify_worker_schema(config)
         if "j8_evaluations" in config.worker_jobs:
@@ -205,7 +218,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         loop = WorkerLoop(config, worker_id=worker_id, provider=provider, alerts=alerts,
-                          bot_provider=bot_provider)
+                          bot_provider=bot_provider, lead_provider=lead_provider)
     except ConfigError as error:
         logger.error("worker_startup code=CONFIG_ERROR worker_id=%s %s", worker_id, error)
         return 2

@@ -150,10 +150,12 @@ class NavigationAndGateTests(DashboardCase):
         self.assertIn(f'href="/t/{T1}/quotations"', page)
 
     def test_products_model_or_flag_off_changes_nothing_for_the_tenant(self):
+        # T1033: a products business (flag on or off) sees nothing of Bookings. A services or hybrid
+        # business with the flag off now sees Bookings, for setup (see test_t1033_setup_while_off).
         baseline = None
         for label, setup in (("products", lambda: self.set_model("products")),
-                             ("flag off", lambda: (self.set_model("services"),
-                                                   self.set_config(enabled=False)))):
+                             ("products flag off", lambda: (self.set_model("products"),
+                                                            self.set_config(enabled=False)))):
             setup()
             page = self.nav()
             with self.subTest(label):
@@ -163,6 +165,13 @@ class NavigationAndGateTests(DashboardCase):
             baseline = baseline or page
         self.assertEqual(self.config()["bookings"]["enabled"], False)
 
+    def test_a_services_business_with_the_flag_off_sees_bookings_for_setup_and_keeps_catalogue(self):
+        self.set_config(enabled=False)
+        page = self.nav()
+        self.assertIn(f'href="/t/{T1}/bookings"', page)
+        self.assertIn(f'href="/t/{T1}/catalogue"', page)
+        self.assertIn(f'href="/t/{T1}/quotations"', page)
+
     def test_every_route_is_a_404_when_off(self):
         sid, staff, entry = self.sid, self.s1, str(uuid.uuid4())
         gets = ["", "/services", "/services/new", f"/services/{sid}", "/team", "/team/new",
@@ -171,12 +180,14 @@ class NavigationAndGateTests(DashboardCase):
                  f"/services/{sid}/staff", "/team/new", f"/team/{staff}",
                  f"/team/{staff}/deactivate", f"/team/{staff}/hours", f"/team/{staff}/time-off",
                  "/closures", f"/time-off/{entry}", "/settings"]
+        # T1033: with a services or hybrid model the setup routes stay open while the flag is off
+        # (test_t1033_setup_while_off); only a products business is a 404 everywhere.
         for label, setup in (("products", lambda: self.set_model("products")),
-                             ("flag off", lambda: (self.set_model("services"),
-                                                   self.set_config(enabled=False))),
-                             ("flag missing", lambda: self.set_model("services"))):
+                             ("products flag off", lambda: (self.set_model("products"),
+                                                            self.set_config(enabled=False))),
+                             ("products flag missing", lambda: self.set_model("products"))):
             setup()
-            if label == "flag missing":
+            if label == "products flag missing":
                 with superuser() as cur:
                     cur.execute("update public.tenant_settings set configuration = configuration - 'bookings' "
                                 "where tenant_id = %s", (T1,))
@@ -198,8 +209,8 @@ class NavigationAndGateTests(DashboardCase):
                  f"/services/{sid}/staff", "/team/new", f"/team/{staff}",
                  f"/team/{staff}/deactivate", f"/team/{staff}/hours", "/closures", "/settings"]
         for label, setup in (("products", lambda: self.set_model("products")),
-                             ("flag off", lambda: (self.set_model("services"),
-                                                   self.set_config(enabled=False)))):
+                             ("products flag off", lambda: (self.set_model("products"),
+                                                            self.set_config(enabled=False)))):
             setup()
             for path in gets:
                 with self.subTest(label=label, get=path):
@@ -584,6 +595,7 @@ class TimeOffTests(DashboardCase):
     def test_removal_is_a_404_when_the_flag_is_off(self):
         entry = self.call(b.add_time_off, staff_id=self.s1, start_at=datetime(2027, 5, 1, tzinfo=timezone.utc),
                           end_at=datetime(2027, 5, 2, tzinfo=timezone.utc), kind="leave")
+        self.set_model("products")      # T1033: a services business can still do setup while off
         self.set_config(enabled=False)
         tenant_dashboard._BOOKINGS_NAV_CACHE.clear()
         self.assertEqual(self.get(f"/time-off/{entry['id']}/remove").status_code, 404)
@@ -852,7 +864,15 @@ class EnableSwitchTests(DashboardCase):
         self.assertEqual(self.get("/services").status_code, 200)
         self.switch(business_model="services", bookings_enabled="0")
         tenant_dashboard._BOOKINGS_NAV_CACHE.clear()
+        # T1033: off no longer hides setup for a services business (it shows the "off" banner) ...
+        self.assertEqual(self.get("/services").status_code, 200)
+        self.assertEqual(self.get("").status_code, 200)
+        self.assertIn("Bookings are off", self.html(self.get("/services")))
+        self.assertEqual(self.post("/new", name="x").status_code, 404)
+        # ... but a products business is still a 404
+        self.set_model("products")
         self.assertEqual(self.get("/services").status_code, 404)
+        self.set_model("services")
         self.set_config(enabled=True)
         self.set_model("products")
         self.assertEqual(self.get("/services").status_code, 404)

@@ -150,6 +150,9 @@ class BotResponseRequest:
     channel: str
     safe_test_mode: bool
     messages: tuple[dict[str, str], ...] | None = None
+    #: Strict structured output (``response_format``) for non-chat callers such as lead
+    #: qualification (T1036). None for every reply: the request body is then unchanged.
+    response_format: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -453,6 +456,8 @@ class OpenAIChatProvider:
             "messages": messages,
             "max_completion_tokens": 800,
         }
+        if request.response_format is not None:
+            payload["response_format"] = request.response_format
         http_request = urllib.request.Request(
             self._URL,
             data=json.dumps(payload).encode("utf-8"),
@@ -1048,7 +1053,8 @@ class BotResponseEngine:
             else:
                 grounding_result.findings.extend(slot_result.findings)
             if not slot_result.passed:
-                final_text, output_blocked = _grounding.SLOT_UNGROUNDED_TEXT, "ungrounded_slot"
+                final_text, output_blocked = (
+                    _grounding.slot_ungrounded_text(customer_message), "ungrounded_slot")
         if output_blocked:
             logger.warning(
                 "Customer output blocked tenant=%s channel=%s reason=%s tool_call_rounds=%d",

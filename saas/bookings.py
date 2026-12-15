@@ -49,7 +49,7 @@ from decimal import Decimal
 from typing import Any, Iterator, Sequence
 from uuid import UUID
 
-from . import booking_reminders, db_errors
+from . import booking_reminders, db_errors, plans, usage
 from .tenant_context import tenant_transaction
 
 UTC = timezone.utc
@@ -66,6 +66,12 @@ class BookingError(Exception):
 
     def __init__(self, message: str | None = None):
         super().__init__(message or self.code)
+
+
+class PlanLimitReached(BookingError):
+    """A hard plan cap (booking specialists) stops a NEW row; the message is safe to show."""
+
+    code = "plan_limit_reached"
 
 
 class BookingsDisabled(BookingError):
@@ -602,6 +608,25 @@ def _require_enabled(cursor: Any) -> BookingSettings:
     return settings
 
 
+def _require_setup(cursor: Any) -> BookingSettings:
+    """Guard for setup writes (services, specialists, hours, closures, settings, verification).
+
+    Allowed while bookings are switched off, but only for a services or hybrid business: a
+    products-only tenant with bookings off has no bookings area, so it is refused exactly as before
+    (with bookings on the guard is the same as ``_require_enabled``). Everything
+    customer-facing keeps using :func:`_require_enabled`."""
+    cursor.execute(
+        "select timezone, configuration from public.tenant_settings "
+        "where tenant_id = app.current_tenant_id()"
+    )
+    row = cursor.fetchone()
+    configuration = row[1] if row is not None else None
+    settings = parse_settings(configuration, row[0] if row is not None else None)
+    if not settings.enabled and business_model(configuration) == "products":
+        raise BookingsDisabled("bookings are not available for this tenant's business model")
+    return settings
+
+
 def _now(now: datetime | None) -> datetime:
     return _aware_utc(now, "now") if now is not None else datetime.now(UTC)
 
@@ -631,10 +656,11 @@ def _iso(value: datetime | None) -> str | None:
 
 
 def list_services(
-    tenant_id: str, only_active: bool = True, *, cursor: Any = None, url: str | None = None
+    tenant_id: str, only_active: bool = True, *, cursor: Any = None, url: str | None = None,
+    setup: bool = False,
 ) -> list[dict[str, Any]]:
     with _translated(), _session(tenant_id, cursor, url) as cur:
-        _require_enabled(cur)
+        (_require_setup if setup else _require_enabled)(cur)
         cur.execute(
             "select * from public.booking_services where tenant_id = app.current_tenant_id() "
             "and (%s or is_active) order by sort_order, name_normalized",
@@ -1176,6 +1202,8 @@ def _insert_booking(
         detail = {"start_at": _iso(booking["start_at"]), "staff_id": str(member["id"]),
                   "service_id": str(service["id"]), "source": source}
         _event(cursor, str(booking["id"]), "created", actor, detail)
+        # Meter one booking per created booking (the booking id is the exactly-once key).
+        usage.record_in_safely(cursor, usage.BOOKINGS, f"booking:{booking['id']}")
         booking_reminders.run_safely(cursor, booking_reminders.on_created, booking,
                                      settings.staff_alerts, settings.tzinfo, _now(None))
         if status == "confirmed":
@@ -1539,7 +1567,7 @@ def create_service(
                 or not low <= rebook_after_days <= high):
             raise InvalidInput(f"rebook_after_days must be a whole number from {low} to {high}")
     with _translated(), _session(tenant_id, cursor, url) as cur:
-        _require_enabled(cur)
+        _require_setup(cur)
         cur.execute(
             "insert into public.booking_services (tenant_id, name, duration_minutes, "
             "buffer_after_minutes, price, description, category, product_id, sort_order, "
@@ -1554,10 +1582,10 @@ def create_service(
 
 
 def get_service(tenant_id: str, service_id: str, *, cursor: Any = None,
-                url: str | None = None) -> dict[str, Any]:
+                url: str | None = None, setup: bool = False) -> dict[str, Any]:
     service_id = _uuid(service_id, "service_id")
     with _translated(), _session(tenant_id, cursor, url) as cur:
-        _require_enabled(cur)
+        (_require_setup if setup else _require_enabled)(cur)
         return _service(cur, service_id)
 
 
@@ -1582,7 +1610,7 @@ def update_service(
     service_id = _uuid(service_id, "service_id")
     product_id = _uuid(product_id, "product_id") if product_id else None
     with _translated(), _session(tenant_id, cursor, url) as cur:
-        _require_enabled(cur)
+        _require_setup(cur)
         cur.execute(
             "update public.booking_services set name = %s, duration_minutes = %s, "
             "buffer_after_minutes = %s, price = %s, description = %s, category = %s, "
@@ -1603,11 +1631,11 @@ def update_service(
 
 
 def list_service_staff(tenant_id: str, service_id: str, *, cursor: Any = None,
-                       url: str | None = None) -> list[dict[str, Any]]:
+                       url: str | None = None, setup: bool = False) -> list[dict[str, Any]]:
     """Every specialist of the tenant with this service's assignment (and overrides) if any."""
     service_id = _uuid(service_id, "service_id")
     with _translated(), _session(tenant_id, cursor, url) as cur:
-        _require_enabled(cur)
+        (_require_setup if setup else _require_enabled)(cur)
         _service(cur, service_id)
         cur.execute(
             "select st.id, st.display_name, st.is_active, st.sort_order, "
@@ -1625,7 +1653,7 @@ def set_service_active(tenant_id: str, service_id: str, active: bool, *, cursor:
     """Archive / restore (bookings are never deleted; neither are services)."""
     service_id = _uuid(service_id, "service_id")
     with _translated(), _session(tenant_id, cursor, url) as cur:
-        _require_enabled(cur)
+        _require_setup(cur)
         cur.execute(
             "update public.booking_services set is_active = %s where id = %s "
             "and tenant_id = app.current_tenant_id()", (active, service_id))
@@ -1645,7 +1673,11 @@ def create_staff(
 ) -> dict[str, Any]:
     user_id = _uuid(user_id, "user_id") if user_id else None
     with _translated(), _session(tenant_id, cursor, url) as cur:
-        _require_enabled(cur)
+        _require_setup(cur)
+        try:
+            plans.check_cap_in(cur, plans.BOOKING_SPECIALISTS)  # hard cap on NEW specialists
+        except plans.PlanLimitError as error:
+            raise PlanLimitReached(error.message) from None
         cur.execute(
             "insert into public.booking_staff (tenant_id, display_name, user_id, sort_order, "
             "wa_number) values (app.current_tenant_id(), %s, %s, %s, %s) "
@@ -1658,7 +1690,7 @@ def set_staff_active(tenant_id: str, staff_id: str, active: bool, *, cursor: Any
                      url: str | None = None) -> None:
     staff_id = _uuid(staff_id, "staff_id")
     with _translated(), _session(tenant_id, cursor, url) as cur:
-        _require_enabled(cur)
+        _require_setup(cur)
         cur.execute(
             "update public.booking_staff set is_active = %s where id = %s "
             "and tenant_id = app.current_tenant_id()", (active, staff_id))
@@ -1667,9 +1699,9 @@ def set_staff_active(tenant_id: str, staff_id: str, active: bool, *, cursor: Any
 
 
 def list_staff(tenant_id: str, only_active: bool = False, *, cursor: Any = None,
-               url: str | None = None) -> list[dict[str, Any]]:
+               url: str | None = None, setup: bool = False) -> list[dict[str, Any]]:
     with _translated(), _session(tenant_id, cursor, url) as cur:
-        _require_enabled(cur)
+        (_require_setup if setup else _require_enabled)(cur)
         cur.execute(
             f"select {_STAFF_COLUMNS} from public.booking_staff "
             "where tenant_id = app.current_tenant_id() and (%s or is_active) "
@@ -1678,10 +1710,10 @@ def list_staff(tenant_id: str, only_active: bool = False, *, cursor: Any = None,
 
 
 def get_staff(tenant_id: str, staff_id: str, *, cursor: Any = None,
-              url: str | None = None) -> dict[str, Any]:
+              url: str | None = None, setup: bool = False) -> dict[str, Any]:
     staff_id = _uuid(staff_id, "staff_id")
     with _translated(), _session(tenant_id, cursor, url) as cur:
-        _require_enabled(cur)
+        (_require_setup if setup else _require_enabled)(cur)
         cur.execute(f"select {_STAFF_COLUMNS} from public.booking_staff "
                     "where id = %s and tenant_id = app.current_tenant_id()", (staff_id,))
         row = _one(cur)
@@ -1691,11 +1723,11 @@ def get_staff(tenant_id: str, staff_id: str, *, cursor: Any = None,
 
 
 def staff_for_user(tenant_id: str, user_id: str, *, cursor: Any = None,
-                   url: str | None = None) -> dict[str, Any] | None:
+                   url: str | None = None, setup: bool = False) -> dict[str, Any] | None:
     """The specialist profile linked to a dashboard login, if any."""
     user_id = _uuid(user_id, "user_id")
     with _translated(), _session(tenant_id, cursor, url) as cur:
-        _require_enabled(cur)
+        (_require_setup if setup else _require_enabled)(cur)
         cur.execute(f"select {_STAFF_COLUMNS} from public.booking_staff "
                     "where user_id = %s and tenant_id = app.current_tenant_id()", (user_id,))
         return _one(cur)
@@ -1711,7 +1743,7 @@ def update_staff(
     staff_id = _uuid(staff_id, "staff_id")
     user_id = _uuid(user_id, "user_id") if user_id else None
     with _translated(), _session(tenant_id, cursor, url) as cur:
-        _require_enabled(cur)
+        _require_setup(cur)
         cur.execute("select wa_number from public.booking_staff where id = %s "
                     "and tenant_id = app.current_tenant_id() for update", (staff_id,))
         before = cur.fetchone()
@@ -1755,7 +1787,7 @@ def start_verification(tenant_id: str, staff_id: str, *, cursor: Any = None,
     staff_id = _uuid(staff_id, "staff_id")
     code = f"{secrets.randbelow(10 ** 6):06d}"
     with _translated(), _session(tenant_id, cursor, url) as cur:
-        _require_enabled(cur)
+        _require_setup(cur)
         cur.execute(
             "update public.booking_staff set wa_verify_code_hash = %s, wa_verify_attempts = 0, "
             "wa_verify_expires_at = now() + make_interval(mins => %s) where id = %s "
@@ -1818,7 +1850,7 @@ def set_staff_alerts(tenant_id: str, staff_id: str, *, receives_alerts: bool, al
     if alert_scope not in ALERT_SCOPES:
         raise InvalidInput("alert_scope must be assigned_only or all_bookings")
     with _translated(), _session(tenant_id, cursor, url) as cur:
-        _require_enabled(cur)
+        _require_setup(cur)
         cur.execute(
             "update public.booking_staff set receives_alerts = %s, alert_scope = %s "
             "where id = %s and tenant_id = app.current_tenant_id() and (not %s or ("
@@ -1839,11 +1871,11 @@ def set_staff_alerts(tenant_id: str, staff_id: str, *, receives_alerts: bool, al
 
 
 def list_schedule(tenant_id: str, staff_id: str, today: date, *, cursor: Any = None,
-                  url: str | None = None) -> list[dict[str, Any]]:
+                  url: str | None = None, setup: bool = False) -> list[dict[str, Any]]:
     """Working-hour rows of a specialist that are in force on ``today`` or start later."""
     staff_id = _uuid(staff_id, "staff_id")
     with _translated(), _session(tenant_id, cursor, url) as cur:
-        _require_enabled(cur)
+        (_require_setup if setup else _require_enabled)(cur)
         cur.execute(
             "select weekday, start_time, end_time, effective_from, effective_to "
             "  from public.booking_working_hours "
@@ -1860,7 +1892,7 @@ def assign_staff_to_service(
 ) -> None:
     service_id, staff_id = _uuid(service_id, "service_id"), _uuid(staff_id, "staff_id")
     with _translated(), _session(tenant_id, cursor, url) as cur:
-        _require_enabled(cur)
+        _require_setup(cur)
         cur.execute(
             "insert into public.booking_service_staff (tenant_id, service_id, staff_id, "
             "duration_minutes, price) values (app.current_tenant_id(), %s, %s, %s, %s) "
@@ -1884,7 +1916,7 @@ def unassign_staff_from_service(
     if actor.type not in ("owner", "system"):
         raise NotAllowed("only the owner may remove a specialist from a service")
     with _translated(), _session(tenant_id, cursor, url) as cur:
-        _require_enabled(cur)
+        _require_setup(cur)
         cur.execute(
             "delete from public.booking_service_staff where tenant_id = app.current_tenant_id() "
             "and service_id = %s and staff_id = %s returning staff_id", (service_id, staff_id))
@@ -1906,7 +1938,7 @@ def replace_schedule(
     """
     staff_id = _uuid(staff_id, "staff_id")
     with _translated(), _session(tenant_id, cursor, url) as cur:
-        _require_enabled(cur)
+        _require_setup(cur)
         _lock_staff(cur, [staff_id])
         if effective_from is None:
             cur.execute(
@@ -1946,7 +1978,7 @@ def add_time_off(
     if end_at <= start_at:
         raise InvalidInput("end must be after start")
     with _translated(), _session(tenant_id, cursor, url) as cur:
-        _require_enabled(cur)
+        _require_setup(cur)
         cur.execute(
             "insert into public.booking_time_off (tenant_id, staff_id, start_at, end_at, kind, "
             "reason, created_by) values (app.current_tenant_id(), %s, %s, %s, %s, %s, %s) returning *",
@@ -1957,6 +1989,7 @@ def add_time_off(
 def list_time_off(
     tenant_id: str, *, staff_id: str | None = None, tenant_wide: bool = False,
     from_at: datetime | None = None, limit: int = 100, cursor: Any = None, url: str | None = None,
+    setup: bool = False,
 ) -> list[dict[str, Any]]:
     """Time off of one specialist (``staff_id``) or the tenant-wide closures (``tenant_wide``).
 
@@ -1967,7 +2000,7 @@ def list_time_off(
     staff_id = _uuid(staff_id, "staff_id") if staff_id else None
     from_at = _aware_utc(from_at, "from_at") if from_at is not None else None
     with _translated(), _session(tenant_id, cursor, url) as cur:
-        _require_enabled(cur)
+        (_require_setup if setup else _require_enabled)(cur)
         cur.execute(
             "select id, staff_id, start_at, end_at, kind, reason, created_by from "
             "public.booking_time_off where tenant_id = app.current_tenant_id() "
@@ -1978,10 +2011,10 @@ def list_time_off(
 
 
 def get_time_off(tenant_id: str, time_off_id: str, *, cursor: Any = None,
-                 url: str | None = None) -> dict[str, Any]:
+                 url: str | None = None, setup: bool = False) -> dict[str, Any]:
     time_off_id = _uuid(time_off_id, "time_off_id")
     with _translated(), _session(tenant_id, cursor, url) as cur:
-        _require_enabled(cur)
+        (_require_setup if setup else _require_enabled)(cur)
         cur.execute(
             "select id, staff_id, start_at, end_at, kind, reason, created_by from "
             "public.booking_time_off where id = %s and tenant_id = app.current_tenant_id()",
@@ -2003,7 +2036,7 @@ def update_time_off(
     if end_at <= start_at:
         raise InvalidInput("end must be after start")
     with _translated(), _session(tenant_id, cursor, url) as cur:
-        _require_enabled(cur)
+        _require_setup(cur)
         cur.execute(
             "update public.booking_time_off set start_at = %s, end_at = %s, kind = %s, reason = %s "
             "where id = %s and tenant_id = app.current_tenant_id() "
@@ -2026,10 +2059,10 @@ def delete_time_off(tenant_id: str, time_off_id: str, actor: Actor, *, cursor: A
     """
     time_off_id = _uuid(time_off_id, "time_off_id")
     with _translated(), _session(tenant_id, cursor, url) as cur:
-        _require_enabled(cur)
-        entry = get_time_off(tenant_id, time_off_id, cursor=cur)
+        _require_setup(cur)
+        entry = get_time_off(tenant_id, time_off_id, cursor=cur, setup=True)
         if actor.type not in ("owner", "system"):
-            mine = (staff_for_user(tenant_id, actor.user_id, cursor=cur)
+            mine = (staff_for_user(tenant_id, actor.user_id, cursor=cur, setup=True)
                     if actor.type == "staff" and actor.user_id else None)
             if entry["staff_id"] is None or mine is None or str(mine["id"]) != str(entry["staff_id"]):
                 raise NotAllowed("you can only remove your own time off")
@@ -2085,7 +2118,7 @@ def update_settings(tenant_id: str, values: dict[str, Any], *, cursor: Any = Non
             raise InvalidInput(f"{key} must be a whole number from {low} to {high}")
         clean[key] = value
     with _translated(), _session(tenant_id, cursor, url) as cur:
-        _require_enabled(cur)
+        _require_setup(cur)
         alerts = clean.get("staff_alerts")
         chosen = [t for t in (alerts or {}).values() if isinstance(t, str)]
         if chosen:

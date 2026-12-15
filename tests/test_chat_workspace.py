@@ -509,6 +509,12 @@ class LiveRefreshRegionTests(_Workspace):
         self.assertIn("data-kind", script)
 
 # ------------------------------------------------------------------ constraints
+def _chat_template_text() -> str:
+    """The chat page and the region templates it shares with the live-refresh fragment (T1030)."""
+    return "\n".join((TEMPLATES / "tenant" / name).read_text(encoding="utf-8")
+                     for name in ("inbox.html", "_inbox_regions.html"))
+
+
 class ConstraintTests(unittest.TestCase):
     #: Files that belong to the business chat workspace (rail, tab bar, chats, More).
     FILES = [STATIC / "inbox.css", STATIC / "inbox.js", STATIC / "app.css", STATIC / "shell.js",
@@ -533,7 +539,8 @@ class ConstraintTests(unittest.TestCase):
         self.assertFalse([name for name in icons if "whatsapp" in name or "wa-" in name])
 
     def test_csp_friendly_no_inline_script_style_cdn_or_framework(self):
-        for path in [TEMPLATES / "tenant" / "inbox.html", TEMPLATES / "_layout.html", TEMPLATES / "_nav.html"]:
+        for path in [TEMPLATES / "tenant" / "inbox.html", TEMPLATES / "tenant" / "_inbox_regions.html",
+                     TEMPLATES / "tenant" / "_inbox_fragment.html", TEMPLATES / "_layout.html", TEMPLATES / "_nav.html"]:
             text = path.read_text(encoding="utf-8")
             self.assertNotRegex(text, r"<script(?![^>]*\bsrc=)[^>]*>", path.name)  # no inline <script>
             self.assertNotRegex(text, r"<style\b", path.name)
@@ -548,14 +555,14 @@ class ConstraintTests(unittest.TestCase):
         self.assertLess((STATIC / "inbox.js").stat().st_size, 16_000)  # "keep JS small"
 
     def test_every_post_form_in_the_chat_template_carries_a_csrf_token(self):
-        text = (TEMPLATES / "tenant" / "inbox.html").read_text(encoding="utf-8")
+        text = _chat_template_text()
         forms = re.findall(r'<form[^>]*method="post"[^>]*>(.*?)</form>', text, flags=re.S)
         self.assertGreaterEqual(len(forms), 5)
         for form in forms:
             self.assertIn("csrf_field()", form)
 
     def test_accessibility_hooks(self):
-        text = (TEMPLATES / "tenant" / "inbox.html").read_text(encoding="utf-8")
+        text = _chat_template_text()
         for marker in ('aria-live="polite"', 'role="log"', 'aria-label="Chats"', 'aria-controls="info-panel"',
                        'aria-expanded="false"', 'aria-current', 'class="sr-only"'):
             self.assertIn(marker, text)

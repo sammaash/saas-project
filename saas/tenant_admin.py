@@ -15,7 +15,7 @@ import contextlib
 from decimal import Decimal
 from typing import Any, Iterator
 
-from . import paging, variant_resolver
+from . import paging, plans, variant_resolver
 from .tenant_context import tenant_transaction
 
 SETTINGS_JSON_COLUMNS = ("business_rules", "bot_persona", "business_hours", "configuration")
@@ -358,6 +358,7 @@ class TenantAdmin:
         attributes: dict[str, Any] | None = None,
         is_active: bool = True,
     ) -> str:
+        plans.check_cap_in(self._cursor, plans.CATALOGUE_PRODUCTS)  # hard cap on NEW products
         self._cursor.execute(
             "insert into public.products "
             "(tenant_id, name, description, category, sort_order, attributes, is_active) "

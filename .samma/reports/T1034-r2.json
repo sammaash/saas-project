@@ -1,0 +1,33 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1034",
+  "revision": 2,
+  "status": "completed",
+  "summary": "Revision 2 fixes the major review finding: staff handover replies were missed when the handover's conversation had no customer message inside the selected range.\n\nThe message load in platform_admin/services/response_times.py selected conversations only from in-range customer messages. It now also selects conversations that have a handover request created inside the range (a UNION in the `active` CTE, still scoped by tenant_id = app.current_tenant_id() and tenant_id = %s). Their messages, including staff replies up to the reply horizon, are loaded, so the staff wait runs from handover_requests.created_at to the first delivered outbound staff message after it. Pre-range customer turns that get loaded are still dropped by the range filter, so the AI and staff turn figures do not change.\n\nNew DB test test_handover_in_range_is_answered_when_its_only_customer_message_is_before_the_range: the only customer message is before the range, the handover is created inside it, staff replies 9 minutes later. It expects a 540 s answered wait. It fails on the r1 code and passes now.",
+  "changes": [
+    "platform_admin/services/response_times.py",
+    "tests/test_response_times.py"
+  ],
+  "tests": [
+    {
+      "command": "python -m unittest tests.test_saas_isolation tests.test_response_times tests.test_saas_response_times_isolation tests.test_plan_tiers (PG16 local, migrated + seeded)",
+      "passed": true,
+      "summary": "133 tests OK (incl. the new DB test; it fails with the fix reverted)",
+      "output_tail": "Ran 133 tests in 30.912s\n\nOK"
+    }
+  ],
+  "findings_addressed": [
+    {
+      "title": "Staff handover replies are missed when the conversation has no in-range customer message",
+      "action": "fixed",
+      "reason": "Conversations with a handover request created in the range are now loaded alongside those with an in-range customer message; regression test added."
+    },
+    {
+      "title": "Independent review did not pass",
+      "action": "fixed",
+      "reason": "Caused by the major finding above, now fixed."
+    }
+  ],
+  "blocked_reason": "",
+  "notes": "No migration, no writes. Only the full discover run from r1 was not repeated: the 13 errors there were migration tests that need initdb as non-root, unrelated to T1034. Earlier EXPLAIN/index notes in the r1 report still apply; the added UNION branch uses handover_requests filtered by tenant_id and created_at."
+}

@@ -1,0 +1,24 @@
+{
+  "tenant": "T1025 large seed (20,000 chats)",
+  "chat_messages_shown": 35,
+  "full_page_bytes": 54956,
+  "full_page_cost": {
+    "connections": 2,
+    "statements": 40
+  },
+  "first_fragment_no_held_items_bytes": 37164,
+  "unchanged_poll": {
+    "status": 304,
+    "bytes": 0,
+    "connections": 1,
+    "statements": 10
+  },
+  "changed_refresh": {
+    "status": 200,
+    "bytes": 2016,
+    "connections": 1,
+    "statements": 29,
+    "ratio_to_full_page": 0.0367
+  },
+  "cache_control": "no-store"
+}

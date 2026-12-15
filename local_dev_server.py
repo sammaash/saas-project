@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from urllib.parse import parse_qs, urlsplit
 
 from platform_admin.app import create_app
+from saas import plans
 from platform_admin.auth import AuthError, Authenticator, Identity
 from platform_admin.config import (
     ConfigError,
@@ -225,6 +226,10 @@ def main(environ: dict[str, str] | None = None) -> int:
         )
         return 2
 
+    # PLAN_ENFORCEMENT keeps its default (off) here too; the UI-check workflow sets
+    # PLAN_ENFORCEMENT=1 when it starts this server. The plan is read on every request so a plan
+    # change shows at once.
+    plans.set_cache_ttl(0)
     print(
         f"Local development dashboard: http://{LOCAL_DEV_HOST}:{LOCAL_DEV_PORT}",
         flush=True,

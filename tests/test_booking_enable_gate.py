@@ -42,6 +42,12 @@ class GateCase(DashboardCase):
         self.addCleanup(self._wipe_versions)
         self.set_config(enabled=False)
         self.admin = str(uuid.uuid4())
+        # T1033: "ready" now includes a team contact for handover alerts (fictional number).
+        with superuser() as cur:
+            cur.execute("update public.tenant_settings set business_rules = jsonb_set("
+                        "coalesce(business_rules, '{}'::jsonb), '{escalation}', "
+                        "'{\"whatsapp\": \"+254700000090\"}'::jsonb) where tenant_id = %s", (T1,))
+        self.addCleanup(self._clear_handover_contact)
 
     def call(self, fn, *args, tenant=None, **kwargs):
         """The booking core refuses writes while bookings are off, so set-up changes run with the
@@ -58,6 +64,11 @@ class GateCase(DashboardCase):
                 cur.execute("update public.tenant_settings set configuration = jsonb_set(configuration, "
                             "'{bookings}', %s::jsonb, true) where tenant_id = %s",
                             (json.dumps(saved if saved is not None else {}), target))
+
+    def _clear_handover_contact(self):
+        with superuser() as cur:
+            cur.execute("update public.tenant_settings set business_rules = business_rules - 'escalation' "
+                        "where tenant_id = %s", (T1,))
 
     # -- Studio plumbing -----------------------------------------------------------------
     def _wipe_versions(self):

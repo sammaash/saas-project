@@ -1,0 +1,66 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1033",
+  "revision": 1,
+  "status": "completed",
+  "summary": "Revision 1 addresses the three review findings on top of revision 0.\n\ndelete_time_off now passes setup=True to its nested get_time_off and staff_for_user lookups, so an owner (or a staff login removing its own specialist's entry) can remove a closure or time off while bookings are off. Cancel follow-ups (\"cancel it\", \"cancel that one\", \"cancel the booking\") are no longer dropped when there is no earlier flow context: they go through _manage_locate, which picks the only upcoming booking or asks which one. A bare \"cancel\" is still not a follow-up.\n\nThe handover readiness line stays based on a configured, well-formed number, because deliverability cannot be checked without sending a message. The OK text now says so explicitly and the helper docstring documents the limit.",
+  "changes": [
+    "platform_admin/routes/__init__.py",
+    "platform_admin/routes/tenant_dashboard.py",
+    "platform_admin/services/booking_flow.py",
+    "platform_admin/services/bookings.py",
+    "platform_admin/templates/_nav.html",
+    "platform_admin/templates/tenant/_bookings_macros.html",
+    "platform_admin/templates/tenant/bookings_new.html",
+    "platform_admin/templates/tenant/bookings_off.html",
+    "saas/booking_readiness.py",
+    "saas/bookings.py",
+    "saas/bot.py",
+    "saas/quality/grounding.py",
+    "scripts/ui_screenshots.py",
+    "tests/test_booking_enable_gate.py",
+    "tests/test_booking_flow_startup_errors.py",
+    "tests/test_booking_flow_unit.py",
+    "tests/test_booking_flow_webhook.py",
+    "tests/test_booking_manage_unit.py",
+    "tests/test_booking_manage_webhook.py",
+    "tests/test_bookings_dashboard.py",
+    "tests/test_bookings_insights.py",
+    "tests/test_bookings_workspace.py",
+    "tests/test_t1033_booking_flow_fixes.py",
+    "tests/test_t1033_handover_and_webhook.py",
+    "tests/test_t1033_setup_while_off.py"
+  ],
+  "tests": [
+    {
+      "command": "python -m unittest <all booking/readiness/handover/webhook/isolation/flow test modules> (PostgreSQL 16, local)",
+      "passed": true,
+      "summary": "1009 tests OK",
+      "output_tail": "    return _connect_as(url, role)\n  File \"/home/user/saas-project/saas/db.py\", line 97, in _connect_as\n    raise RuntimeError(\n    ...<3 lines>...\n    )\nRuntimeError: Unsafe SaaS database connection: expected session and current role 'app_backend', without superuser, BYPASSRLS, public-table ownership, or elevated-role membership; got 'postgres'.\nusage count failed tenant=tenant-1 metric=ai_replies error=RuntimeError\n...\n----------------------------------------------------------------------\nRan 1009 tests in 148.073s\n\nOK"
+    }
+  ],
+  "findings_addressed": [
+    {
+      "title": "Deleting time off/closures while bookings are off still uses the enabled-only guard",
+      "action": "fixed",
+      "reason": "Nested get_time_off and staff_for_user calls in delete_time_off now use setup=True. Added tests: owner removes a closure via the dashboard route while off; core delete by owner and by a staff login on its own entry while off."
+    },
+    {
+      "title": "Cancel follow-ups are dropped even when there is exactly one upcoming booking",
+      "action": "fixed",
+      "reason": "Removed the early return in _followup_start. Tests cover cancel it / cancel that one / cancel the booking with one booking (cancel question shown, nothing changed) and with several (which-booking list), no prior context. Replaced the old test that asserted the opposite."
+    },
+    {
+      "title": "Handover readiness only checks phone-like configuration, not a working route",
+      "action": "partially_fixed",
+      "reason": "Real deliverability cannot be verified without sending a message, which the rules forbid for a check. The readiness line remains 'configured and well-formed' and its OK text and docstring now state that the number is not test-called. A wrong number is caught by the first handover, which is recorded in the Handovers list either way."
+    },
+    {
+      "title": "Independent review did not pass",
+      "action": "fixed",
+      "reason": "The two major findings above are fixed and tested."
+    }
+  ],
+  "blocked_reason": "",
+  "notes": "No migration. Ran locally on PostgreSQL 16 only. PostgreSQL 17/18 and the ui-screenshots job need CI (gh workflow run saas-isolation.yml --ref claude/samma-t1033); not run here, so no claim about them."
+}

@@ -118,7 +118,7 @@ class CancelWebhookTests(WebhookCase):
         self.session.backend.bring_inside_cutoff(self.session.now)
         self.extra["assist"].return_value = (False, "x")
         self.say("I want to cancel my booking")
-        self.assertIn("couldn't reach our team", self.sent_texts()[-1])
+        self.assertIn("Your request is recorded", self.sent_texts()[-1])
         self.assertNotIn("passed your booking request", self.sent_texts()[-1])
 
     def test_asking_for_a_person_in_the_middle_of_a_cancel_is_a_booking_request(self):

@@ -36,7 +36,7 @@
           {% if matches %}
           <div role="radiogroup" aria-label="Matching customers">
             {% for m in matches %}
-            <label class="check"><input type="radio" name="customer_id" value="{{ m.id }}" {{ 'checked' if selected and selected.id == m.id }}> {{ m.name or 'Customer' }} <span class="muted">{{ m.contact }}</span>{% if m.identity_kind == 'phone_only' %} <span class="badge off">No WhatsApp yet</span>{% endif %}</label>
+            <label class="check"><input type="radio" name="customer_id" value="{{ m.id }}" {{ 'checked' if (selected and selected.id == m.id) or (matches|length == 1 and not selected) }}> {{ m.name or 'Customer' }} <span class="muted">{{ m.contact }}</span>{% if m.identity_kind == 'phone_only' %} <span class="badge off">No WhatsApp yet</span>{% endif %}</label>
             {% endfor %}
           </div>
           {% else %}<p class="muted">No customer matches "{{ values.q }}". Add them below.</p>{% endif %}

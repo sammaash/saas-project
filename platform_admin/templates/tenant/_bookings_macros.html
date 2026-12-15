@@ -1,6 +1,23 @@
 {#- Bookings area: the sub-navigation (Calendar, List, Services, Team, Insights, Settings) and small shared
     pieces. Hiding Settings from staff is cosmetic: the route is owner-only on the server. -#}
+{% macro off_banner() %}
+{% set bk = bookings_nav|default({}) %}
+{% if bk.setup and not bk.enabled %}
+<section class="card bookings-off-banner" role="status" aria-label="Bookings are off">
+  <h2>Bookings are off: finish the setup, then switch on</h2>
+  <p>Customers cannot book through chat yet. You can add services, specialists, working hours and closures now; nothing is sent to customers until bookings are switched on.</p>
+  {% set lines = bookings_checklist() if bookings_checklist is defined else [] %}
+  {% if lines %}
+  <ul class="readiness-checklist">
+    {% for line in lines %}<li class="{{ 'ok' if line.ok else 'missing' }}"><strong>{{ 'Done' if line.ok else 'To do' }}:</strong> {{ line.label }}{% if not line.ok %}. {{ line.message }}{% endif %}</li>{% endfor %}
+  </ul>
+  {% endif %}
+</section>
+{% endif %}
+{% endmacro %}
+
 {% macro subnav(active) %}
+{{ off_banner() }}
 <nav class="subnav" aria-label="Bookings">
   {% for key, label, endpoint, owner_only in [
     ('calendar', 'Calendar', 'tenant_dashboard.bookings_home', false),

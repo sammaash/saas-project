@@ -2,8 +2,9 @@
     owner/staff/admin permissions on the server. -#}
 {% macro icon(name) %}<svg class="ico" aria-hidden="true" focusable="false"><use href="#i-{{ name }}"></use></svg>{% endmacro %}
 
-{% macro link(href, name, label, active, extra='') %}
-<a class="nav-link{{ ' active' if active }}{{ ' ' ~ extra if extra }}" href="{{ href }}"{% if active %} aria-current="page"{% endif %}>{{ icon(name) }}<span>{{ label }}</span></a>
+{#- ``lock`` is the plan that unlocks the item (T1032): a gated feature stays visible, with a lock. -#}
+{% macro link(href, name, label, active, extra='', lock='') %}
+<a class="nav-link{{ ' active' if active }}{{ ' ' ~ extra if extra }}{{ ' nav-locked' if lock }}" href="{{ href }}"{% if active %} aria-current="page"{% endif %}{% if lock %} title="Available on {{ lock }}"{% endif %}>{{ icon(name) }}<span>{{ label }}</span>{% if lock %}<span class="nav-lock">{{ icon('lock') }}<span class="sr-only"> Available on {{ lock }}</span></span>{% endif %}</a>
 {% endmacro %}
 
 {% macro admin_nav() %}
@@ -27,6 +28,7 @@
 {% set t = g.get('tenant_id') %}
 {% set owner = g.get('tenant_role') == 'owner' %}
 {% set bk = bookings_nav|default({'visible': false, 'model': 'products'}) %}
+{% set locks = nav_locks() if nav_locks is defined else {} %}
 {% if t %}
 {#- Order is the one the task asks for: Catalogue, Quotations, Bookings, Handovers, Customers, Message
     templates, Automations, Broadcasts, Insights, Bot Studio, WhatsApp connection, Settings. Chats lives
@@ -34,20 +36,20 @@
 {#- Cosmetic only: a services-only business hides Catalogue and Quotations; the routes still check. -#}
 {% if not (bk.visible and bk.model == 'services') %}
 {{ link(url_for('tenant_dashboard.catalogue', tenant_id=t), 'catalogue', 'Catalogue', ep.startswith('tenant_dashboard.catalogue')) }}
-{{ link(url_for('tenant_dashboard.quotations', tenant_id=t), 'quotation', 'Quotations', ep.startswith('tenant_dashboard.quotation')) }}
+{{ link(url_for('tenant_dashboard.quotations', tenant_id=t), 'quotation', 'Quotations', ep.startswith('tenant_dashboard.quotation'), '', locks.get('quotations', '')) }}
 {% endif %}
-{% if bk.visible %}{{ link(url_for('tenant_dashboard.bookings_home', tenant_id=t), 'calendar', 'Bookings', ep.startswith('tenant_dashboard.bookings')) }}{% endif %}
+{% if bk.visible or bk.setup %}{{ link(url_for('tenant_dashboard.bookings_home', tenant_id=t), 'calendar', 'Bookings', ep.startswith('tenant_dashboard.bookings')) }}{% endif %}
 <div class="nav-section">Customers</div>
 {{ link(url_for('tenant_dashboard.handovers', tenant_id=t), 'handover', 'Handovers', ep.startswith('tenant_dashboard.handover')) }}
 {{ link(url_for('tenant_dashboard.enquiries', tenant_id=t), 'customers', 'Customers', ep.startswith('tenant_dashboard.enquir') or ep in ('tenant_dashboard.customer_detail', 'tenant_dashboard.conversation_detail')) }}
 <div class="nav-section">Messaging</div>
-{{ link(url_for('tenant_dashboard.templates', tenant_id=t), 'template', 'Message templates', ep.startswith('tenant_dashboard.template')) }}
-{{ link(url_for('tenant_dashboard.automations', tenant_id=t), 'automation', 'Automations', ep.startswith('tenant_dashboard.automation')) }}
-{% if owner %}{{ link(url_for('tenant_dashboard.broadcasts', tenant_id=t), 'broadcast', 'Broadcasts', ep.startswith('tenant_dashboard.broadcast')) }}{% endif %}
+{{ link(url_for('tenant_dashboard.templates', tenant_id=t), 'template', 'Message templates', ep.startswith('tenant_dashboard.template'), '', locks.get('templates', '')) }}
+{{ link(url_for('tenant_dashboard.automations', tenant_id=t), 'automation', 'Automations', ep.startswith('tenant_dashboard.automation'), '', locks.get('automations', '')) }}
+{% if owner %}{{ link(url_for('tenant_dashboard.broadcasts', tenant_id=t), 'broadcast', 'Broadcasts', ep.startswith('tenant_dashboard.broadcast'), '', locks.get('broadcasts', '')) }}{% endif %}
 <div class="nav-section">Your business</div>
 {{ link(url_for('tenant_dashboard.tenant_home', tenant_id=t), 'insights', 'Insights', ep == 'tenant_dashboard.tenant_home') }}
 {% if owner %}
-{{ link(url_for('tenant_dashboard.bot_quality', tenant_id=t), 'studio', 'Bot Studio', ep.startswith('tenant_dashboard.bot_quality')) }}
+{{ link(url_for('tenant_dashboard.bot_quality', tenant_id=t), 'studio', 'Bot Studio', ep.startswith('tenant_dashboard.bot_quality'), '', locks.get('bot_quality', '')) }}
 {{ link(url_for('tenant_dashboard.whatsapp_connect', tenant_id=t), 'connection', 'WhatsApp connection', ep.startswith('tenant_dashboard.whatsapp')) }}
 {{ link(url_for('tenant_dashboard.settings', tenant_id=t), 'settings', 'Settings', ep == 'tenant_dashboard.settings') }}
 {% endif %}
@@ -76,7 +78,7 @@
   <a class="rail-brand" href="{{ url_for('tenant_dashboard.inbox', tenant_id=t) }}" aria-label="Samma Chats"><span class="brand-mark" aria-hidden="true">S</span></a>
   <div class="rail-items">
     {{ rail_item(url_for('tenant_dashboard.inbox', tenant_id=t), 'chat', 'Chats', ep.startswith('tenant_dashboard.inbox'), unread) }}
-    {% if bk.visible %}{{ rail_item(url_for('tenant_dashboard.bookings_home', tenant_id=t), 'calendar', 'Bookings', ep.startswith('tenant_dashboard.bookings')) }}{% endif %}
+    {% if bk.visible or bk.setup %}{{ rail_item(url_for('tenant_dashboard.bookings_home', tenant_id=t), 'calendar', 'Bookings', ep.startswith('tenant_dashboard.bookings')) }}{% endif %}
     {{ rail_item(url_for('tenant_dashboard.enquiries', tenant_id=t), 'customers', 'Customers', ep.startswith('tenant_dashboard.enquir') or ep in ('tenant_dashboard.customer_detail', 'tenant_dashboard.conversation_detail')) }}
     {% if owner %}{{ rail_item(url_for('tenant_dashboard.broadcasts', tenant_id=t), 'broadcast', 'Broadcasts', ep.startswith('tenant_dashboard.broadcast')) }}{% endif %}
     <button type="button" class="rail-item" data-nav-open aria-controls="sidebar" aria-expanded="false" aria-haspopup="dialog">{{ icon('more') }}<span class="rail-label">More</span></button>

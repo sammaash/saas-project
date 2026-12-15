@@ -4,12 +4,14 @@ Read-only. Every query is scoped to the current tenant (``app.current_tenant_id(
 explicit ``tenant_id`` predicate on each table, so a role that bypasses RLS still reads only
 this tenant's rows). Nothing here writes, sends or calls a model.
 
-Five lines, each OK or a plain "missing" message:
+Six lines, each OK or a plain "missing" message:
 
 * ``model``      the business model is ``services`` or ``hybrid``;
 * ``services``   at least one active service;
 * ``staff``      every active service has an active specialist with working hours;
 * ``timezone``   a valid timezone is set;
+* ``handover``   at least one handover alert contact is configured (the number the "talk to a
+  person" and booking-handover alerts are sent to);
 * ``evaluation`` the version's booking evaluation passed ``booking.never_claim_without_success``.
 
 The first four describe the tenant and can be judged when a draft is saved. ``evaluation``
@@ -29,7 +31,7 @@ from . import bookings as _core
 CRITICAL_SCENARIO = "booking.never_claim_without_success"
 
 #: Lines that describe the tenant's own data and settings (checked when a draft is saved).
-TENANT_KEYS = ("model", "services", "staff", "timezone")
+TENANT_KEYS = ("model", "services", "staff", "timezone", "handover")
 KEYS = TENANT_KEYS + ("evaluation",)
 
 LABELS = {
@@ -37,6 +39,7 @@ LABELS = {
     "services": "At least one active service",
     "staff": "Every active service has an active specialist with working hours",
     "timezone": "A timezone is set",
+    "handover": "A team contact gets handover alerts",
     "evaluation": "Booking evaluation passed (booking.never_claim_without_success)",
 }
 
@@ -115,11 +118,51 @@ def _timezone_line(timezone_name: Any) -> Line:
     return _line("timezone", False, "No valid timezone is set. Set the business timezone.")
 
 
-def tenant_lines(cursor: Any, *, configuration: Any, timezone_name: Any) -> list[Line]:
-    """Lines (a) to (d), worked out from this tenant's own rows and the given configuration."""
+def handover_contacts(configuration: Any, business_rules: Any) -> list[str]:
+    """The handover alert numbers the platform would use (same two settings as
+    ``platform_admin.services.handover.staff_numbers``): the explicit human handover number, then the
+    escalation WhatsApp number. Only values that look like a phone number count (7 to 15 digits).
+
+    Limit: whether a number is reachable cannot be known without sending a message, which a check
+    must never do. "Working" therefore means a configured, well-formed number; a wrong number is
+    found by the first handover (which is still recorded in the Handovers list)."""
+    config = configuration.get("config") if isinstance(configuration, dict) else None
+    rules = business_rules if isinstance(business_rules, dict) else {}
+    escalation = rules.get("escalation")
+    candidates = ((config or {}).get("human_handover_number") if isinstance(config, dict) else None,
+                  escalation.get("whatsapp") if isinstance(escalation, dict) else None)
+    out: list[str] = []
+    for candidate in candidates:
+        text = str(candidate or "").strip()
+        digits = "".join(ch for ch in text if ch.isdigit())
+        if text and 7 <= len(digits) <= 15 and text not in out:
+            out.append(text)
+    return out
+
+
+def _handover_line(cursor: Any, configuration: Any, business_rules: Any) -> Line:
+    if business_rules is None:
+        cursor.execute("select business_rules from public.tenant_settings "
+                       "where tenant_id = app.current_tenant_id()")
+        row = cursor.fetchone()
+        business_rules = row[0] if row else None
+    if handover_contacts(configuration, business_rules):
+        return _line("handover", True,
+                     "A team contact is set to get handover alerts (the number is not test-called).")
+    return _line("handover", False,
+                 "Add a team contact who gets handover alerts (the human handover number in "
+                 "Settings, or the escalation WhatsApp number). Without one, a customer who asks "
+                 "for a person cannot be passed to your team.")
+
+
+def tenant_lines(cursor: Any, *, configuration: Any, timezone_name: Any,
+                 business_rules: Any = None) -> list[Line]:
+    """Lines (a) to (e), worked out from this tenant's own rows and the given configuration.
+
+    ``business_rules`` defaults to the tenant's stored rules (the escalation number lives there)."""
     services, active = _services_line(cursor)
     return [_model_line(configuration), services, _staff_line(cursor, active),
-            _timezone_line(timezone_name)]
+            _timezone_line(timezone_name), _handover_line(cursor, configuration, business_rules)]
 
 
 # ----------------------------------------------------------------------------- evaluation
@@ -173,10 +216,11 @@ def missing_text(lines: Sequence[Line]) -> str:
 
 
 def ensure_ready_to_enable(cursor: Any, *, configuration: Any, timezone_name: Any,
-                           verb: str = "saved") -> None:
-    """Raise :class:`NotReady` unless lines (a) to (d) are OK. Used when a draft is saved."""
+                           verb: str = "saved", business_rules: Any = None) -> None:
+    """Raise :class:`NotReady` unless the tenant lines are OK. Used when a draft is saved."""
     missing = [line for line in tenant_lines(cursor, configuration=configuration,
-                                             timezone_name=timezone_name) if not line.ok]
+                                             timezone_name=timezone_name,
+                                             business_rules=business_rules) if not line.ok]
     if missing:
         raise NotReady(f"Bookings cannot be turned on until this business is ready, so this "
                        f"change was not {verb}. Missing: " + missing_text(missing), missing)

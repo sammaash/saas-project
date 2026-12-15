@@ -324,6 +324,9 @@ class PrototypeSafetyTests(_InboxTestCase):
                 # (through the same dispatch boundary as a staff reply).
                 "/t/<uuid:tenant_id>/inbox/<uuid:conversation_id>/consent",
                 "/t/<uuid:tenant_id>/inbox/<uuid:conversation_id>/template",
+                # Lead qualification (0068, T1036): staff set a lead's stage. Sends nothing and
+                # touches no consent; plan-gated and off unless LEAD_QUALIFICATION_ENABLED.
+                "/t/<uuid:tenant_id>/inbox/lead/<uuid:customer_id>/stage",
             },
         )
 

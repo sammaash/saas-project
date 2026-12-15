@@ -16,7 +16,7 @@ the CSRF code are untouched.
 
 One helper does the paging for all of them: `saas/paging.py` (page size 50 by default, at most 200, from
 `?page_size=`; one extra row tells whether another page exists; the cursor is an opaque `?cursor=`).
-Every link keeps the current filters, search and page size. A cursor the app did not produce is a 400.
+Every link keeps the current filters, search and page size. A malformed cursor (bad encoding, wrong key count or types) is a 400; a well-formed hand-made cursor just starts the page at that position, still inside the tenant.
 It uses the same "fetch one extra row" rule as the tenant-side pages. The tenant-side helper
 (`TenantAdmin.list_catalogue(limit, offset)` with `LIST_PAGE_SIZE = 25`) is `limit/offset`, which cannot give the
 keyset stability the acceptance criteria ask for, and the task fixes a 50 / 200 size rule against the tenant's 25.

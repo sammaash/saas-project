@@ -23,7 +23,8 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
-from saas import platform
+from saas import plans, platform
+from saas.tenant_admin import tenant_admin
 
 from ..auth_admin import AuthAdmin, AuthAdminError, AuthUser, auth_callback_url, normalize_email
 from ..config import Settings
@@ -248,6 +249,17 @@ def _membership(settings: Settings, admin_id: str, tenant_id: str, membership_id
     raise v.ServiceError("Membership not found.", 404)
 
 
+def _enforce_seat_cap(settings: Settings, tenant_id: str) -> None:
+    """Refuse a NEW seat above the plan's cap (existing members are never touched)."""
+    if not plans.enforcement_enabled():
+        return
+    with v.translated(), tenant_admin(tenant_id, settings.app_database_url) as ta:
+        ta._cursor.execute(plans._COUNT_SQL[plans.SEATS])  # noqa: SLF001 - same scoped cursor
+        current = int(ta._cursor.fetchone()[0])  # noqa: SLF001
+    with v.translated():
+        plans.check_cap(tenant_id, plans.SEATS, current, settings.app_database_url)
+
+
 def add_existing_member(
     settings: Settings, auth_admin: AuthAdmin, admin_id: str, tenant_id: str, form: dict[str, Any]
 ) -> str:
@@ -281,11 +293,14 @@ def add_existing_member(
     user_id, email = account.id, account.email
     full_name = full_name or account.full_name
 
-    with v.translated():
-        platform.add_member(
-            admin_id, tenant_id, user_id, role, status,
-            email=email, full_name=full_name, url=settings.platform_database_url,
-        )
+    # Count and insert under one per-tenant lock, so two simultaneous adds cannot both pass.
+    with plans.cap_lock(tenant_id, plans.SEATS, settings.platform_database_url):
+        _enforce_seat_cap(settings, tenant_id)
+        with v.translated():
+            platform.add_member(
+                admin_id, tenant_id, user_id, role, status,
+                email=email, full_name=full_name, url=settings.platform_database_url,
+            )
     return f"Added {email} as {role}."
 
 
@@ -300,19 +315,23 @@ def invite_member(
     with v.translated():
         if platform.get_tenant(admin_id, tenant_id, url=settings.platform_database_url) is None:
             raise v.ServiceError("Tenant not found.", 404)
-    account = _invite_new_account(settings, auth_admin, email, full_name)
-    _remember_invited_account(settings, admin_id, account, full_name)
-    try:
-        with v.translated():
-            platform.add_member(
-                admin_id, tenant_id, account.id, role, "active",
-                email=account.email, full_name=full_name, invited=True,
-                url=settings.platform_database_url,
-            )
-    except v.ServiceError as error:
-        raise v.ServiceError(
-            _recovery_message(error.message, account.email, True, "membership"), error.status
-        ) from None
+    # The cap is checked before the invitation e-mail is sent, and the lock is held until the
+    # membership exists, so two simultaneous invitations cannot both fit the last seat.
+    with plans.cap_lock(tenant_id, plans.SEATS, settings.platform_database_url):
+        _enforce_seat_cap(settings, tenant_id)
+        account = _invite_new_account(settings, auth_admin, email, full_name)
+        _remember_invited_account(settings, admin_id, account, full_name)
+        try:
+            with v.translated():
+                platform.add_member(
+                    admin_id, tenant_id, account.id, role, "active",
+                    email=account.email, full_name=full_name, invited=True,
+                    url=settings.platform_database_url,
+                )
+        except v.ServiceError as error:
+            raise v.ServiceError(
+                _recovery_message(error.message, account.email, True, "membership"), error.status
+            ) from None
     return f"Invitation sent to {account.email}; they were added as {role}."
 
 

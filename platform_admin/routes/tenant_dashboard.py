@@ -9,11 +9,14 @@ adds no writes, no invitations, no member management and no messaging.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import logging
+import re
 import threading
 import time
 import uuid
+from collections import Counter
 from datetime import datetime, timezone
 from functools import wraps
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -21,9 +24,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from flask import (
     Blueprint,
     abort,
+    current_app,
     flash,
     g,
     jsonify,
+    make_response,
     redirect,
     render_template,
     request,
@@ -32,14 +37,18 @@ from flask import (
     url_for,
 )
 
+from markupsafe import Markup
+from saas import lead_qualification, plans, usage
 from saas import quotations as saas_quotations
 from saas import tenant_membership
-from saas.tenant_context import shared_tenant_scope
+from saas.tenant_context import shared_tenant_scope, tenant_transaction
 
+from .. import plan_gate
 from ..authz import (
     clear_tenant_session,
     context,
     member_required,
+    member_required_shared,
     owner_required,
     tenant_session_required,
 )
@@ -67,6 +76,7 @@ from ..services import (
     outbound_dispatch,
     quotations as quotations_service,
     tenant_overview,
+    response_times as response_times_service,
     tenants as tenants_service,
     whatsapp as whatsapp_service,
 )
@@ -258,12 +268,41 @@ def tenant_home(tenant_id):
         logging.getLogger("platform_admin.tenant_dashboard").warning("overview automations failed")
         automations = None
     today_bookings = _try_bookings(bookings_service.todays_bookings)
+    try:
+        reply_times = response_times_service.last_seven_days(settings, g.tenant_id)
+    except Exception:  # noqa: BLE001 - a card must never break the Overview
+        logging.getLogger("platform_admin.tenant_dashboard").warning("reply-time card failed")
+        reply_times = None
+    usage_data = _usage_summary() if g.get("tenant_role") == "owner" else None
     return render_template(
-        "tenant/overview.html", profile=profile, stats=stats, automations=automations,
+        "tenant/overview.html", reply_times=reply_times, profile=profile, stats=stats, automations=automations,
+        usage_warnings=_usage_warnings(usage_data), usage=usage_data,
         today_bookings=today_bookings, when=_when_formatter(_tenant_zone(settings)),
         handovers=tenant_overview.handover_groups(summary),
         handover_labels=tenant_overview.HANDOVER_LABELS,
     )
+
+
+@tenant_dashboard_bp.get("/t/<uuid:tenant_id>/insights/response-times")
+@member_required
+def response_times(tenant_id):
+    """How fast customers get answers (T1034): read-only, open to every plan."""
+    settings = context().settings
+    zone = _tenant_zone(settings)
+    period = response_times_service.resolve_period(
+        request.args.get("days"), _utcnow().astimezone(zone).date())
+    try:
+        data = response_times_service.response_times(
+            settings, g.tenant_id, period["first"], period["last"], now=_utcnow())
+    except Exception:  # noqa: BLE001
+        logging.getLogger("platform_admin.tenant_dashboard").warning("reply-time page failed")
+        data = None
+    has_data = bool(data) and any(
+        data[kind]["total"]["turns"] or data[kind]["total"]["waiting"] for kind in ("ai", "staff"))
+    return render_template(
+        "tenant/response_times.html", data=data, has_data=has_data, period=period,
+        choices=response_times_service.PERIOD_CHOICES, rt=response_times_service,
+        when=_when_formatter(zone)), (200 if data is not None else 503)
 
 
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/catalogue")
@@ -285,11 +324,12 @@ def catalogue(tenant_id):
 def enquiries(tenant_id):
     page = _page_arg()
     settings = context().settings
+    lead_state = _lead_state(settings)
     rows, total = customers_service.list_customers(
-        settings, g.tenant_id, page=page, hide_simulator=True)
+        settings, g.tenant_id, page=page, hide_simulator=True, lead=lead_state == "on")
     return render_template(
         "tenant/enquiries.html", rows=rows, total=total, page=page, page_size=20,
-        fmt_time=_time_formatter(_tenant_zone(settings)),
+        fmt_time=_time_formatter(_tenant_zone(settings)), lead_state=lead_state,
     )
 
 
@@ -491,11 +531,30 @@ def handovers(tenant_id):
     )
 
 
+def _usage_summary() -> dict | None:
+    """The Usage card data (plan, limits, used this month, reset date), or None when it cannot be
+    read: the page it sits on must open regardless."""
+    try:
+        return usage.summary(g.tenant_id, context().settings.app_database_url)
+    except Exception:  # noqa: BLE001
+        logging.getLogger("platform_admin.tenant_dashboard").warning("usage summary failed")
+        return None
+
+
+def _usage_warnings(data: dict | None) -> list[dict]:
+    """Soft-limit notices (80% and 100%) for OWNERS only; nothing is ever blocked."""
+    if not data or not data.get("enforced") or g.get("tenant_role") != "owner":
+        return []
+    return usage.warnings(data)
+
+
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/settings")
 @owner_required
 def settings(tenant_id):
     profile = tenants_service.get_profile(context().settings, g.tenant_id)
-    return render_template("tenant/settings.html", profile=profile)
+    usage_data = _usage_summary()
+    return render_template("tenant/settings.html", profile=profile, usage=usage_data,
+                           usage_warnings=_usage_warnings(usage_data))
 
 
 # -- Bot quality (AI Quality policy v1, decision F): tenant OWNERS only ------------------------
@@ -604,6 +663,135 @@ def _waiting_in(messages: list) -> int:
     return count
 
 
+#: The regions of the chat workspace that live updates refresh (templates/tenant/_inbox_regions.html).
+INBOX_REGIONS = ("count", "chips", "archived", "list", "top", "log", "composer", "placeholder")
+_CSRF_VALUE = re.compile(r'(name="csrf_token" value=")[^"]*')
+_HAVE_ENTRY = re.compile(r"^([a-z]+)=([0-9a-f]{12})$")
+#: Query values that change what the inbox shows (so they are part of the ETag).
+_INBOX_VIEW_ARGS = ("q", "status", "view", "page", "before")
+#: Lead qualification (T1036) view arguments. Part of the ETag only when present, so the marker of
+#: a view that does not use them is exactly what it was before the feature existed.
+_LEAD_VIEW_ARGS = ("temp", "sort")
+
+
+def _render_part(template: str, **values) -> str:
+    """Render a part of the chat workspace WITHOUT the app-wide template context processors.
+
+    ``render_template`` runs them on every call and they read the business name, the bookings tab
+    and the unread badge for the app shell: ~8 extra connections on a cold cache for markup that
+    has no shell. The parts use only ``g`` (tenant id), ``request`` and Jinja globals (``url_for``,
+    ``csrf_token``), which are passed here explicitly.
+    """
+    return current_app.jinja_env.get_template(template).render(g=g, request=request, **values)
+
+
+_ITEM_START, _ITEM_END = "<!--k-->", "<!--/k-->"
+_ROOT_TAG = re.compile(r"^<([A-Za-z][A-Za-z0-9]*)")
+_HELD_KEY = re.compile(r"^[0-9a-f]{8}$")
+#: A chat row's last-message preview (message content). Fragments never carry it; see _redact_previews.
+_PREVIEW = re.compile(r'(<span class="thread-preview">)(?:<span class="you">You: </span>)?[^<]*(</span>)')
+
+
+def _redact_previews(text: str) -> str:
+    """Empty every chat-row preview. Items are keyed and hashed in this form on BOTH the full page and
+    the fragment, so a row the browser holds is recognised whichever way it arrived."""
+    return _PREVIEW.sub(r"\1\2", text)
+MAX_HELD_KEYS = 400
+
+
+def _keyed(text: str, redact: bool = False):
+    """Split a region into ``(head, [(key, html), ...], tail)`` at its item markers.
+
+    Each item (a chat row, a message, a day divider) gets ``data-k`` = a short hash of its own
+    markup, so a browser that already holds an item can be told "same as yours" instead of being
+    sent it again. ``redact`` drops chat-row previews from the markup (the key never covers them).
+    ``None`` when the region has no items (an empty-state screen): it stays whole.
+    """
+    if _ITEM_START not in text:
+        return None
+    head, _, rest = text.partition(_ITEM_START)
+    body, _, tail = rest.rpartition(_ITEM_END)
+    items = []
+    for chunk in body.split(_ITEM_START):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        plain = _redact_previews(chunk)
+        key = hashlib.sha256(plain.encode()).hexdigest()[:8]
+        keyed, count = _ROOT_TAG.subn(lambda m: f'<{m.group(1)} data-k="{key}"', plain if redact else chunk, 1)
+        if not count:
+            return None
+        items.append((key, keyed))
+    return head.strip(), items, tail.strip()
+
+
+def _render_regions(page_context: dict, skip=(), redact: bool = False) -> tuple[dict, dict, dict]:
+    """Render each refreshable region once: ``(html, content hash, keyed items)`` by name.
+
+    The hash ignores the masked CSRF token (it differs on every render), so an unchanged region
+    keeps its hash and is not sent again. ``redact`` (fragments) leaves chat-row previews out of the
+    markup: message text goes only to the open chat's log; the hash never covers previews. Empty regions (no chat open, ...) are left out.
+    """
+    html: dict = {}
+    hashes: dict = {}
+    parts: dict = {}
+    for name in INBOX_REGIONS:
+        if name in skip:
+            continue
+        text = _render_part("tenant/_inbox_regions.html", region=name, **page_context).strip()
+        keyed = _keyed(text, redact)
+        if keyed is not None:
+            head, items, tail = keyed
+            text = head + "".join(item for _, item in items) + tail
+            parts[name] = keyed
+        else:
+            text = text.replace(_ITEM_START, "").replace(_ITEM_END, "")
+        if not text:
+            continue
+        html[name] = text
+        hashes[name] = hashlib.sha256(_CSRF_VALUE.sub(r"\1", _redact_previews(text)).encode()).hexdigest()[:12]
+    return html, hashes, parts
+
+
+def _delta(keyed, held: Counter) -> str:
+    """The region with items the browser already holds replaced by ``<i data-k data-same>``."""
+    head, items, tail = keyed
+    held = Counter(held)  # a copy: each held item can stand in for one occurrence
+    out = []
+    for key, item in items:
+        if held[key] > 0:
+            held[key] -= 1
+            out.append(f'<i data-k="{key}" data-same></i>')
+        else:
+            out.append(item)
+    return head + "".join(out) + tail
+
+
+def _parse_held(header: str | None) -> Counter:
+    """``X-Inbox-Keys: 1a2b3c4d,...``: the items the browser holds (with repeats)."""
+    keys = [k.strip() for k in (header or "").split(",")[:MAX_HELD_KEYS]]
+    return Counter(k for k in keys if _HELD_KEY.match(k))
+
+
+def _inbox_etag(signature: str, selected_id: str | None, settings) -> str:
+    """The change marker for this exact view: activity signature + chat + filters + send switch."""
+    parts = [signature, selected_id or "", "1" if settings.whatsapp_send_enabled else "0",
+             "o" if _is_owner() else "s"]
+    parts.extend(request.args.get(key, "") for key in _INBOX_VIEW_ARGS)
+    parts.extend(f"{key}={request.args[key]}" for key in _LEAD_VIEW_ARGS if request.args.get(key))
+    return hashlib.sha256("|".join(parts).encode()).hexdigest()[:24]
+
+
+def _parse_have(header: str | None) -> dict:
+    """``X-Inbox-Have: list=0123456789ab,log=...``: the region hashes the browser already shows."""
+    have = {}
+    for entry in (header or "").split(",")[: len(INBOX_REGIONS)]:
+        match = _HAVE_ENTRY.match(entry.strip())
+        if match and match.group(1) in INBOX_REGIONS:
+            have[match.group(1)] = match.group(2)
+    return have
+
+
 def _render_inbox(selected_id: str | None):
     """The chat workspace. Authorisation (membership) has already run in the route decorator.
 
@@ -615,14 +803,39 @@ def _render_inbox(selected_id: str | None):
     settings = context().settings
     with shared_tenant_scope(g.tenant_id, settings.app_database_url):
         page_context = _inbox_context(settings, selected_id)
+    html, hashes, _ = _render_regions(page_context)
+    page_context["regions"] = {name: Markup(html.get(name, "")) for name in INBOX_REGIONS}
+    page_context["region_hashes"] = ",".join(f"{name}={value}" for name, value in hashes.items())
+    page_context["etag"] = _inbox_etag(page_context["signature"], selected_id, settings)
     return render_template("tenant/inbox.html", **page_context)
 
 
-def _inbox_context(settings, selected_id: str | None) -> dict:
+def _lead_state(settings) -> str:
+    """``off`` | ``locked`` | ``on`` for this request (lead qualification, T1036). ``off`` leaves every
+    screen exactly as it was; the answer is cached for the request."""
+    cached = g.get("_lead_state")
+    if cached is not None:
+        return cached
+    state = lead_qualification.ui_state(g.tenant_id, settings.app_database_url)
+    g._lead_state = state
+    return state
+
+
+def _inbox_context(settings, selected_id: str | None, *, fragment: bool = False,
+                   signature: str | None = None) -> dict:
+    """The page data. ``fragment`` leaves out what only the info panel shows (consent, identifiers,
+    the shell's bookings state); ``signature`` reuses a marker the caller already read."""
     search = (request.args.get("q") or "").strip() or None
     status = (request.args.get("status") or "").strip() or None
     view = (request.args.get("view") or "").strip() or None
     page = _page_arg()
+    lead_state = _lead_state(settings)
+    temp = sort = None
+    if lead_state == "on":
+        temp = (request.args.get("temp") or "").strip().lower() or None
+        if temp not in (None, "hot", "warm", "cold"):
+            raise ServiceError("Unknown conversation filter.", 400)
+        sort = "hot" if (request.args.get("sort") or "").strip().lower() == "hot" else None
     threads, total = customers_service.inbox_threads(
         settings,
         g.tenant_id,
@@ -632,6 +845,8 @@ def _inbox_context(settings, selected_id: str | None) -> dict:
         page=page,
         hide_simulator=True,
         exclude_archived=True,
+        **({"lead": True, "temperature": temp, "hot_first": sort == "hot"}
+           if lead_state == "on" else {}),
     )
     zone = _tenant_zone(settings)
     now = datetime.now(timezone.utc)
@@ -665,9 +880,10 @@ def _inbox_context(settings, selected_id: str | None) -> dict:
         if customer is not None:
             upcoming_booking = _try_bookings(
                 bookings_service.next_booking_for_customer, str(customer["id"]))
-    signature = customers_service.inbox_signature(settings, g.tenant_id, selected_id)
+    if signature is None:
+        signature = customers_service.inbox_signature(settings, g.tenant_id, selected_id)
     counts = _safe("inbox counts", lambda: customers_service.inbox_counts(settings, g.tenant_id), None)
-    filtered = bool(search or status or view)
+    filtered = bool(search or status or view or temp)
     if counts is not None:
         no_messages = counts["total"] == 0
     else:
@@ -704,13 +920,16 @@ def _inbox_context(settings, selected_id: str | None) -> dict:
             "name": chat_view.display_name(
                 (customer or {}).get("name"), (customer or {}).get("wa_id")),
             "consent": _safe("consent", lambda: templates_service.consent_state(
-                settings, g.tenant_id, str(customer["id"])), {}) if customer else {},
+                settings, g.tenant_id, str(customer["id"])), {}) if customer and not fragment else {},
             "identifiers": _safe("identifiers", lambda: identity_service.load_identifiers(
-                settings, g.tenant_id, str(customer["id"])), None) if customer else None,
+                settings, g.tenant_id, str(customer["id"])), None) if customer and not fragment else None,
             "records": records,
             "bookings_card": bookings_card,
             "waiting": waiting,
         }
+        if lead_state == "on" and customer is not None and not fragment:
+            chat["lead"] = _safe("lead profile", lambda: _lead_profile(settings, str(customer["id"])),
+                                 None)
         chat["initials"] = chat_view.initials(chat["name"])
         chat["masked_id"] = identity_service.mask_identifier(wa_id)
     unread_total = max(0, counts["unread"] - (1 if chat.get("waiting") else 0)) if counts else 0
@@ -720,7 +939,8 @@ def _inbox_context(settings, selected_id: str | None) -> dict:
         g.chat_unread_override = (str(g.tenant_id), counts["unread"])
     # Fill the shell's per-process display cache now, on this connection, instead of on a new one
     # while the template renders (same cache, same 30 s rule; a failure hides the area as before).
-    _bookings_state(g.tenant_id)
+    if not fragment:
+        _bookings_state(g.tenant_id)
     chips = []
     for key, label, params in chat_view.CHIPS:
         chips.append({"key": key, "label": label, "params": params})
@@ -756,7 +976,17 @@ def _inbox_context(settings, selected_id: str | None) -> dict:
         is_owner=_is_owner(),
         unread_total=unread_total,
         empty_filter=chat_view.EMPTY_FILTER_TEXT.get(active),
+        lead_state=lead_state,
+        temp=temp,
+        sort=sort,
+        lead_stages=[(key, lead_qualification.STAGE_LABELS[key]) for key in lead_qualification.STAGES],
+        lead_required_plan=plans.definition_for(plans.cheapest_plan_for(plans.LEAD_QUALIFICATION)).name,
     )
+
+
+def _lead_profile(settings, customer_id: str):
+    with tenant_transaction(g.tenant_id, settings.app_database_url) as cursor:
+        return lead_qualification.get_profile(cursor, customer_id)
 
 
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/inbox")
@@ -789,6 +1019,56 @@ def inbox_updates(tenant_id):
     return response
 
 
+@tenant_dashboard_bp.get("/t/<uuid:tenant_id>/inbox/fragment")
+@member_required_shared
+def inbox_fragment(tenant_id):
+    """Live refresh (T1030): only the regions of the chat workspace that changed.
+
+    ONE database connection for the whole request (membership included). The client sends the
+    ETag it last saw (``If-None-Match``) and the hashes of the regions it shows (``X-Inbox-Have``).
+    Nothing changed: 304, no template is rendered. Otherwise a fragment with just the regions whose
+    content differs: no shell, layout, side panel or script. The message log is only ever part of
+    the answer for the open chat (``?c=``), which must belong to this tenant (else 404). Never
+    cached; any form in it carries a masked CSRF token like a full page.
+    """
+    settings = context().settings
+    selected_id = (request.args.get("c") or "").strip() or None
+    if selected_id is not None:
+        try:
+            selected_id = str(uuid.UUID(selected_id))
+        except ValueError:
+            abort(400)
+        if not customers_service.conversation_exists(settings, g.tenant_id, selected_id):
+            abort(404)  # another tenant's id looks exactly like a missing one
+    signature = customers_service.inbox_signature(settings, g.tenant_id, selected_id)
+    etag = _inbox_etag(signature, selected_id, settings)
+    if request.if_none_match.contains_weak(etag):
+        response = make_response("", 304)
+        response.set_etag(etag)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    skip = ("log",) if request.args.get("before") else ()  # a paged-back view keeps its own log
+    page_context = _inbox_context(settings, selected_id, fragment=True, signature=signature)
+    html, hashes, parts = _render_regions(page_context, skip=skip, redact=True)
+    have = _parse_have(request.headers.get("X-Inbox-Have"))
+    held = _parse_held(request.headers.get("X-Inbox-Keys"))
+    send = {}
+    for name, text in html.items():
+        if have.get(name) == hashes[name]:
+            continue  # the browser shows exactly this already
+        send[name] = Markup(_delta(parts[name], held) if name in parts and held else text)
+    body = _render_part(
+        "tenant/_inbox_fragment.html", send=send, etag=etag, signature=signature,
+        unread_total=page_context["unread_total"], selected=page_context["selected"],
+        region_hashes=",".join(f"{name}={value}" for name, value in hashes.items()),
+    )
+    response = make_response(body)
+    response.set_etag(etag)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Content-Type"] = "text/html; charset=utf-8"
+    return response
+
+
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/inbox/<uuid:conversation_id>/mode")
 @member_required
 def inbox_set_mode(tenant_id, conversation_id):
@@ -808,6 +1088,32 @@ def inbox_set_mode(tenant_id, conversation_id):
     return redirect(
         url_for("tenant_dashboard.inbox_conversation", tenant_id=g.tenant_id, conversation_id=conversation_id)
     )
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/inbox/lead/<uuid:customer_id>/stage")
+@member_required
+def inbox_lead_stage(tenant_id, customer_id):
+    """Staff override of a lead's stage (T1036). Kept and marked manual; ``auto`` hands it back to
+    the rules. Gated by the plan feature (plan_gate) and by the global switch; changes nothing a
+    customer sees and never touches consent or sending."""
+    settings = context().settings
+    if _lead_state(settings) != "on":
+        abort(404)
+    stage = (request.form.get("stage") or "").strip()
+    if stage != "auto" and stage not in lead_qualification.STAGES:
+        raise ServiceError("Choose one of the listed stages.", 400)
+    with tenant_transaction(g.tenant_id, settings.app_database_url) as cursor:
+        result = lead_qualification.set_manual_stage(cursor, str(customer_id), stage)
+    if result is None:
+        abort(404)  # another tenant's customer looks exactly like a missing one
+    flash("Stage updated." if stage != "auto" else "The stage is automatic again.")
+    target = (request.form.get("conversation_id") or "").strip()
+    try:
+        target = str(uuid.UUID(target))
+    except ValueError:
+        return redirect(url_for("tenant_dashboard.inbox", tenant_id=g.tenant_id))
+    return redirect(url_for("tenant_dashboard.inbox_conversation", tenant_id=g.tenant_id,
+                            conversation_id=target))
 
 
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/inbox/<uuid:conversation_id>/attention")
@@ -1401,6 +1707,22 @@ def _kind(kind: str) -> str:
     return kind
 
 
+def _locked_automation_kinds() -> dict[str, str]:
+    """``{kind: plan that unlocks it}`` for automations this tenant's plan does not include
+    (empty while PLAN_ENFORCEMENT is off). Read-only display: the routes enforce it."""
+    if not plans.enforcement_enabled():
+        return {}
+    try:
+        info = plans.tenant_plan(g.tenant_id, context().settings.app_database_url)
+    except Exception:  # noqa: BLE001 - cosmetic; the POST routes still gate
+        return {}
+    out = {}
+    for kind, feature in plan_gate.AUTOMATION_KIND_FEATURES.items():
+        if not info.allows(feature):
+            out[kind] = plans.definition_for(plans.cheapest_plan_for(feature)).name
+    return out
+
+
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/automations")
 @member_required
 def automations(tenant_id):
@@ -1423,7 +1745,7 @@ def automations(tenant_id):
         booking_kinds=automations_service.BOOKING_KINDS,
         booking_message_labels=booking_reminders_service.KIND_LABELS,
         booking_status_labels=booking_reminders_service.STATUS_LABELS,
-        bookings_visible=bookings_visible,
+        bookings_visible=bookings_visible, locked=_locked_automation_kinds(),
         followup_after_hours=followup_hours,
         is_owner=g.get("tenant_role") == "owner")
 
@@ -1503,7 +1825,7 @@ def automations_cancel_subscription(tenant_id, subscription_id):
 # services take it as an argument and never read it from a form.
 _BOOKINGS_NAV_TTL_SECONDS = 30
 _BOOKINGS_NAV_CACHE: dict[str, tuple[dict, float]] = {}
-_NO_BOOKINGS = {"visible": False, "enabled": False, "model": "products"}
+_NO_BOOKINGS = {"visible": False, "enabled": False, "setup": False, "model": "products"}
 
 
 def _bookings_state(tenant_id: str, *, fresh: bool = False) -> dict:
@@ -1527,7 +1849,17 @@ def _bookings_state(tenant_id: str, *, fresh: bool = False) -> dict:
 @tenant_dashboard_bp.app_context_processor
 def _bookings_nav() -> dict:
     tenant_id = g.get("tenant_id")
-    return {"bookings_nav": _bookings_state(tenant_id) if tenant_id else dict(_NO_BOOKINGS)}
+    return {"bookings_nav": _bookings_state(tenant_id) if tenant_id else dict(_NO_BOOKINGS),
+            "bookings_checklist": _bookings_checklist}
+
+
+def _bookings_checklist() -> list:
+    """The readiness lines shown with the "bookings are off" banner (never raises)."""
+    try:
+        return bookings_service.setup_checklist(context().settings, g.tenant_id)
+    except Exception:  # noqa: BLE001 - the page renders without it
+        logging.getLogger("platform_admin.tenant_dashboard").warning("bookings checklist failed")
+        return []
 
 
 def bookings_required(view):
@@ -1535,7 +1867,26 @@ def bookings_required(view):
 
     @wraps(view)
     def wrapped(*args, **kwargs):
-        if not _bookings_state(g.tenant_id, fresh=True)["visible"]:
+        state = _bookings_state(g.tenant_id, fresh=True)
+        if not state["visible"]:
+            if state.get("setup") and request.method == "GET":
+                # A services/hybrid business with bookings off: an empty state that points at the
+                # setup, not a 404. Changes (POST) still need bookings on.
+                return render_template("tenant/bookings_off.html", active_tab=None), 200
+            abort(404)
+        return view(*args, **kwargs)
+
+    return wrapped
+
+
+def bookings_setup_required(view):
+    """Setup screens (services, team, closures, settings): open for a services or hybrid business
+    even while bookings are switched off, so the owner can finish the setup the readiness gate
+    asks for. A products business still gets a plain 404."""
+
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if not _bookings_state(g.tenant_id, fresh=True)["setup"]:
             abort(404)
         return view(*args, **kwargs)
 
@@ -1553,6 +1904,20 @@ def bookings_owner_required(view):
 
     @member_required
     @bookings_required
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if not _is_owner():
+            abort(403)
+        return view(*args, **kwargs)
+
+    return wrapped
+
+
+def bookings_setup_owner_required(view):
+    """``bookings_owner_required`` for the setup screens (see ``bookings_setup_required``)."""
+
+    @member_required
+    @bookings_setup_required
     @wraps(view)
     def wrapped(*args, **kwargs):
         if not _is_owner():
@@ -1921,7 +2286,7 @@ def _render_service(service_id=None, form=None, error=None, status=200):
 
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bookings/services")
 @member_required
-@bookings_required
+@bookings_setup_required
 def bookings_services(tenant_id):
     services = bookings_service.services_overview(context().settings, g.tenant_id)
     return render_template("tenant/bookings_services.html", services=services,
@@ -1929,17 +2294,18 @@ def bookings_services(tenant_id):
 
 
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bookings/services/new")
-@bookings_owner_required
+@bookings_setup_owner_required
 def bookings_service_new(tenant_id):
     return _render_service()
 
 
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/services/new")
-@bookings_owner_required
+@bookings_setup_owner_required
 def bookings_service_create(tenant_id):
     try:
         service_id = bookings_service.create_service(context().settings, str(g.tenant_user_id),
-                                                     g.tenant_id, request.form)
+                                                     g.tenant_id,
+                                                     plan_gate.strip_booking_advanced(request.form))
     except ServiceError as error:
         return _form_failure(error, lambda **kw: _render_service(form=request.form, **kw))
     flash("Service created. Now choose who performs it.")
@@ -1948,17 +2314,18 @@ def bookings_service_create(tenant_id):
 
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bookings/services/<uuid:service_id>")
 @member_required
-@bookings_required
+@bookings_setup_required
 def bookings_service_detail(tenant_id, service_id):
     return _render_service(str(service_id))
 
 
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/services/<uuid:service_id>")
-@bookings_owner_required
+@bookings_setup_owner_required
 def bookings_service_update(tenant_id, service_id):
     try:
         bookings_service.update_service(context().settings, str(g.tenant_user_id), g.tenant_id,
-                                        str(service_id), request.form)
+                                        str(service_id),
+                                        plan_gate.strip_booking_advanced(request.form))
     except ServiceError as error:
         return _form_failure(error, lambda **kw: _render_service(str(service_id),
                                                                  form=request.form, **kw))
@@ -1967,7 +2334,7 @@ def bookings_service_update(tenant_id, service_id):
 
 
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/services/<uuid:service_id>/<action>")
-@bookings_owner_required
+@bookings_setup_owner_required
 def bookings_service_state(tenant_id, service_id, action):
     if action not in ("archive", "restore"):
         abort(404)
@@ -1979,7 +2346,7 @@ def bookings_service_state(tenant_id, service_id, action):
 
 
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/services/<uuid:service_id>/staff")
-@bookings_owner_required
+@bookings_setup_owner_required
 def bookings_service_staff(tenant_id, service_id):
     try:
         bookings_service.save_service_staff(context().settings, str(g.tenant_user_id),
@@ -2006,7 +2373,7 @@ def _render_team(error=None, status=200, form=None, **_):
 
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bookings/team")
 @member_required
-@bookings_required
+@bookings_setup_required
 def bookings_team(tenant_id):
     return _render_team()
 
@@ -2071,13 +2438,13 @@ def _render_staff(staff_id, error=None, status=200, form=None, hours_error=None,
 
 
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bookings/team/new")
-@bookings_owner_required
+@bookings_setup_owner_required
 def bookings_staff_new(tenant_id):
     return _render_staff_form()
 
 
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/team/new")
-@bookings_owner_required
+@bookings_setup_owner_required
 def bookings_staff_create(tenant_id):
     try:
         staff_id = bookings_service.create_staff(context().settings, str(g.tenant_user_id),
@@ -2090,13 +2457,13 @@ def bookings_staff_create(tenant_id):
 
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bookings/team/<uuid:staff_id>")
 @member_required
-@bookings_required
+@bookings_setup_required
 def bookings_staff_detail(tenant_id, staff_id):
     return _render_staff(str(staff_id))
 
 
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/team/<uuid:staff_id>")
-@bookings_owner_required
+@bookings_setup_owner_required
 def bookings_staff_update(tenant_id, staff_id):
     try:
         bookings_service.update_staff(context().settings, str(g.tenant_user_id), g.tenant_id,
@@ -2109,7 +2476,7 @@ def bookings_staff_update(tenant_id, staff_id):
 
 
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/team/<uuid:staff_id>/verify")
-@bookings_owner_required
+@bookings_setup_owner_required
 def bookings_staff_verify(tenant_id, staff_id):
     """Phase 3b: a one-time code the specialist sends as ``VERIFY <code>`` from their number."""
     try:
@@ -2124,7 +2491,7 @@ def bookings_staff_verify(tenant_id, staff_id):
 
 
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/team/<uuid:staff_id>/alerts")
-@bookings_owner_required
+@bookings_setup_owner_required
 def bookings_staff_alerts(tenant_id, staff_id):
     try:
         bookings_service.save_staff_alerts(context().settings, str(g.tenant_user_id),
@@ -2136,7 +2503,7 @@ def bookings_staff_alerts(tenant_id, staff_id):
 
 
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/team/<uuid:staff_id>/<action>")
-@bookings_owner_required
+@bookings_setup_owner_required
 def bookings_staff_state(tenant_id, staff_id, action):
     if action not in ("deactivate", "activate"):
         abort(404)
@@ -2148,7 +2515,7 @@ def bookings_staff_state(tenant_id, staff_id, action):
 
 
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/team/<uuid:staff_id>/hours")
-@bookings_owner_required
+@bookings_setup_owner_required
 def bookings_staff_hours(tenant_id, staff_id):
     try:
         bookings_service.save_weekly_hours(context().settings, str(g.tenant_user_id), g.tenant_id,
@@ -2163,7 +2530,7 @@ def bookings_staff_hours(tenant_id, staff_id):
 # ----- time off and closures
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/team/<uuid:staff_id>/time-off")
 @member_required
-@bookings_required
+@bookings_setup_required
 def bookings_time_off_add(tenant_id, staff_id):
     try:
         bookings_service.save_time_off(context().settings, str(g.tenant_user_id), g.tenant_id,
@@ -2176,7 +2543,7 @@ def bookings_time_off_add(tenant_id, staff_id):
 
 
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/closures")
-@bookings_owner_required
+@bookings_setup_owner_required
 def bookings_closure_add(tenant_id):
     try:
         bookings_service.save_time_off(context().settings, str(g.tenant_user_id), g.tenant_id,
@@ -2202,14 +2569,14 @@ def _render_time_off_edit(entry_id, form=None, error=None, status=200):
 
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bookings/time-off/<uuid:entry_id>")
 @member_required
-@bookings_required
+@bookings_setup_required
 def bookings_time_off_edit(tenant_id, entry_id):
     return _render_time_off_edit(str(entry_id))
 
 
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/time-off/<uuid:entry_id>")
 @member_required
-@bookings_required
+@bookings_setup_required
 def bookings_time_off_save(tenant_id, entry_id):
     try:
         bookings_service.save_time_off(context().settings, str(g.tenant_user_id), g.tenant_id,
@@ -2226,7 +2593,7 @@ def bookings_time_off_save(tenant_id, entry_id):
 
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bookings/time-off/<uuid:entry_id>/remove")
 @member_required
-@bookings_required
+@bookings_setup_required
 def bookings_time_off_remove_confirm(tenant_id, entry_id):
     # A normal page (no JavaScript dialog): it shows what will be removed and posts to the route
     # below. Who may remove is the same rule as editing (a staff login: only its own entries).
@@ -2242,7 +2609,7 @@ def bookings_time_off_remove_confirm(tenant_id, entry_id):
 
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/time-off/<uuid:entry_id>/remove")
 @member_required
-@bookings_required
+@bookings_setup_required
 def bookings_time_off_remove(tenant_id, entry_id):
     staff_id = bookings_service.delete_time_off(context().settings, str(g.tenant_user_id),
                                                 g.tenant_id, g.tenant_role, str(entry_id))
@@ -2265,17 +2632,18 @@ def _render_settings(form=None, error=None, status=200):
 
 
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/bookings/settings")
-@bookings_owner_required
+@bookings_setup_owner_required
 def bookings_settings(tenant_id):
     return _render_settings()
 
 
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/bookings/settings")
-@bookings_owner_required
+@bookings_setup_owner_required
 def bookings_settings_save(tenant_id):
     try:
         bookings_service.save_booking_settings(context().settings, str(g.tenant_user_id),
-                                               g.tenant_id, request.form)
+                                               g.tenant_id,
+                                               plan_gate.strip_booking_advanced(request.form))
     except ServiceError as error:
         return _form_failure(error, lambda **kw: _render_settings(form=request.form, **kw))
     flash("Booking settings saved.")

@@ -28,6 +28,7 @@ from zoneinfo import ZoneInfo
 from saas import booking_reminders as reminder_core
 from saas import booking_readiness as readiness
 from saas import bookings as core
+from saas import plans
 from saas.tenant_admin import tenant_admin
 from saas.tenant_context import tenant_transaction
 
@@ -62,6 +63,8 @@ _ERRORS: dict[type[core.BookingError], tuple[int, str]] = {
 
 
 def _service_error(error: core.BookingError) -> ServiceError:
+    if isinstance(error, core.PlanLimitReached):
+        return ServiceError(str(error), 409)   # "Your Starter plan includes 3 booking specialists ..."
     for kind, (status, message) in _ERRORS.items():
         if isinstance(error, kind):
             return ServiceError(message, status)
@@ -182,7 +185,7 @@ def update_service(settings: Settings, admin_id: str, tenant_id: str, service_id
     values = _service_values(form)
 
     def work(cursor: Any) -> None:
-        before = core.get_service(tenant_id, service_id, cursor=cursor)
+        before = core.get_service(tenant_id, service_id, cursor=cursor, setup=True)
         if values.get("product_id") != (str(before["product_id"]) if before.get("product_id") else None):
             _hybrid_only(cursor, values)
         core.update_service(tenant_id, service_id, cursor=cursor, **values)
@@ -255,7 +258,7 @@ def update_staff(settings: Settings, admin_id: str, tenant_id: str, staff_id: st
     values = _staff_values(form)
 
     def work(cursor: Any) -> None:
-        before = core.get_staff(tenant_id, staff_id, cursor=cursor)
+        before = core.get_staff(tenant_id, staff_id, cursor=cursor, setup=True)
         core.update_staff(tenant_id, staff_id, cursor=cursor, **values)
         # The number itself is personal data: the audit records only that it changed. The database
         # trigger (not this code) clears verification when it does.
@@ -393,7 +396,8 @@ def get_switch(settings: Settings, tenant_id: str) -> dict[str, Any]:
         cursor = ta._cursor
         configuration = stored.get("configuration") or {}
         lines = readiness.tenant_lines(cursor, configuration=configuration,
-                                       timezone_name=stored.get("timezone"))
+                                       timezone_name=stored.get("timezone"),
+                                       business_rules=stored.get("business_rules"))
         studio = stored.get("studio")
         draft = quality_store.working_copy(cursor) if studio is not None else None
         lines.append(readiness.evaluation_line(
@@ -461,9 +465,23 @@ def module_state(settings: Settings, tenant_id: str) -> dict[str, Any]:
         stored = ta.get_settings() or {}
     configuration = stored.get("configuration")
     return {"visible": core.bookings_visible(configuration),
+            "setup": core.business_model(configuration) != "products",
             "enabled": core.bookings_enabled(configuration),
             "model": core.business_model(configuration),
             "timezone": stored.get("timezone") or "Africa/Nairobi"}
+
+
+def setup_checklist(settings: Settings, tenant_id: str) -> list[dict[str, Any]]:
+    """The tenant readiness lines (model, services, specialists, timezone, handover route) for the
+    "Bookings are off" banner. Read-only; the Bot Studio evaluation line is not part of it."""
+    def work(cursor: Any) -> list[dict[str, Any]]:
+        cursor.execute("select timezone, configuration from public.tenant_settings "
+                       "where tenant_id = app.current_tenant_id()")
+        row = cursor.fetchone()
+        lines = readiness.tenant_lines(cursor, configuration=row[1] if row else {},
+                                       timezone_name=row[0] if row else None)
+        return [{"key": x.key, "label": x.label, "ok": x.ok, "message": x.message} for x in lines]
+    return _run(settings, tenant_id, work)
 
 
 def number_status(staff: dict[str, Any]) -> str:
@@ -538,13 +556,13 @@ VERIFY_REPLIES = {
 
 
 def own_staff(settings: Settings, tenant_id: str, user_id: str) -> dict[str, Any] | None:
-    return _run(settings, tenant_id, lambda cur: core.staff_for_user(tenant_id, user_id, cursor=cur))
+    return _run(settings, tenant_id, lambda cur: core.staff_for_user(tenant_id, user_id, cursor=cur, setup=True))
 
 
 def services_overview(settings: Settings, tenant_id: str) -> list[dict[str, Any]]:
     """Active services first, then archived; each with its assigned specialists' names."""
     def work(cursor: Any) -> list[dict[str, Any]]:
-        services = core.list_services(tenant_id, only_active=False, cursor=cursor)
+        services = core.list_services(tenant_id, only_active=False, cursor=cursor, setup=True)
         cursor.execute(
             "select ss.service_id, st.display_name, st.is_active from public.booking_service_staff ss "
             "join public.booking_staff st on st.id = ss.staff_id and st.tenant_id = ss.tenant_id "
@@ -563,9 +581,9 @@ def service_detail(settings: Settings, tenant_id: str, service_id: str) -> dict[
     service_id = v.uuid_value(service_id, "Service")
 
     def work(cursor: Any) -> dict[str, Any]:
-        service = core.get_service(tenant_id, service_id, cursor=cursor)
+        service = core.get_service(tenant_id, service_id, cursor=cursor, setup=True)
         return {"service": service,
-                "staff": core.list_service_staff(tenant_id, service_id, cursor=cursor),
+                "staff": core.list_service_staff(tenant_id, service_id, cursor=cursor, setup=True),
                 "products": _products(cursor)}
     return _run(settings, tenant_id, work)
 
@@ -611,7 +629,7 @@ def save_service_staff(settings: Settings, admin_id: str, tenant_id: str, servic
     actor = _actor(admin_id, role)
 
     def work(cursor: Any) -> int:
-        rows = core.list_service_staff(tenant_id, service_id, cursor=cursor)
+        rows = core.list_service_staff(tenant_id, service_id, cursor=cursor, setup=True)
         known = {str(r["id"]) for r in rows}
         if (wanted | listed) - known:
             raise ServiceError("Not found.", 404)
@@ -649,12 +667,12 @@ def save_service_staff(settings: Settings, admin_id: str, tenant_id: str, servic
 
 def team_overview(settings: Settings, tenant_id: str, now: datetime) -> dict[str, Any]:
     def work(cursor: Any) -> dict[str, Any]:
-        staff = core.list_staff(tenant_id, cursor=cursor)
+        staff = core.list_staff(tenant_id, cursor=cursor, setup=True)
         for row in staff:
             row["number_status"] = number_status(row)
         return {"staff": staff,
                 "closures": core.list_time_off(tenant_id, tenant_wide=True, from_at=now,
-                                               cursor=cursor),
+                                               cursor=cursor, setup=True),
                 "tz": core.load_settings(cursor).tzinfo}
     return _run(settings, tenant_id, work)
 
@@ -682,16 +700,16 @@ def staff_detail(settings: Settings, tenant_id: str, staff_id: str, today: date,
     def work(cursor: Any) -> dict[str, Any]:
         from . import booking_staff_alerts  # noqa: PLC0415 - avoid an import cycle
 
-        staff = core.get_staff(tenant_id, staff_id, cursor=cursor)
+        staff = core.get_staff(tenant_id, staff_id, cursor=cursor, setup=True)
         staff["number_status"] = number_status(staff)
         staff["messages"] = booking_staff_alerts.for_staff(cursor, staff_id)
-        schedule = core.list_schedule(tenant_id, staff_id, today, cursor=cursor)
+        schedule = core.list_schedule(tenant_id, staff_id, today, cursor=cursor, setup=True)
         current = [r for r in schedule
                    if (r["effective_from"] is None or r["effective_from"] <= today)]
         upcoming = [r for r in schedule if r["effective_from"] and r["effective_from"] > today]
         return {"staff": staff, "current": current, "upcoming": upcoming,
                 "time_off": core.list_time_off(tenant_id, staff_id=staff_id, from_at=now,
-                                               cursor=cursor),
+                                               cursor=cursor, setup=True),
                 "tz": core.load_settings(cursor).tzinfo}
     return _run(settings, tenant_id, work)
 
@@ -766,14 +784,14 @@ def save_time_off(settings: Settings, user_id: str, tenant_id: str, role: str, f
     def work(cursor: Any) -> str:
         target = staff_id
         if entry_id:
-            target = core.get_time_off(tenant_id, entry_id, cursor=cursor)["staff_id"]
+            target = core.get_time_off(tenant_id, entry_id, cursor=cursor, setup=True)["staff_id"]
             target = str(target) if target else None
         if role != "owner":
-            mine = core.staff_for_user(tenant_id, user_id, cursor=cursor)
+            mine = core.staff_for_user(tenant_id, user_id, cursor=cursor, setup=True)
             if target is None or mine is None or str(mine["id"]) != target:
                 raise ServiceError("You can only change your own time off.", 403)
         if target is not None:
-            core.get_staff(tenant_id, target, cursor=cursor)       # 404 for an unknown / foreign id
+            core.get_staff(tenant_id, target, cursor=cursor, setup=True)       # 404 for an unknown / foreign id
         start, end = _time_off_range(form, core.load_settings(cursor).tzinfo)
         kind = "closure" if target is None else str(form.get("kind") or "leave").strip()
         if kind not in ("leave", "break", "unavailable", "other") and target is not None:
@@ -817,8 +835,8 @@ def time_off_entry(settings: Settings, tenant_id: str, entry_id: str) -> dict[st
     entry_id = v.uuid_value(entry_id, "Time off")
 
     def work(cursor: Any) -> dict[str, Any]:
-        entry = core.get_time_off(tenant_id, entry_id, cursor=cursor)
-        staff = core.get_staff(tenant_id, str(entry["staff_id"]), cursor=cursor) \
+        entry = core.get_time_off(tenant_id, entry_id, cursor=cursor, setup=True)
+        staff = core.get_staff(tenant_id, str(entry["staff_id"]), cursor=cursor, setup=True) \
             if entry["staff_id"] else None
         return {"entry": entry, "staff": staff, "tz": core.load_settings(cursor).tzinfo}
     return _run(settings, tenant_id, work)
@@ -997,6 +1015,15 @@ def _scope(cursor: Any, tenant_id: str, viewer: Viewer | None) -> _Scope:
         return _OPEN_SCOPE
     if not core.load_settings(cursor).staff_see_own_only:
         return _OPEN_SCOPE
+    # Plan gate at the point of use: a plan without booking_advanced ignores a stored switch
+    # (kept in the database, applies again on upgrade).
+    # A plan lookup failure keeps the restriction (never widens what staff can see).
+    if plans.enforcement_enabled():
+        try:
+            if not plans.read_plan(cursor).allows(plans.BOOKING_ADVANCED):
+                return _OPEN_SCOPE
+        except Exception:  # noqa: BLE001
+            pass
     if not viewer.user_id:
         return _Scope(True, None)
     profile = core.staff_for_user(tenant_id, v.uuid_value(viewer.user_id, "User"), cursor=cursor)

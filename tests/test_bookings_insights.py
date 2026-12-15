@@ -320,11 +320,20 @@ class AccessAndPrivacyTests(InsightsCase):
     def test_a_404_when_bookings_are_off_for_owner_and_staff(self):
         from tests.saas_test_support import TENANT_ONE_OWNER_USER_ID
         for setup in (lambda: self.set_model("products"),
-                      lambda: (self.set_model("services"), self.set_config(enabled=False))):
+                      lambda: (self.set_model("products"), self.set_config(enabled=False))):
             setup()
             for user in (TENANT_ONE_OWNER_USER_ID, TENANT_ONE_STAFF_USER_ID):
                 self.login(user)
                 self.assertEqual(self.client.get(self.PATH).status_code, 404)
+
+    def test_an_empty_state_not_a_404_when_a_services_business_has_bookings_off(self):
+        from tests.saas_test_support import TENANT_ONE_OWNER_USER_ID
+        self.set_model("services")
+        self.set_config(enabled=False)
+        self.login(TENANT_ONE_OWNER_USER_ID)
+        response = self.client.get(self.PATH)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Bookings are off", self.html(response))
 
     def test_the_page_has_numbers_only_no_customer_names_numbers_or_references(self):
         from tests.saas_test_support import TENANT_ONE_OWNER_USER_ID

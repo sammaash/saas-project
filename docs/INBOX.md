@@ -64,10 +64,16 @@ backwards on the existing index, displayed oldest first). "Load earlier messages
 cursor (`received_at|id`). Times are shown in the tenant's timezone. Threads are ordered orange
 first, then by latest activity, and can be filtered by colour (`view=attention|human|ai`).
 
-**Refresh:** `static/inbox.js` polls `GET /t/<tenant>/inbox/updates` every 10 s while the tab is
-visible. The endpoint is member-only and returns only a change marker, never message content.
-The page reloads on change unless a reply is being typed or the Resume confirmation is open; in
-those cases it shows a "New activity" link instead.
+**Refresh (T1030):** `static/inbox.js` asks `GET /t/<tenant>/inbox/fragment` every 3 s while the tab
+is visible (10 s after a quiet half minute; any change or activity resets it). It sends the ETag it
+last saw (`If-None-Match`), the hashes of the regions it shows (`X-Inbox-Have`) and the hashes of
+the chat rows and messages it holds (`X-Inbox-Keys`). Nothing changed: `304`, no template rendered.
+Otherwise only the regions and items that differ come back (chat list, open conversation, header,
+counts): no shell, layout, side panel or script. One database connection serves the whole request,
+membership check included. Responses are `Cache-Control: no-store`; forms in them carry masked CSRF
+tokens. A `401`/`403`, a redirect or an answer that is not the fragment shows the "session ended"
+banner. Without JavaScript every action is a normal page load. `GET .../inbox/updates` (change
+marker only) is still served. Details and measurements: `docs/performance/11_F4_REPORT.md`.
 
 ## Implemented in Phase 2 (local; migration 0039 not yet applied)
 

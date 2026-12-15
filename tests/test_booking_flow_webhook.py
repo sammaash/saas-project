@@ -238,7 +238,7 @@ class BookingFlowWebhookTests(WebhookCase):
         self.stubs["quote_turn"].assert_called_once()
 
     def test_handing_over_records_booking_request_and_the_text_follows_the_real_outcome(self):
-        for notified, expected in ((True, "passed your booking request"), (False, "couldn't reach our team")):
+        for notified, expected in ((True, "passed your booking request"), (False, "Your request is recorded")):
             with self.subTest(notified=notified):
                 self.session = sandbox.FlowSession(TODAY)
                 self.extra["assist"].reset_mock()

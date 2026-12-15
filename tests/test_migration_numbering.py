@@ -18,6 +18,10 @@ try:
 except ImportError:
     from saas_test_support import SaasDatabaseTestCase  # type: ignore[no-redef]
 
+#: Numbers deliberately left unused. 0067 is reserved by the owner (T1036 was asked to ship as 0068);
+#: remove the entry when a 0067 migration lands. Any OTHER gap or reuse still fails the guard.
+RESERVED_UNUSED = frozenset({67})
+
 NAME = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql$")
 SIBLING_DIRS = (MIGRATIONS_DIR.parent / "local", MIGRATIONS_DIR.parent / "seeds")
 
@@ -38,8 +42,12 @@ class MigrationNumberingTests(unittest.TestCase):
     def test_migration_numbers_are_contiguous_from_0001(self) -> None:
         numbers = [int(n) for n in _prefixes(MIGRATIONS_DIR)]
         self.assertTrue(numbers, "no migrations found")
-        self.assertEqual(numbers, list(range(1, len(numbers) + 1)),
-                         "migration numbers must run 0001..N with no gap or reuse")
+        expected = [n for n in range(1, max(numbers) + 1) if n not in RESERVED_UNUSED]
+        self.assertEqual(numbers, expected,
+                         "migration numbers must run 0001..N with no gap or reuse "
+                         "(except the reserved numbers named in RESERVED_UNUSED)")
+        stale = sorted(n for n in RESERVED_UNUSED if n in numbers)
+        self.assertEqual(stale, [], f"remove {stale} from RESERVED_UNUSED: the migration exists now")
 
     def test_local_and_seed_scripts_have_unique_numbers(self) -> None:
         for directory in SIBLING_DIRS:

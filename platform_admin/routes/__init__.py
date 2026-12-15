@@ -27,6 +27,7 @@ from flask import (
 )
 
 from .. import csrf
+from saas import usage
 from ..auth import AuthError
 from ..authz import admin_required, clear_admin_session, context
 from ..services import catalogue as catalogue_service
@@ -41,6 +42,7 @@ from ..services import identity as identity_service
 from ..services import conversation_control
 from ..services import quotation_followups
 from ..services import restock as restock_service
+from ..services import response_times as response_times_service
 from ..services import booking_reminders as booking_reminders_service
 from ..services import automations as automations_service
 from ..services import degraded as degraded_service
@@ -2115,6 +2117,10 @@ def _booking_text_turn(
         return None, open_brief
     if step is None:
         return None, open_brief
+    if step.kind == "staff":
+        # The Handovers list (and the staff alert) show what the customer actually asked, whether or not
+        # anyone could be notified.
+        step.details = {**step.details, "customer_message": " ".join(str(text).split())[:200]}
     response = _send_booking_step(
         settings, step, tenant_id=tenant_id, channel=channel, channel_id=channel_id,
         phone_number_id=phone_number_id, conversation=conversation, customer=customer,
@@ -2968,6 +2974,21 @@ def _whatsapp_webhook_turn(state: dict):
                 blocked,
             )
 
+        if conversation and getattr(response, "output_blocked", None) == "ungrounded_slot":
+            # The reply asks only for the service (the customer already gave a day or time): keep
+            # that day for the slot offer once the service is named.
+            try:
+                document = menu_service.load_document(settings, tenant_id) or {}
+                if booking_flow_service.enabled(document.get("configuration")):
+                    booking_flow_service.seed_day_brief(
+                        _booking_context(settings, tenant_id=tenant_id, conversation=conversation,
+                                         customer_key=customer_key,
+                                         message_id=event["message_id"], document=document),
+                        event["text"])
+            except Exception as error:  # noqa: BLE001 - the reply still goes out
+                logger.info("Booking day not remembered tenant=%s error=%s", tenant_id,
+                            type(error).__name__)
+
         # Record the intent to reply BEFORE sending. The partial unique index on
         # (tenant_id, channel_id, reply_to_provider_message_id) is what makes a second
         # outbound row for the same inbound message impossible, so a redelivery cannot
@@ -3092,6 +3113,10 @@ def _whatsapp_webhook_turn(state: dict):
             )
             return jsonify(ok=False, error=outcome.error_message or "Send failed."), 502
         outbound_id = outcome.wamid
+        # Meter one AI reply per answered inbound message (the inbound id is the exactly-once
+        # key, so a retried webhook never counts twice). Never blocks or alters the reply.
+        usage.record(tenant_id, usage.AI_REPLIES, f"ai:{event['message_id']}",
+                     settings.app_database_url)
         if not outbox_row and not outbox_supported and conversation:
             # Pre-0035 schema: preserve the original behaviour of recording the outbound
             # message after a successful send. Correlation is unavailable, history is not.
@@ -3737,7 +3762,13 @@ def tenant_new():
 def tenant_overview(tenant_id):
     tenant = _tenant(tenant_id)
     readiness = tenant_service.readiness(context().settings, g.admin_id, tenant["id"])
-    return render_template("tenant_overview.html", tenant=tenant, readiness=readiness, tab="overview")
+    try:
+        reply_times = response_times_service.last_seven_days(context().settings, tenant["id"])
+    except Exception:  # noqa: BLE001 - one row must never break the tenant page
+        logging.getLogger("platform_admin.routes").warning("reply-time row failed")
+        reply_times = None
+    return render_template("tenant_overview.html", tenant=tenant, readiness=readiness,
+                           tab="overview", reply_times=reply_times)
 
 
 @admin_bp.post("/tenants/<tenant_id>/status")

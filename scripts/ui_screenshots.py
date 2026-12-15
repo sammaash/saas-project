@@ -117,6 +117,9 @@ BUSINESS_PAGES: tuple[Page, ...] = (
     Page("biz_chats_search_empty", f"{OWNER_T}/inbox?q=zzz-no-such-chat"),
     Page("biz_more_menu", f"{OWNER_T}/inbox", click="[data-nav-open]"),
     Page("biz_overview", f"{OWNER_T}/"),
+    # T1034: the reply-time page (empty state on the seeded fixture; the card is on biz_overview).
+    Page("biz_response_times", f"{OWNER_T}/insights/response-times"),
+    Page("biz_response_times_90d", f"{OWNER_T}/insights/response-times?days=90"),
     Page("biz_catalogue", f"{OWNER_T}/catalogue"),
     Page("biz_quotations", f"{OWNER_T}/quotations"),
     Page("biz_handovers", f"{OWNER_T}/handovers"),
@@ -143,13 +146,34 @@ BUSINESS_PAGES: tuple[Page, ...] = (
     Page("biz_bookings_settings", f"{OWNER_T}/bookings/settings"),
     # Phase 5a: the owner-only Insights page (default 30 days, then a custom range with data below).
     Page("biz_bookings_insights", f"{OWNER_T}/bookings/analytics"),
-    # Bookings are off for the seeded Cindy fixture: every bookings route is a plain 404.
+    # Bookings are off for the seeded Cindy fixture (products model): every bookings route is a 404.
     Page("staff_bookings_off", f"{STAFF_T}/bookings/services", expect_status=404),
     # The seeded Cindy fixture has no conversations: the connected, nothing-yet screen (staff view).
     Page("staff_chats_no_messages", f"{STAFF_T}/inbox"),
     Page("staff_catalogue", f"{STAFF_T}/catalogue"),
     Page("staff_settings_denied", f"{STAFF_T}/settings", expect_status=403),
     Page("biz_not_found", f"{OWNER_T}/no-such-page", expect_status=404),
+)
+# Plan tiers (T1032): with the local server enforcing plan limits, the seeded Test Bakery is put
+# on Starter for these pages (the upgrade screen, the lock beside gated features in the navigation,
+# the soft-limit notice and the Usage card); every other business page above is captured on Growth
+# so it still shows the real page. _use_plan() switches the plan through the application role.
+BOOKINGS_OFF_PAGES = (
+    Page("biz_bookings_off_services", f"{OWNER_T}/bookings/services"),
+    Page("biz_bookings_off_settings", f"{OWNER_T}/bookings/settings"),
+    Page("biz_bookings_off_team", f"{OWNER_T}/bookings/team"),
+    Page("biz_bookings_off_calendar", f"{OWNER_T}/bookings"),
+    Page("biz_bookings_off_new", f"{OWNER_T}/bookings/new"),
+)
+
+PLAN_PAGES: tuple[Page, ...] = (
+    Page("plan_upgrade_quotations", f"{OWNER_T}/quotations"),
+    Page("plan_upgrade_templates", f"{OWNER_T}/templates"),
+    Page("plan_upgrade_broadcasts", f"{OWNER_T}/broadcasts"),
+    Page("plan_upgrade_automations_nav_locks", f"{OWNER_T}/automations"),
+    Page("plan_overview_usage_notice", f"{OWNER_T}/"),
+    Page("plan_settings_usage_card", f"{OWNER_T}/settings"),
+    Page("plan_more_menu_locks", f"{OWNER_T}/inbox", click="[data-nav-open]"),
 )
 PUBLIC_PAGES: tuple[Page, ...] = (
     Page("offline", "/offline"),
@@ -328,14 +352,27 @@ def _enable_bookings(page, base_url: str) -> None:
     host = urlsplit(url).hostname or ""
     if host not in LOOPBACK_HOSTS:
         raise SystemExit("Refusing to switch bookings on: SAAS_DATABASE_URL is not a loopback database.")
+    _set_bookings_flag(True)
+    page.goto(f"{base_url}/tenants/{TEST_BAKERY}/bookings", wait_until="networkidle")
+
+
+def _set_bookings_flag(enabled: bool) -> None:
+    """Set ``bookings.enabled`` (hybrid model) for the seeded Test Bakery in the disposable CI
+    database; nothing is deleted. Loopback databases only."""
+    import psycopg
+
+    url = os.environ.get("SAAS_DATABASE_URL", "")
+    host = urlsplit(url).hostname or ""
+    if host not in LOOPBACK_HOSTS:
+        raise SystemExit("Refusing to change bookings: SAAS_DATABASE_URL is not a loopback database.")
     with psycopg.connect(url) as conn:
         conn.execute("select set_config('app.tenant_id', %s, true)", (TEST_BAKERY,))
         conn.execute(
             "update public.tenant_settings set configuration = configuration "
             "|| jsonb_build_object('business_model', 'hybrid') "
             "|| jsonb_build_object('bookings', coalesce(configuration->'bookings', '{}'::jsonb) "
-            "|| jsonb_build_object('enabled', true)) where tenant_id = app.current_tenant_id()")
-    page.goto(f"{base_url}/tenants/{TEST_BAKERY}/bookings", wait_until="networkidle")
+            "|| jsonb_build_object('enabled', %s::boolean)) where tenant_id = app.current_tenant_id()",
+            (enabled,))
 
 
 def _seed_bookings(page, base_url: str) -> tuple[Page, ...]:
@@ -474,6 +511,34 @@ def _seed_chats(owner_t: str = TEST_BAKERY) -> dict[str, str]:
                     (conversation_id,))
             ids[wa_id] = str(conversation_id)
     return ids
+
+
+def _use_plan(code: str) -> str | None:
+    """Put the seeded Test Bakery on the plan ``code`` (as the application role, for that one
+    tenant) and return the plan code it was on. Also makes sure the soft-limit notice has
+    something to show (850 of Starter's 1,000 AI replies this month; counted once per key)."""
+    import psycopg
+
+    url = os.environ.get("SAAS_DATABASE_URL", "")
+    if (urlsplit(url).hostname or "") not in LOOPBACK_HOSTS:
+        raise SystemExit("Refusing to change a plan: SAAS_DATABASE_URL is not a loopback database.")
+    with psycopg.connect(url) as conn:
+        conn.execute("select set_config('app.tenant_id', %s, true)", (TEST_BAKERY,))
+        row = conn.execute(
+            "select p.code from public.subscriptions s join public.plans p on p.id = s.plan_id "
+            "where s.tenant_id = app.current_tenant_id() "
+            "and s.status in ('trial', 'active', 'past_due', 'suspended')").fetchone()
+        conn.execute(
+            "update public.subscriptions set plan_id = (select id from public.plans where code = %s) "
+            "where tenant_id = app.current_tenant_id() "
+            "and status in ('trial', 'active', 'past_due', 'suspended')", (code,))
+        conn.execute(
+            "insert into public.tenant_usage_events (tenant_id, metric, period, event_key, qty) "
+            "values (app.current_tenant_id(), 'ai_replies', to_char(now() at time zone "
+            "coalesce((select timezone from public.tenant_settings where tenant_id = "
+            "app.current_tenant_id()), 'Africa/Nairobi'), 'YYYY-MM'), 'uicheck-ai-replies', 850) "
+            "on conflict (tenant_id, metric, event_key) do nothing")
+    return row[0] if row else None
 
 
 def _chat_pages() -> tuple[Page, ...]:
@@ -749,8 +814,21 @@ def main() -> int:
                           f"{'; '.join(workspace.problems) or 'ok'}", flush=True)
                 # Business portal: the same local identity signs in there separately.
                 _sign_in(page, base_url, email, password, path="/t/login")
+                original_plan = _use_plan("growth")
                 for target in BUSINESS_PAGES + _chat_pages() + _seed_bookings(page, base_url):
                     run(target)
+                # T1033: a hybrid business with bookings switched OFF: setup stays open with the
+                # "Bookings are off" banner and the readiness checklist; live pages show an empty state.
+                _set_bookings_flag(False)
+                try:
+                    for target in BOOKINGS_OFF_PAGES:
+                        run(target)
+                finally:
+                    _set_bookings_flag(True)
+                _use_plan("starter")
+                for target in PLAN_PAGES:
+                    run(target)
+                _use_plan(original_plan or "growth")
                 if viewport != "desktop":
                     drawer = _check_drawer(page, base_url, viewport)
                     results.append(drawer)

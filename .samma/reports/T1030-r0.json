@@ -1,0 +1,58 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1030",
+  "revision": 0,
+  "status": "completed",
+  "summary": "Inbox live refresh now asks a new fragment endpoint (GET /t/<tenant>/inbox/fragment) instead of polling a marker and then re-downloading the whole page. The browser sends the ETag it last saw (If-None-Match), the hashes of the regions it shows (X-Inbox-Have) and the hashes of the chat rows and messages it holds (X-Inbox-Keys). Nothing changed: 304 with an empty body, no template rendered. Otherwise only the regions and items that differ come back (chat list, open conversation log, header, counts): no shell, layout, side panel or script.\n\nThe membership check runs on the same read-only connection as the tenant reads (new authz.member_required_shared, same rules as member_required), so a poll uses 1 database connection (before: marker poll 2, plus a 2-connection full page on every change). The page's regions are rendered once by templates/tenant/_inbox_regions.html and shared by the full page and the fragment, rendered without the app-wide template context processors (those read business name, bookings tab and unread badge). The info panel's consent and identifier reads are skipped for a fragment. Fragment responses are Cache-Control: no-store and their forms carry masked CSRF tokens (the region hash ignores the mask). A chat id of another tenant is a 404, also when the ETag matches; another tenant's member or an outsider gets 403 before any read.\n\ninbox.js keeps scroll position, the New messages button, typed composer text (the composer is only replaced when its kind changes), the 3 s to 10 s back-off and reset, session-ended handling (401/403, a redirect or any answer that is not the fragment) and paged-back ?before= views (the log is left alone). Without JavaScript the page and the old /inbox/updates endpoint work as before.\n\nMeasured on the T1025 seed (20,000 chats, busiest chat with 35 messages): full page 54,956 B on 2 connections / 40 statements; unchanged poll 304 / 0 B on 1 connection; refresh after a new message 2,016 B (3.7% of the page) on 1 connection. A first fragment from a browser holding nothing is 37,164 B (68%); the page's own render makes that case unnecessary. Details: docs/performance/11_F4_REPORT.md.",
+  "changes": [
+    "platform_admin/routes/tenant_dashboard.py",
+    "platform_admin/authz.py",
+    "saas/tenant_context.py",
+    "platform_admin/services/customers.py",
+    "platform_admin/templates/tenant/inbox.html",
+    "platform_admin/templates/tenant/_inbox_regions.html",
+    "platform_admin/templates/tenant/_inbox_fragment.html",
+    "platform_admin/static/inbox.js",
+    "tests/test_inbox_fragment.py",
+    "tests/test_chat_workspace.py",
+    "scripts/perf_audit/measure_fragment.py",
+    "docs/performance/data/T1030_fragment_measure.json",
+    "docs/performance/11_F4_REPORT.md",
+    "docs/INBOX.md"
+  ],
+  "tests": [
+    {
+      "command": "python -m unittest discover -s tests -p test_inbox_fragment.py",
+      "passed": true,
+      "summary": "25 passed (PostgreSQL 16 locally; includes a real Chromium run proving typed composer text survives a fragment refresh)",
+      "output_tail": "Ran 25 tests in 7.543s\n\nOK"
+    },
+    {
+      "command": "python -m unittest tests.test_chat_one_connection tests.test_csrf_masking tests.test_inbox_fragment",
+      "passed": true,
+      "summary": "87 passed, 2 skipped (the two skips are the existing large-seed tests)",
+      "output_tail": "Ran 87 tests in 17.014s\n\nOK (skipped=2)"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p test_chat_workspace.py",
+      "passed": true,
+      "summary": "55 passed (existing structural tests now read the chat template together with its region template)",
+      "output_tail": "Ran 55 tests in 5.460s\n\nOK"
+    },
+    {
+      "command": "python -m unittest <every tests/test_*.py module except the 8 test_migration_00NN_path modules and test_saas_migration_runner, which need initdb as non-root>",
+      "passed": true,
+      "summary": "3667 tests; the only errors were 4 modules (test_bq_rules_drafts, test_catalogue_workspace, test_chat_workspace, test_legal_pages) that cannot be imported by dotted name; each passed when run with discover (8, 29, 55 and 8 tests, all OK)",
+      "output_tail": "Ran 3667 tests in 572.647s (4 import-by-name errors, re-run with discover: OK)"
+    },
+    {
+      "command": "gh api -X POST repos/sammaash/saas-project/actions/workflows/saas-isolation.yml/dispatches -f ref=claude/samma-t1030 (workflow run 49264281873)",
+      "passed": true,
+      "summary": "CI on the branch: isolation-tests (PG 16/17/18, isolation, full suite) success; ui-screenshots success",
+      "output_tail": "run 49264281873: completed / success"
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "No migration was added or applied. Not touched: sending rules, consent, the AI flow, CSRF code. Scope notes for the reviewer: (1) criterion 5 is read as: the message log is returned only for the open chat of an authorised tenant member; the chat list keeps the one-line preview per chat that the full page shows to the same member, and a 304 has no body. (2) The ETag, like the old marker, does not cover time-driven display (relative times, 24-hour window closing) or a booking changing; those refresh with the next change or page load, as before. (3) member_required_shared sets the verified user id as request.jwt.claims on the tenant read-only connection (transaction-local) to run app.my_tenant_membership there; it is used only by the fragment route. (4) The 8 test_migration_00NN_path modules and 4 tests in test_saas_migration_runner could not run locally (initdb as root) and are not listed as passing; they passed in the CI run above. (5) staff_see_own_only parity is tested by comparing the fragment's row and message hashes with the full page's for a staff user with the setting on; no booking rows were created."
+}
