@@ -1,0 +1,18 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1039",
+  "revision": 3,
+  "status": "completed",
+  "summary": "The zip 'non-text files ignored' warning in saas/chat_export.py no longer includes the upload's filename. It now reads '<n> non-text file(s) in an uploaded zip were ignored.', so a name such as 'WhatsApp Chat with Alice Smith.zip' cannot reach the form or the report. Added a parser test and a page-level test for this case.",
+  "changes": ["saas/chat_export.py", "tests/test_chat_export.py", "tests/test_platform_admin_prospect_audit.py"],
+  "tests": [
+    {"command": "PYTHONPATH=. python -m pytest -q tests/test_chat_export.py tests/test_chat_audit.py", "passed": true, "summary": "95 passed", "output_tail": "95 passed in 0.60s"},
+    {"command": "PYTHONPATH=. python -m pytest -q -rs tests/test_platform_admin_prospect_audit.py", "passed": true, "summary": "29 skipped (not run: SAAS_TEST_DATABASE_URL not configured in this session)", "output_tail": "29 skipped"}
+  ],
+  "findings_addressed": [
+    {"title": "Zip warning messages can still expose customer names from filenames", "action": "fixed", "reason": "Warning text is now generic and never contains the zip or member filename; tests added at parser and page level."},
+    {"title": "Independent review did not pass", "action": "fixed", "reason": "The only major finding is fixed."}
+  ],
+  "blocked_reason": "",
+  "notes": "The page-level tests, including the new one, need a disposable PostgreSQL database and were skipped here, so they were not run. CI should run them. No migration."
+}
