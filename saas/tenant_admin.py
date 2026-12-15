@@ -128,30 +128,16 @@ class TenantAdmin:
                 "from public.products where tenant_id = app.current_tenant_id() "
                 "order by sort_order, name"
             )
-            variants = self._all(
-                "select id, product_id, code, name, price, attributes, sort_order, is_active, "
-                "sku, availability, stock_quantity, reorder_level "
-                "from public.product_variants where tenant_id = app.current_tenant_id() "
-                "order by sort_order, name"
-            )
         else:
-            limit = max(1, int(limit))
-            offset = max(0, int(offset))
             products = self._all(
                 "select id, name, description, category, sort_order, attributes, is_active "
                 "from public.products where tenant_id = app.current_tenant_id() "
                 "order by sort_order, name, id limit %s offset %s",
-                (limit, offset),
+                (max(1, int(limit)), max(0, int(offset))),
             )
-            # One variant loader for both paging styles (this limit/offset page and the
-            # keyset ``list_catalogue_page``): variants are read only for the page's products.
-            self._attach_variants(products)
-            return products
-        by_product: dict[Any, list[dict[str, Any]]] = {}
-        for variant in variants:
-            by_product.setdefault(variant["product_id"], []).append(variant)
-        for product in products:
-            product["variants"] = by_product.get(product["id"], [])
+        # One variant loader for every paging style (whole catalogue, this limit/offset page and
+        # the keyset ``list_catalogue_page``): variants are read only for the listed products.
+        self._attach_variants(products)
         return products
 
     def list_catalogue_page(
