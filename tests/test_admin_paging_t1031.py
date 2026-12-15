@@ -561,6 +561,31 @@ class StabilityTests(PagingCase):
             self.assertNotIn(quotation_id, body)
 
 
+    def test_customers_never_seen_are_paged_exactly_once_after_the_seen_ones(self):
+        """Customers with no interaction (NULL last_interaction_at) span several pages: each is
+        shown exactly once, after every customer who has interacted, and the links stay valid."""
+        t = self.tenant
+        self.seed_customers(t, 10, prefix="Fake Seen")
+        _run(
+            """
+            insert into public.customers (id, tenant_id, wa_id, name, created_at, updated_at)
+            select gen_random_uuid(), %s, 'pa-test-never-' || %s || '-' || g, 'Fake Never ' || g,
+                   now() - (g || ' minutes')::interval, now() - (g || ' minutes')::interval
+            from generate_series(1, 25) g
+            """,
+            (t, uuid.uuid4().hex[:8]),
+        )
+        rows = _run("select id::text, last_interaction_at is null from public.customers where tenant_id = %s", (t,))
+        never = {r[0] for r in rows if r[1]}
+        self.assertEqual(len(never), 25)
+        seen, _ = self.walk(f"/tenants/{t}/customers?page_size={self.SIZE}",
+                            lambda p: re.findall(r"/customers/([0-9a-f-]{36})\"><strong>", p),
+                            lambda _step: None, [r[0] for r in rows])
+        first_never = min(i for i, c in enumerate(seen) if c in never)
+        self.assertTrue(all(c in never for c in seen[first_never:]), "a seen customer came after a never-seen one")
+        self.assertEqual(set(seen[first_never:]), never)
+
+
 class IsolationTests(PagingCase):
     def test_admin_only_routes_stay_admin_only(self):
         anonymous = self.app.test_client()
@@ -688,6 +713,23 @@ class BoundedQueryTests(PagingCase):
         self.assertIn("q.created_at <", sql)
 
 
+    def test_every_count_on_a_paged_list_is_capped(self):
+        """Totals and category lists are bounded work too: every count/distinct statement the
+        customers, conversation and catalogue pages run carries a LIMIT."""
+        for name in ("customers", "conversation", "catalogue", "catalogue_filtered"):
+            statements, _ = self.capture(self.pages()[name])
+            counted = [sql for sql, _ in statements if "count(" in sql.lower() or "distinct" in sql.lower()]
+            for sql in counted:
+                if "public.restock_subscriptions" in sql:
+                    continue  # keyed by the page's product ids (product_id = any(%s))
+                self.assertIn("limit %s", sql.lower(), f"{name}: unbounded {sql[:120]!r}")
+
+    def test_a_total_over_the_cap_is_shown_as_cap_plus(self):
+        with mock.patch.object(paging, "COUNT_CAP", 30):
+            page = self.get(f"/tenants/{self.tenant}/customers?page_size={self.SIZE}")
+        self.assertIn("30+ customers total.", page)
+
+
 class PagingHelperTests(unittest.TestCase):
     KEYS = [paging.Key("a", "timestamptz", "desc"), paging.Key("b", "text", "asc"),
             paging.Key("c", "uuid", "asc")]
@@ -730,6 +772,17 @@ class PagingHelperTests(unittest.TestCase):
         self.assertIsNotNone(page.older)
         self.assertIsNone(page.newer)
         self.assertNotIn("_k0", page.rows[0])
+
+    def test_count_label(self):
+        self.assertEqual(paging.count_label(0), "0")
+        self.assertEqual(paging.count_label(1234), "1,234")
+        self.assertEqual(paging.count_label(paging.COUNT_CAP), f"{paging.COUNT_CAP:,}")
+        self.assertEqual(paging.count_label(paging.COUNT_CAP + 1), f"{paging.COUNT_CAP:,}+")
+
+    def test_boolean_key_round_trips(self):
+        keys = [paging.Key("(x is not null)", "boolean", "desc"), paging.Key("c", "uuid", "asc")]
+        values = [False, str(uuid.uuid4())]
+        self.assertEqual(paging.decode_cursor(paging.encode_cursor("after", values), keys), ("after", values))
 
 
 if __name__ == "__main__":

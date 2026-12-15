@@ -221,21 +221,25 @@ class TenantAdmin:
         return product
 
     def catalogue_categories(self, limit: int = 200) -> list[str]:
-        """The tenant's distinct categories (at most ``limit``), for the filter and suggestions."""
+        """The tenant's distinct categories (at most ``limit``), for the filter and suggestions.
+
+        Read from at most ``paging.COUNT_CAP`` products (bounded work, however large the
+        catalogue); beyond that a category used only by later products is not offered.
+        """
         self._cursor.execute(
-            "select distinct btrim(category) from public.products "
+            "select distinct c from (select btrim(category) as c from public.products "
             "where tenant_id = app.current_tenant_id() and btrim(coalesce(category, '')) <> '' "
-            "order by 1 limit %s",
-            (int(limit),),
+            "limit %s) p order by 1 limit %s",
+            (paging.COUNT_CAP, int(limit)),
         )
         return [row[0] for row in self._cursor.fetchall()]
 
     def count_shown_products(self) -> int:
-        self._cursor.execute(
-            "select count(*) from public.products "
-            "where tenant_id = app.current_tenant_id() and is_active"
+        """Shown products, counted up to ``paging.COUNT_CAP + 1`` (bounded work)."""
+        return paging.capped_count(
+            self._cursor,
+            "from public.products where tenant_id = app.current_tenant_id() and is_active",
         )
-        return int(self._cursor.fetchone()[0])
 
     def restock_waiting_for(self, product_ids: list[str]) -> dict[str, int]:
         """Customers waiting for a back-in-stock message, for just these products."""

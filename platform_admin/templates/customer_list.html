@@ -5,7 +5,7 @@
 <div class="section-head">
   <div>
     <h2>Conversations</h2>
-    <p>Every WhatsApp customer of this business and their conversations. {{ total }} customer{{ 's' if total != 1 else '' }} total.</p>
+    <p>Every WhatsApp customer of this business and their conversations. {{ total|count_label }} customer{{ 's' if total != 1 else '' }} total.</p>
   </div>
 </div>
 

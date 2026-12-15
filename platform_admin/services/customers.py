@@ -241,7 +241,10 @@ def list_customers_page(
     The search runs in SQL over every customer of the tenant, not over the visible page.
     """
     keys = [
-        paging.Key("coalesce(last_interaction_at, '-infinity'::timestamptz)", "timestamptz", "desc"),
+        # Same order as ``list_customers`` without a NULL or infinite sort key: customers seen at
+        # least once first (newest interaction first), then never-seen customers by creation.
+        paging.Key("(last_interaction_at is not null)", "boolean", "desc"),
+        paging.Key("coalesce(last_interaction_at, created_at)", "timestamptz", "desc"),
         paging.Key("created_at", "timestamptz", "desc"),
         paging.Key("id", "uuid", "desc"),
     ]
@@ -256,8 +259,7 @@ def list_customers_page(
                 or lower(coalesce(email, '')) like %s
             )"""
             params.extend([like, like, like])
-        cursor.execute(f"select count(*) from public.customers {where}", params)
-        total = cursor.fetchone()[0]
+        total = paging.capped_count(cursor, f"from public.customers {where}", params)
         cursor.execute(
             f"""
             select id, tenant_id, wa_id, {display_name_sql("public.customers.")} as name,
@@ -831,14 +833,11 @@ def list_messages_page(
     keys = [paging.Key("received_at", "timestamptz", "asc"), paging.Key("id", "uuid", "asc")]
     pq = paging.PageQuery(keys, token, size)
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
-        cursor.execute(
-            """
-            select count(*) from public.messages
-            where conversation_id = %s and tenant_id = app.current_tenant_id()
-            """,
+        total = paging.capped_count(
+            cursor,
+            "from public.messages where conversation_id = %s and tenant_id = app.current_tenant_id()",
             (conversation_id,),
         )
-        total = cursor.fetchone()[0]
         cursor.execute(
             f"""
             select id, tenant_id, channel_id, conversation_id, direction, sender_type,

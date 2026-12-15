@@ -28,6 +28,9 @@ from typing import Any, Sequence
 
 DEFAULT_PAGE_SIZE = 50
 MAX_PAGE_SIZE = 200
+#: Totals shown next to a paged list are counted up to this many rows ("10,000+" above it), so the
+#: count is bounded work too, however large the table grows.
+COUNT_CAP = 10_000
 _MAX_TOKEN = 1000
 _CASTS = {"timestamptz", "uuid", "text", "int", "bigint", "boolean"}
 
@@ -187,3 +190,19 @@ class PageQuery:
             for i in range(len(self.keys)):
                 row.pop(f"_k{i}", None)
         return Page(rows=rows, older=older, newer=newer, page_size=self.size)
+
+
+def capped_count(cursor: Any, from_where: str, params: Sequence[Any] = ()) -> int:
+    """``count(*)`` of ``from_where`` ("from ... where ..."), reading at most ``COUNT_CAP + 1`` rows.
+
+    Returns at most ``COUNT_CAP + 1``; ``count_label`` turns anything above the cap into "10,000+".
+    """
+    cursor.execute(f"select count(*) from (select 1 {from_where} limit %s) capped",
+                   [*params, COUNT_CAP + 1])
+    return int(cursor.fetchone()[0])
+
+
+def count_label(total: int) -> str:
+    """A capped total for display: "1,234", or "10,000+" when the cap was reached."""
+    total = int(total or 0)
+    return f"{COUNT_CAP:,}+" if total > COUNT_CAP else f"{total:,}"

@@ -5027,6 +5027,7 @@ def menu_simulator():
 
 def register_routes(app: Flask) -> None:
     app.jinja_env.filters["audit_label"] = audit_action_label
+    app.jinja_env.filters["count_label"] = paging.count_label
     app.register_blueprint(auth_bp)
     app.register_blueprint(admin_bp)
     app.register_blueprint(whatsapp_bp)

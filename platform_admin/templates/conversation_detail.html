@@ -21,7 +21,7 @@
 </div>
 
 <section class="card">
-  <div class="card-head"><h3>Messages</h3><span class="muted">{{ total }} message{{ 's' if total != 1 else '' }} in all, oldest first</span></div>
+  <div class="card-head"><h3>Messages</h3><span class="muted">{{ total|count_label }} message{{ 's' if total != 1 else '' }} in all, oldest first</span></div>
   {% if messages %}
   <div class="thread" aria-label="Messages">
     {% for m in messages %}
