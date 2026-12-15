@@ -253,7 +253,8 @@ OPEN_PAGES = ["/inbox", "/enquiries", "/catalogue", "/handovers", "/settings", "
               "/bookings/team", "/bookings/settings", "/insights/feedback"]
 OPEN_POSTS = ["/automations/booking_confirmation/settings",
               "/automations/booking_reminder_24h/settings",
-              "/automations/booking_reminder_2h/settings", "/bookings/settings"]
+              "/automations/booking_reminder_2h/settings", "/bookings/settings",
+              "/insights/feedback/prompt"]
 MARK = 'data-plan-upgrade="'
 
 

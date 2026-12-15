@@ -18,6 +18,11 @@
 --                         same tenant and channel).
 --                       No message text and no phone number is stored here.
 --
+-- Transaction: like every migration in this folder, this file has no BEGIN/COMMIT of its own. It is
+-- applied only through db/build_migration_bundle.py, which wraps it in a single `begin; ... commit;`
+-- transaction (lock_timeout set, ledger precondition checked), so it commits completely or changes
+-- nothing. Do not run it statement by statement with autocommit.
+--
 -- Additive only: one new table and its indexes, nothing else. No existing table, policy, grant,
 -- function or trigger is changed and no existing row is touched (no backfill).
 --
