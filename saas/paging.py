@@ -28,6 +28,11 @@ from typing import Any, Sequence
 
 DEFAULT_PAGE_SIZE = 50
 MAX_PAGE_SIZE = 200
+#: Tenant-side lists (catalogue, quotations; T1027) page by page NUMBER with a fixed size. Their
+#: size differs from the admin default on purpose (their URLs and pages stay as they were), so
+#: only the constants and the page-number parser are shared, not the keyset machinery.
+TENANT_DEFAULT_PAGE_SIZE = 25
+TENANT_MAX_PAGE_SIZE = MAX_PAGE_SIZE
 #: Totals shown next to a paged list are counted up to this many rows ("10,000+" above it), so the
 #: count is bounded work too, however large the table grows.
 COUNT_CAP = 10_000
@@ -51,6 +56,14 @@ def page_size_arg(raw: Any, default: int = DEFAULT_PAGE_SIZE) -> int:
     except (TypeError, ValueError):
         return default
     return max(1, min(value, MAX_PAGE_SIZE))
+
+
+def page_number_arg(raw: Any) -> int:
+    """``?page=`` (1-based page number of the tenant-side lists) -> at least 1; junk is page 1."""
+    try:
+        return max(1, int(raw))
+    except (TypeError, ValueError):
+        return 1
 
 
 @dataclass(frozen=True)
@@ -125,7 +138,6 @@ class Page:
     older: str | None  # cursor for the next page in sort order (None on the last page)
     newer: str | None  # cursor for the previous page (None on the first page)
     page_size: int
-    capped: bool = False  # the source itself is capped (alerts), so more rows may exist beyond it
 
 
 @dataclass
@@ -140,6 +152,10 @@ class PageQuery:
     params: list[Any] = field(init=False)
     order: str = field(init=False)
     fetch: int = field(init=False)
+    #: The decoded cursor values (None on the first page) and the direction, for callers that
+    #: hand the keyset to a database function instead of using ``where``.
+    values: list[Any] | None = field(init=False, default=None)
+    backward: bool = field(init=False, default=False)
 
     def __post_init__(self) -> None:
         self.size = max(1, min(int(self.size), MAX_PAGE_SIZE))
@@ -147,6 +163,8 @@ class PageQuery:
         decoded = decode_cursor(self.token, self.keys)
         self._backward = bool(decoded and decoded[0] == "before")
         self._has_cursor = decoded is not None
+        self.backward = self._backward
+        self.values = list(decoded[1]) if decoded else None
         # Key values are selected under fixed aliases so a cursor can be built from any row.
         self.select = ", " + ", ".join(f"{k.expr} as _k{i}" for i, k in enumerate(self.keys))
         flip = {"asc": "desc", "desc": "asc"}
