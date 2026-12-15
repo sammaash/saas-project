@@ -170,8 +170,12 @@ def list_customers(
     page: int = 1,
     page_size: int = 20,
     hide_simulator: bool = False,
+    lead: bool = False,
 ) -> tuple[list[dict[str, Any]], int]:
     """List a tenant's customers, optionally filtered by a name/wa_id/email search.
+
+    ``lead`` (T1036, only when lead qualification is on) adds each customer's temperature and score
+    (``lead_temperature`` / ``lead_score``, None when not scored yet).
 
     ``hide_simulator`` leaves out the operator's WhatsApp-menu-simulator test customer
     (``wa_id`` ``simulator-…``): the business portal never shows it as a real customer.
@@ -183,43 +187,64 @@ def list_customers(
     offset = (page - 1) * page_size
 
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
-        where = "where tenant_id = app.current_tenant_id()"
+        q = "cu." if lead else ""  # the customers alias, only in the lead query
+        where = f"where {q}tenant_id = app.current_tenant_id()"
         if hide_simulator:
-            where += SIMULATOR_CUSTOMER_FILTER.format(alias="")
+            where += SIMULATOR_CUSTOMER_FILTER.format(alias=q)
         # A customer merged into another (migration 0064) is an inert tombstone, never listed.
-        where += " and not starts_with(wa_id, 'phone:merged-')"
+        where += f" and not starts_with({q}wa_id, 'phone:merged-')"
         params: list[Any] = []
         if search:
             like = f"%{search.lower()}%"
-            where += """ and (
-                lower(wa_id) like %s or lower(coalesce(name, '')) like %s
-                or lower(coalesce(email, '')) like %s
+            where += f""" and (
+                lower({q}wa_id) like %s or lower(coalesce({q}name, '')) like %s
+                or lower(coalesce({q}email, '')) like %s
             )"""
             params.extend([like, like, like])
 
         cursor.execute(
             f"""
-            select count(*) from public.customers {where}
+            select count(*) from public.customers {"cu" if lead else ""} {where}
             """,
             params,
         )
         total = cursor.fetchone()[0]
 
-        cursor.execute(
-            f"""
-            select id, tenant_id, wa_id, {display_name_sql("public.customers.")} as name,
-                   phone_normalized, email,
-                   metadata, created_at, updated_at, last_interaction_at
-            from public.customers
-            {where}
-            order by
-              case when last_interaction_at is null then 1 else 0 end,
-              last_interaction_at desc nulls last,
-              created_at desc
-            limit %s offset %s
-            """,
-            [*params, page_size, offset],
-        )
+        if lead:
+            cursor.execute(
+                f"""
+                select cu.id, cu.tenant_id, cu.wa_id, {display_name_sql("cu.")} as name,
+                       cu.phone_normalized, cu.email,
+                       cu.metadata, cu.created_at, cu.updated_at, cu.last_interaction_at,
+                       lp.temperature as lead_temperature, lp.score as lead_score
+                from public.customers cu
+                left join public.lead_profiles lp
+                       on lp.tenant_id = app.current_tenant_id() and lp.customer_id = cu.id
+                {where}
+                order by
+                  case when cu.last_interaction_at is null then 1 else 0 end,
+                  cu.last_interaction_at desc nulls last,
+                  cu.created_at desc
+                limit %s offset %s
+                """,
+                [*params, page_size, offset],
+            )
+        else:
+            cursor.execute(
+                f"""
+                select id, tenant_id, wa_id, {display_name_sql("public.customers.")} as name,
+                       phone_normalized, email,
+                       metadata, created_at, updated_at, last_interaction_at
+                from public.customers
+                {where}
+                order by
+                  case when last_interaction_at is null then 1 else 0 end,
+                  last_interaction_at desc nulls last,
+                  created_at desc
+                limit %s offset %s
+                """,
+                [*params, page_size, offset],
+            )
         rows = [_row_to_dict(cursor, r) for r in cursor.fetchall()]
         return rows, total
 
@@ -1027,9 +1052,21 @@ def _inbox_counts_sql(simulator: str, *, use_marks: bool) -> str:
             """
 
 
-def _inbox_page_sql(where: str, *, paged_first: bool) -> str:
+#: Lead qualification (T1036, migration 0068): the stored profile of the conversation's customer.
+#: Only joined when the feature is on for the tenant; otherwise every statement below is exactly the
+#: one that ran before the feature existed.
+_LEAD_JOIN = """left join public.lead_profiles lp
+                   on lp.tenant_id = app.current_tenant_id() and lp.customer_id = cu.id"""
+_LEAD_COLUMNS = ", lp.temperature as lead_temperature, lp.score as lead_score"
+#: "Hot first": hot, warm, cold, unscored; then the higher score; then the usual order.
+_LEAD_HOT_FIRST = ("case lp.temperature when 'hot' then 0 when 'warm' then 1 when 'cold' then 2 "
+                   "else 3 end, coalesce(lp.score, -1) desc, ")
+
+
+def _inbox_page_sql(where: str, *, paged_first: bool, lead: bool = False,
+                    hot_first: bool = False) -> str:
     """The inbox list statement. ``where`` uses the aliases ``c`` / ``cu`` (and ``preview`` when
-    searching). Parameters: the ``where`` parameters, then limit and offset.
+    searching, ``lp`` when ``lead``). Parameters: the ``where`` parameters, then limit and offset.
 
     ``paged_first`` (needs migration 0065, and no text search) picks the page from stored columns
     first and reads the newest message only for those rows: the sort key
@@ -1038,14 +1075,19 @@ def _inbox_page_sql(where: str, *, paged_first: bool) -> str:
     """
     columns = _INBOX_COLUMNS.format(
         name=display_name_sql("cu."), unread_count=_UNREAD_COUNT_SQL.format(conv="c"))
+    lead_join = _LEAD_JOIN if lead else ""
+    if lead:
+        columns += _LEAD_COLUMNS
+    first = _LEAD_HOT_FIRST if lead and hot_first else ""
     if not paged_first:
         return f"""
             select {columns}
             from public.conversations c
             join public.customers cu on cu.id = c.customer_id
+            {lead_join}
             {_INBOX_PREVIEW}
             {where}
-            order by c.needs_attention desc,
+            order by {first}c.needs_attention desc,
                      greatest(c.last_message_at, preview.received_at, c.created_at) desc,
                      c.id
             limit %s offset %s
@@ -1057,10 +1099,11 @@ def _inbox_page_sql(where: str, *, paged_first: bool) -> str:
                                 c.created_at) as sort_at
                 from public.conversations c
                 join public.customers cu on cu.id = c.customer_id
+                {lead_join}
                 left join public.conversation_message_marks k
                        on k.conversation_id = c.id and k.tenant_id = app.current_tenant_id()
                 {where}
-                order by c.needs_attention desc, 2 desc, c.id
+                order by {first}c.needs_attention desc, 2 desc, c.id
                 limit %s offset %s
             )
             select {columns}
@@ -1068,8 +1111,9 @@ def _inbox_page_sql(where: str, *, paged_first: bool) -> str:
             join public.conversations c
               on c.id = page.id and c.tenant_id = app.current_tenant_id()
             join public.customers cu on cu.id = c.customer_id
+            {lead_join}
             {_INBOX_PREVIEW}
-            order by c.needs_attention desc, page.sort_at desc, c.id
+            order by {first}c.needs_attention desc, page.sort_at desc, c.id
             """
 
 
@@ -1088,8 +1132,15 @@ def inbox_threads(
     page_size: int = 20,
     hide_simulator: bool = False,
     exclude_archived: bool = False,
+    lead: bool = False,
+    temperature: str | None = None,
+    hot_first: bool = False,
 ) -> tuple[list[dict[str, Any]], int]:
     """Conversations with customer details and last-message preview for the inbox.
+
+    ``lead`` (T1036, only when lead qualification is on for the tenant) adds each customer's
+    temperature and score; ``temperature`` (hot / warm / cold) filters by it; ``hot_first`` sorts
+    hot leads first. With ``lead`` false the statements are exactly the pre-T1036 ones.
 
     Read-only. Tenant scope comes from the authenticated session and is re-enforced
     by RLS (``tenant_id = app.current_tenant_id()``) on every table touched, so rows
@@ -1104,6 +1155,9 @@ def inbox_threads(
         raise ServiceError("Unknown conversation filter.", 400)
     if view is not None and view not in INBOX_VIEWS:
         raise ServiceError("Unknown conversation filter.", 400)
+    if temperature is not None and temperature not in ("hot", "warm", "cold"):
+        raise ServiceError("Unknown conversation filter.", 400)
+    lead = bool(lead)
 
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
         use_marks = _marks_available(cursor)
@@ -1118,6 +1172,9 @@ def inbox_threads(
             where += " and c.status <> 'archived'"
         if view:
             where += INBOX_VIEWS[view].format(unread_exists=_unread_predicate(use_marks))
+        if lead and temperature:
+            where += " and lp.temperature = %s"
+            params.append(temperature)
         if search:
             like = f"%{search.lower()}%"
             where += """ and (
@@ -1138,10 +1195,11 @@ def inbox_threads(
                 order by m.received_at desc, m.id desc
                 limit 1
             ) preview on true""" if search else ""
+        count_lead = (" " + _LEAD_JOIN) if lead and temperature else ""
         cursor.execute(
             f"""
             select count(*) from public.conversations c
-            join public.customers cu on cu.id = c.customer_id{count_preview}
+            join public.customers cu on cu.id = c.customer_id{count_lead}{count_preview}
             {where}
             """,
             params,
@@ -1149,7 +1207,8 @@ def inbox_threads(
         total = cursor.fetchone()[0]
 
         cursor.execute(
-            _inbox_page_sql(where, paged_first=use_marks and not search),
+            _inbox_page_sql(where, paged_first=use_marks and not search, lead=lead,
+                            hot_first=hot_first),
             [*params, page_size, offset],
         )
         rows = [_row_to_dict(cursor, row) for row in cursor.fetchall()]

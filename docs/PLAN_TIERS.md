@@ -25,6 +25,7 @@ before, plan limits are not shown, and usage is still counted (when migration 00
 | Booking advanced (staff alerts, daily schedule, follow-up/rebook, Insights, own-calendar) | locked | yes | yes |
 | Bot quality (evaluate, view) | locked | yes | yes |
 | Bot quality compare | locked | locked | yes |
+| Lead qualification (scores, facts with quotes, stages; off until `LEAD_QUALIFICATION_ENABLED`, see `LEAD_QUALIFICATION.md`) | locked | yes | yes |
 | Inbox, handover, customers, catalogue, bookings core, booking reminders (confirmation/24h/2h), Bot Studio, WhatsApp connect, Settings | yes | yes | yes |
 
 Extra AI replies are KES 600 / 500 / 400 per 1,000 (display only: billing is manual, there is no
