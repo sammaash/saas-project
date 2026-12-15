@@ -1,0 +1,7 @@
+[10/11/2025, 9:00:00 AM] Glow Studio Salon: ‎Messages and calls are end-to-end encrypted. No one outside of this chat, not even WhatsApp, can read or listen to them.
+[10/11/2025, 9:00:00 AM] Fake Client 01: Hi, I want to book a haircut. Are you available today?
+[10/11/2025, 9:01:30 AM] Glow Studio Salon: Sawa, karibu!
+[10/11/2025, 9:05:00 AM] Fake Client 01: What is the price for braids?
+[10/11/2025, 9:07:30 AM] Glow Studio Salon: Sawa, karibu!
+[10/11/2025, 9:20:00 AM] Fake Client 01: Saa ngapi mnafunga?
+[10/11/2025, 9:21:00 AM] Glow Studio Salon: Sawa, karibu!

@@ -1,0 +1,158 @@
+{% extends "base.html" %}
+{% block title %}Prospect audit report{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{{ url_for('static', filename='prospect_audit.css') }}">{% endblock %}
+{% set n = report.data_note %}
+{% set s = report.summary %}
+{% set r = report.response %}
+{% set rec = report.recommendation %}
+{% macro pct(v) %}{{ v }}%{% endmacro %}
+{% block content %}
+<div class="page-head no-print">
+  <div><h1>Prospect chat audit</h1><p>Report for the potential client. Nothing here was saved.</p></div>
+  <div class="actions">
+    <button type="button" data-print>Print / Save as PDF</button>
+    <a class="button secondary" data-csv download="prospect-audit.csv" href="data:text/csv;charset=utf-8,{{ csv|urlencode }}">Download CSV</a>
+    <a class="button secondary" href="{{ url_for('admin.prospect_audit') }}">New audit</a>
+  </div>
+</div>
+{% for w in warnings %}<p class="flash ok" role="status">{{ w }}</p>{% endfor %}
+
+<section class="card notice pa-note" data-data-note>
+  <h2 class="print-title">Chat audit</h2>
+  <p>
+    <strong>Source:</strong> {{ 'Synced chat history' if n.source == 'history' else 'Exported chats uploaded by staff' }}.
+    <strong>Chats:</strong> {{ n.chats }}.
+    <strong>Period:</strong> {{ n.period_start }} to {{ n.period_end }} ({{ n.period_days }} days, {{ n.timezone }}).
+    {% if n.indicative %}<strong>Sample &mdash; indicative:</strong> a small set of chats shows the pattern, not exact totals.{% endif %}
+  </p>
+  {% if n.sample_label %}<p>{{ n.sample_label }}</p>{% endif %}
+  <p class="muted">Business hours: {% for h in report.hours %}{{ h.weekday }} {{ h.hours }}{{ '; ' if not loop.last }}{% endfor %}.</p>
+</section>
+{% if skipped %}
+<section class="card warn"><h2>Files not read</h2>
+  <ul>{% for k in skipped %}<li><strong>{{ k.file }}</strong>: {{ k.reason }}</li>{% endfor %}</ul></section>
+{% endif %}
+
+<section class="grid pa-stats" data-headline>
+  <div class="stat"><div class="v">{{ s.turns }}</div><div class="l">customer questions</div></div>
+  <div class="stat"><div class="v">{{ s.missed }} <small>({{ s.missed_percent }}%)</small></div><div class="l">missed (no reply in 24 h)</div></div>
+  <div class="stat"><div class="v">{{ dur(r.median) }}</div><div class="l">median response time</div></div>
+  <div class="stat"><div class="v">{{ s.after_hours_percent }}%</div><div class="l">asked outside business hours</div></div>
+</section>
+
+<section class="card" data-recommendation>
+  <h2>What Samma would do</h2>
+  {% if rec.plan.name %}
+  <p class="pa-plan">Recommended plan: <strong>{{ rec.plan.name }}</strong>
+    ({{ rec.plan.currency }} {{ '{:,.0f}'.format(rec.plan.price) }} a month)</p>
+  <p class="muted">{{ rec.plan.reason }}</p>
+  {% else %}<p class="muted">{{ rec.plan.reason }}</p>{% endif %}
+  {% if rec.features %}
+  <table>
+    <tr><th>Feature</th><th>On plan</th><th>Why (metric)</th></tr>
+    {% for f in rec.features %}
+    <tr data-feature="{{ f.key }}"><td><strong>{{ f.title }}</strong></td><td>{{ f.plan or '-' }}</td>
+      <td>{{ f.reason }} <small class="muted">[{{ f.metric }}: {{ f.value }}]</small></td></tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="muted">No add-on feature stands out from these chats.</p>{% endif %}
+  {% if rec.revenue_at_risk %}
+  <p class="pa-revenue" data-revenue><strong>Revenue at risk: about {{ '{:,.0f}'.format(rec.revenue_at_risk.amount) }} a month.</strong>
+    <span class="muted">{{ rec.revenue_at_risk.note }} ({{ rec.revenue_at_risk.missed_buying_questions_per_month }} missed buying questions a month × {{ rec.revenue_at_risk.conversion_percent }}% × {{ '{:,.0f}'.format(rec.revenue_at_risk.average_order_value) }}.)</span></p>
+  {% endif %}
+  {% if rec.plan.limits %}
+  <h3>Plans compared</h3>
+  <table>
+    <tr><th>Plan</th><th>Price a month</th><th>AI replies included</th></tr>
+    {% for p in rec.plan.limits %}<tr><td>{{ p.name }}</td><td>{{ p.currency }} {{ '{:,.0f}'.format(p.price) }}</td><td>{{ 'Unlimited' if p.replies is none else '{:,}'.format(p.replies) }}</td></tr>{% endfor %}
+  </table>
+  {% endif %}
+</section>
+
+<section class="card" data-response>
+  <h2>Response times</h2>
+  <p class="muted">Measured from the customer's first message to the business's first reply, over questions answered within 24 hours.</p>
+  <table>
+    <tr><th></th><th>Questions</th><th>Median</th><th>90th percentile</th><th>Slowest</th><th>Missed</th></tr>
+    <tr><td>All</td><td>{{ s.turns }}</td><td>{{ dur(r.median) }}</td><td>{{ dur(r.p90) }}</td><td>{{ dur(r.slowest) }}</td><td>{{ s.missed }}</td></tr>
+    <tr><td>In business hours</td><td>{{ r.in_hours.turns }}</td><td>{{ dur(r.in_hours.median) }}</td><td>{{ dur(r.in_hours.p90) }}</td><td>{{ dur(r.in_hours.slowest) }}</td><td>{{ r.in_hours.missed }}</td></tr>
+    <tr><td>After hours</td><td>{{ r.after_hours.turns }}</td><td>{{ dur(r.after_hours.median) }}</td><td>{{ dur(r.after_hours.p90) }}</td><td>{{ dur(r.after_hours.slowest) }}</td><td>{{ r.after_hours.missed }}</td></tr>
+  </table>
+  <table class="pa-small">
+    <tr><th>Answered within</th><th>Questions</th><th>Share of all</th></tr>
+    <tr><td>5 minutes</td><td>{{ r.within_5_min.count }}</td><td>{{ r.within_5_min.percent }}%</td></tr>
+    <tr><td>1 hour</td><td>{{ r.within_1_hour.count }}</td><td>{{ r.within_1_hour.percent }}%</td></tr>
+    <tr><td>the same day</td><td>{{ r.same_day.count }}</td><td>{{ r.same_day.percent }}%</td></tr>
+  </table>
+  {% if s.after_hours_turns %}<p>{{ s.after_hours_waited }} of {{ s.after_hours_turns }} after-hours questions waited until morning{% if s.after_hours_unanswered %} ({{ s.after_hours_unanswered }} never answered){% endif %}.</p>{% endif %}
+</section>
+
+<section class="card" data-missed>
+  <h2>Replied vs missed</h2>
+  <p>{{ s.answered }} answered, {{ s.missed }} missed ({{ s.missed_percent }}%). Missed calls: <strong>{{ s.missed_calls }}</strong>{% if s.missed_calls %} ({{ s.missed_calls_unreturned }} not followed by a message within 24 hours){% endif %}.</p>
+  <div class="pa-two">
+    <table>
+      <tr><th>Weekday</th><th>Questions</th><th>Missed</th></tr>
+      {% for d in report.by_weekday %}<tr><td>{{ d.weekday }}</td><td>{{ d.turns }}</td><td>{{ d.missed }}</td></tr>{% endfor %}
+    </table>
+    <table>
+      <tr><th>Hour</th><th>Questions</th><th>Missed</th></tr>
+      {% for h in report.by_hour if h.turns %}<tr><td>{{ '%02d' % h.hour }}:00</td><td>{{ h.turns }}</td><td>{{ h.missed }}</td></tr>{% endfor %}
+    </table>
+  </div>
+</section>
+
+<section class="card" data-heat>
+  <h2>Busiest times</h2>
+  <p class="muted">Customer questions by weekday and hour{% if report.busiest %}; busiest: {{ report.busiest.weekday }} {{ '%02d' % report.busiest.hour }}:00 ({{ report.busiest.turns }}){% endif %}.</p>
+  <div class="pa-scroll">
+  <table class="heat">
+    <tr><th></th>{% for h in range(24) %}<th scope="col">{{ h }}</th>{% endfor %}</tr>
+    {% for row in report.heat.grid %}
+    <tr><th scope="row">{{ report.heat.weekdays[loop.index0] }}</th>
+      {% for v in row %}{% set lvl = 0 if v == 0 else (((v * 5 + report.heat.max - 1) // report.heat.max) if report.heat.max else 0) %}<td class="h{{ lvl }}" title="{{ v }}">{{ v if v else '' }}</td>{% endfor %}
+    </tr>
+    {% endfor %}
+  </table>
+  </div>
+</section>
+
+<section class="card" data-topics>
+  <h2>What customers ask about</h2>
+  <p class="muted">Rule-based keyword match (English, Swahili, Sheng). A question can have several topics. Names are replaced by "Customer N"; phone numbers, e-mail addresses and M-Pesa codes are removed.</p>
+  <table>
+    <tr><th>Topic</th><th>Questions</th><th>Share</th><th>Examples</th></tr>
+    {% for t in report.topics %}
+    <tr data-topic="{{ t.key }}"><td>{{ t.label }}</td><td>{{ t.turns }}</td><td>{{ t.percent }}%</td>
+      <td>{% for e in t.examples %}<div class="pa-ex"><strong>{{ e.customer }}:</strong> {{ e.text }}</div>{% else %}<span class="muted">-</span>{% endfor %}</td></tr>
+    {% endfor %}
+  </table>
+</section>
+
+<section class="card" data-customers>
+  <h2>Customers</h2>
+  <table class="pa-small">
+    <tr><th>Customers</th><td>{{ s.customers }}</td></tr>
+    <tr><th>New</th><td>{{ s.new_customers }}</td></tr>
+    <tr><th>Returning (wrote again after 7+ days)</th><td>{{ s.returning_customers }} ({{ s.returning_percent }}%)</td></tr>
+    <tr><th>Went quiet after an unanswered question</th><td>{{ s.went_quiet }}{% if s.went_quiet and s.went_quiet <= 12 %}: {{ s.went_quiet_customers|join(', ') }}{% endif %}</td></tr>
+  </table>
+  <h3>Volume</h3>
+  <table class="pa-small">
+    <tr><th>Customer messages in these chats</th><td>{{ report.volume.customer_messages }} ({{ report.volume.messages_per_chat }} per chat)</td></tr>
+    <tr><th>Customer chats per month</th><td>{{ report.volume.chats_per_month if report.volume.chats_per_month is not none else 'not given' }}{% if report.volume.chats_per_month is not none %} ({{ report.volume.chats_per_month_source }}){% endif %}</td></tr>
+    <tr><th>Estimated AI replies per month</th><td>{{ '{:,}'.format(report.volume.estimated_ai_replies_per_month) if report.volume.estimated_ai_replies_per_month is not none else '-' }}</td></tr>
+  </table>
+</section>
+
+<section class="card pa-defs">
+  <h2>How these numbers are worked out</h2>
+  <ul>
+    <li>A <strong>customer question</strong> starts at the first customer message that has no business reply yet; the wait counts from that first message.</li>
+    <li><strong>Missed</strong> = no business reply within 24 hours, or none before the data ends.</li>
+    <li>Response times use answered questions only. Topics are keyword rules, so treat them as a guide.</li>
+    <li>Plan prices and reply limits come from the live plan list, not from this report.</li>
+  </ul>
+</section>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='prospect_audit.js') }}" defer></script>{% endblock %}

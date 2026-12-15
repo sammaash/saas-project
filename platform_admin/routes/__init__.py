@@ -5097,3 +5097,6 @@ def register_routes(app: Flask) -> None:
 
 # Bot Studio (bot quality platform): routes live in their own module on admin_bp.
 from . import studio  # noqa: E402,F401
+
+# Prospect chat audit (T1039): routes live in their own module on admin_bp.
+from . import prospect_audit  # noqa: E402,F401

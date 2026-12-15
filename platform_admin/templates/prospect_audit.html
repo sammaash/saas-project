@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf_field %}
+{% block title %}Prospect audit{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{{ url_for('static', filename='prospect_audit.css') }}">{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><h1>Prospect chat audit</h1>
+  <p>Show a potential client how its WhatsApp chats are going today and which Samma plan it needs. The chats are analysed in memory and never saved.</p></div>
+</div>
+
+{% if error %}<p class="flash error" role="alert">{{ error }}</p>{% endif %}
+{% for w in warnings %}<p class="flash ok" role="status">{{ w }}</p>{% endfor %}
+{% if skipped %}
+<div class="card warn" data-skipped>
+  <h2>Files that could not be read</h2>
+  <ul>{% for s in skipped %}<li><strong>{{ s.file }}</strong>: {{ s.reason }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+
+<div class="card notice" data-howto>
+  <h2>How to export a chat</h2>
+  <p>WhatsApp exports one chat at a time. <strong>Android:</strong> open the chat → ⋮ → More → Export chat → Without media. <strong>iPhone:</strong> open the chat → tap the contact name → Export Chat → Without Media.</p>
+  <p>Send us your 10 most recent customer chats (skip family and personal chats). Don't pick only good or bad ones; the most recent 10 give a fair picture.</p>
+</div>
+
+<form method="post" action="{{ url_for('admin.prospect_audit_run') }}" enctype="multipart/form-data" class="pa-form" data-upload-form>
+  {{ csrf_field() }}
+  <div class="card">
+    <h2>Upload the exported chats</h2>
+    <label>Chat exports <small class="muted">(up to {{ limits.MAX_FILES }} files: .txt, or .zip containing a .txt; {{ (limits.MAX_UPLOAD_BYTES // 1048576) }} MB in total)</small>
+      <input type="file" name="chats" multiple accept=".txt,.zip,text/plain,application/zip" required>
+    </label>
+    <label class="pa-consent"><input type="checkbox" name="consent" value="yes" required>
+      <span>I have the business owner's permission to analyse these chats. They are analysed in memory and not saved.</span></label>
+    <button type="submit">Analyse chats</button>
+  </div>
+
+  <div class="card">
+    <h2>About the business</h2>
+    <div class="pa-grid">
+      <label>Customer chats per month <input type="number" name="chats_per_month" min="1" max="1000000" step="1" inputmode="numeric" value="{{ form.chats_per_month }}" required></label>
+      <label>Average order value (optional) <input type="number" name="aov" min="0" step="any" inputmode="decimal" value="{{ form.aov }}"></label>
+      <label>Conversion rate % (optional) <input type="number" name="conversion" min="0" max="100" step="any" inputmode="decimal" value="{{ form.conversion }}"></label>
+      <label>Time zone
+        <select name="timezone">{% for z in timezones %}<option value="{{ z }}"{{ ' selected' if z == form.timezone }}>{{ z }}</option>{% endfor %}</select>
+      </label>
+    </div>
+    <p class="muted">Revenue at risk is only shown when both the average order value and the conversion rate are entered.</p>
+
+    <fieldset class="pa-hours">
+      <legend>Business hours</legend>
+      <table>
+        <tr><th>Day</th><th>Open</th><th>From</th><th>To</th></tr>
+        {% for d in form.days %}
+        <tr>
+          <td>{{ d.label }}</td>
+          <td><input type="checkbox" name="open_{{ d.index }}" value="1" aria-label="{{ d.label }} open"{{ ' checked' if d.open }}></td>
+          <td><input type="time" name="from_{{ d.index }}" value="{{ d['from'] }}" aria-label="{{ d.label }} opens"></td>
+          <td><input type="time" name="to_{{ d.index }}" value="{{ d.to }}" aria-label="{{ d.label }} closes"></td>
+        </tr>
+        {% endfor %}
+      </table>
+    </fieldset>
+
+    <details class="pa-advanced">
+      <summary>Overrides (only if the report looks wrong)</summary>
+      <div class="pa-grid">
+        <label>Business name in the chats <input type="text" name="business_name" maxlength="100" value="{{ form.business_name }}" placeholder="auto-detected"></label>
+        <label>Date order
+          <select name="date_order">
+            <option value=""{{ ' selected' if not form.date_order }}>Detect from the data</option>
+            <option value="dmy"{{ ' selected' if form.date_order == 'dmy' }}>dd/mm/yyyy</option>
+            <option value="mdy"{{ ' selected' if form.date_order == 'mdy' }}>mm/dd/yyyy</option>
+          </select>
+        </label>
+      </div>
+    </details>
+  </div>
+
+  <div class="card" data-samples>
+    <h2>Try with sample data</h2>
+    <p class="muted">Fictitious chats from a made-up business, to see what the report looks like. Uses the business hours and time zone above. No files or consent needed.</p>
+    <div class="pa-samples">
+      <button type="submit" class="secondary" name="sample" value="upload" formnovalidate data-sample="upload">Try with sample data: 10-chat upload</button>
+      <button type="submit" class="secondary" name="sample" value="history" formnovalidate data-sample="history">Try with sample data: 90-day history</button>
+    </div>
+  </div>
+</form>
+{% endblock %}

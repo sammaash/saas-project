@@ -17,6 +17,7 @@ from . import compression, csrf, observability
 from .auth import AuthError, Authenticator, Identity, LoginRateLimiter, SupabaseAuthenticator
 from .auth_admin import AuthAdmin, build_auth_admin
 from .config import Settings
+from .upload_limits import AdminRequest
 from .services.validation import ServiceError, translate_db_error
 
 logger = logging.getLogger("platform_admin")
@@ -101,6 +102,7 @@ def create_app(
         )
 
     app = Flask(__name__)
+    app.request_class = AdminRequest      # larger, memory-only body for POST /prospect-audit
     app.config.update(
         SECRET_KEY=settings.secret_key,
         SESSION_COOKIE_HTTPONLY=True,

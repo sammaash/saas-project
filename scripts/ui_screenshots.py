@@ -107,6 +107,7 @@ OWNER_T = f"/t/{TEST_BAKERY}"
 STAFF_T = f"/t/{CINDY}"
 ADMIN_EXTRA: tuple[Page, ...] = (
     Page("admin_not_found", "/no-such-page", expect_status=404),
+    Page("prospect_audit", "/prospect-audit"),      # T1039: the upload page
 )
 BUSINESS_PAGES: tuple[Page, ...] = (
     Page("biz_select", "/t/select"),
@@ -774,6 +775,80 @@ def _check_catalogue_workspace(page, base_url: str, viewport: str) -> Result:
     return result
 
 
+def _check_prospect_audit(page, base_url: str, viewport: str, out_dir: Path) -> list[Result]:
+    """T1039: the prospect audit reports, driven like a person would.
+
+    Each of the two "Try with sample data" buttons, and a real multi-file upload of the committed
+    fictitious 10-chat export (file chooser, consent box, submit), must answer 200 with the data
+    note and recommendation visible, no console error, and (below desktop) no horizontal scroll.
+    Desktop also captures the print layout (print CSS). Nothing is saved by the page."""
+    sample_dir = Path(__file__).resolve().parent.parent / "saas" / "chat_audit_data" / "mama_njeri_cakes"
+    results: list[Result] = []
+    origin = urlsplit(base_url).netloc
+
+    def capture(name: str, action) -> None:
+        result = Result(Page(name, "/prospect-audit"), viewport)
+        events: list[str] = []
+        answers: list[int] = []
+
+        def on_console(msg):
+            if msg.type == "error":
+                events.append(f"console error: {msg.text[:300]}")
+
+        def on_response(response):
+            if urlsplit(response.url).netloc == origin:
+                if response.request.method == "POST" and response.url.endswith("/prospect-audit"):
+                    answers.append(response.status)
+                elif response.status >= 400:
+                    events.append(f"HTTP {response.status} for {urlsplit(response.url).path}")
+
+        page.on("console", on_console)
+        page.on("pageerror", lambda e: events.append(f"JavaScript error: {str(e)[:300]}"))
+        page.on("response", on_response)
+        try:
+            page.goto(f"{base_url}/prospect-audit", wait_until="networkidle")
+            with page.expect_navigation(wait_until="networkidle"):
+                action()
+            if answers != [200]:
+                result.problems.append(f"report answered {answers}, expected [200]")
+            for selector in ("[data-data-note]", "[data-recommendation]", "[data-heat]"):
+                if page.locator(selector).count() != 1:
+                    result.problems.append(f"report is missing {selector}")
+            if viewport != "desktop":
+                overflow = page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")
+                if overflow > 1:
+                    result.problems.append(f"wider than the phone screen by {overflow}px")
+            (out_dir / viewport).mkdir(parents=True, exist_ok=True)
+            page.screenshot(path=str(out_dir / viewport / f"{name}.png"), full_page=True)
+            result.file = f"{viewport}/{name}.png"
+            if viewport == "desktop":
+                page.emulate_media(media="print")
+                page.screenshot(path=str(out_dir / viewport / f"{name}_print.png"), full_page=True)
+                if page.locator("#sidebar").is_visible():
+                    result.problems.append("the sidebar is still visible in the print layout")
+                page.emulate_media(media="screen")
+        except PlaywrightError as error:
+            result.problems.append(f"could not run: {str(error).splitlines()[0]}")
+        finally:
+            page.remove_listener("console", on_console)
+            page.remove_listener("response", on_response)
+        for event in dict.fromkeys(events):
+            result.problems.append(event)
+        results.append(result)
+
+    capture("prospect_audit_sample_upload", lambda: page.click("[data-sample=upload]"))
+    capture("prospect_audit_sample_history", lambda: page.click("[data-sample=history]"))
+
+    def real_upload() -> None:
+        page.set_input_files("input[name=chats]", [str(p) for p in sorted(sample_dir.glob("*.txt"))])
+        page.fill("input[name=chats_per_month]", "300")
+        page.check("input[name=consent]")
+        page.click("[data-upload-form] button[type=submit]:not([name=sample])")
+
+    capture("prospect_audit_uploaded", real_upload)
+    return results
+
+
 def main() -> int:
     base_url = _require_loopback(os.environ.get("UI_BASE_URL", "http://127.0.0.1:5055"))
     email = os.environ.get("LOCAL_DEV_EMAIL", "")
@@ -807,6 +882,10 @@ def main() -> int:
                 _enable_bookings(page, base_url)
                 for target in PAGES + ADMIN_EXTRA:
                     run(target)
+                for audit in _check_prospect_audit(page, base_url, viewport, out_dir):
+                    results.append(audit)
+                    print(f"{viewport:7} {audit.page.name:28} "
+                          f"{'; '.join(audit.problems) or 'ok'}", flush=True)
                 if viewport in ("desktop", "iphone"):
                     workspace = _check_catalogue_workspace(page, base_url, viewport)
                     results.append(workspace)
