@@ -38,7 +38,7 @@ from flask import (
 )
 
 from markupsafe import Markup
-from saas import lead_qualification, plans, usage
+from saas import lead_qualification, paging, plans, usage
 from saas import quotations as saas_quotations
 from saas import tenant_membership
 from saas.tenant_context import shared_tenant_scope, tenant_transaction
@@ -220,14 +220,11 @@ def _time_formatter(zone: ZoneInfo):
 
 
 #: Rows per page for the catalogue and quotation lists (keeps pages and queries small).
-LIST_PAGE_SIZE = 25
+LIST_PAGE_SIZE = paging.TENANT_DEFAULT_PAGE_SIZE
 
 
 def _page_arg() -> int:
-    try:
-        return max(1, int(request.args.get("page", "1")))
-    except ValueError:
-        return 1
+    return paging.page_number_arg(request.args.get("page", "1"))
 
 
 @tenant_dashboard_bp.get("/t/")

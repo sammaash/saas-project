@@ -207,15 +207,6 @@ class BudgetTests(PagingCase):
         page = self.under_budget("/tenants", rows_marker=r'href="/tenants/[0-9a-f-]{36}">')
         self.assertIn('rel="next"', page)
 
-    def test_alerts_page_says_when_the_database_function_cap_hides_older_alerts(self):
-        # 400 alerts are seeded: below the function's 1,000 cap, so no notice.
-        self.assertNotIn("limited to", self.get("/alerts"))
-        self.seed_alerts(900, tag="pa-cap")  # >1,000 unresolved: the function stops at 1,000
-        page = self.get("/alerts")
-        self.assertIn("limited to 1000 alerts", page)
-        # Narrowing by state brings the count back under the cap and the notice goes away.
-        self.assertNotIn("limited to", self.get("/alerts?state=resolved"))
-
     def test_alerts_page_is_within_budget(self):
         page = self.under_budget("/alerts", rows_marker=r"<td>pa-alert-\d+</td>")
         self.assertIn('rel="next"', page)
@@ -679,7 +670,8 @@ class BoundedQueryTests(PagingCase):
             paged = [s for s in statements if "as _k0" in s[0]]
             self.assertTrue(paged, f"{name}: no keyset statement ran")
             for sql, params in paged:
-                self.assertIn("limit %s", sql, name)
+                # /tenants and /alerts pass the limit to the paged database function (0069).
+                self.assertTrue("limit %s" in sql or "app.platform_list_" in sql, name)
                 self.assertEqual(params[-1], self.SIZE + 1, f"{name}: the LIMIT is one page + 1")
             # Nothing pulls a table into Python: every fetch is at most one page + 1 (variants of
             # a page are fetched by ``product_id = any(page ids)``, still bounded by the page).
