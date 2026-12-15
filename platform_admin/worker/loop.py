@@ -161,10 +161,13 @@ class WorkerLoop:
         jobs: dict[str, Callable[[str], None]] | None = None,
         alerts=None,
         bot_provider=None,
+        lead_provider=None,
     ):
         self.config = config
         # D-11: the AI provider J8 evaluates with (not the outbound WhatsApp provider).
         self._bot_provider = bot_provider
+        # J9 (T1036): the small-model AI client lead qualification extracts facts with.
+        self._lead_provider = lead_provider
         if jobs is None and "j8_evaluations" in config.worker_jobs and bot_provider is None:
             raise ConfigError("j8_evaluations cannot run: no AI provider is configured (OPENAI_API_KEY).")
         self._stop_event = stop_event or threading.Event()
@@ -216,6 +219,7 @@ class WorkerLoop:
             ),
             "j7_diagnostics": lambda tenant_id: self.alerts.tenant_scan(tenant_id),
             "j8_evaluations": self._run_evaluations,
+            "j9_leads": self._run_leads,
         }
 
     def _run_evaluations(self, tenant_id: str) -> None:
@@ -224,6 +228,14 @@ class WorkerLoop:
 
         _evaluation.run_queued(self.config.database_url, tenant_id, self._bot_provider,
                                worker_id=self.worker_id, should_stop=self._stop_event.is_set)
+
+    def _run_leads(self, tenant_id: str) -> None:
+        """J9 (T1036): lead facts, scores and stages for this tenant. Does nothing unless
+        LEAD_QUALIFICATION_ENABLED is on; never part of the reply path."""
+        from saas import lead_qualification  # noqa: PLC0415 - defer import
+
+        lead_qualification.run_tenant(self.config.database_url, tenant_id, self._lead_provider,
+                                      should_stop=self._stop_event.is_set)
 
     def request_shutdown(self) -> None:
         """Stop claiming and exit the loop at the next cycle boundary."""

@@ -38,10 +38,10 @@ from flask import (
 )
 
 from markupsafe import Markup
-from saas import plans, usage
+from saas import lead_qualification, plans, usage
 from saas import quotations as saas_quotations
 from saas import tenant_membership
-from saas.tenant_context import shared_tenant_scope
+from saas.tenant_context import shared_tenant_scope, tenant_transaction
 
 from .. import plan_gate
 from ..authz import (
@@ -296,11 +296,12 @@ def catalogue(tenant_id):
 def enquiries(tenant_id):
     page = _page_arg()
     settings = context().settings
+    lead_state = _lead_state(settings)
     rows, total = customers_service.list_customers(
-        settings, g.tenant_id, page=page, hide_simulator=True)
+        settings, g.tenant_id, page=page, hide_simulator=True, lead=lead_state == "on")
     return render_template(
         "tenant/enquiries.html", rows=rows, total=total, page=page, page_size=20,
-        fmt_time=_time_formatter(_tenant_zone(settings)),
+        fmt_time=_time_formatter(_tenant_zone(settings)), lead_state=lead_state,
     )
 
 
@@ -640,6 +641,9 @@ _CSRF_VALUE = re.compile(r'(name="csrf_token" value=")[^"]*')
 _HAVE_ENTRY = re.compile(r"^([a-z]+)=([0-9a-f]{12})$")
 #: Query values that change what the inbox shows (so they are part of the ETag).
 _INBOX_VIEW_ARGS = ("q", "status", "view", "page", "before")
+#: Lead qualification (T1036) view arguments. Part of the ETag only when present, so the marker of
+#: a view that does not use them is exactly what it was before the feature existed.
+_LEAD_VIEW_ARGS = ("temp", "sort")
 
 
 def _render_part(template: str, **values) -> str:
@@ -746,6 +750,7 @@ def _inbox_etag(signature: str, selected_id: str | None, settings) -> str:
     parts = [signature, selected_id or "", "1" if settings.whatsapp_send_enabled else "0",
              "o" if _is_owner() else "s"]
     parts.extend(request.args.get(key, "") for key in _INBOX_VIEW_ARGS)
+    parts.extend(f"{key}={request.args[key]}" for key in _LEAD_VIEW_ARGS if request.args.get(key))
     return hashlib.sha256("|".join(parts).encode()).hexdigest()[:24]
 
 
@@ -777,6 +782,17 @@ def _render_inbox(selected_id: str | None):
     return render_template("tenant/inbox.html", **page_context)
 
 
+def _lead_state(settings) -> str:
+    """``off`` | ``locked`` | ``on`` for this request (lead qualification, T1036). ``off`` leaves every
+    screen exactly as it was; the answer is cached for the request."""
+    cached = g.get("_lead_state")
+    if cached is not None:
+        return cached
+    state = lead_qualification.ui_state(g.tenant_id, settings.app_database_url)
+    g._lead_state = state
+    return state
+
+
 def _inbox_context(settings, selected_id: str | None, *, fragment: bool = False,
                    signature: str | None = None) -> dict:
     """The page data. ``fragment`` leaves out what only the info panel shows (consent, identifiers,
@@ -785,6 +801,13 @@ def _inbox_context(settings, selected_id: str | None, *, fragment: bool = False,
     status = (request.args.get("status") or "").strip() or None
     view = (request.args.get("view") or "").strip() or None
     page = _page_arg()
+    lead_state = _lead_state(settings)
+    temp = sort = None
+    if lead_state == "on":
+        temp = (request.args.get("temp") or "").strip().lower() or None
+        if temp not in (None, "hot", "warm", "cold"):
+            raise ServiceError("Unknown conversation filter.", 400)
+        sort = "hot" if (request.args.get("sort") or "").strip().lower() == "hot" else None
     threads, total = customers_service.inbox_threads(
         settings,
         g.tenant_id,
@@ -794,6 +817,8 @@ def _inbox_context(settings, selected_id: str | None, *, fragment: bool = False,
         page=page,
         hide_simulator=True,
         exclude_archived=True,
+        **({"lead": True, "temperature": temp, "hot_first": sort == "hot"}
+           if lead_state == "on" else {}),
     )
     zone = _tenant_zone(settings)
     now = datetime.now(timezone.utc)
@@ -830,7 +855,7 @@ def _inbox_context(settings, selected_id: str | None, *, fragment: bool = False,
     if signature is None:
         signature = customers_service.inbox_signature(settings, g.tenant_id, selected_id)
     counts = _safe("inbox counts", lambda: customers_service.inbox_counts(settings, g.tenant_id), None)
-    filtered = bool(search or status or view)
+    filtered = bool(search or status or view or temp)
     if counts is not None:
         no_messages = counts["total"] == 0
     else:
@@ -874,6 +899,9 @@ def _inbox_context(settings, selected_id: str | None, *, fragment: bool = False,
             "bookings_card": bookings_card,
             "waiting": waiting,
         }
+        if lead_state == "on" and customer is not None and not fragment:
+            chat["lead"] = _safe("lead profile", lambda: _lead_profile(settings, str(customer["id"])),
+                                 None)
         chat["initials"] = chat_view.initials(chat["name"])
         chat["masked_id"] = identity_service.mask_identifier(wa_id)
     unread_total = max(0, counts["unread"] - (1 if chat.get("waiting") else 0)) if counts else 0
@@ -920,7 +948,17 @@ def _inbox_context(settings, selected_id: str | None, *, fragment: bool = False,
         is_owner=_is_owner(),
         unread_total=unread_total,
         empty_filter=chat_view.EMPTY_FILTER_TEXT.get(active),
+        lead_state=lead_state,
+        temp=temp,
+        sort=sort,
+        lead_stages=[(key, lead_qualification.STAGE_LABELS[key]) for key in lead_qualification.STAGES],
+        lead_required_plan=plans.definition_for(plans.cheapest_plan_for(plans.LEAD_QUALIFICATION)).name,
     )
+
+
+def _lead_profile(settings, customer_id: str):
+    with tenant_transaction(g.tenant_id, settings.app_database_url) as cursor:
+        return lead_qualification.get_profile(cursor, customer_id)
 
 
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/inbox")
@@ -1022,6 +1060,32 @@ def inbox_set_mode(tenant_id, conversation_id):
     return redirect(
         url_for("tenant_dashboard.inbox_conversation", tenant_id=g.tenant_id, conversation_id=conversation_id)
     )
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/inbox/lead/<uuid:customer_id>/stage")
+@member_required
+def inbox_lead_stage(tenant_id, customer_id):
+    """Staff override of a lead's stage (T1036). Kept and marked manual; ``auto`` hands it back to
+    the rules. Gated by the plan feature (plan_gate) and by the global switch; changes nothing a
+    customer sees and never touches consent or sending."""
+    settings = context().settings
+    if _lead_state(settings) != "on":
+        abort(404)
+    stage = (request.form.get("stage") or "").strip()
+    if stage != "auto" and stage not in lead_qualification.STAGES:
+        raise ServiceError("Choose one of the listed stages.", 400)
+    with tenant_transaction(g.tenant_id, settings.app_database_url) as cursor:
+        result = lead_qualification.set_manual_stage(cursor, str(customer_id), stage)
+    if result is None:
+        abort(404)  # another tenant's customer looks exactly like a missing one
+    flash("Stage updated." if stage != "auto" else "The stage is automatic again.")
+    target = (request.form.get("conversation_id") or "").strip()
+    try:
+        target = str(uuid.UUID(target))
+    except ValueError:
+        return redirect(url_for("tenant_dashboard.inbox", tenant_id=g.tenant_id))
+    return redirect(url_for("tenant_dashboard.inbox_conversation", tenant_id=g.tenant_id,
+                            conversation_id=target))
 
 
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/inbox/<uuid:conversation_id>/attention")

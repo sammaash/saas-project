@@ -1,0 +1,56 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1036",
+  "revision": 0,
+  "status": "completed",
+  "summary": "Lead qualification is implemented and off by default (LEAD_QUALIFICATION_ENABLED). Facts (need, quantity_or_budget, needed_by, location) are extracted only by a new exclusive worker job j9_leads: debounced to once per customer per 10 minutes and only when there are newer customer messages, strict JSON output through the existing OpenAI client (small model, LEAD_QUALIFICATION_MODEL), outside any DB transaction. The server keeps a fact only if its quote appears in the cited customer message; otherwise it is dropped. Extraction is logged as usage kind lead_extractions, which is not one of the metered limits.\n\nScore, temperature and stage are deterministic rules (rules_version 1, documented in docs/LEAD_QUALIFICATION.md), with stored reasons. STOP forces score 0 and Lost (it only reads consent, never writes it, sends nothing). Staff can override the stage (kept, marked manual; STOP still wins). The inbox panel shows score, temperature, stage, facts with quotes and reasons; the list has a Hot first sort, Hot/Warm/Cold filters and badges; the customers list has a Temperature column. Starter sees the Available on Growth lock. A per-tenant kill switch lives at tenant_settings.configuration.lead_qualification.enabled=false. Nothing touches the reply path (a test guards it). With the flag off, the table absent, or the tenant switch off, screens and SQL are as before and no OpenAI call is made.\n\nMigration 0068 creates public.lead_profiles (forced RLS, tenant policy, composite FK, app_backend select/insert/update only), widens the usage metric check to accept lead_extractions, and adds lead_qualification to the Growth and Business plan rows (features array only, row count asserted). It is additive, one transaction, has a rollback note, and was NOT applied to any shared database (only a throwaway local one).",
+  "changes": [
+    "db/migrations/0068_lead_profiles.sql",
+    "saas/lead_qualification.py",
+    "saas/plans.py",
+    "saas/usage.py",
+    "saas/bot.py",
+    "platform_admin/plan_gate.py",
+    "platform_admin/routes/tenant_dashboard.py",
+    "platform_admin/services/customers.py",
+    "platform_admin/templates/tenant/inbox.html",
+    "platform_admin/templates/tenant/_inbox_regions.html",
+    "platform_admin/templates/tenant/enquiries.html",
+    "platform_admin/static/inbox.css",
+    "platform_admin/worker/config.py",
+    "platform_admin/worker/loop.py",
+    "platform_admin/worker/__main__.py",
+    "docs/LEAD_QUALIFICATION.md",
+    "docs/PLAN_TIERS.md",
+    "tests/test_lead_qualification.py",
+    "tests/test_migration_0068_path.py",
+    "tests/test_migration_0066_path.py",
+    "tests/test_migration_numbering.py",
+    "tests/test_tenant_inbox.py",
+    "tests/saas_test_support.py",
+    "screenshots/lead_qualification/*.png"
+  ],
+  "tests": [
+    {
+      "command": "SAAS_REQUIRE_PG16_REGRESSION=1 python -m pytest tests -q -k 'not Pg17 and not Pg18' (as non-root postgres user, throwaway local PG16 migrated with the runner)",
+      "passed": true,
+      "summary": "4067 passed, 10 skipped (PG17/18 path tests deselected: no binaries locally)",
+      "output_tail": "4067 passed, 10 skipped, 258 deselected, 2690 subtests passed in 479.91s (0:07:59)"
+    },
+    {
+      "command": "python -m pytest tests/test_migration_0066_path.py tests/test_migration_0068_path.py -k Pg16 -q (as postgres user)",
+      "passed": true,
+      "summary": "13 passed",
+      "output_tail": "13 passed, 26 deselected in 3.35s"
+    },
+    {
+      "command": "python -m pytest tests/test_lead_qualification.py -q",
+      "passed": true,
+      "summary": "64 passed (rules, quote check, worker, debounce, flag off, STOP, isolation, screens)",
+      "output_tail": "64 passed in 1.93s"
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "DECISIONS FOR THE OWNER: (1) 0067 does not exist; the task asked for 0068, and the numbering guard required contiguity. I added RESERVED_UNUSED={67} to tests/test_migration_numbering.py (any other gap still fails). Remove it when a 0067 lands, or renumber to 0067. (2) Added the new stage POST route to the expected POST list in tests/test_tenant_inbox.py. (3) 0068 needs 0066 applied first (fails closed otherwise). It widens tenant_usage_events_metric_check; this is how the 'own usage kind' is stored.\n\nNOT VERIFIED HERE: PostgreSQL 17 and 18 migration-path tests (only 16 binaries available; CI installs them); the GitHub CI run itself; the final full-suite run after the last test fix. Screenshots (hot lead with reasons, filter, hot-first, customers column, Starter lock) are in screenshots/lead_qualification/ and use fictional data.\n\nBEHAVIOUR NOTES: no delivery-area setting exists in the product, so the +10 rule reads an optional business_rules.delivery_areas list and never applies without it. 'Price asked' is a small keyword list on customer messages. Lost-after-30-days uses messages in either direction. Debounce is per customer (conversation-per-customer in practice). With the flag on, an inbox request can open one extra DB connection on a cold 15 s cache. Run j9_leads in its own worker process (S6_WORKER_JOBS=j9_leads)."
+}

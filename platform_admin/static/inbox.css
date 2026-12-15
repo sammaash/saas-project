@@ -194,3 +194,24 @@
 }
 
 .archived-slot { display: contents; }
+
+/* Lead qualification (T1036): temperature badges, filter separator, the info-panel section. */
+.lead-temp { display: inline-block; padding: 0 .45rem; border-radius: 99px; font-size: .7rem; font-weight: 700; line-height: 1.5; border: 1px solid transparent; vertical-align: middle; }
+.lead-hot { background: #fde8e4; color: #8a1c0b; border-color: #f2b3a8; }
+.lead-warm { background: #fff3d6; color: #7a4b00; border-color: #efd18a; }
+.lead-cold { background: #e8eef4; color: #38506a; border-color: #c3d1de; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .lead-hot { background: #4a1d15; color: #ffd4cb; border-color: #7a3a2e; }
+  :root:not([data-theme="light"]) .lead-warm { background: #4a3710; color: #ffe3a6; border-color: #7a5d1c; }
+  :root:not([data-theme="light"]) .lead-cold { background: #1f2f3f; color: #cfe0f0; border-color: #3a5169; }
+}
+:root[data-theme="dark"] .lead-hot { background: #4a1d15; color: #ffd4cb; border-color: #7a3a2e; }
+:root[data-theme="dark"] .lead-warm { background: #4a3710; color: #ffe3a6; border-color: #7a5d1c; }
+:root[data-theme="dark"] .lead-cold { background: #1f2f3f; color: #cfe0f0; border-color: #3a5169; }
+.chip-sep { flex: none; width: 1px; align-self: stretch; margin: .35rem .1rem; background: var(--border, #d0d7de); }
+.lead-info .lead-reasons { margin: .25rem 0 .75rem; padding-left: 1.1rem; }
+.lead-info .lead-facts dt { font-weight: 600; margin-top: .4rem; }
+.lead-info .lead-facts dd { margin: 0 0 .25rem; }
+.lead-info .lead-quote { margin: .15rem 0 0; padding: .1rem .6rem; border-left: 3px solid var(--teal, #0f766e); color: var(--muted, #5b6770); font-size: .85rem; }
+.lead-stage-form { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-top: .75rem; }
+.lead-stage-form select { min-height: 36px; }
