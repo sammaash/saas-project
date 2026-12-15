@@ -1,0 +1,19 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1040",
+  "revision": 2,
+  "status": "completed",
+  "summary": "Payment: the standalone Ksh-amount regex is gone. The only extra payment shape is now one regex: an upper-case M-Pesa code containing a digit (8-12 chars, case-sensitive), then 'Confirmed', then a Ksh amount in the same message. A plain price such as 'Ksh5,000 for the brake pads?' is no longer Payment, and neither is 'Appointment confirmed. Ksh500 deposit'. The code stays redacted in examples.\n\nTests: the CDN check in tests/test_bookings_workspace.py now blanks only inputs named csrf_token (any attribute order) instead of every hidden input value. New unit tests cover a plain Ksh amount not being Payment and the confirmation shape being Payment with the code redacted.",
+  "changes": ["saas/chat_audit.py", "tests/test_chat_audit.py", "tests/test_bookings_workspace.py"],
+  "tests": [
+    {"command": "python -m pytest -q tests/test_chat_audit.py", "passed": true, "summary": "57 passed", "output_tail": "57 passed in 0.19s"},
+    {"command": "python -m pytest -q", "passed": false, "summary": "2108 passed, 2440 skipped, 56 errors; all errors are tests/test_migration_00{58..68}_path.py failing in the sandbox because initdb for the local Postgres 16 cannot start (environment, not code). No failures elsewhere.", "output_tail": "2108 passed, 2440 skipped, 56 errors, 946 subtests passed in 76.25s"}
+  ],
+  "findings_addressed": [
+    {"title": "Any Ksh amount is now classified as Payment", "action": "fixed", "reason": "Removed the standalone Ksh regex; code + Confirmed + Ksh amount must occur together. Negative tests added."},
+    {"title": "CDN test now ignores all hidden input values", "action": "fixed", "reason": "Only csrf_token inputs are blanked, regardless of attribute order."},
+    {"title": "Independent review did not pass", "action": "fixed", "reason": "Addressed the major finding above."}
+  ],
+  "blocked_reason": "",
+  "notes": "The migration path tests could not run here (initdb fails in this sandbox); they are unrelated to this change. CI should confirm them. No migration, no fixture changes."
+}
