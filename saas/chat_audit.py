@@ -80,7 +80,9 @@ TOPIC_RULES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
 )
 # Extra regex shapes per topic (M-Pesa confirmation messages: "<code> Confirmed." / "Ksh5,000").
 TOPIC_EXTRA_REGEX: dict[str, tuple[str, ...]] = {
-    "payment": (r"[A-Z0-9]{8,12}\s+confirmed\b", r"\bksh\.?\s?\d"),
+    # One shape only: an M-Pesa code (upper-case, with a digit) + "Confirmed" + a Ksh amount in
+    # the same message. A plain "Ksh5,000" price or quote is not a payment.
+    "payment": (r"(?-i:\b(?=[A-Z0-9]*\d)[A-Z0-9]{8,12})\s+confirmed\b[\s\S]{0,200}?\bksh\.?\s?\d",),
 }
 # Words that point to a quotation need (not a topic row: used by the Quotations recommendation).
 QUOTE_KEYWORDS = ("quote", "quotation", "bulk", "wholesale", "custom")

@@ -570,6 +570,17 @@ class TopicKeywordFixesT1040(unittest.TestCase):
         for ex in t["payment"]["examples"]:
             self.assertNotIn("QK7XYZ12AB", ex["text"])
 
+    def test_ksh_amount_alone_is_not_payment(self):
+        for line in ("Ksh5,000 for the brake pads?", "Is it Ksh 5000 or less?",
+                     "Appointment confirmed. Ksh500 deposit"):
+            self.assertNotIn("payment", self.topics(line), line)
+
+    def test_mpesa_confirmation_shape_is_payment(self):
+        t = self.topics("QK7XYZ12AB Confirmed. Ksh5,000.00 sent to SHOP NAME.")
+        self.assertIn("payment", t)
+        for ex in t["payment"]["examples"]:
+            self.assertNotIn("QK7XYZ12AB", ex["text"])
+
     def test_after_hours_sentence_separates_three_numbers(self):
         self.assertEqual(
             ca._after_hours_sentence(28, 28, 8, 1),
