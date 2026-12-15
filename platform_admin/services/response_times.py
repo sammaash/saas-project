@@ -306,7 +306,9 @@ def _load(cursor: Any, tenant_id: str, first: date, last: date) -> tuple[ZoneInf
     end = _local_midnight_utc(last + timedelta(days=1), zone)
 
     # Conversation-driven so the (tenant_id, conversation_id, received_at) index serves the
-    # message lookup: only conversations that had a customer message in the range are read.
+    # message lookup: only conversations that had a customer message in the range, or a handover
+    # request raised in the range, are read (a handover can be answered by staff although its
+    # customer message came before the range).
     # ``anchor`` is the send time of the conversation's last real reply before the range. Messages
     # are read from there on, so a customer turn that was already open when the range began (no
     # matter how long before) keeps its true start instead of being cut off by a fixed lookback.
@@ -321,7 +323,13 @@ def _load(cursor: Any, tenant_id: str, first: date, last: date) -> tuple[ZoneInf
           from public.messages m
           where m.tenant_id = app.current_tenant_id() and m.tenant_id = %s
             and m.direction = 'inbound' and m.sender_type = 'customer'
-            and m.received_at >= %s and m.received_at < %s),
+            and m.received_at >= %s and m.received_at < %s
+          union
+          select h.conversation_id
+          from public.handover_requests h
+          where h.tenant_id = app.current_tenant_id() and h.tenant_id = %s
+            and h.conversation_id is not null
+            and h.created_at >= %s and h.created_at < %s),
         anchored as (
           select a.conversation_id,
                  (select max(p.created_at) from public.messages p
@@ -348,7 +356,8 @@ def _load(cursor: Any, tenant_id: str, first: date, last: date) -> tuple[ZoneInf
           and ((m.direction = 'inbound' and m.sender_type = 'customer')
                or (m.direction = 'outbound' and m.sender_type in ('assistant', 'staff')))
         """ + _not_automation("m") + f" order by m.conversation_id, {at}, m.id",
-        (tenant_id, start, end, tenant_id, start, tenant_id, end + REPLY_HORIZON))
+        (tenant_id, start, end, tenant_id, start, end, tenant_id, start, tenant_id,
+         end + REPLY_HORIZON))
     rows = [{"conversation_id": r[0], "direction": r[1], "sender_type": r[2], "at": r[3],
              "delivered": bool(r[4]), "suppressed": bool(r[5]), "ai_mode": r[6]}
             for r in cursor.fetchall()]

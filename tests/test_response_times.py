@@ -369,6 +369,25 @@ class DatabaseTests(SaasDatabaseTestCase):
         waits = [r["seconds"] for r in data["slowest_staff"] if r["conversation_id"] == conv]
         self.assertEqual(waits, [720])
 
+    def test_handover_in_range_is_answered_when_its_only_customer_message_is_before_the_range(self):
+        conv = self._conversation(TENANT_TWO_ID, mode="human")
+        first_day = (self.now - timedelta(days=6)).date()
+        range_start = datetime(first_day.year, first_day.month, first_day.day, tzinfo=UTC)
+        # the only customer message is before the range (UTC midnight is before Nairobi midnight too)
+        self._message(TENANT_TWO_ID, conv, "customer", range_start - timedelta(days=1))
+        created = self.now - timedelta(days=2)
+        with as_superuser() as cursor:
+            cursor.execute(
+                "insert into public.handover_requests (tenant_id, conversation_id, wa_id, "
+                "requested_product, product_key, dedupe_key, created_at) "
+                "values (%s, %s, '16660000000', 'test', 'test', %s, %s)",
+                (TENANT_TWO_ID, conv, f"t1034-{uuid.uuid4().hex}", created))
+        self._message(TENANT_TWO_ID, conv, "staff", created + timedelta(minutes=9))
+        data = rt.response_times(self.settings, TENANT_TWO_ID, first_day, self.now.date(), now=self.now)
+        mine = [(r["seconds"], r["answered"]) for r in data["slowest_staff"]
+                if r["conversation_id"] == conv]
+        self.assertEqual(mine, [(540, True)])
+
     def test_a_range_over_90_days_is_refused(self):
         with self.assertRaises(ServiceError):
             rt.response_times(self.settings, TENANT_ONE_ID, date(2027, 1, 1), date(2027, 6, 1))
