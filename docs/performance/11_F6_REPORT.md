@@ -9,6 +9,7 @@ the CSRF code are untouched.
 |---|---|---|
 | `/tenants` | every tenant | keyset page, status filter kept in the links |
 | `/alerts` | first 200, no way to see the rest | keyset page cut from the database function's result (the function caps itself at 1,000; the page says so when it is hit) |
+<!-- T1038: superseded - migration 0069 pages inside the database and the 1,000 cap no longer applies; see T1038_PLATFORM_LIST_PAGING.md -->
 | `/tenants/<id>/customers` | offset pages, one link per page (146 KB at 20k customers) | keyset page, search in SQL, Newer / Older |
 | `/tenants/<id>/conversations/<id>` | offset pages, numbered links | keyset page on `(received_at, id)`, Earlier / Later |
 | `/tenants/<id>/catalogue` | every product with every edit form (14.4 MB at 3k) | keyset page; search, status and category run in SQL; the edit form is rendered only for a product opened with `?open=<id>` that is on the current page (an off-page id is never added to the page; the page offers a "Find it to edit" link) |

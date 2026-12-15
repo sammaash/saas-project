@@ -101,19 +101,21 @@ def list_tenants_page(
 ) -> Any:
     """One keyset page of tenants, newest first (same order as ``list_tenants``).
 
-    The database function still builds its result inside PostgreSQL (no migration here), but
-    only one page of rows ever reaches Python.
+    The keyset predicate and the LIMIT run inside the database function (migration 0069), so
+    only one page of rows is ever built or sent. Until 0069 is applied this call fails.
     """
     from . import paging
 
     keys = [paging.Key("created_at", "timestamptz", "desc"), paging.Key("name", "text", "asc"),
             paging.Key("id", "uuid", "asc")]
     pq = paging.PageQuery(keys, token, size)
+    cursor_values = pq.values or [None, None, None]
     with platform_transaction(admin_user_id, url) as cursor:
         cursor.execute(
-            f"select * {pq.select} from app.platform_list_tenants(null, %s) where true "
-            f"{pq.where} {pq.order} limit %s",
-            (status, *pq.params, pq.fetch),
+            f"select * {pq.select} from app.platform_list_tenants("
+            f"%s::text, %s::timestamptz, %s::text, %s::uuid, %s::boolean, %s::integer) "
+            f"{pq.order}",
+            (status, *cursor_values, pq.backward, pq.fetch),
         )
         return pq.finish(_rows(cursor))
 
@@ -379,12 +381,8 @@ def list_unattached_accounts(
 
 
 # ---------------------------------------------------------------------------
-# Operational alerts (migration 0052, S6-11)
+# Operational alerts (migration 0052, S6-11; paged overload in 0069)
 # ---------------------------------------------------------------------------
-#: The database function's own maximum (migration 0052).
-ALERT_FUNCTION_CAP = 1000
-
-
 def list_operational_alerts(
     admin_user_id: str, state: str | None = None, limit: int = 200, url: str | None = None
 ) -> list[dict[str, Any]]:
@@ -399,10 +397,9 @@ def list_operational_alerts_page(
     """One keyset page of alerts in the order ``list_operational_alerts`` returns them.
 
     The only authorised read path is the database function (the platform role has no table
-    privilege on ``operational_alerts``), and the function caps its own result at
-    ``ALERT_FUNCTION_CAP`` rows; the page is cut from that. ``page.capped`` is true when the
-    function hit its cap, so the page can say that older alerts exist beyond it. Lifting the cap
-    needs a migration (not part of this task).
+    privilege on ``operational_alerts``). The keyset predicate and the LIMIT run inside the
+    overload added by migration 0069, so every alert is reachable page by page (the old
+    1,000-row cap applies only to the old two-argument function).
     """
     from . import paging
 
@@ -414,20 +411,15 @@ def list_operational_alerts_page(
         paging.Key("id", "uuid", "asc"),
     ]
     pq = paging.PageQuery(keys, token, size)
+    cursor_values = pq.values or [None, None, None, None]
     with platform_transaction(admin_user_id, url) as cursor:
         cursor.execute(
-            f"select * {pq.select} from (select f.*, count(*) over () as _fn_total "
-            f"from app.platform_list_operational_alerts(%s, %s) f) a "
-            f"where true {pq.where} {pq.order} limit %s",
-            (state, ALERT_FUNCTION_CAP, *pq.params, pq.fetch),
+            f"select * {pq.select} from app.platform_list_operational_alerts("
+            f"%s::text, %s::boolean, %s::integer, %s::timestamptz, %s::uuid, %s::boolean, "
+            f"%s::integer) {pq.order}",
+            (state, *cursor_values, pq.backward, pq.fetch),
         )
-        rows = _rows(cursor)
-    capped = any(int(row.get("_fn_total") or 0) >= ALERT_FUNCTION_CAP for row in rows)
-    for row in rows:
-        row.pop("_fn_total", None)
-    page = pq.finish(rows)
-    page.capped = capped
-    return page
+        return pq.finish(_rows(cursor))
 
 
 def acknowledge_operational_alert(admin_user_id: str, alert_id: str, url: str | None = None) -> None:

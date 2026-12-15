@@ -1,0 +1,55 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1038",
+  "revision": 1,
+  "status": "completed",
+  "summary": "Revision 1 addresses all five review findings in migration 0069 and its tests.\n\nTenant status filter: the function now has separate query branches for no filter and for status = p_status, and a new index tenants_list_status_order_idx (status, created_at desc, name, id) serves the filtered branches, so a sparse status no longer scans newer rows of other statuses. Alert state filter: null/'unresolved' keep the (resolved flag, rank, last_seen_at desc, id) index (unresolved reads only flag 0); exact open/acknowledged/resolved use a new operational_alerts_list_state_idx (state, rank, last_seen_at desc, id) in their own branches, so open and acknowledged no longer share and skip each other's rows. Both indexes are plain, additive, and listed in the rollback note.\n\nSchema CREATE privilege: the ownership change now grants CREATE on schema app to saas_platform_provisioner only if the role lacked it, and revokes only when 0069 granted it, so a pre-existing privilege is never removed.\n\nTests: BoundedPlanTests now calls the real app.platform_list_tenants / app.platform_list_operational_alerts overloads on skewed data (a sparse status/state that is also the oldest, behind 2,000 common rows), for first, deep and Newer pages, and asserts via per-transaction pg_stat_xact_user_tables counters that heap rows fetched through indexes stay within about 3 pages and there is no seq scan. With the two new indexes dropped, four of these tests fail. Also added exact-state walk tests and a migration-text check for the conditional revoke. Docs/performance/T1038_PLATFORM_LIST_PAGING.md has new EXPLAIN (ANALYZE, BUFFERS) evidence on a skewed seed (2,002 tenants, 1,200 suspended and oldest; 6,000 alerts, 2,000 open older than 3,000 acknowledged): 51 rows examined for first, deep and Newer pages, 0 seq scans.",
+  "changes": [
+    "db/migrations/0069_platform_list_paging.sql",
+    "tests/test_platform_list_paging_t1038.py",
+    "docs/performance/T1038_PLATFORM_LIST_PAGING.md"
+  ],
+  "tests": [
+    {
+      "command": "python -m pytest -q tests --ignore-glob='tests/test_migration_00*_path.py' --ignore=tests/test_migration_0038_pg17_nonsuperuser.py (local PG16, migrations 0001-0069 applied, run before the final test tweak)",
+      "passed": false,
+      "summary": "4145 passed, 22 skipped, 5 failed: 4 test_saas_migration_runner tests (initdb refuses to run as root in this sandbox; environmental, unrelated to 0069) and 1 of my new BoundedPlan tests, which was flaky because the platform role cannot ANALYZE and stats were stale; fixed afterwards (see next entry)",
+      "output_tail": "FAILED tests/test_platform_list_paging_t1038.py::BoundedPlanTests::test_sparse_status_pages_read_about_a_page\nFAILED tests/test_saas_migration_runner.py::VariantAForwardMigrationTests::test_a_variant_a_database_applies_0037_and_records_its_checksum\nFAILED tests/test_saas_migration_runner.py::VariantAForwardMigrationTests::test_the_variant_a_plus_0037_database_reports_no_mismatch\nFAILED tests/test_saas_migration_runner.py::VariantBLedgerRejectionTests::test_variant_b_ledger_is_rejected_before_any_pending_migration_runs\nFAILED tests/test_saas_migration_runner.py::ZeroThirtySevenGuardTests::test_0037_refuses_a_preexisting_quotation_table\n5 failed, 4145 passed, 22 skipped, 2747 subtests passed in 537.62s (0:08:57)"
+    },
+    {
+      "command": "python -m pytest -q tests/test_platform_list_paging_t1038.py tests/test_admin_paging_t1031.py tests/test_migration_numbering.py",
+      "passed": true,
+      "summary": "60 passed (BoundedPlanTests also run 5 times in a row, all passing)",
+      "output_tail": "............................................................           [100%]\n60 passed, 2 subtests passed in 30.15s"
+    }
+  ],
+  "findings_addressed": [
+    {
+      "title": "Tenant status-filtered pages are not guaranteed bounded",
+      "action": "fixed",
+      "reason": "Separate null/non-null status branches plus index tenants_list_status_order_idx (status, created_at desc, name, id); tested with a sparse, oldest status behind 2,000 other rows and EXPLAIN-documented."
+    },
+    {
+      "title": "Alert open/acknowledged filters can still scan many non-matching rows",
+      "action": "fixed",
+      "reason": "Exact open/acknowledged/resolved use operational_alerts_list_state_idx (state, rank, last_seen_at desc, id) in dedicated branches; null/unresolved keep the flag index. Skewed tests for open (behind 2,000 acknowledged) and acknowledged (behind 2,000 open) deep pages."
+    },
+    {
+      "title": "Migration can remove a pre-existing schema CREATE privilege",
+      "action": "fixed",
+      "reason": "CREATE on schema app is granted only if has_schema_privilege() said the role lacked it, and revoked only if this migration granted it (single DO block); a test checks the migration text."
+    },
+    {
+      "title": "Bounded-plan test does not exercise the actual paged functions or alerts",
+      "action": "fixed",
+      "reason": "BoundedPlanTests now call both real overloads (first, deep, Newer, every state filter, skewed data) and assert rows fetched through indexes and seq scans from per-transaction pg_stat_xact_user_tables counters."
+    },
+    {
+      "title": "Independent review did not pass",
+      "action": "fixed",
+      "reason": "All listed reasons (the two major performance findings) are addressed above; full suite rerun."
+    }
+  ],
+  "blocked_reason": "",
+  "notes": "NOT VERIFIED HERE: 4 test_saas_migration_runner tests, tests/test_migration_00*_path.py and the PG17/18 tests need initdb as a non-root user (CI installs PG16/17/18); the CI run itself. The final test tweak was verified with the targeted run, not a second full-suite run.\n\nOWNER DECISIONS: (1) 0069 now creates FOUR plain indexes (tenants_list_order_idx, tenants_list_status_order_idx, operational_alerts_list_order_idx, operational_alerts_list_state_idx); they are what makes rows examined about the page size, but could be read as 'other schema changes'. (2) New tenant order adds id as final tie-break (T1031 order); the old function has none. (3) With an exact alert state the cursor's resolved flag is ignored (constant for the state). (4) The application REQUIRES 0069: /tenants and /alerts fail until it is applied, so apply the migration before deploying. 0069 was applied only to a throwaway local database, never a shared or production one. (5) Planner caveat: for a very small sparse status/state (a few hundred rows) with badly skewed statistics the planner may use the older single-column index plus a small top-N sort; work is then bounded by that small set, not the table (documented in the perf doc)."
+}

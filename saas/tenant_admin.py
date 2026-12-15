@@ -133,7 +133,7 @@ class TenantAdmin:
                 "select id, name, description, category, sort_order, attributes, is_active "
                 "from public.products where tenant_id = app.current_tenant_id() "
                 "order by sort_order, name, id limit %s offset %s",
-                (max(1, int(limit)), max(0, int(offset))),
+                (max(1, min(int(limit), paging.TENANT_MAX_PAGE_SIZE + 1)), max(0, int(offset))),
             )
         # One variant loader for every paging style (whole catalogue, this limit/offset page and
         # the keyset ``list_catalogue_page``): variants are read only for the listed products.
