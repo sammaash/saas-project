@@ -352,14 +352,22 @@ class CatalogueWorkspaceTests(_WorkspaceBase):
         self.add(name="Vanilla", options=(("1 kg", "2000"),), shown="")
         page = self.page(self.base)
         for text in ("Add a product", "Carrot Cake", "Vanilla", "Hidden", "catalogue.js",
-                     "Import from Excel", "data-confirm=\"product\""):
+                     "Import from Excel"):
             self.assertIn(text, page)
+        # The edit form (and its delete button) is rendered for the one opened product only.
+        self.assertNotIn('data-confirm="product"', page)
+        opened = self.page(f"{self.base}?open={self.product()[0]}")
+        self.assertIn('data-confirm="product"', opened)
         self.assertNotRegex(page, r"<script>(?!\s*</script>)")
         self.assertNotIn("onclick", page)
+        # T1031: search and filters run on the server over the whole catalogue.
         hidden_only = self.page(f"{self.base}?status=hidden")
-        self.assertRegex(hidden_only, r'id="product-[^"]+"[^>]*data-shown="1"[^>]*hidden')
-        self.assertIn("Showing 1 of 3 products", hidden_only)  # Carrot, Vanilla, keeper
-        self.assertIn("Showing 1 of 3 products", self.page(f"{self.base}?q=vanil"))
+        self.assertIn("Vanilla", hidden_only.split('data-cw-list')[1])
+        self.assertNotIn("Carrot Cake", hidden_only.split('data-cw-list')[1])
+        self.assertIn("1 product on this page", hidden_only)
+        searched = self.page(f"{self.base}?q=vanil")
+        self.assertIn("1 product on this page", searched)
+        self.assertNotIn("Keeper Bread", searched.split('data-cw-list')[1])
 
 
 class BulkRestoreAndDeleteGuardTests(_WorkspaceBase):

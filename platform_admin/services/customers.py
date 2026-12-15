@@ -23,6 +23,7 @@ from typing import Any
 
 from psycopg.types.json import Jsonb
 
+from saas import paging
 from saas.db import connect
 from saas.tenant_context import tenant_transaction
 
@@ -248,6 +249,56 @@ def list_customers(
         rows = [_row_to_dict(cursor, r) for r in cursor.fetchall()]
         return rows, total
 
+
+
+def list_customers_page(
+    settings: Settings,
+    tenant_id: str,
+    *,
+    search: str | None = None,
+    token: str | None = None,
+    size: int = paging.DEFAULT_PAGE_SIZE,
+) -> tuple[paging.Page, int]:
+    """One keyset page of a tenant's customers (admin console), plus the matching total.
+
+    Same filter and order as ``list_customers`` (most recent interaction first, customers
+    never seen last); ``id`` breaks ties so paging is stable while customers are added.
+    The search runs in SQL over every customer of the tenant, not over the visible page.
+    """
+    keys = [
+        # Same order as ``list_customers`` without a NULL or infinite sort key: customers seen at
+        # least once first (newest interaction first), then never-seen customers by creation.
+        paging.Key("(last_interaction_at is not null)", "boolean", "desc"),
+        paging.Key("coalesce(last_interaction_at, created_at)", "timestamptz", "desc"),
+        paging.Key("created_at", "timestamptz", "desc"),
+        paging.Key("id", "uuid", "desc"),
+    ]
+    pq = paging.PageQuery(keys, token, size)
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        where = "where tenant_id = app.current_tenant_id() and not starts_with(wa_id, 'phone:merged-')"
+        params: list[Any] = []
+        if search:
+            like = f"%{search.lower()}%"
+            where += """ and (
+                lower(wa_id) like %s or lower(coalesce(name, '')) like %s
+                or lower(coalesce(email, '')) like %s
+            )"""
+            params.extend([like, like, like])
+        total = paging.capped_count(cursor, f"from public.customers {where}", params)
+        cursor.execute(
+            f"""
+            select id, tenant_id, wa_id, {display_name_sql("public.customers.")} as name,
+                   phone_normalized, email, metadata, created_at, updated_at,
+                   last_interaction_at {pq.select}
+            from public.customers
+            {where} {pq.where}
+            {pq.order}
+            limit %s
+            """,
+            [*params, *pq.params, pq.fetch],
+        )
+        rows = [_row_to_dict(cursor, r) for r in cursor.fetchall()]
+    return pq.finish(rows), total
 
 
 # ---------------------------------------------------------------------------
@@ -789,6 +840,44 @@ def list_messages(
         )
         rows = [_row_to_dict(cursor, r) for r in cursor.fetchall()]
         return rows, total
+
+
+def list_messages_page(
+    settings: Settings,
+    tenant_id: str,
+    conversation_id: str,
+    *,
+    token: str | None = None,
+    size: int = paging.DEFAULT_PAGE_SIZE,
+) -> tuple[paging.Page, int]:
+    """One keyset page of a conversation's messages (admin console), oldest first, plus the total.
+
+    Keyed on ``(received_at, id)`` so messages arriving between page loads never shift or
+    repeat a row. Same order as ``list_messages``.
+    """
+    keys = [paging.Key("received_at", "timestamptz", "asc"), paging.Key("id", "uuid", "asc")]
+    pq = paging.PageQuery(keys, token, size)
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        total = paging.capped_count(
+            cursor,
+            "from public.messages where conversation_id = %s and tenant_id = app.current_tenant_id()",
+            (conversation_id,),
+        )
+        cursor.execute(
+            f"""
+            select id, tenant_id, channel_id, conversation_id, direction, sender_type,
+                   provider_message_id, message_type, body_text, payload,
+                   provider_timestamp, received_at, delivery_status,
+                   error_code, error_message, created_at, updated_at {pq.select}
+            from public.messages
+            where conversation_id = %s and tenant_id = app.current_tenant_id() {pq.where}
+            {pq.order}
+            limit %s
+            """,
+            (conversation_id, *pq.params, pq.fetch),
+        )
+        rows = [_row_to_dict(cursor, r) for r in cursor.fetchall()]
+    return pq.finish(rows), total
 
 
 def latest_messages(

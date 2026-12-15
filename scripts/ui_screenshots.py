@@ -620,7 +620,7 @@ def _check_drawer(page, base_url: str, viewport: str) -> Result:
 def _check_catalogue_workspace(page, base_url: str, viewport: str) -> Result:
     """The catalogue workspace's JavaScript, end to end on the disposable database.
 
-    Add a product with options (including "Add another option" up to its limit), live
+    Add a product with options (including "Add another option" up to its limit), server-side
     search with its empty state, bulk selection and Hide, the delete dialog (cancel keeps
     the product, confirm deletes it), Restore, then deleting every product at once (the
     dialog must ask for the count typed) and "Restore all", and finally removing the test
@@ -652,9 +652,15 @@ def _check_catalogue_workspace(page, base_url: str, viewport: str) -> Result:
             page.fill("[data-cw-count-input]", page.locator("[data-cw-count-target]").inner_text())
         submit("[data-cw-dialog-ok]")
 
+    def open_edit(title: str | None = None):
+        """The edit form is rendered for one product at a time (``?open=``): follow its link."""
+        if card(title).first.locator("button[data-confirm=product]").count() == 0:
+            with page.expect_navigation(wait_until="networkidle"):
+                card(title).first.locator("a", has_text="Edit").click()
+        return card(title).first
+
     def delete_one(title: str) -> None:
-        card(title).first.locator("summary", has_text="Edit").click()
-        card(title).first.locator("button[data-confirm=product]").click()
+        open_edit(title).locator("button[data-confirm=product]").click()
         confirm_dialog()
 
     pie = f"UI Check Pie {viewport}"
@@ -680,13 +686,20 @@ def _check_catalogue_workspace(page, base_url: str, viewport: str) -> Result:
         problems.append(f"adding a product failed: {flash()!r}")
         return result
 
+    # Search runs on the server over the whole catalogue (the form is a plain GET).
     page.fill("[data-cw-q]", name.lower())
-    if page.locator("[data-cw-product]:visible").count() != 1:
+    page.press("[data-cw-q]", "Enter")
+    page.wait_for_load_state("networkidle")
+    if page.locator("[data-cw-product]").count() != 1:
         problems.append("search did not narrow the list to the new product")
     page.fill("[data-cw-q]", "zz-no-such-product")
-    if page.locator("[data-cw-product]:visible").count() or not page.locator("[data-cw-empty]").is_visible():
+    page.press("[data-cw-q]", "Enter")
+    page.wait_for_load_state("networkidle")
+    if page.locator("[data-cw-product]").count() or not page.locator("[data-cw-empty]").is_visible():
         problems.append("search with no match did not show the empty state")
     page.fill("[data-cw-q]", name.lower())
+    page.press("[data-cw-q]", "Enter")
+    page.wait_for_load_state("networkidle")
 
     card().locator("[data-cw-pick]").check()
     if page.locator("[data-cw-selected]").inner_text().strip() != "1 selected":
@@ -695,8 +708,7 @@ def _check_catalogue_workspace(page, base_url: str, viewport: str) -> Result:
     if "hidden from customers" not in flash():
         problems.append(f"bulk Hide failed: {flash()!r}")
 
-    card().locator("summary", has_text="Edit").click()
-    card().locator("button[data-confirm=product]").click()
+    open_edit().locator("button[data-confirm=product]").click()
     if not page.locator("#cw-confirm").evaluate("d => d.open"):
         problems.append("delete did not open the confirmation dialog")
     page.keyboard.press("Escape")
@@ -705,8 +717,7 @@ def _check_catalogue_workspace(page, base_url: str, viewport: str) -> Result:
     if card().count() != 1:
         problems.append("cancelling the dialog still deleted the product")
 
-    card().locator("summary", has_text="Edit").click()
-    card().locator("button[data-confirm=product]").click()
+    open_edit().locator("button[data-confirm=product]").click()
     confirm_dialog()
     if "Deleted" not in flash() or card().count():
         problems.append(f"confirming the dialog did not delete the product: {flash()!r}")

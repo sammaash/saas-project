@@ -65,6 +65,7 @@ from ..services import tenants as tenant_service
 from ..services import whatsapp as whatsapp_service
 from ..services.validation import ServiceError
 from saas import db_errors
+from saas import paging
 from saas import output_safety
 from saas import quotation_intent
 from saas.bot import BotResponseEngine, ConversationTurn, TenantBotContextLoader
@@ -3297,27 +3298,41 @@ def _apply_delivery_statuses(settings, statuses: list[dict[str, str]]) -> None:
             logger.info("Delivery status matched no message and was ignored.")
 
 
+def _page_size_arg(default: int = paging.DEFAULT_PAGE_SIZE) -> int:
+    """``?page_size=``: 50 by default, at most 200 (saas/paging.py)."""
+    return paging.page_size_arg(request.args.get("page_size"), default)
+
+
+def _cursor_arg() -> str | None:
+    """The keyset cursor of the page being viewed (validated by the list that decodes it;
+    a malformed link is answered with a 400; a well-formed hand-made one is accepted and
+    only moves the window within the rows this admin may already see)."""
+    return (request.args.get("cursor") or "")[:1000] or None
+
+
+@admin_bp.errorhandler(paging.PageCursorError)
+def _bad_page_cursor(_error):
+    return render_template("error.html", message="That page link is not valid. "
+                           "Go back to the list and use Newer / Older.", code=400), 400
+
+
 # ----------------------------------------------------------------- customers
 @admin_bp.get("/tenants/<tenant_id>/customers")
 @admin_required
 def customer_list(tenant_id):
     _tenant(tenant_id)
     settings = context().settings
-    page = max(1, int(request.args.get("page", "1") or "1"))
-    page_size = max(1, min(int(request.args.get("page_size", "20") or "20"), 100))
     search = (request.args.get("search") or "").strip() or None
-    rows, total = customer_service.list_customers(
-        settings, tenant_id, search=search, page=page, page_size=page_size
+    page, total = customer_service.list_customers_page(
+        settings, tenant_id, search=search, token=_cursor_arg(), size=_page_size_arg()
     )
-    pages = (total + page_size - 1) // page_size if total else 1
     return render_template(
         "customer_list.html",
         tenant=g.tenant,
-        customers=rows,
-        total=total,
+        customers=page.rows,
         page=page,
-        pages=pages,
-        page_size=page_size,
+        total=total,
+        page_size=page.page_size,
         search=search or "",
         tab="customers",
     )
@@ -3358,20 +3373,17 @@ def conversation_detail(tenant_id, conversation_id):
     conversation = customer_service.get_conversation(settings, tenant_id, conversation_id)
     if conversation is None:
         abort(404)
-    page = max(1, int(request.args.get("page", "1") or "1"))
-    page_size = max(1, min(int(request.args.get("page_size", "50") or "50"), 200))
-    messages, total = customer_service.list_messages(
-        settings, tenant_id, str(conversation["id"]), page=page, page_size=page_size
+    page, total = customer_service.list_messages_page(
+        settings, tenant_id, str(conversation["id"]), token=_cursor_arg(), size=_page_size_arg()
     )
-    pages = (total + page_size - 1) // page_size if total else 1
     return render_template(
         "conversation_detail.html",
         tenant=g.tenant,
         conversation=conversation,
-        messages=messages,
+        messages=page.rows,
         page=page,
-        pages=pages,
-        page_size=page_size,
+        total=total,
+        page_size=page.page_size,
         tab="customers",
     )
 
@@ -3716,8 +3728,9 @@ def operational_alerts():
     state = request.args.get("state") or "unresolved"
     if state not in operational_alerts_service.STATES:
         abort(400)
-    rows = operational_alerts_service.list_alerts(context().settings, g.admin_id, state)
-    return render_template("operational_alerts.html", alerts=rows, state=state,
+    page = operational_alerts_service.list_alerts_page(
+        context().settings, g.admin_id, state, _cursor_arg(), _page_size_arg())
+    return render_template("operational_alerts.html", alerts=page.rows, page=page, state=state,
                            states=operational_alerts_service.STATES)
 
 
@@ -3751,8 +3764,9 @@ def tenants():
     status = request.args.get("status")
     if status not in (None, "", "draft", "active", "suspended", "inactive"):
         abort(400)
-    rows = tenant_service.list_tenants(context().settings, g.admin_id, status or None)
-    return render_template("tenants.html", tenants=rows, status=status)
+    page = tenant_service.list_tenants_page(
+        context().settings, g.admin_id, status or None, _cursor_arg(), _page_size_arg())
+    return render_template("tenants.html", tenants=page.rows, page=page, status=status)
 
 
 @admin_bp.route("/tenants/new", methods=["GET", "POST"])
@@ -4045,15 +4059,17 @@ def tenant_handover_notify(tenant_id, handover_id):
 @admin_required
 def tenant_catalogue(tenant_id):
     tenant = _tenant(tenant_id)
-    data = catalogue_service.workspace(context().settings, tenant["id"])
-    # The same filters the page applies in the browser, so they also work without JS.
+    # Filters and search run in SQL over the whole catalogue; the page shows one keyset page.
     query = (request.args.get("q") or "").strip()[:100]
     status = request.args.get("status") if request.args.get("status") in ("shown", "hidden") else ""
     category = (request.args.get("category") or "").strip()[:100]
+    data = catalogue_service.workspace(
+        context().settings, tenant["id"], token=_cursor_arg(), size=_page_size_arg(),
+        search=query, status=status, category=category,
+        open_product=request.args.get("open") or "")
     return render_template(
         "tenant_catalogue.html", tenant=tenant, tab="catalogue", query=query,
-        status=status, category=category, open_product=request.args.get("open") or "",
-        **data,
+        status=status, category=category, **data,
     )
 
 
@@ -4355,11 +4371,13 @@ def catalogue_import_apply(tenant_id, batch_id):
 @admin_required
 def tenant_quotations(tenant_id):
     tenant = _tenant(tenant_id)
-    quotations = quotation_service.list_quotations(context().settings, tenant["id"])
+    page = quotation_service.list_quotations_page(
+        context().settings, tenant["id"], _cursor_arg(), _page_size_arg())
     return render_template(
         "tenant_quotations.html",
         tenant=tenant,
-        quotations=quotations,
+        quotations=page.rows,
+        page=page,
         tab="quotations",
     )
 
@@ -5068,6 +5086,7 @@ def menu_simulator():
 
 def register_routes(app: Flask) -> None:
     app.jinja_env.filters["audit_label"] = audit_action_label
+    app.jinja_env.filters["count_label"] = paging.count_label
     app.register_blueprint(auth_bp)
     app.register_blueprint(admin_bp)
     app.register_blueprint(whatsapp_bp)

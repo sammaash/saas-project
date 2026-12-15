@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block content %}
-{% from "_macros.html" import tenant_tabs %}
+{% from "_macros.html" import tenant_tabs, pager %}
 {{ tenant_tabs(tenant, tab) }}
 <div class="section-head">
   <div>
@@ -29,6 +29,7 @@
   {% endfor %}
 </table>
 </div>
+{{ pager(page, noun='quotations') }}
 {% else %}
 <section class="card empty-state">
   <h3>No quotations yet</h3>

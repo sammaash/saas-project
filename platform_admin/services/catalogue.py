@@ -6,6 +6,7 @@ import re
 import uuid
 from typing import Any
 
+from saas import paging
 from saas.tenant_admin import tenant_admin
 
 from ..config import Settings
@@ -752,12 +753,44 @@ def restore_batch(settings: Settings, admin_id: str, tenant_id: str, batch: Any)
     return [label for _event, label, _options in restored]
 
 
-def workspace(settings: Settings, tenant_id: str) -> dict[str, Any]:
-    """Everything the catalogue workspace shows, read in one tenant transaction."""
+def workspace(
+    settings: Settings,
+    tenant_id: str,
+    *,
+    token: str | None = None,
+    size: int = paging.DEFAULT_PAGE_SIZE,
+    search: str = "",
+    status: str = "",
+    category: str = "",
+    open_product: str = "",
+) -> dict[str, Any]:
+    """Everything the catalogue workspace shows, read in one tenant transaction.
+
+    One keyset page of products (filters and search run in SQL over the whole catalogue),
+    never the whole table. ``open_product`` (an id from ``?open=``) opens its edit form only
+    when that product is on this page; an off-page product is never added to the page (the
+    page-size cap holds), the page gets a link that finds it by name instead.
+    """
     with v.translated(), tenant_admin(tenant_id, settings.app_database_url) as ta:
-        products = ta.list_catalogue()
+        page = ta.list_catalogue_page(token, size, search=search, status=status, category=category)
+        products = page.rows
+        opened = None
+        open_missing = None
+        if open_product:
+            try:
+                open_product = v.uuid_value(open_product, "Product")
+            except ServiceError:
+                open_product = ""
+        if open_product:
+            opened = next((p for p in products if str(p["id"]) == open_product), None)
+            if opened is None:
+                off_page = ta.get_catalogue_product(open_product)
+                if off_page is not None:
+                    open_missing = {"id": str(off_page["id"]), "name": off_page["name"]}
         currency = str((ta.get_settings() or {}).get("currency") or "")
-        waiting = ta.restock_waiting_counts()
+        waiting = ta.restock_waiting_for([str(p["id"]) for p in products])
+        categories = ta.catalogue_categories()
+        shown_total = ta.count_shown_products()
         events = ta.catalogue_audit(DELETE_ACTIONS, days=RECENT_DAYS, limit=2000)
         newest: dict[str, dict[str, Any]] = {}
         for event in events:
@@ -766,16 +799,12 @@ def workspace(settings: Settings, tenant_id: str) -> dict[str, Any]:
                                              if ev["action"] == PRODUCT_DELETED])
         alive |= ta.existing_ids("product_variants", [e for e, ev in newest.items()
                                                       if ev["action"] == VARIANT_DELETED])
-    categories: list[str] = []
     for product in products:
         prices = [x["price"] for x in product["variants"] if x.get("price") is not None]
         product["price_min"] = min(prices) if prices else None
         product["price_max"] = max(prices) if prices else None
         product["shown_options"] = sum(1 for x in product["variants"] if x.get("is_active"))
         product["waiting"] = waiting.get(str(product["id"]), 0)
-        category = (product.get("category") or "").strip()
-        if category and category not in categories:
-            categories.append(category)
     entries: list[dict[str, Any]] = []
     groups: dict[str, dict[str, Any]] = {}
     for entity_id, event in newest.items():  # newest first
@@ -809,10 +838,13 @@ def workspace(settings: Settings, tenant_id: str) -> dict[str, Any]:
             entry["items"].sort(key=lambda i: str(i["name"]).lower())
     return {
         "products": products,
+        "page": page,
+        "open_product": open_product if opened is not None else "",
+        "open_missing": open_missing,
         "categories": sorted(categories, key=str.lower),
         "recently_deleted": entries[:RECENT_SHOWN],
         "recently_deleted_more": max(0, len(entries) - RECENT_SHOWN),
-        "shown_total": sum(1 for p in products if p.get("is_active")),
+        "shown_total": shown_total,
         "large_delete": LARGE_DELETE,
         "availability_text": AVAILABILITY_TEXT,
         "currency": currency,

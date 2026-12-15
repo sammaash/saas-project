@@ -96,6 +96,28 @@ def list_tenants(
         return _rows(cursor)
 
 
+def list_tenants_page(
+    admin_user_id: str, status: str | None, token: str | None, size: int, url: str | None = None
+) -> Any:
+    """One keyset page of tenants, newest first (same order as ``list_tenants``).
+
+    The database function still builds its result inside PostgreSQL (no migration here), but
+    only one page of rows ever reaches Python.
+    """
+    from . import paging
+
+    keys = [paging.Key("created_at", "timestamptz", "desc"), paging.Key("name", "text", "asc"),
+            paging.Key("id", "uuid", "asc")]
+    pq = paging.PageQuery(keys, token, size)
+    with platform_transaction(admin_user_id, url) as cursor:
+        cursor.execute(
+            f"select * {pq.select} from app.platform_list_tenants(null, %s) where true "
+            f"{pq.where} {pq.order} limit %s",
+            (status, *pq.params, pq.fetch),
+        )
+        return pq.finish(_rows(cursor))
+
+
 def get_tenant(admin_user_id: str, tenant_id: str, url: str | None = None) -> dict[str, Any] | None:
     with platform_transaction(admin_user_id, url) as cursor:
         cursor.execute("select * from app.platform_list_tenants(%s, null)", (tenant_id,))
@@ -359,12 +381,53 @@ def list_unattached_accounts(
 # ---------------------------------------------------------------------------
 # Operational alerts (migration 0052, S6-11)
 # ---------------------------------------------------------------------------
+#: The database function's own maximum (migration 0052).
+ALERT_FUNCTION_CAP = 1000
+
+
 def list_operational_alerts(
     admin_user_id: str, state: str | None = None, limit: int = 200, url: str | None = None
 ) -> list[dict[str, Any]]:
     with platform_transaction(admin_user_id, url) as cursor:
         cursor.execute("select * from app.platform_list_operational_alerts(%s, %s)", (state, limit))
         return _rows(cursor)
+
+
+def list_operational_alerts_page(
+    admin_user_id: str, state: str | None, token: str | None, size: int, url: str | None = None
+) -> Any:
+    """One keyset page of alerts in the order ``list_operational_alerts`` returns them.
+
+    The only authorised read path is the database function (the platform role has no table
+    privilege on ``operational_alerts``), and the function caps its own result at
+    ``ALERT_FUNCTION_CAP`` rows; the page is cut from that. ``page.capped`` is true when the
+    function hit its cap, so the page can say that older alerts exist beyond it. Lifting the cap
+    needs a migration (not part of this task).
+    """
+    from . import paging
+
+    keys = [
+        paging.Key("(state = 'resolved')", "boolean", "asc"),
+        paging.Key("coalesce(array_position(array['critical', 'warning', 'info'], severity), 99)",
+                   "int", "asc"),
+        paging.Key("last_seen_at", "timestamptz", "desc"),
+        paging.Key("id", "uuid", "asc"),
+    ]
+    pq = paging.PageQuery(keys, token, size)
+    with platform_transaction(admin_user_id, url) as cursor:
+        cursor.execute(
+            f"select * {pq.select} from (select f.*, count(*) over () as _fn_total "
+            f"from app.platform_list_operational_alerts(%s, %s) f) a "
+            f"where true {pq.where} {pq.order} limit %s",
+            (state, ALERT_FUNCTION_CAP, *pq.params, pq.fetch),
+        )
+        rows = _rows(cursor)
+    capped = any(int(row.get("_fn_total") or 0) >= ALERT_FUNCTION_CAP for row in rows)
+    for row in rows:
+        row.pop("_fn_total", None)
+    page = pq.finish(rows)
+    page.capped = capped
+    return page
 
 
 def acknowledge_operational_alert(admin_user_id: str, alert_id: str, url: str | None = None) -> None:

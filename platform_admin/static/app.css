@@ -883,6 +883,10 @@ button.slot { min-width: 4.5rem; min-height: 2.5rem; justify-content: center; fo
 .has-rail .nav-link.active { background: var(--teal-50); }
 @media (prefers-reduced-motion: reduce) { .more-panel { transition: none; } }
 
+/* T1031: Newer / Older links under the admin lists, and the Edit link of a catalogue product. */
+.pagination { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; margin: 16px 0; }
+.pagination a { font-weight: 600; }
+.cw-edit-link { margin: 8px 0 0; }
 /* Plan locks (T1032): a gated feature stays in the navigation with a small lock. */
 .nav-link .nav-lock { margin-left: auto; display: inline-flex; opacity: .7; }
 .nav-link .nav-lock .ico { width: 14px; height: 14px; }

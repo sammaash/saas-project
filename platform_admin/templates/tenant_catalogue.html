@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Catalogue &middot; {{ tenant.name }}{% endblock %}
 {% block content %}
-{% from "_macros.html" import csrf_field, tenant_tabs %}
+{% from "_macros.html" import csrf_field, tenant_tabs, pager %}
 {{ tenant_tabs(tenant, tab) }}
 {% macro money(value) %}{% if value is not none %}{{ currency }} {{ '{:,.2f}'.format(value) }}{% endif %}{% endmacro %}
 {% macro availability_select(name, selected, label) %}
@@ -84,7 +84,7 @@
 </section>
 {% endif %}
 
-<details class="card cw-add" id="add-product" {% if not products %}open{% endif %}>
+<details class="card cw-add" id="add-product" {% if not products and not (query or status or category) %}open{% endif %}>
   <summary><strong>Add a product</strong> <span class="muted">— name, then one row per size or option</span></summary>
   <form method="post" action="{{ url_for('admin.catalogue_add_product', tenant_id=tenant.id) }}">
     {{ csrf_field() }}
@@ -125,13 +125,15 @@
       {% for c in categories %}<option value="{{ c }}" {{ 'selected' if category == c else '' }}>{{ c }}</option>{% endfor %}
     </select>
   </label>
+  {% if request.args.get('page_size') %}<input type="hidden" name="page_size" value="{{ page.page_size }}">{% endif %}
   <button type="submit" class="secondary" data-cw-nojs>Filter</button>
 </form>
 
 <form id="cw-bulk" class="cw-bulkbar" method="post" action="{{ url_for('admin.catalogue_bulk', tenant_id=tenant.id) }}" data-cw-bulk data-shown-total="{{ shown_total }}" data-large="{{ large_delete }}">
   {{ csrf_field() }}
-  <label class="checkbox"><input type="checkbox" data-cw-select-all> Select all shown below</label>
+  <label class="checkbox"><input type="checkbox" data-cw-select-all> Select all on this page</label>
   <span class="cw-selected" data-cw-selected aria-live="polite">0 selected</span>
+  <span class="muted small-print">Show, Hide and Delete apply only to the products ticked on this page, not to other pages or to every search result.</span>
   <span class="cw-bulk-buttons">
     <button type="submit" name="action" value="show" class="small secondary">Show</button>
     <button type="submit" name="action" value="hide" class="small secondary">Hide</button>
@@ -140,19 +142,16 @@
   </span>
 </form>
 
-{% set q = query | lower %}
-{% set ns = namespace(visible=0) %}
+{% set keep = request.args.to_dict() %}
+{% if open_missing %}
+<p class="card muted" role="status">“{{ open_missing.name }}” is not on this page.
+  <a href="{{ url_for('admin.tenant_catalogue', tenant_id=tenant.id, q=open_missing.name, open=open_missing.id) }}">Find it to edit</a></p>
+{% endif %}
 <div class="cw-list" data-cw-list>
 {% for product in products %}
-  {% set skus = product.variants | map(attribute='sku') | select | join(' ') %}
-  {% set haystack = (product.name ~ ' ' ~ (product.category or '') ~ ' ' ~ skus) | lower %}
-  {% set matches = (not q or q in haystack)
-       and (not status or (status == 'shown') == product.is_active)
-       and (not category or (product.category or '') == category) %}
-  {% if matches %}{% set ns.visible = ns.visible + 1 %}{% endif %}
   <section class="card cw-product{{ '' if product.is_active else ' is-hidden' }}" id="product-{{ product.id }}"
-           data-cw-product data-search="{{ haystack }}" data-shown="{{ '1' if product.is_active else '0' }}"
-           data-category="{{ product.category or '' }}" {% if not matches %}hidden{% endif %}>
+           data-cw-product data-shown="{{ '1' if product.is_active else '0' }}"
+           data-category="{{ product.category or '' }}">
     <div class="cw-head">
       <input type="checkbox" form="cw-bulk" name="product_id" value="{{ product.id }}"
              aria-label="Select {{ product.name }}" data-cw-pick
@@ -172,7 +171,10 @@
       {% if product.waiting %}<span class="badge">{{ product.waiting }} waiting for restock</span>{% endif %}
     </div>
 
-    <details class="cw-edit" {% if open_product == product.id|string %}open{% endif %}>
+    {% if open_product != product.id|string %}
+    <p class="cw-edit-link"><a href="{{ url_for('admin.tenant_catalogue', **dict(keep, open=product.id, tenant_id=tenant.id)) }}#product-{{ product.id }}">Edit {{ product.name }}</a></p>
+    {% else %}
+    <details class="cw-edit" open>
       <summary>Edit</summary>
       <form method="post" action="{{ url_for('admin.catalogue_save_product', tenant_id=tenant.id, product_id=product.id) }}">
         {{ csrf_field() }}
@@ -260,14 +262,16 @@
                 data-shown="{{ 1 if product.is_active else 0 }}">Delete product</button>
       </form>
     </details>
+    {% endif %}
   </section>
 {% endfor %}
 </div>
 {% if products %}
-<p class="muted" data-cw-count aria-live="polite">Showing {{ ns.visible }} of {{ products | length }} products.</p>
-<section class="card empty-state" data-cw-empty {% if ns.visible %}hidden{% endif %}><h3>No products match</h3><p class="muted">Try another search or clear the filters.</p></section>
+<p class="muted" data-cw-count aria-live="polite">{{ page.rows | length }} product{{ 's' if page.rows | length != 1 else '' }} on this page.</p>
+{{ pager(page, newer_label='Previous', older_label='Next', noun='products') }}
 {% else %}
-<section class="card empty-state"><h3>No products yet</h3><p class="muted">Add your first product above, or import a workbook.</p></section>
+{% if query or status or category %}<section class="card empty-state" data-cw-empty><h3>No products match</h3><p class="muted">Try another search or clear the filters.</p></section>
+{% else %}<section class="card empty-state"><h3>No products yet</h3><p class="muted">Add your first product above, or import a workbook.</p></section>{% endif %}
 {% endif %}
 
 <details class="card">

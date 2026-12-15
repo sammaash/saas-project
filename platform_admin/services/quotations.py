@@ -11,6 +11,7 @@ from typing import Any, Sequence
 
 import logging
 
+from saas import paging
 from saas import quotations as saas_quotations
 from saas.tenant_context import tenant_transaction
 
@@ -79,6 +80,51 @@ def list_quotations(
         )
         row["lifecycle_label"] = saas_quotations.LIFECYCLE_LABELS[row["lifecycle"]]
     return rows
+
+
+def list_quotations_page(
+    settings: Settings, tenant_id: str, token: str | None = None, size: int = paging.DEFAULT_PAGE_SIZE
+) -> paging.Page:
+    """One keyset page of this tenant's quotations, newest first (admin console).
+
+    Same rows and order as ``list_quotations``; ``(created_at, id)`` is the key, so a
+    quotation issued while someone is paging never shifts or repeats a row.
+    """
+    keys = [paging.Key("q.created_at", "timestamptz", "desc"), paging.Key("q.id", "uuid", "desc")]
+    pq = paging.PageQuery(keys, token, size)
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        cursor.execute(
+            f"""
+            select q.id, q.quotation_number, q.customer_name, q.customer_contact,
+                   q.customer_wa_id, q.source, q.issue_date, q.expiry_date, q.currency,
+                   q.total, q.created_at,
+                   case when q.status = 'issued' and q.expiry_date < current_date
+                        then 'expired' else q.status end as status,
+                   exists (select 1 from public.quotation_documents d
+                            where d.quotation_id = q.id
+                              and d.tenant_id = q.tenant_id) as has_document {pq.select}
+            from public.quotations q
+            where q.tenant_id = app.current_tenant_id() {pq.where}
+            {pq.order}
+            limit %s
+            """,
+            (*pq.params, pq.fetch),
+        )
+        page = pq.finish([_row_dict(cursor, row) for row in cursor.fetchall()])
+    rows = page.rows
+    overview = (
+        saas_quotations.delivery_overview(settings, tenant_id, [str(row["id"]) for row in rows])
+        if rows else {}
+    )
+    for row in rows:
+        row["id"] = str(row["id"])
+        delivery = overview.get(row["id"]) or {}
+        row["delivery"] = delivery
+        row["lifecycle"] = saas_quotations.lifecycle_status(
+            expiry_date=row["expiry_date"], delivery_status=delivery.get("delivery_status")
+        )
+        row["lifecycle_label"] = saas_quotations.LIFECYCLE_LABELS[row["lifecycle"]]
+    return page
 
 
 def quotation_form_context(settings: Settings, tenant_id: str) -> dict[str, Any]:

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import tenant_tabs %}
+{% from "_macros.html" import tenant_tabs, pager %}
 {% block content %}
 {{ tenant_tabs(tenant, tab) }}
 <div class="section-head">
@@ -21,7 +21,7 @@
 </div>
 
 <section class="card">
-  <div class="card-head"><h3>Messages</h3><span class="muted">{% if pages > 1 %}Page {{ page }} of {{ pages }}, oldest first{% else %}{{ messages | length }} message{{ 's' if messages | length != 1 else '' }}, oldest first{% endif %}</span></div>
+  <div class="card-head"><h3>Messages</h3><span class="muted">{{ total|count_label }} message{{ 's' if total != 1 else '' }} in all, oldest first</span></div>
   {% if messages %}
   <div class="thread" aria-label="Messages">
     {% for m in messages %}
@@ -34,12 +34,6 @@
   {% else %}
   <p class="muted">No messages yet.</p>
   {% endif %}
-  {% if pages > 1 %}
-  <nav class="pagination" aria-label="Message pages">
-    {% for p in range(1, pages + 1) %}
-      <a href="{{ url_for('admin.conversation_detail', tenant_id=tenant.id, conversation_id=conversation.id, page=p, page_size=page_size) }}" class="{{ 'active' if p == page else '' }}"{% if p == page %} aria-current="page"{% endif %}>{{ p }}</a>
-    {% endfor %}
-  </nav>
-  {% endif %}
+  {{ pager(page, newer_label='Earlier', older_label='Later', noun='messages') }}
 </section>
 {% endblock %}

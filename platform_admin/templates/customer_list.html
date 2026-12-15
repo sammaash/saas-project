@@ -1,11 +1,11 @@
 {% extends "base.html" %}
-{% from "_macros.html" import tenant_tabs %}
+{% from "_macros.html" import tenant_tabs, pager %}
 {% block content %}
 {{ tenant_tabs(tenant, tab) }}
 <div class="section-head">
   <div>
     <h2>Conversations</h2>
-    <p>Every WhatsApp customer of this business and their conversations. {{ total }} customer{{ 's' if total != 1 else '' }} total.</p>
+    <p>Every WhatsApp customer of this business and their conversations. {{ total|count_label }} customer{{ 's' if total != 1 else '' }} total.</p>
   </div>
 </div>
 
@@ -56,11 +56,5 @@
 </section>
 {% endif %}
 
-{% if pages > 1 %}
-<nav class="pagination" aria-label="Pages">
-  {% for p in range(1, pages + 1) %}
-    <a href="{{ url_for('admin.customer_list', tenant_id=tenant.id, page=p, page_size=page_size, search=search) }}" class="{{ 'active' if p == page else '' }}"{% if p == page %} aria-current="page"{% endif %}>{{ p }}</a>
-  {% endfor %}
-</nav>
-{% endif %}
+{{ pager(page, noun='customers') }}
 {% endblock %}

@@ -145,6 +145,13 @@ def list_tenants(settings: Settings, admin_id: str, status: str | None = None) -
         return platform.list_tenants(admin_id, status, url=settings.platform_database_url)
 
 
+def list_tenants_page(settings: Settings, admin_id: str, status: str | None, token: str | None,
+                      size: int) -> Any:
+    with v.translated():
+        return platform.list_tenants_page(admin_id, status, token, size,
+                                          url=settings.platform_database_url)
+
+
 def get_tenant(settings: Settings, admin_id: str, tenant_id: str) -> dict[str, Any]:
     tenant_id = v.uuid_value(tenant_id, "Tenant")
     with v.translated():
