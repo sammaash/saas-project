@@ -62,6 +62,8 @@ from ..services import (
     booking_staff_alerts as booking_staff_alerts_service,
     broadcast_pump,
     chat_view,
+    feedback as feedback_service,
+    menu as menu_service,
     booking_insights as booking_insights_service,
     bookings as bookings_service,
     broadcasts as broadcasts_service,
@@ -555,6 +557,40 @@ def settings(tenant_id):
     usage_data = _usage_summary()
     return render_template("tenant/settings.html", profile=profile, usage=usage_data,
                            usage_warnings=_usage_warnings(usage_data))
+
+
+# -- Customer feedback from WhatsApp reactions (T1035): open to every plan -------------------------
+@tenant_dashboard_bp.get("/t/<uuid:tenant_id>/insights/feedback")
+@member_required
+def insights_feedback(tenant_id):
+    """👍 / 👎 / other-emoji counts per message kind for the last 30 or 90 days, and the 👎 list."""
+    settings = context().settings
+    days = feedback_service.resolve_days(request.args.get("days"))
+    data = feedback_service.summary(settings, g.tenant_id, days)
+    zone = _tenant_zone(settings)
+    for item in data["downs"]:
+        at = item["at"]
+        item["when"] = at.astimezone(zone).strftime("%d %b %Y, %H:%M") if at else ""
+    configuration = (menu_service.load_document(settings, g.tenant_id) or {}).get("configuration")
+    return render_template(
+        "tenant/insights_feedback.html", data=data, windows=feedback_service.WINDOWS,
+        prompt_on=feedback_service.prompt_enabled(configuration),
+        prompt_label=feedback_service.SETTING_LABEL, prompt_line=feedback_service.PROMPT_LINE)
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/insights/feedback/prompt")
+@owner_required
+def insights_feedback_prompt(tenant_id):
+    """Owner switch for the optional line on order and booking confirmations (off by default)."""
+    enabled = request.form.get("enabled") == "1"
+    try:
+        feedback_service.set_prompt_enabled(context().settings, g.tenant_id, enabled)
+    except Exception:  # noqa: BLE001 - say so; nothing changed
+        logging.getLogger("platform_admin.tenant_dashboard").warning("feedback prompt save failed")
+        flash("The setting could not be saved. Please try again.", "error")
+        return redirect(url_for("tenant_dashboard.insights_feedback", tenant_id=g.tenant_id))
+    flash("The feedback line is on." if enabled else "The feedback line is off.")
+    return redirect(url_for("tenant_dashboard.insights_feedback", tenant_id=g.tenant_id))
 
 
 # -- Bot quality (AI Quality policy v1, decision F): tenant OWNERS only ------------------------

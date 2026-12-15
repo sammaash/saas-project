@@ -50,6 +50,8 @@ PHONE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{3,64}$")
 # silently ignored (200 {"ignored": true}, no rows written) while the tests passed because
 # their fixtures used a simplified id.
 MESSAGE_ID_RE = re.compile(r"^[A-Za-z0-9_.:+/=-]{1,200}$")
+#: Longest reaction emoji kept (a ZWJ family sequence is ~11 code points); anything longer is not an emoji.
+MAX_REACTION_EMOJI_LENGTH = 32
 CUSTOMER_KEY_RE = re.compile(r"^\+?[1-9][0-9]{6,30}$")
 #: Business-scoped user id (BSUID), Meta 2026: "<ISO 3166 alpha-2>.<up to 128 alphanumerics>",
 #: e.g. "US.13491208655302741918". A customer who has a WhatsApp username arrives with this in
@@ -364,6 +366,65 @@ def parse_event(payload: Any) -> dict[str, str] | None:
                                     ),
                                 }
     return interactive_event
+
+
+def parse_reaction_events(payload: Any) -> list[dict[str, str]]:
+    """Every customer reaction in a webhook (T1035), in order. Never raises.
+
+    A reaction is a message of type ``reaction``: ``reaction.message_id`` is the wamid of the
+    message reacted to and ``reaction.emoji`` is empty (or absent) when the reaction is removed.
+    This is separate from ``parse_event`` on purpose: a reaction is never an actionable customer
+    message (it must not start an AI turn, a booking step, a reply, or a consent change), so
+    ``parse_event`` keeps ignoring it exactly as before and a text in the same payload is still
+    handled normally. Each item has ``phone_number_id``, ``customer_key``, ``reacted_message_id``,
+    ``emoji`` ("" = removed) and, when Meta sent both identifiers, ``link``.
+    """
+    events: list[dict[str, str]] = []
+    if not isinstance(payload, dict) or payload.get("object") != "whatsapp_business_account":
+        return events
+    entries = payload.get("entry")
+    for entry in entries if isinstance(entries, list) else []:
+        changes = entry.get("changes") if isinstance(entry, dict) else None
+        for change in changes if isinstance(changes, list) else []:
+            value = change.get("value") if isinstance(change, dict) else None
+            if not isinstance(value, dict):
+                continue
+            metadata = value.get("metadata")
+            messages = value.get("messages")
+            if not isinstance(metadata, dict) or not isinstance(messages, list):
+                continue
+            phone_number_id = metadata.get("phone_number_id")
+            if not isinstance(phone_number_id, str) or not PHONE_ID_RE.fullmatch(phone_number_id):
+                continue
+            for message in messages:
+                if not isinstance(message, dict) or message.get("type") != "reaction":
+                    continue
+                reaction = message.get("reaction")
+                sender = _sender_key(message)
+                if not isinstance(reaction, dict) or sender is None:
+                    continue
+                target = reaction.get("message_id")
+                if not (isinstance(target, str) and MESSAGE_ID_RE.fullmatch(target)):
+                    continue
+                emoji = reaction.get("emoji")
+                if emoji is None:
+                    emoji = ""
+                if not isinstance(emoji, str):
+                    continue
+                emoji = emoji.strip()
+                if len(emoji) > MAX_REACTION_EMOJI_LENGTH:
+                    continue
+                item = {
+                    "phone_number_id": phone_number_id,
+                    "customer_key": sender,
+                    "reacted_message_id": target,
+                    "emoji": emoji,
+                }
+                link = _link_evidence(message, value.get("contacts"))
+                if link:
+                    item["link"] = link
+                events.append(item)
+    return events
 
 
 def parse_status_events(payload: Any) -> list[dict[str, str]]:

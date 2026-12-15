@@ -188,6 +188,9 @@
               {%- endif %}
               {%- endif %}
             </span>
+            {%- if item.reactions %}
+            <span class="bubble-reactions" title="Customer reaction">{% for emoji in item.reactions %}<span class="reaction-chip">{{ emoji }}</span>{% endfor %}</span>
+            {%- endif %}
           </div>
         </div>
         {% endif %}
