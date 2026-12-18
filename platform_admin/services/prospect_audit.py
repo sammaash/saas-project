@@ -170,6 +170,55 @@ def audit_sample(app_settings: Settings, kind: str, form: Mapping[str, str]) -> 
     raise ServiceError("Unknown sample.", 400)
 
 
+HISTORY_DAYS = 180
+HISTORY_MESSAGE_CAP = 200_000
+
+
+def read_tenant_history(app_settings: Settings, tenant_id: str, *, now: Any = None) -> tuple[
+        list[chat_audit.Message], str]:
+    """The tenant's messages of the last 180 days (imported plus live) as audit input.
+
+    Read only, tenant-scoped (RLS plus an explicit predicate). Conversations are keyed by their
+    own id, so no phone number or name reaches the report. Returns the messages and the tenant's
+    time zone when it is one the audit offers."""
+    from datetime import datetime, timedelta, timezone  # noqa: PLC0415
+
+    from saas.tenant_context import tenant_transaction  # noqa: PLC0415
+
+    now = now or datetime.now(timezone.utc)
+    with tenant_transaction(tenant_id, app_settings.app_database_url) as cursor:
+        cursor.execute("set transaction read only")
+        cursor.execute("select timezone from public.tenant_settings where tenant_id = %s",
+                       (tenant_id,))
+        found = cursor.fetchone()
+        zone = found[0] if found and found[0] in TIMEZONES else chat_audit.DEFAULT_TIMEZONE
+        cursor.execute(
+            "select m.conversation_id, m.sender_type, m.received_at, m.body_text, m.message_type "
+            "from public.messages m where m.tenant_id = app.current_tenant_id() "
+            "and m.tenant_id = %s and m.received_at >= %s and m.received_at <= %s "
+            "and m.sender_type in ('customer', 'staff', 'assistant') "
+            "order by m.received_at, m.id limit %s",
+            (tenant_id, now - timedelta(days=HISTORY_DAYS), now, HISTORY_MESSAGE_CAP))
+        rows = cursor.fetchall()
+    messages = [chat_audit.Message(
+        conversation_key=str(conversation), sender="customer" if sender == "customer" else "business",
+        sent_at=at, text=(body or "") if kind == "text" else "",
+        kind="text" if kind == "text" else "media")
+        for conversation, sender, at, body, kind in rows]
+    return messages, zone
+
+
+def audit_tenant_history(app_settings: Settings, tenant_id: str, *,
+                         now: Any = None) -> dict[str, Any]:
+    """"Run chat audit" on a tenant page: the existing report over its stored messages. Nothing is
+    stored; the report is built in memory and rendered straight back."""
+    messages, zone = read_tenant_history(app_settings, tenant_id, now=now)
+    settings = chat_audit.AuditSettings(
+        timezone=zone, source="history",
+        sample_label="")
+    return _finish(app_settings, settings, messages, [], [], None)
+
+
 def _finish(app_settings: Settings, settings: chat_audit.AuditSettings, messages: list,
             skipped: list, warnings: list, chats: int | None) -> dict[str, Any]:
     if chats == 0 or not messages:

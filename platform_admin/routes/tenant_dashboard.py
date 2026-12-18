@@ -72,6 +72,7 @@ from ..services import (
     catalogue as catalogue_service,
     conversation_control,
     customers as customers_service,
+    coexistence as coexistence_service,
     embedded_signup,
     handover as handover_service,
     message_templates as templates_service,
@@ -1231,6 +1232,17 @@ def inbox_reply(tenant_id, conversation_id):
 
 
 # -- WhatsApp Embedded Signup (tenant OWNERS only) ----------------------------------------
+def _coexistence_context(channels) -> dict:
+    """Template values for the coexistence choice and the import status (flag off: nothing)."""
+    if not coexistence_service.enabled():
+        return {"coexistence_on": False, "imports": {}, "open_app_days": 0}
+    imports = {str(row["channel_id"]): row
+               for row in coexistence_service.import_status(context().settings, g.tenant_id)}
+    return {"coexistence_on": True, "imports": imports,
+            "import_labels": coexistence_service.IMPORT_LABELS,
+            "open_app_days": coexistence_service.OPEN_APP_EVERY_DAYS}
+
+
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/whatsapp")
 @owner_required
 def whatsapp_connect(tenant_id):
@@ -1246,6 +1258,7 @@ def whatsapp_connect(tenant_id):
         channels=state["channels"],
         labels=embedded_signup.STATUS_LABELS,
         resumable=embedded_signup.RESUMABLE,
+        **_coexistence_context(state["channels"]),
     )
 
 
@@ -1253,7 +1266,10 @@ def whatsapp_connect(tenant_id):
 @owner_required
 def whatsapp_connect_start(tenant_id):
     try:
-        started = embedded_signup.start(context().settings, g.tenant_id, str(g.tenant_user_id))
+        body = request.get_json(silent=True)
+        mode = body.get("mode") if isinstance(body, dict) else None
+        started = embedded_signup.start(context().settings, g.tenant_id, str(g.tenant_user_id),
+                                        mode if isinstance(mode, str) else None)
     except ServiceError as error:
         return jsonify(ok=False, error=error.message), error.status
     # The state is returned once, to the owner's own page, over the same session.

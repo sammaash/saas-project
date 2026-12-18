@@ -41,6 +41,22 @@
   {% else %}<tr><td colspan="6" class="muted">No channel recorded.</td></tr>{% endfor %}
 </table>
 
+{% if history_imports %}
+<section class="card" id="history-import">
+  <h3>Chat history import</h3>
+  <table>
+    <tr><th>Status</th><th>Messages</th><th>Chunks</th><th>Period</th></tr>
+    {% for i in history_imports %}
+    <tr>
+      <td>{{ import_labels.get(i.status, i.status) }}</td><td>{{ i.message_count }}</td><td>{{ i.chunks_received }}</td>
+      <td>{% if i.first_message_at and i.last_message_at %}{{ i.first_message_at.strftime('%Y-%m-%d') }} to {{ i.last_message_at.strftime('%Y-%m-%d') }}{% else %}-{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  <p class="muted">A WhatsApp Business app number stays linked only if the owner opens the app at least every {{ open_app_days }} days.</p>
+</section>
+{% endif %}
+
 {% for c in channels if c.status != 'active' %}
 {% set r = readiness.get(c.id|string) %}
 <section class="card readiness" id="readiness-{{ c.id }}">

@@ -901,3 +901,10 @@ progress.usage-bar.warn::-moz-progress-bar { background: #b45309; }
 progress.usage-bar.over::-moz-progress-bar { background: #b91c1c; }
 .plan-notice { border-left: 4px solid #b45309; }
 .plan-notice.limit { border-left-color: #b91c1c; }
+
+/* WhatsApp connect choice (coexistence, T1041) */
+.es-mode { border: 1px solid var(--line, #e2e5ee); border-radius: 10px; margin: 0 0 1rem; padding: .75rem 1rem; }
+.es-mode legend { padding: 0 .4rem; font-weight: 600; }
+.es-mode-option { display: flex; align-items: flex-start; gap: .6rem; margin: .4rem 0; cursor: pointer; }
+.es-mode-option input { margin-top: .25rem; flex: none; }
+.es-notes[hidden] { display: none; }

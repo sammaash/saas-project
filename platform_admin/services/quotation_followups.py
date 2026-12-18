@@ -49,6 +49,7 @@ _REPLY_SQL = """
       join public.conversations c on c.id = m.conversation_id and c.tenant_id = m.tenant_id
       where m.tenant_id = app.current_tenant_id() and m.direction = 'inbound'
         and c.customer_id = %s and c.channel_id = %s and m.created_at > %s
+        and (m.payload ->> 'imported_from') is distinct from 'history'
         and not (m.message_type = 'interactive'
                  and coalesce(m.payload ->> 'action_id', '') ~ '^(consent|restock|booking)\\.'))
 """
