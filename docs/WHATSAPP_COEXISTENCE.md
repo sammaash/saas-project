@@ -1,5 +1,7 @@
 # WhatsApp coexistence (T1041)
 
+> **Meta reference (read from Meta's page on 18 Dec 2026):** [docs/meta/COEXISTENCE_META_REFERENCE.md](meta/COEXISTENCE_META_REFERENCE.md). It lists the documented payloads and five gaps in this implementation to fix.
+
 A business keeps its number on the **WhatsApp Business app** and also connects it to Samma. Off by
 default: set `WHATSAPP_COEXISTENCE_ENABLED=1` (also needs migration 0070 applied by the owner).
 With the flag off the connect page, the Embedded Signup extras and the webhook behave exactly as before.
