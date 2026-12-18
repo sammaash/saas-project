@@ -27,6 +27,7 @@ from saas.tenant_context import tenant_transaction
 
 from ..config import Settings
 from . import coexistence, credential_vault, meta_graph
+from . import coexistence as coexistence_service
 from .validation import ServiceError
 
 logger = logging.getLogger("platform_admin")
@@ -113,8 +114,10 @@ def _now() -> datetime:
 # --------------------------------------------------------------------------- start
 MODE_NEW_NUMBER = "new_number"
 MODE_BUSINESS_APP = "business_app"
-#: Meta's featureType for the WhatsApp Business app flow (Embedded Signup extras).
-BUSINESS_APP_FEATURE_TYPE = "whatsapp_business_app_onboarding"
+#: Meta's feature name for the WhatsApp Business app flow. Embedded Signup v5 turns it ON by default
+#: (``featureType`` is a v4-only setting), so every launch except "Business app, coexistence on" must
+#: send ``features: [{name, enabled: false}]`` in the extras.
+BUSINESS_APP_FEATURE = "whatsapp_business_app_onboarding"
 _EVENT_MODE = {"FINISH": MODE_NEW_NUMBER, "FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING": MODE_BUSINESS_APP}
 
 
@@ -156,8 +159,10 @@ def start(settings: Settings, tenant_id: str, user_id: str, mode: str | None = N
         "graph_version": settings.whatsapp_graph_api_version,
         "es_version": ES_VERSION,
     }
-    if coexistence_on and mode == MODE_BUSINESS_APP:
-        started["feature_type"] = BUSINESS_APP_FEATURE_TYPE
+    # v5: coexistence is on unless the launch opts out. Only the Business-app choice with the flag on
+    # may leave it enabled; flag off or "New number" always carries the opt-out.
+    if not (coexistence_on and mode == MODE_BUSINESS_APP):
+        started["features"] = [{"name": BUSINESS_APP_FEATURE, "enabled": False}]
     return started
 
 
@@ -231,7 +236,13 @@ def _claim(settings: Settings, tenant_id: str, user_id: str, state: str,
                 session["status"] = "error"
                 return session
         waba_id = meta_graph.require_id(data.get("waba_id"), "WhatsApp Business Account")
-        phone_number_id = meta_graph.require_id(data.get("phone_number_id"), "Phone number")
+        phone_number_id = data.get("phone_number_id")
+        if phone_number_id or event != "FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING":
+            phone_number_id = meta_graph.require_id(phone_number_id, "Phone number")
+        else:
+            # Meta's Business-app finish event carries only the account id; the number is looked
+            # up from the account once the code is exchanged (see _complete_claimed).
+            phone_number_id = None
         business_id = data.get("business_id")
         business_id = meta_graph.require_id(business_id, "Business") if business_id else None
         cursor.execute(
@@ -331,6 +342,27 @@ def _complete_claimed(settings: Settings, tenant_id: str, user_id: str,
         return {**_fail(settings, tenant_id, session_id, f"verify:{error.code_label}",
                         "Meta did not let us read the selected WhatsApp account. Start again."),
                 "session_id": session_id}
+    if session["phone_number_id"] is None:
+        # FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING without a phone_number_id: the account must have
+        # exactly one number, otherwise nothing is guessed.
+        if len(numbers) != 1:
+            return {**_fail(settings, tenant_id, session_id,
+                            "verify:no_number" if not numbers else "verify:several_numbers",
+                            "Meta did not show a WhatsApp number on the shared account. Start again."
+                            if not numbers else
+                            "The shared WhatsApp account has more than one number, so Samma cannot "
+                            "tell which one to connect. Start again and choose one number."),
+                    "session_id": session_id}
+        try:
+            session["phone_number_id"] = meta_graph.require_id(numbers[0].get("id"), "Phone number")
+        except ServiceError:
+            return {**_fail(settings, tenant_id, session_id, "verify:bad_number",
+                            "Meta returned a phone number Samma could not read. Start again."),
+                    "session_id": session_id}
+        with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+            cursor.execute("update public.whatsapp_signup_sessions set phone_number_id = %s "
+                           "where id = %s and tenant_id = app.current_tenant_id()",
+                           (session["phone_number_id"], session_id))
     match = next((n for n in numbers if str(n.get("id")) == session["phone_number_id"]), None)
     if match is None:
         return {**_fail(settings, tenant_id, session_id, "verify:ids_mismatch",
@@ -426,6 +458,10 @@ def _continue(settings: Settings, tenant_id: str, session_id: str, channel_id: s
                      "WhatsApp Manager, then press Resume.", status="action_required")
     _set(settings, tenant_id, session_id, status="ready", completed_at=_now(),
          last_error_code=None, last_error_message=None)
+    if coexistence and coexistence_service.enabled():
+        # History and contacts only start after these two once-only calls (Meta: within 24 h of
+        # onboarding). Idempotent and never raises: a failure is recorded and shown to the owner.
+        coexistence_service.request_syncs(settings, tenant_id, channel_id, token, phone_number_id)
     return {"status": "ready"}
 
 
@@ -463,3 +499,27 @@ def resume(settings: Settings, tenant_id: str, session_id: str) -> dict[str, Any
     return _continue(settings, tenant_id, str(session["id"]), channel_id, token,
                      coexistence=bool(session["coexistence"]), waba_id=session["waba_id"],
                      phone_number_id=session["phone_number_id"])
+
+
+def retry_sync(settings: Settings, tenant_id: str, channel_id: str) -> dict[str, str]:
+    """The owner's "Request again" for a contacts / history sync that failed (coexistence numbers).
+
+    Meta accepts each sync once and only within 24 hours of onboarding, so this calls only the syncs
+    recorded as failed, never ones that succeeded, and only when the owner asks."""
+    if not coexistence.enabled():
+        raise ServiceError("This option is not available.", 404)
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        cursor.execute(
+            "select c.phone_number_id from public.tenant_channels c "
+            "join public.whatsapp_signup_sessions s on s.channel_id = c.id and s.tenant_id = c.tenant_id "
+            "where c.id = %s and c.tenant_id = app.current_tenant_id() and s.coexistence limit 1",
+            (channel_id,))
+        row = cursor.fetchone()
+        if row is None:
+            raise ServiceError("This number was not connected through the WhatsApp Business app.", 404)
+        phone_number_id = row[0]
+        token_row = credential_vault.read_row(cursor, channel_id, "business_token")
+    if token_row is None:
+        raise ServiceError("This number has no stored credential. Connect it again.", 409)
+    token = credential_vault.decrypt(token_row, channel_id=channel_id, kind="business_token")
+    return coexistence.retry_failed_syncs(settings, tenant_id, channel_id, token, phone_number_id)

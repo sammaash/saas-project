@@ -14,6 +14,10 @@
 --                                        distinct chunks arrived, how many messages were stored, and
 --                                        the period they cover. Derived bookkeeping only: no message
 --                                        text, no names, no phone numbers.
+--                                        T1043 adds to the same row: the smb_app_data sync requests
+--                                        (status, Meta's request_id, short error, time; for contacts
+--                                        and for history) and the account_update disconnect state
+--                                        (event, reason, who initiated it). No message content.
 --   public.whatsapp_history_chunks       durable staging for history chunks: the webhook stores the
 --                                        chunk here and answers 200 at once; a background worker
 --                                        imports it into messages and then empties it (threads is
@@ -36,6 +40,11 @@
 --                                        before the channel is activated, so the 0028 resolver (active
 --                                        only) cannot be used. A channel that no coexistence signup
 --                                        created is never returned.
+--   app.resolve_whatsapp_coexistence_channels_by_waba(text)
+--                                        waba_id -> (tenant, channel, phone_number_id) rows for the
+--                                        coexistence channels of that account, for account_update
+--                                        (Meta names the account, not a phone number). Same guard as
+--                                        the resolver above; a WABA belongs to one tenant (0054).
 --   app.track_conversation_message_marks()
 --                                        replaced (same signature, SECURITY INVOKER) so an imported
 --                                        message does not move the "waiting for a reply" marks: old
@@ -57,6 +66,7 @@
 -- To remove it, as a NEW forward migration (never by editing this file):
 --     drop function app.whatsapp_history_chunk_tenants();
 --     drop function app.resolve_whatsapp_coexistence_channel(text);
+--     drop function app.resolve_whatsapp_coexistence_channels_by_waba(text);
 --     drop policy whatsapp_signup_sessions_provisioner_resolve on public.whatsapp_signup_sessions;
 --     drop table public.whatsapp_history_chunks;
 --     drop table public.whatsapp_history_imports;
@@ -107,6 +117,24 @@ create table public.whatsapp_history_imports (
   message_count    integer     not null default 0,
   first_message_at timestamptz,
   last_message_at  timestamptz,
+  -- T1043: the two once-only "start the sync" calls Meta requires after onboarding (smb_app_data
+  -- sync_type smb_app_state_sync = contacts, and history). NULL = not attempted yet; 'requesting' is
+  -- written BEFORE the call (the claim that makes it once-only; never repeated automatically);
+  -- 'requested' keeps Meta's request_id; 'failed' keeps a short error label (never Meta's text).
+  contacts_sync_status      text,
+  contacts_sync_request_id  text,
+  contacts_sync_error       text,
+  contacts_sync_at          timestamptz,
+  history_sync_status       text,
+  history_sync_request_id   text,
+  history_sync_error        text,
+  history_sync_at           timestamptz,
+  -- T1043: account_update. Set by PARTNER_REMOVED / ACCOUNT_OFFBOARDED, cleared by
+  -- ACCOUNT_RECONNECTED. While disconnected_at is set nothing is sent on the channel.
+  disconnected_at           timestamptz,
+  disconnect_event          text,
+  disconnect_reason         text,
+  disconnect_initiated_by   text,
   created_at       timestamptz not null default now(),
   updated_at       timestamptz not null default now(),
   primary key (tenant_id, channel_id),
@@ -116,7 +144,13 @@ create table public.whatsapp_history_imports (
   constraint whatsapp_history_imports_status_check
     check (status in ('pending', 'receiving', 'complete', 'declined', 'failed')),
   constraint whatsapp_history_imports_counts_check
-    check (chunks_received >= 0 and message_count >= 0)
+    check (chunks_received >= 0 and message_count >= 0),
+  constraint whatsapp_history_imports_contacts_sync_check
+    check (contacts_sync_status is null or contacts_sync_status in ('requesting', 'requested', 'failed')),
+  constraint whatsapp_history_imports_history_sync_check
+    check (history_sync_status is null or history_sync_status in ('requesting', 'requested', 'failed')),
+  constraint whatsapp_history_imports_disconnect_check
+    check (disconnected_at is null or disconnect_event is not null)
 );
 comment on table public.whatsapp_history_imports is
   'Per-channel record of the WhatsApp Business app chat-history import (T1041): status, distinct chunks seen, messages stored and the period they cover. No message content.';
@@ -285,6 +319,56 @@ begin
 end
 $$;
 grant execute on function app.resolve_whatsapp_coexistence_channel(text) to app_backend;
+
+-- ---------------------------------------------------------------------------
+-- 3b. Resolver by account (account_update names the WABA, not a phone number)
+-- ---------------------------------------------------------------------------
+create or replace function app.resolve_whatsapp_coexistence_channels_by_waba(p_waba_id text)
+returns table (tenant_id uuid, channel_id uuid, phone_number_id text)
+language sql
+stable
+security definer
+set search_path = pg_catalog, public, app
+as $$
+  select c.tenant_id, c.id, c.phone_number_id
+  from public.tenant_channels c
+  join public.tenants t on t.id = c.tenant_id
+  where c.waba_id = p_waba_id
+    and c.channel_type = 'whatsapp'
+    and c.status in ('pending', 'active')
+    and t.status in ('draft', 'active')
+    and exists (select 1 from public.whatsapp_signup_sessions s
+                 where s.tenant_id = c.tenant_id and s.channel_id = c.id and s.coexistence)
+$$;
+
+do $$
+declare
+  v_granted boolean := false;
+begin
+  if not has_schema_privilege('saas_platform_provisioner', 'app', 'CREATE') then
+    grant create on schema app to saas_platform_provisioner;
+    v_granted := true;
+  end if;
+  alter function app.resolve_whatsapp_coexistence_channels_by_waba(text) owner to saas_platform_provisioner;
+  if v_granted then
+    revoke create on schema app from saas_platform_provisioner;
+  end if;
+end
+$$;
+
+revoke all on function app.resolve_whatsapp_coexistence_channels_by_waba(text) from public;
+do $$
+declare
+  r text;
+begin
+  foreach r in array array['anon', 'authenticated', 'service_role'] loop
+    if exists (select 1 from pg_catalog.pg_roles where rolname = r) then
+      execute format('revoke all on function app.resolve_whatsapp_coexistence_channels_by_waba(text) from %I', r);
+    end if;
+  end loop;
+end
+$$;
+grant execute on function app.resolve_whatsapp_coexistence_channels_by_waba(text) to app_backend;
 
 -- ---------------------------------------------------------------------------
 -- 4. Marks: imported messages do not count as "waiting for a reply"

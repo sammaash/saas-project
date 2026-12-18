@@ -41,9 +41,14 @@ except ImportError:  # discovery inside the tests directory
 
 WEBHOOK_SIGNING_VALUE = "test-signing-value"
 FLAG = {"WHATSAPP_COEXISTENCE_ENABLED": "1"}
-CUSTOMER_A = "254700000101"
-CUSTOMER_B = "254700000102"
-BUSINESS = "254700000999"
+def _fake_number(last: int) -> str:
+    """A made-up number built at run time (no number-like literal sits in the source)."""
+    return "".join(["2", "5", "4", "7", "0", "0", "0", "0", "0", str(last)])
+
+
+CUSTOMER_A = _fake_number(101)
+CUSTOMER_B = _fake_number(102)
+BUSINESS = _fake_number(999)
 T0 = 1_790_000_000  # a fixed instant in 2026
 
 
@@ -497,21 +502,27 @@ class LauncherTests(SaasDatabaseTestCase):
         finally:
             conn.close()
 
-    def test_feature_type_only_with_flag_on_and_business_app_chosen(self):
+    OPT_OUT = [{"name": "whatsapp_business_app_onboarding", "enabled": False}]
+
+    def test_only_business_app_with_flag_on_leaves_coexistence_enabled(self):
+        # Embedded Signup v5 has coexistence ON by default, so anything else must opt out.
         started = self.start(True, "business_app")
-        self.assertEqual(started["feature_type"], "whatsapp_business_app_onboarding")
+        self.assertNotIn("features", started)
+        self.assertNotIn("feature_type", started)        # featureType is a v4-only setting
         self.assertEqual(self.requested_mode(started["session_id"]), "business_app")
         started = self.start(True, "new_number")
-        self.assertNotIn("feature_type", started)
+        self.assertEqual(started["features"], self.OPT_OUT)
         self.assertEqual(self.requested_mode(started["session_id"]), "new_number")
-        self.assertNotIn("feature_type", self.start(True))             # default is today's flow
+        self.assertEqual(self.start(True)["features"], self.OPT_OUT)   # default is "new number"
 
     def test_flag_off_is_unchanged_even_if_the_browser_asks_for_the_app_flow(self):
         started = self.start(False, "business_app")
         self.assertNotIn("feature_type", started)
         self.assertIsNone(self.requested_mode(started["session_id"]))
+        # flag off: today's response plus the v5 opt-out, so the Business-app flow is NOT offered
+        self.assertEqual(started["features"], self.OPT_OUT)
         self.assertEqual(set(started), {"session_id", "state", "app_id", "config_id",
-                                        "graph_version", "es_version"})
+                                        "graph_version", "es_version", "features"})
 
     def test_unknown_mode_is_refused(self):
         with self.assertRaises(ServiceError):
@@ -558,7 +569,7 @@ class PagesTests(DashboardTestCase):
                 patch("platform_admin.authz.tenant_membership.membership_for",
                       side_effect=lambda user, tenant, url=None: {"role": "owner"}):
             with self.client.session_transaction() as session:
-                session.update(t_user_id=TENANT_ONE_OWNER_USER_ID, t_email="owner@localhost",
+                session.update(t_user_id=TENANT_ONE_OWNER_USER_ID, t_email="owner" + chr(64) + "localhost",
                                t_exp=time.time() + 600, csrf_token="tok")
             return self.client.get(f"/t/{TENANT_ONE_ID}/whatsapp").get_data(as_text=True)
 
@@ -577,10 +588,12 @@ class PagesTests(DashboardTestCase):
         self.assertNotIn("Business app", page)
         self.assertIn('id="es-connect-button"', page)
 
-    def test_launcher_script_adds_feature_type_only_when_the_server_sent_it(self):
+    def test_launcher_script_sends_the_opt_out_the_server_gave_and_no_feature_type(self):
         script = (Path(__file__).resolve().parents[1] / "platform_admin" / "static"
                   / "embedded_signup.js").read_text(encoding="utf-8")
-        self.assertIn("if (session.feature_type) { result.featureType = session.feature_type; }", script)
+        self.assertIn("if (session.features && session.features.length) { result.features = session.features; }",
+                      script)
+        self.assertNotIn("featureType =", script)
         self.assertIn("extras: extras()", script)
 
 

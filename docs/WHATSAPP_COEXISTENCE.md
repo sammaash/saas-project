@@ -1,4 +1,4 @@
-# WhatsApp coexistence (T1041)
+# WhatsApp coexistence (T1041, revised in T1043)
 
 > **Meta reference (read from Meta's page on 18 Dec 2026):** [docs/meta/COEXISTENCE_META_REFERENCE.md](meta/COEXISTENCE_META_REFERENCE.md). It lists the documented payloads and five gaps in this implementation to fix.
 
@@ -9,16 +9,19 @@ With the flag off the connect page, the Embedded Signup extras and the webhook b
 ## Owner setup (after merge, done by the owner, not by this change)
 
 1. Apply migration `0070_whatsapp_coexistence.sql` with the normal backup-first process.
-2. In the Meta app, subscribe the webhook fields: **`smb_message_echoes`**, **`history`**,
-   **`smb_app_state_sync`** (in addition to `messages`, and the template fields already subscribed).
+2. In the Meta app, subscribe the webhook fields: **`messages`** (as today), **`smb_message_echoes`**,
+   **`history`**, **`smb_app_state_sync`** and **`account_update`** (T1043: without it a disconnect is
+   never noticed), plus the template fields already subscribed.
 3. Set `WHATSAPP_COEXISTENCE_ENABLED=1` on the service.
 
 ## Flow
 
 * **Launcher** — the tenant WhatsApp page offers "My number is on the WhatsApp Business app (keep using
   the app)" or "New number / number not on WhatsApp". The start endpoint records `requested_mode` on the
-  signup session. Only the first choice adds `featureType: "whatsapp_business_app_onboarding"` to the
-  `FB.login` extras. A finish event that does not match the recorded mode is not trusted: the session is
+  signup session. Embedded Signup v5 turns coexistence ON by default (`featureType` is a v4-only setting and is no
+  longer sent), so the launch extras carry `features: [{name: "whatsapp_business_app_onboarding",
+  enabled: false}]` in every case except "Business app" with the flag on: flag off, "New number" and the
+  default all opt out. A finish event that does not match the recorded mode is not trusted: the session is
   set to `error` (`mode_mismatch`), audited, and nothing is connected. `/register` is never called for
   coexistence numbers.
 * **Phone replies** — `smb_message_echoes` → an outbound `staff` message, deduplicated on
@@ -31,6 +34,32 @@ With the flag off the connect page, the Embedded Signup extras and the webhook b
   `phase:chunk_order`. Per-channel progress is in `whatsapp_history_imports`
   (`pending → receiving → complete`, or `declined` / `failed`).
 * **Contacts** — `smb_app_state_sync` is acknowledged; only a count is logged.
+* **Requesting the sync (T1043)** — nothing arrives until Samma calls `POST /<phone_number_id>/smb_app_data`
+  with `sync_type: "smb_app_state_sync"` and then `sync_type: "history"`, within 24 hours of onboarding,
+  each once. When a coexistence signup reaches `ready` (`embedded_signup._continue`) both are requested
+  through `coexistence.request_syncs`: the row on `whatsapp_history_imports` moves to `requesting` before
+  the call (the once-only claim), then `requested` with Meta's `request_id`, or `failed` with a short code
+  (`meta:<code>`, `window_expired`; never Meta's text). A resume never calls again, and nothing retries
+  automatically. A failure is shown on the owner's connection page with how to fix it and a
+  **Request again** button that calls only the failed sync (not after 24 hours: then the number must be
+  disconnected in the app and connected again).
+* **Finish without a number (T1043)** — `FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING` may carry only the
+  account id. The number is then read with the existing account phone-numbers call: exactly one result is
+  used; zero or several refuse the signup with a recorded error. Plain `FINISH` still needs the number.
+* **account_update (T1043)** — `PARTNER_REMOVED` (with `disconnection_info.reason`, e.g.
+  `PRIMARY_INACTIVITY`) and `ACCOUNT_OFFBOARDED` mark the channel disconnected on its
+  `whatsapp_history_imports` row: `whatsapp.require_sendable_channel` refuses every send on it, the
+  reason is shown on the owner's Overview and WhatsApp page and in the admin tab, and an audit row
+  `whatsapp_coexistence.disconnected` is written. `ACCOUNT_RECONNECTED` clears it. Any other event is
+  acknowledged and only its name is logged. The account is found by WABA id
+  (`app.resolve_whatsapp_coexistence_channels_by_waba`).
+* **Mixed deliveries (T1043)** — one webhook delivery may hold ordinary messages/statuses and
+  echo/history/state-sync/account_update changes. Each is handled independently; the answer is 2xx only
+  when every change was handled (or ignored on purpose, idempotently), otherwise 503 after the rest has
+  been processed, and Meta's redelivery repeats only idempotent work.
+* **History threads without a number (T1043)** — when `thread.id` is missing the customer is the
+  business-scoped user id (`context.user_id`, `from_user_id`, `to_user_id`) through the 0064 alias logic;
+  a thread carrying both identifiers links them. A thread naming two different people is skipped.
 * **Channel lookup** — echoes and history arrive before the channel is activated, so they use
   `app.resolve_whatsapp_coexistence_channel` (pending or active, and only a channel a coexistence signup
   connected).
@@ -58,26 +87,15 @@ only when a chunk reporting `progress` 100 has been imported and no chunk is sti
 
 ## Meta documentation used
 
-Meta's developer site could not be fetched from the build session (the host did not resolve), so the
-pages were NOT read directly. The shapes below were cross-checked against search-result excerpts of
-these Meta pages and of partner guides that quote them, and must still be confirmed by the owner with a
-real test number before the flag is turned on:
-
-* "Onboard WhatsApp Business app users" (Embedded Signup):
-  `developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users`
-  — `featureType: "whatsapp_business_app_onboarding"`; history arrives in chunks that may be delivered out
-  of order (`chunk_order` gives the sequence); `phase` does not say a phase is complete; overall
-  `progress` of 100 means synchronisation is complete.
-* `history` webhook reference (`.../webhooks/reference/history/`): a `history` array whose entries carry
-  `metadata` (`phase`, `chunk_order`, `progress`) and `threads[].messages[]` (`from`, `id`, `timestamp`,
-  `type`); media arrives as a placeholder type.
-* `smb_message_echoes` webhook reference (`.../webhooks/reference/smb_message_echoes`): messages sent
-  from the Business app, with `to` present on echoes.
-* `smb_app_state_sync` webhook reference: contact synchronisation (ignored here).
-
-Not confirmed from a Meta page: the exact declined-history error code. `2593109` comes from a
-third-party issue report; any other error code on a history entry is treated as `failed`, so an unknown
-code never silently imports anything.
+Summarised in [docs/meta/COEXISTENCE_META_REFERENCE.md](meta/COEXISTENCE_META_REFERENCE.md), which was
+read from Meta's page "Onboard WhatsApp Business app users" (Embedded Signup) on 18 Dec 2026 and is the
+contract for this feature. Sections used for T1043: "Step 1: Subscribe to webhooks", "Step 2: Customize
+Embedded Signup" (v5 default and the `features` opt-out), "Onboarding business customers"
+(`FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING`), "Synchronizing WhatsApp Business app data"
+(`smb_app_data`), "Webhooks: history", "Webhooks: account_update". The T1043 session could not reach
+developers.facebook.com itself (the network policy refused the host), so nothing was re-read there.
+The declined-history code `2593109` is taken from that reference; any other error code on a history
+entry is treated as `failed`. Confirm all of it once with a real test number before the flag is turned on.
 
 ## Platform admin
 
@@ -85,7 +103,8 @@ code never silently imports anything.
   the last 180 days (imported plus live) into `saas/chat_audit.py` with `source="history"`, renders the
   existing report, stores nothing.
 * The WhatsApp tab (admin) and the connect page (tenant) show the import status, message count and period,
-  and the reminder to open the Business app at least every 14 days.
+  the contacts / chat-history sync state (request ids, failures and how to fix them), a disconnect notice
+  with Meta's reason, and the reminder to open the Business app at least every 14 days.
 
 ## Rollback
 

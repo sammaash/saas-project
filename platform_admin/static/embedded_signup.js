@@ -76,11 +76,13 @@
     report();
   });
 
-  // The server returns feature_type only when the owner chose the WhatsApp Business app option and
-  // coexistence is switched on, so with the flag off the extras are exactly {version}.
+  // Embedded Signup v5 offers the WhatsApp Business app flow by default. The server returns
+  // `features` (the opt-out) for every launch except "Business app" with coexistence switched on,
+  // so the extras are {version, features: [{name, enabled: false}]} there and only {version} when
+  // coexistence is allowed. (featureType is a v4-only setting and is not sent.)
   function extras() {
     var result = { version: session.es_version };
-    if (session.feature_type) { result.featureType = session.feature_type; }
+    if (session.features && session.features.length) { result.features = session.features; }
     return result;
   }
 

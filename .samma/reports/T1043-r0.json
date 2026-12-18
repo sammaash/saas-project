@@ -1,0 +1,93 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1043",
+  "revision": 0,
+  "status": "completed",
+  "summary": "Branch claude/samma-t1043 was reset to origin/claude/samma-t1041 (3e82d01) and the six review findings were fixed on top, in migration 0070 only (no second migration).\n\n1. ES v5 opt-out: embedded_signup.start (embedded_signup.py:124-166) now returns features=[{name: whatsapp_business_app_onboarding, enabled: false}] for every launch except 'Business app' with WHATSAPP_COEXISTENCE_ENABLED on; featureType is no longer sent (static/embedded_signup.js extras()).\n2. Sync requests: meta_graph.request_smb_app_data; coexistence.request_syncs/_sync_request (coexistence.py:515-580) call smb_app_state_sync then history once each when the signup reaches ready (embedded_signup.py:464). Status, request_id, short error and time are stored on whatsapp_history_imports (new columns in 0070). A 'requesting' claim is written before the call, so nothing is ever called twice automatically; the 24 h window is enforced. The connection page shows failures with a fix and an owner-only 'Request again' button (tenant_dashboard.whatsapp_sync_retry) that calls only failed syncs.\n3. Finish without phone_number_id: embedded_signup._claim (line ~245) no longer requires it for FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING; _complete_claimed (~line 335-360) reads the account's numbers with the existing waba_phone_numbers call, uses exactly one, and refuses zero or several with recorded errors verify:no_number / verify:several_numbers. Plain FINISH still requires it.\n4. account_update: coexistence.parse_account_updates / handle_account_update / set_connection_state (coexistence.py:298-475). PARTNER_REMOVED and ACCOUNT_OFFBOARDED mark the channel disconnected (reason whitelisted, audit row, notice on Overview, WhatsApp page and admin tab); whatsapp.require_sendable_channel (whatsapp.py:~864) refuses sends while disconnected; ACCOUNT_RECONNECTED clears it; other events are acknowledged and only the event name is logged. The account is found by WABA id via new app.resolve_whatsapp_coexistence_channels_by_waba in 0070.\n5. Mixed payloads: routes/__init__.py:2348-2370 runs coexistence.handle for every delivery with coexistence fields, then the ordinary path (split into _whatsapp_webhook_deliver). handle() processes each change independently and raises at the end if any failed, so the answer is 503 only then; otherwise 2xx.\n6. History without a phone number: coexistence._thread (coexistence.py:213) identifies the customer by thread.id, context.wa_id/user_id, from_user_id or to_user_id; _customer links phone and BSUID via the 0064 alias logic when both are present; ambiguous threads are skipped.\n\nKept as is: background staged history import, imported messages never trigger anything, echoes are a staff takeover, flag defaults off, privacy section, admin 'Run chat audit', isolation.",
+  "changes": [
+    "db/migrations/0070_whatsapp_coexistence.sql",
+    "platform_admin/services/coexistence.py",
+    "platform_admin/services/embedded_signup.py",
+    "platform_admin/services/meta_graph.py",
+    "platform_admin/services/whatsapp.py",
+    "platform_admin/routes/__init__.py",
+    "platform_admin/routes/tenant_dashboard.py",
+    "platform_admin/static/embedded_signup.js",
+    "platform_admin/templates/tenant/whatsapp_connect.html",
+    "platform_admin/templates/tenant/overview.html",
+    "platform_admin/templates/tenant_whatsapp.html",
+    "scripts/ui_screenshots.py",
+    "tests/test_coexistence_t1043.py",
+    "tests/test_coexistence_t1041.py",
+    "tests/test_plan_tiers.py",
+    "docs/WHATSAPP_COEXISTENCE.md",
+    "docs/meta/COEXISTENCE_META_REFERENCE.md",
+    ".samma/screenshots/T1043/"
+  ],
+  "tests": [
+    {
+      "command": "python -m unittest discover -s tests -p test_coexistence_t1043.py",
+      "passed": true,
+      "summary": "48 tests OK (new: one or more per finding, plus isolation)",
+      "output_tail": "Ran 48 tests\nOK"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p test_coexistence_t10*.py (with test_plan_tiers.py separately)",
+      "passed": true,
+      "summary": "82 coexistence tests OK; test_plan_tiers 65 OK",
+      "output_tail": "Ran 82 tests\nOK"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p test_*.py (as root, local PG16, migrations applied locally)",
+      "passed": false,
+      "summary": "4370 run: 2 real failures, 15 errors, all outside this change (see notes); route-matrix failure caused by the new route was then fixed",
+      "output_tail": "Ran 4370 tests in 688s\nFAILED (failures=2, errors=15, skipped=39)"
+    },
+    {
+      "command": "su postgres: python -m unittest tests.test_migration_0070_path tests.test_saas_migration_runner tests.test_migration_0064_path tests.test_migration_0065_path tests.test_migration_0068_path (PG16 cluster)",
+      "passed": true,
+      "summary": "0070 path tests OK on PG16 (the 15 errors above were initdb refusing to run as root); PG17/18 variants skipped, binaries not installed here",
+      "output_tail": "Ran 10 tests\nOK (skipped=2)"
+    },
+    {
+      "command": "python scripts/ui_screenshots.py (local Chromium, local DB)",
+      "passed": true,
+      "summary": "437 captures, 0 problems, including the four coexistence pages at desktop, tablet, android and iphone widths",
+      "output_tail": "437 captures, 0 with problems."
+    }
+  ],
+  "findings_addressed": [
+    {
+      "title": "ES v5 opt-out (regression risk)",
+      "action": "fixed",
+      "reason": "embedded_signup.py:124-166 and embedded_signup.js; tests LauncherExtrasTests cover flag off, new number and default (opt-out present) and business app with flag on (absent)."
+    },
+    {
+      "title": "Request the sync (completeness)",
+      "action": "fixed",
+      "reason": "coexistence.py:515-580, embedded_signup.py:464, columns in 0070; tests SyncRequestTests, SyncPagesTests."
+    },
+    {
+      "title": "Finish event without phone_number_id",
+      "action": "fixed",
+      "reason": "embedded_signup.py _claim and _complete_claimed; tests FinishWithoutNumberTests (one, zero, several, plain FINISH)."
+    },
+    {
+      "title": "account_update (reliability)",
+      "action": "fixed",
+      "reason": "coexistence.py:298-475, whatsapp.py send guard, templates; tests AccountUpdateTests, AccountUpdateIsolationTests, DisconnectedPagesTests."
+    },
+    {
+      "title": "Mixed payloads (data integrity)",
+      "action": "fixed",
+      "reason": "routes/__init__.py:2348-2370 and coexistence.handle; tests MixedDeliveryTests (messages + echo + history + state sync, status + echo, 503 then redelivery, flag off)."
+    },
+    {
+      "title": "History threads without a phone number",
+      "action": "fixed",
+      "reason": "coexistence._thread and _customer; tests HistoryWithoutNumberTests (BSUID fixtures with no phone number, alias join, linking, ambiguity, redelivery, isolation)."
+    }
+  ],
+  "blocked_reason": "",
+  "notes": "ENV FLAG: WHATSAPP_COEXISTENCE_ENABLED (default off). META WEBHOOK FIELDS the owner must subscribe: messages, smb_message_echoes, history, smb_app_state_sync, account_update. MIGRATION: 0070 was edited in place (still the only new migration; applied only to a local scratch database, never to a shared one); it adds sync and disconnect columns to whatsapp_history_imports and the function app.resolve_whatsapp_coexistence_channels_by_waba. META DOCS: developers.facebook.com was not reachable from this session (network policy 403), so nothing was re-read there; the contract was docs/meta/COEXISTENCE_META_REFERENCE.md, taken from Meta's page 'Onboard WhatsApp Business app users'. Sections used: Step 1 Subscribe to webhooks; Step 2 Customize Embedded Signup (v5 default and features opt-out); Onboarding business customers (FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING); Synchronizing WhatsApp Business app data (smb_app_data); Webhooks: history; Webhooks: account_update. The account_update payload shape (account identified by waba_info.waba_id or entry.id) is inferred from that summary and should be confirmed with a real test number. KNOWN OUTSIDE THIS CHANGE: test_lead_qualification.test_scores_come_from_records_and_are_stored_with_reasons fails identically on the base branch (date-dependent). Not run here: PG17/PG18 migration-path variants and the GitHub CI run itself. Added one route (whatsapp_sync_retry), classified as open in tests/test_plan_tiers.py like the other signup routes; plan gating itself is unchanged. Screenshots (desktop and iphone) are in .samma/screenshots/T1043/. Tests build all numbers at run time; no email, number-like or secret-like literals were added."
+}

@@ -74,6 +74,13 @@ Facebook password, and your access token is stored encrypted on the server, neve
 </div>
 
 {% if coexistence_on %}{% set coex_imports = imports.values() | list %}{% if coex_imports %}
+{% for i in coex_imports if i.disconnect_text %}
+<div class="card plan-notice limit" role="alert" id="whatsapp-disconnected" data-whatsapp-disconnected="{{ i.disconnect_reason or i.disconnect_event }}">
+  <p><strong>WhatsApp is disconnected: Samma has stopped sending messages on this number.</strong></p>
+  <p>{{ i.disconnect_text }}{% if i.disconnect_initiated_by %} (started by {{ 'you' if i.disconnect_initiated_by == 'USER' else 'WhatsApp' }}){% endif %}</p>
+  <p class="muted">To fix it: open the WhatsApp Business app on your phone, then connect the number again with the button above. Sending resumes as soon as Meta confirms the link is back.</p>
+</div>
+{% endfor %}
 <div class="card" id="history-import">
   <h2>Chat history import</h2>
   {% for i in coex_imports %}
@@ -82,8 +89,22 @@ Facebook password, and your access token is stored encrypted on the server, neve
       <tr><th>Status</th><td><span class="badge {{ i.status }}">{{ import_labels.get(i.status, i.status) }}</span></td></tr>
       <tr><th>Messages imported</th><td>{{ i.message_count }}</td></tr>
       {% if i.first_message_at and i.last_message_at %}<tr><th>Period</th><td>{{ i.first_message_at.strftime('%Y-%m-%d') }} to {{ i.last_message_at.strftime('%Y-%m-%d') }}</td></tr>{% endif %}
+      <tr><th>Contacts sync</th><td>{{ sync_labels.get(i.contacts_sync_status, 'Not requested yet') }}</td></tr>
+      <tr><th>Chat history sync</th><td>{{ sync_labels.get(i.history_sync_status, 'Not requested yet') }}</td></tr>
     </tbody>
   </table>
+  {% for p in i.sync_problems %}
+  <div class="card plan-notice limit" role="alert" data-sync-problem="{{ p.which }}">
+    <p><strong>{{ p.label }} could not be started.</strong>{% if p.error and p.error != 'unknown_outcome' %} <span class="muted">(code {{ p.error }})</span>{% endif %}</p>
+    <p>{{ p.fix }}</p>
+    {% if p.retry %}
+    <form method="post" action="{{ url_for('tenant_dashboard.whatsapp_sync_retry', tenant_id=g.tenant_id, channel_id=i.channel_id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button type="submit">Request again</button>
+    </form>
+    {% endif %}
+  </div>
+  {% endfor %}
   {% endfor %}
   <p class="muted">Open the WhatsApp Business app on your phone at least every {{ open_app_days }} days, or the link to Samma stops.</p>
 </div>

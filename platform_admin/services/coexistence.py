@@ -1,6 +1,7 @@
 """WhatsApp coexistence (WhatsApp Business app number connected to Samma), webhook side (T1041).
 
-Three webhook fields arrive for a number that stays on the owner's phone:
+Four webhook fields arrive for a number that stays on the owner's phone (the owner subscribes the app
+to ``messages`` as usual, plus these; ``messages`` is handled by the normal webhook path):
 
 * ``smb_message_echoes`` (``value.message_echoes``): a message the owner typed in the Business app.
   Stored as an outbound ``staff`` message and treated as a staff takeover (the AI is paused exactly
@@ -12,6 +13,12 @@ Three webhook fields arrive for a number that stays on the owner's phone:
   reader that could turn an old message into an action excludes them (see ``NOT_IMPORTED_SQL``).
 * ``smb_app_state_sync`` (``value.state_sync``): the phone's contacts. Acknowledged and ignored;
   only a count is logged.
+* ``account_update`` (T1043): ``PARTNER_REMOVED`` / ``ACCOUNT_OFFBOARDED`` mark the channel
+  disconnected (nothing is sent on it, the reason is recorded and shown); ``ACCOUNT_RECONNECTED``
+  clears that. Any other event is acknowledged and only its name is logged.
+
+History and contact sync only start after two once-only calls, ``POST /<phone_number_id>/smb_app_data``
+with ``sync_type`` ``smb_app_state_sync`` and then ``history`` (see :func:`request_syncs`).
 
 Everything is gated by ``WHATSAPP_COEXISTENCE_ENABLED`` (default off). With the flag off the
 webhook behaves exactly as before. The channel is resolved through
@@ -35,6 +42,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 from datetime import datetime, timezone
 from typing import Any
@@ -44,6 +52,7 @@ from saas.tenant_context import tenant_transaction
 
 from ..config import Settings
 from . import conversation_control, customers as customer_service, identity as identity_service
+from . import meta_graph
 from . import whatsapp as whatsapp_service
 
 logger = logging.getLogger("platform_admin")
@@ -52,7 +61,30 @@ ENV_FLAG = "WHATSAPP_COEXISTENCE_ENABLED"
 ECHO_FIELD = "smb_message_echoes"
 HISTORY_FIELD = "history"
 STATE_SYNC_FIELD = "smb_app_state_sync"
-FIELDS = (ECHO_FIELD, HISTORY_FIELD, STATE_SYNC_FIELD)
+ACCOUNT_FIELD = "account_update"
+FIELDS = (ECHO_FIELD, HISTORY_FIELD, STATE_SYNC_FIELD, ACCOUNT_FIELD)
+
+#: account_update events that end the link / restore it. Everything else is acknowledged only.
+DISCONNECT_EVENTS = ("PARTNER_REMOVED", "ACCOUNT_OFFBOARDED")
+RECONNECT_EVENT = "ACCOUNT_RECONNECTED"
+#: Meta's documented ``disconnection_info.reason`` values (anything else is stored as OTHER).
+DISCONNECT_REASONS = {
+    "ACCOUNT_DISCONNECTED": "You disconnected the number in the WhatsApp Business app.",
+    "BUSINESS_DOWNGRADE": "The WhatsApp Business account was downgraded.",
+    "CHANGE_NUMBER": "The phone number was changed in the WhatsApp Business app.",
+    "COMPANION_INACTIVITY": "Samma was inactive on the link for about 30 days.",
+    "PRIMARY_INACTIVITY": "The WhatsApp Business app on your phone was not opened for about "
+                          "14 days.",
+    "USER_RE_REGISTERED": "The number was registered again on another phone or app.",
+    "OTHER": "Meta did not say why.",
+}
+INITIATED_BY = ("USER", "SYSTEM")
+#: The two once-only sync calls, in the order Meta requires: contacts first, then history.
+SYNC_CALLS = (("contacts", "smb_app_state_sync"), ("history", "history"))
+#: Meta: both calls must be made within 24 hours of onboarding.
+SYNC_WINDOW_HOURS = 24
+#: A sync left 'requesting' this long without an outcome is shown as "unknown".
+SYNC_STALE_MINUTES = 10
 
 #: Meta's "the business declined to share its history" error code on the history webhook.
 DECLINED_ERROR_CODE = 2593109
@@ -174,6 +206,54 @@ def parse_echoes(payload: Any) -> list[dict[str, Any]]:
     return out
 
 
+def _bsuid(value: Any) -> str | None:
+    return value if whatsapp_service.is_bsuid(value) else None
+
+
+def _thread(thread: Any) -> dict[str, Any] | None:
+    """One history thread as ``{customer_key, bsuid, messages}``, or None when it cannot be attributed.
+
+    Meta may omit the customer's phone number (``thread.id``); the customer is then known only by
+    business-scoped user id (``context.user_id``, or ``from_user_id`` / ``to_user_id`` on the
+    messages). The key is the phone number when there is one, else the BSUID (the same rule the live
+    webhook uses, so the 0064 alias logic finds the same customer). ``bsuid`` is set only when the
+    thread carries BOTH identifiers from Meta, so the importer can link them. A thread whose messages
+    name more than one BSUID and no phone number is ambiguous and is skipped, never guessed."""
+    if not isinstance(thread, dict):
+        return None
+    context = thread.get("context") if isinstance(thread.get("context"), dict) else {}
+    raw = [m for m in thread.get("messages") if isinstance(m, dict)] if isinstance(
+        thread.get("messages"), list) else []
+    phones = {k for k in (whatsapp_service.normalize_phone(thread.get("id")),
+                          whatsapp_service.normalize_phone(context.get("wa_id"))) if k}
+    bsuids = {k for k in (_bsuid(thread.get("id")), _bsuid(context.get("user_id")),
+                          *(_bsuid(m.get("from_user_id")) for m in raw),
+                          *(_bsuid(m.get("to_user_id")) for m in raw)) if k}
+    if len(phones) > 1 or len(bsuids) > 1:
+        return None  # two different customers in one thread: not attributable
+    phone, bsuid = next(iter(phones), None), next(iter(bsuids), None)
+    customer = phone or bsuid
+    if customer is None:
+        return None
+    messages = []
+    for message in raw:
+        message_id, at = message.get("id"), _when(message.get("timestamp"))
+        if not (isinstance(message_id, str)
+                and whatsapp_service.MESSAGE_ID_RE.fullmatch(message_id) and at):
+            continue
+        message_type, _kind, body = _body(message, HISTORY_PLACEHOLDERS)
+        # Meta puts from_user_id on customer messages only; a business message's ``from`` is the
+        # business number.
+        from_customer = (_bsuid(message.get("from_user_id")) is not None
+                         or (phone is not None
+                             and whatsapp_service.normalize_phone(message.get("from")) == phone))
+        messages.append({"id": message_id, "at": at, "message_type": message_type,
+                         "body_text": body, "from_customer": from_customer})
+    if not messages:
+        return None
+    return {"customer_key": customer, "bsuid": bsuid if phone else None, "messages": messages}
+
+
 def parse_history(payload: Any) -> list[dict[str, Any]]:
     """One item per ``history`` entry: chunk metadata, outcome and the threads' messages."""
     out: list[dict[str, Any]] = []
@@ -192,26 +272,9 @@ def parse_history(payload: Any) -> list[dict[str, Any]]:
             meta = entry.get("metadata") if isinstance(entry.get("metadata"), dict) else {}
             threads: list[dict[str, Any]] = []
             for thread in entry.get("threads") if isinstance(entry.get("threads"), list) else []:
-                if not isinstance(thread, dict):
-                    continue
-                customer = _key(thread.get("id"))
-                if customer is None:
-                    continue
-                messages = []
-                for message in thread.get("messages") if isinstance(
-                        thread.get("messages"), list) else []:
-                    if not isinstance(message, dict):
-                        continue
-                    message_id, at = message.get("id"), _when(message.get("timestamp"))
-                    if not (isinstance(message_id, str)
-                            and whatsapp_service.MESSAGE_ID_RE.fullmatch(message_id) and at):
-                        continue
-                    message_type, _kind, body = _body(message, HISTORY_PLACEHOLDERS)
-                    sender = _key(message.get("from")) or _key(message.get("from_user_id"))
-                    messages.append({"id": message_id, "at": at, "message_type": message_type,
-                                     "body_text": body, "from_customer": sender == customer})
-                if messages:
-                    threads.append({"customer_key": customer, "messages": messages})
+                parsed = _thread(thread)
+                if parsed is not None:
+                    threads.append(parsed)
             progress = meta.get("progress")
             out.append({"phone_number_id": phone_number_id, "outcome": outcome,
                         "chunk": f"{meta.get('phase', 0)}:{meta.get('chunk_order', 0)}",
@@ -226,6 +289,40 @@ def count_state_sync(payload: Any) -> int:
         items = value.get("state_sync")
         total += len(items) if isinstance(items, list) else 0
     return total
+
+
+_EVENT_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,59}$")
+_WABA_RE = re.compile(r"^[0-9]{1,32}$")
+
+
+def parse_account_updates(payload: Any) -> list[dict[str, Any]]:
+    """One item per ``account_update`` change: the account, the event name and (for a disconnect)
+    Meta's reason. Only whitelisted values are kept, so nothing free-form is stored or logged."""
+    out: list[dict[str, Any]] = []
+    for entry in payload.get("entry") or [] if isinstance(payload, dict) else []:
+        if not isinstance(entry, dict):
+            continue
+        for change in entry.get("changes") or []:
+            if not isinstance(change, dict) or change.get("field") != ACCOUNT_FIELD:
+                continue
+            value = change.get("value") if isinstance(change.get("value"), dict) else {}
+            info = value.get("waba_info") if isinstance(value.get("waba_info"), dict) else {}
+            waba = next((str(w) for w in (info.get("waba_id"), entry.get("id"))
+                         if w is not None and _WABA_RE.fullmatch(str(w))), None)
+            event = value.get("event")
+            event = event if isinstance(event, str) and _EVENT_RE.fullmatch(event) else "UNKNOWN"
+            disconnection = value.get("disconnection_info") if isinstance(
+                value.get("disconnection_info"), dict) else {}
+            reason = disconnection.get("reason")
+            if event in DISCONNECT_EVENTS:
+                # a missing reason stays missing; an unrecognised one is never stored as given
+                reason = reason if reason in DISCONNECT_REASONS else ("OTHER" if reason else None)
+            else:
+                reason = None
+            initiated = disconnection.get("initiated_by")
+            out.append({"waba_id": waba, "event": event, "reason": reason,
+                        "initiated_by": initiated if initiated in INITIATED_BY else None})
+    return out
 
 
 # --------------------------------------------------------------------------- channel
@@ -244,11 +341,36 @@ def resolve_channel(settings: Settings, phone_number_id: str) -> dict[str, Any] 
     return {"tenant_id": str(row[0]), "channel_id": str(row[1])} if row else None
 
 
+def resolve_channels_by_waba(settings: Settings, waba_id: str) -> list[dict[str, str]]:
+    """The coexistence channels of this WhatsApp Business Account (empty: unknown, not a
+    coexistence account, or migration absent)."""
+    try:
+        with connect(settings.app_database_url) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute("select tenant_id, channel_id, phone_number_id from "
+                               "app.resolve_whatsapp_coexistence_channels_by_waba(%s)", (waba_id,))
+                rows = cursor.fetchall()
+    except Exception as error:  # noqa: BLE001
+        if getattr(error, "sqlstate", None) in ("42883", "42P01", "42703"):
+            return []
+        raise
+    return [{"tenant_id": str(r[0]), "channel_id": str(r[1]), "phone_number_id": r[2]}
+            for r in rows]
+
+
 # --------------------------------------------------------------------------- handling
+class CoexistenceError(Exception):
+    """At least one change of a delivery could not be stored (the webhook answers 503 so Meta
+    redelivers; every step is idempotent). The other changes were still processed."""
+
+
 def handle(settings: Settings, payload: Any) -> dict[str, int]:
-    """Apply every coexistence field of one delivery. Returns counts only (safe to log)."""
-    result = {"echoes": 0, "history_chunks": 0, "contacts": 0, "ignored": 0}
+    """Apply every coexistence change of one delivery, each one independently. Returns counts only
+    (safe to log). A change that fails does not stop the others; afterwards ``CoexistenceError``
+    is raised so the webhook is answered with a retry."""
+    result = {"echoes": 0, "history_chunks": 0, "contacts": 0, "account_updates": 0, "ignored": 0}
     channels: dict[str, dict[str, Any] | None] = {}
+    failures = 0
 
     def channel_of(phone_number_id: str) -> dict[str, Any] | None:
         if phone_number_id not in channels:
@@ -257,22 +379,205 @@ def handle(settings: Settings, payload: Any) -> dict[str, int]:
 
     result["contacts"] = count_state_sync(payload)
     for echo in parse_echoes(payload):
-        channel = channel_of(echo["phone_number_id"])
-        if channel is None:
-            result["ignored"] += 1
-            continue
-        if record_echo(settings, channel["tenant_id"], channel["channel_id"], echo) == "stored":
-            result["echoes"] += 1
+        try:
+            channel = channel_of(echo["phone_number_id"])
+            if channel is None:
+                result["ignored"] += 1
+            elif record_echo(settings, channel["tenant_id"], channel["channel_id"], echo) == "stored":
+                result["echoes"] += 1
+        except Exception as error:  # noqa: BLE001
+            failures += 1
+            logger.error("Coexistence echo failed type=%s", type(error).__name__)
     for item in parse_history(payload):
-        channel = channel_of(item["phone_number_id"])
-        if channel is None:
-            result["ignored"] += 1
-            continue
-        if stage_chunk(settings, channel["tenant_id"], channel["channel_id"], item) == "staged":
-            result["history_chunks"] += 1
-    logger.info("coexistence webhook echoes=%s history_chunks=%s contacts=%s ignored=%s",
-                result["echoes"], result["history_chunks"], result["contacts"], result["ignored"])
+        try:
+            channel = channel_of(item["phone_number_id"])
+            if channel is None:
+                result["ignored"] += 1
+            elif stage_chunk(settings, channel["tenant_id"], channel["channel_id"], item) == "staged":
+                result["history_chunks"] += 1
+        except Exception as error:  # noqa: BLE001
+            failures += 1
+            logger.error("Coexistence history failed type=%s", type(error).__name__)
+    for update in parse_account_updates(payload):
+        try:
+            if handle_account_update(settings, update):
+                result["account_updates"] += 1
+            else:
+                result["ignored"] += 1
+        except Exception as error:  # noqa: BLE001
+            failures += 1
+            logger.error("Coexistence account_update failed type=%s", type(error).__name__)
+    logger.info("coexistence webhook echoes=%s history_chunks=%s contacts=%s account_updates=%s "
+                "ignored=%s", result["echoes"], result["history_chunks"], result["contacts"],
+                result["account_updates"], result["ignored"])
+    if failures:
+        raise CoexistenceError(f"{failures} change(s) not stored")
     return result
+
+
+# --------------------------------------------------------------------------- account_update
+def handle_account_update(settings: Settings, update: dict[str, Any]) -> bool:
+    """Apply one account_update. True when it changed a coexistence channel's state; False when it
+    was acknowledged on purpose (an event we do not act on, an account that is not a coexistence
+    account of any tenant). Only the event name is logged."""
+    event = update["event"]
+    if event not in DISCONNECT_EVENTS and event != RECONNECT_EVENT:
+        logger.info("WhatsApp account_update acknowledged event=%s", event)
+        return False
+    if update["waba_id"] is None:
+        return False
+    applied = False
+    for channel in resolve_channels_by_waba(settings, update["waba_id"]):
+        set_connection_state(settings, channel["tenant_id"], channel["channel_id"], update)
+        applied = True
+    logger.info("WhatsApp account_update event=%s applied=%s", event, applied)
+    return applied
+
+
+def set_connection_state(settings: Settings, tenant_id: str, channel_id: str,
+                         update: dict[str, Any]) -> None:
+    """Mark a channel disconnected (reason kept, sends stop) or reconnected (state cleared)."""
+    event = update["event"]
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        _ensure_import_row(cursor, channel_id)
+        cursor.execute(
+            "select disconnected_at is not null from public.whatsapp_history_imports "
+            "where channel_id = %s and tenant_id = app.current_tenant_id() for update",
+            (channel_id,))
+        was_disconnected = bool(cursor.fetchone()[0])
+        if event in DISCONNECT_EVENTS:
+            cursor.execute(
+                "update public.whatsapp_history_imports set "
+                "disconnected_at = coalesce(disconnected_at, now()), disconnect_event = %s, "
+                "disconnect_reason = coalesce(%s, disconnect_reason), "
+                "disconnect_initiated_by = coalesce(%s, disconnect_initiated_by), "
+                "updated_at = now() where channel_id = %s and tenant_id = app.current_tenant_id()",
+                (event, update["reason"], update["initiated_by"], channel_id))
+            action = None if was_disconnected else "whatsapp_coexistence.disconnected"
+        else:
+            cursor.execute(
+                "update public.whatsapp_history_imports set disconnected_at = null, "
+                "disconnect_event = null, disconnect_reason = null, disconnect_initiated_by = null, "
+                "updated_at = now() where channel_id = %s and tenant_id = app.current_tenant_id()",
+                (channel_id,))
+            action = "whatsapp_coexistence.reconnected" if was_disconnected else None
+        if action:
+            from psycopg.types.json import Jsonb  # noqa: PLC0415
+
+            cursor.execute(
+                "insert into public.audit_log (tenant_id, actor_user_id, actor_type, action, "
+                "entity_type, entity_id, metadata) values (app.current_tenant_id(), null, "
+                "'system', %s, 'whatsapp_channel', %s, %s)",
+                (action, channel_id, Jsonb({"event": event, "reason": update["reason"],
+                                            "initiated_by": update["initiated_by"]})))
+
+
+def is_disconnected(settings: Settings, tenant_id: str, phone_number_id: str) -> bool:
+    """True while the Business-app link of this number is marked disconnected. Used as a send guard,
+    so it is cheap and answers False before migration 0070 exists."""
+    try:
+        with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+            cursor.execute(
+                "select 1 from public.whatsapp_history_imports h join public.tenant_channels c "
+                "on c.id = h.channel_id and c.tenant_id = h.tenant_id "
+                "where h.tenant_id = app.current_tenant_id() and c.phone_number_id = %s "
+                "and h.disconnected_at is not null limit 1", (phone_number_id,))
+            return cursor.fetchone() is not None
+    except Exception as error:  # noqa: BLE001
+        if getattr(error, "sqlstate", None) in ("42P01", "42703"):
+            return False
+        raise
+
+
+def disconnect_text(row: dict[str, Any]) -> str | None:
+    """The owner-facing sentence for a disconnected channel (None when connected)."""
+    if not row.get("disconnected_at"):
+        return None
+    reason = DISCONNECT_REASONS.get(row.get("disconnect_reason") or "")
+    if reason is None:
+        reason = ("The number was removed from the WhatsApp Business account."
+                  if row.get("disconnect_event") == "ACCOUNT_OFFBOARDED"
+                  else DISCONNECT_REASONS["OTHER"])
+    return reason
+
+
+# --------------------------------------------------------------------------- sync requests
+def _sync_fix(error: str | None) -> str:
+    if error == "window_expired":
+        return ("Meta only accepts this within 24 hours of connecting. In the WhatsApp Business "
+                "app disconnect the number (Settings > Account > Business Platform), then connect "
+                "it again here.")
+    return ("Open the WhatsApp Business app on your phone and make sure it is up to date, then press "
+            "Request again (within 24 hours of connecting). If more than 24 hours have passed, "
+            "disconnect the number in the app and connect it again.")
+
+
+def _sync_request(settings: Settings, tenant_id: str, channel_id: str, token: str,
+                  phone_number_id: str, which: str, sync_type: str, *, retry: bool) -> str:
+    """One once-only smb_app_data call. ``requested`` / ``failed`` / ``skipped``.
+
+    The row is moved to 'requesting' BEFORE the call, in the same transaction that checks it, so two
+    workers cannot both call and a crash can never cause a second automatic call. Only an explicit
+    owner retry may call again, and only after a recorded failure."""
+    col = f"{which}_sync"
+    allowed = f"{col}_status = 'failed'" if retry else f"{col}_status is null"
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        _ensure_import_row(cursor, channel_id)
+        cursor.execute(
+            f"select created_at < now() - make_interval(hours => %s), {col}_status "  # noqa: S608
+            "from public.whatsapp_history_imports where channel_id = %s "
+            "and tenant_id = app.current_tenant_id() for update", (SYNC_WINDOW_HOURS, channel_id))
+        expired, status = cursor.fetchone()
+        if (status != "failed") if retry else (status is not None):
+            return "skipped"
+        if expired:
+            cursor.execute(
+                f"update public.whatsapp_history_imports set {col}_status = 'failed', "  # noqa: S608
+                f"{col}_error = 'window_expired', {col}_at = now(), updated_at = now() "
+                "where channel_id = %s and tenant_id = app.current_tenant_id()", (channel_id,))
+            return "failed"
+        cursor.execute(
+            f"update public.whatsapp_history_imports set {col}_status = 'requesting', "  # noqa: S608
+            f"{col}_error = null, {col}_request_id = null, {col}_at = now(), updated_at = now() "
+            f"where channel_id = %s and tenant_id = app.current_tenant_id() and {allowed}",
+            (channel_id,))
+        if cursor.rowcount != 1:
+            return "skipped"
+    try:
+        request_id = meta_graph.request_smb_app_data(
+            settings.whatsapp_graph_api_version, token, phone_number_id, sync_type)
+        outcome, error = "requested", None
+    except meta_graph.MetaGraphError as failure:
+        request_id, outcome, error = None, "failed", f"meta:{failure.code_label}"[:100]
+    except Exception as failure:  # noqa: BLE001 - recorded, never raised into the signup
+        request_id, outcome, error = None, "failed", f"error:{type(failure).__name__}"[:100]
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        cursor.execute(
+            f"update public.whatsapp_history_imports set {col}_status = %s, "  # noqa: S608
+            f"{col}_request_id = %s, {col}_error = %s, {col}_at = now(), updated_at = now() "
+            "where channel_id = %s and tenant_id = app.current_tenant_id()",
+            (outcome, request_id, error, channel_id))
+    logger.info("WhatsApp smb_app_data sync=%s outcome=%s", sync_type, outcome)
+    return outcome
+
+
+def request_syncs(settings: Settings, tenant_id: str, channel_id: str, token: str,
+                  phone_number_id: str, *, retry: bool = False) -> dict[str, str]:
+    """Ask Meta to start the contacts sync and then the history sync for a coexistence number.
+
+    Idempotent and once-only per sync type (see :func:`_sync_request`); called when the signup
+    reaches ready (``retry=False``: a sync that already has any status is left alone) and by the
+    owner's "Request again" button (``retry=True``: only syncs recorded as failed are called).
+    Never raises: a failure is recorded and shown on the connection page."""
+    outcomes: dict[str, str] = {}
+    for which, sync_type in SYNC_CALLS:
+        try:
+            outcomes[which] = _sync_request(settings, tenant_id, channel_id, token, phone_number_id,
+                                            which, sync_type, retry=retry)
+        except Exception as error:  # noqa: BLE001
+            logger.error("WhatsApp smb_app_data bookkeeping failed type=%s", type(error).__name__)
+            outcomes[which] = "error"
+    return outcomes
 
 
 def record_echo(settings: Settings, tenant_id: str, channel_id: str, echo: dict[str, Any]) -> str:
@@ -351,14 +656,14 @@ def _set_status(settings: Settings, tenant_id: str, channel_id: str, status: str
 
 
 def _dump_threads(threads: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [{"customer_key": t["customer_key"],
+    return [{"customer_key": t["customer_key"], "bsuid": t.get("bsuid"),
              "messages": [{**m, "at": m["at"].isoformat()} for m in t["messages"]]} for t in threads]
 
 
 def _load_threads(raw: Any) -> list[dict[str, Any]]:
     out = []
     for t in raw if isinstance(raw, list) else []:
-        out.append({"customer_key": t["customer_key"],
+        out.append({"customer_key": t["customer_key"], "bsuid": t.get("bsuid"),
                     "messages": [{**m, "at": datetime.fromisoformat(m["at"])}
                                  for m in t["messages"]]})
     return out
@@ -511,7 +816,7 @@ def _import_thread(settings: Settings, tenant_id: str, channel_id: str,
     first_at, last_at = messages[0]["at"], messages[-1]["at"]
     stored = 0
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
-        customer_id = _customer(cursor, thread["customer_key"], first_at, last_at)
+        customer_id = _customer(cursor, thread["customer_key"], thread.get("bsuid"), first_at, last_at)
         cursor.execute(
             "select id from public.conversations where tenant_id = app.current_tenant_id() "
             "and customer_id = %s and channel_id = %s and status = 'open' "
@@ -546,9 +851,18 @@ def _import_thread(settings: Settings, tenant_id: str, channel_id: str,
     return stored
 
 
-def _customer(cursor: Any, key: str, first_at: datetime, last_at: datetime) -> str:
-    """The thread's customer, created if needed WITHOUT touching an existing customer's dates."""
+def _customer(cursor: Any, key: str, bsuid: str | None, first_at: datetime,
+              last_at: datetime) -> str:
+    """The thread's customer, created if needed WITHOUT touching an existing customer's dates.
+
+    ``key`` is the phone number, or the BSUID when Meta gave no number. When the thread carries both
+    (``bsuid`` set) the pair is linked the way a live message links it (0064 aliases)."""
     aliases = identity_service.available(cursor)
+    link = {"phone": key, "bsuid": bsuid} if (bsuid and aliases) else None
+    if link:
+        found_id, _wa = identity_service.resolve(cursor, key, link)
+        if found_id:
+            return found_id
     found = identity_service.customer_for(cursor, key) if aliases else None
     if found is None:
         cursor.execute("select id from public.customers where tenant_id = app.current_tenant_id() "
@@ -566,27 +880,69 @@ def _customer(cursor: Any, key: str, first_at: datetime, last_at: datetime) -> s
         (key, first_at, last_at, last_at))
     customer_id = str(cursor.fetchone()[0])
     if aliases:
-        identity_service.record_new_customer(cursor, customer_id, key, None)
+        identity_service.record_new_customer(cursor, customer_id, key, link)
     return customer_id
 
 
 # --------------------------------------------------------------------------- reads (pages)
+_STATUS_COLUMNS = ("channel_id", "status", "chunks_received", "message_count", "first_message_at",
+                   "last_message_at", "updated_at", "contacts_sync_status", "contacts_sync_request_id",
+                   "contacts_sync_error", "contacts_sync_at", "history_sync_status",
+                   "history_sync_request_id", "history_sync_error", "history_sync_at",
+                   "disconnected_at", "disconnect_event", "disconnect_reason",
+                   "disconnect_initiated_by", "created_at")
+
+
 def import_status(settings: Settings, tenant_id: str) -> list[dict[str, Any]]:
-    """Import records of the tenant's channels (empty before migration 0070)."""
+    """Import, sync and connection records of the tenant's channels (empty before migration 0070).
+    Each row also carries ``disconnect_text`` and ``sync_problems`` (what failed and how to fix it)."""
     try:
         with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
             cursor.execute(
-                "select h.channel_id, h.status, h.chunks_received, h.message_count, "
-                "h.first_message_at, h.last_message_at, h.updated_at "
+                "select " + ", ".join(f"h.{c}" for c in _STATUS_COLUMNS) + " "  # noqa: S608
                 "from public.whatsapp_history_imports h "
                 "where h.tenant_id = app.current_tenant_id() order by h.created_at")
-            names = ("channel_id", "status", "chunks_received", "message_count",
-                     "first_message_at", "last_message_at", "updated_at")
-            return [dict(zip(names, row, strict=True)) for row in cursor.fetchall()]
+            rows = [dict(zip(_STATUS_COLUMNS, row, strict=True)) for row in cursor.fetchall()]
     except Exception as error:  # noqa: BLE001
         if getattr(error, "sqlstate", None) in ("42P01", "42703"):
             return []
         raise
+    now = datetime.now(timezone.utc)
+    for row in rows:
+        row["disconnect_text"] = disconnect_text(row)
+        row["sync_problems"] = _sync_problems(row, now)
+    return rows
+
+
+def _sync_problems(row: dict[str, Any], now: datetime) -> list[dict[str, Any]]:
+    labels = {"contacts": "Contacts sync", "history": "Chat history sync"}
+    problems = []
+    for which, _type in SYNC_CALLS:
+        status, error = row.get(f"{which}_sync_status"), row.get(f"{which}_sync_error")
+        at = row.get(f"{which}_sync_at")
+        if status == "failed":
+            problems.append({"which": which, "label": labels[which], "error": error,
+                             "fix": _sync_fix(error), "retry": error != "window_expired"})
+        elif status == "requesting" and at and (now - at).total_seconds() > SYNC_STALE_MINUTES * 60:
+            # The call may or may not have reached Meta. It is never repeated automatically.
+            problems.append({"which": which, "label": labels[which], "error": "unknown_outcome",
+                             "fix": _sync_fix(None), "retry": True})
+    return problems
+
+
+def retry_failed_syncs(settings: Settings, tenant_id: str, channel_id: str,
+                       token: str, phone_number_id: str) -> dict[str, str]:
+    """The owner's explicit "Request again": calls only the syncs recorded as failed (or stuck)."""
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        cursor.execute(
+            "update public.whatsapp_history_imports set "
+            "contacts_sync_status = case when contacts_sync_status = 'requesting' and contacts_sync_at "
+            "< now() - make_interval(mins => %s) then 'failed' else contacts_sync_status end, "
+            "history_sync_status = case when history_sync_status = 'requesting' and history_sync_at "
+            "< now() - make_interval(mins => %s) then 'failed' else history_sync_status end "
+            "where channel_id = %s and tenant_id = app.current_tenant_id()",
+            (SYNC_STALE_MINUTES, SYNC_STALE_MINUTES, channel_id))
+    return request_syncs(settings, tenant_id, channel_id, token, phone_number_id, retry=True)
 
 
 IMPORT_LABELS = {
@@ -595,4 +951,10 @@ IMPORT_LABELS = {
     "complete": "Imported",
     "declined": "You chose not to share past chats",
     "failed": "Import failed",
+}
+
+SYNC_LABELS = {
+    "requesting": "Requesting from Meta",
+    "requested": "Requested. Meta is sending it",
+    "failed": "Could not be requested",
 }

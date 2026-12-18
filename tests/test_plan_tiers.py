@@ -358,7 +358,7 @@ OPEN_ENDPOINTS = [
         "inbox_reply", "inbox_set_attention", "inbox_set_mode", "inbox_template",
         "inbox_template_send", "inbox_updates", "insights_feedback", "insights_feedback_prompt",
         "response_times", "settings", "tenant_home", "whatsapp_connect",
-        "whatsapp_connect_complete", "whatsapp_connect_resume", "whatsapp_connect_start")
+        "whatsapp_connect_complete", "whatsapp_connect_resume", "whatsapp_connect_start", "whatsapp_sync_retry")
 ]
 
 

@@ -5,7 +5,7 @@ https://developers.facebook.com/documentation/business-messaging/whatsapp/embedd
 (page dated 7 Dec 2026, read 18 Dec 2026). Section names below are Meta's headings, so the report can cite
 them. All values are placeholders; real examples were left out on purpose.
 
-## Gaps found in T1041 against this page (fix these)
+## Gaps found in T1041 against this page (all five fixed in T1043; see docs/WHATSAPP_COEXISTENCE.md)
 
 1. **Embedded Signup v5 turns coexistence ON by default** ("Step 2: Customize Embedded Signup").
    `embedded_signup.py` uses `ES_VERSION = "v5"`, so `featureType` does nothing, and with
