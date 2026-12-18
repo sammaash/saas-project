@@ -194,12 +194,13 @@ class EchoTests(CoexistenceBase):
         self.assertEqual((mode, events), ("human", 1))
 
     def test_echo_is_never_answered_or_treated_as_a_customer_message(self):
+        events = "select count(*) from public.whatsapp_webhook_events where tenant_id = %s"
+        events_before = self.rows(events, (TENANT_ONE_ID,))[0][0]   # other suites may leave rows
         self.post(echo_payload(TENANT_ONE_PHONE_NUMBER_ID, "wamid.echo-2", CUSTOMER_A))
         self.assertEqual(self.provider.requests, [])
         self.assertEqual(self.rows("select count(*) from public.messages where tenant_id = %s "
                                    "and direction = 'inbound'", (TENANT_ONE_ID,))[0][0], 0)
-        self.assertEqual(self.rows("select count(*) from public.whatsapp_webhook_events "
-                                   "where tenant_id = %s", (TENANT_ONE_ID,))[0][0], 0)
+        self.assertEqual(self.rows(events, (TENANT_ONE_ID,))[0][0], events_before)
 
     def test_echo_resend_adds_nothing(self):
         payload = echo_payload(TENANT_ONE_PHONE_NUMBER_ID, "wamid.echo-3", CUSTOMER_A)
