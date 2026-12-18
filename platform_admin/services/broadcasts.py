@@ -628,6 +628,7 @@ def report(settings: Settings, tenant_id: str, broadcast_id: str) -> dict[str, A
             "  and m.tenant_id = r.tenant_id "
             "where r.broadcast_id = %s and r.tenant_id = app.current_tenant_id() "
             "and r.status = 'sent' and m.direction = 'inbound' "
+            "and (m.payload ->> 'imported_from') is distinct from 'history' "
             "and m.created_at > r.sent_at and m.created_at < r.sent_at + interval '7 days'",
             (broadcast_id,))
         replied = cursor.fetchone()[0]

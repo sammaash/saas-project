@@ -439,6 +439,7 @@ def last_inbound_at(cursor: Any, customer_id: str, channel_id: str) -> datetime 
         "select max(m.created_at) from public.messages m "
         "join public.conversations c on c.id = m.conversation_id and c.tenant_id = m.tenant_id "
         "where m.tenant_id = app.current_tenant_id() and m.direction = 'inbound' "
+        "and (m.payload ->> 'imported_from') is distinct from 'history' "
         "and c.customer_id = %s and c.channel_id = %s", (customer_id, channel_id))
     return cursor.fetchone()[0]
 
