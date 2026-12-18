@@ -132,7 +132,8 @@ class StarterCase(SaasDatabaseTestCase):
             cursor.execute("delete from public.whatsapp_templates where tenant_id in (%s, %s) and "
                            "created_at >= %s", (TENANT_ONE_ID, TENANT_TWO_ID, self.started_at))
             cursor.execute("delete from public.audit_log where tenant_id in (%s, %s) and created_at >= %s "
-                           "and action like 'whatsapp_signup.%%'",
+                           "and (action like 'whatsapp_signup.%%' or action in "
+                           "('channel.created', 'credential.stored'))",
                            (TENANT_ONE_ID, TENANT_TWO_ID, self.started_at))
             cursor.execute("delete from public.channel_credentials where channel_id in "
                            "(select id from public.tenant_channels where waba_id in (%s, %s, %s))",
@@ -300,10 +301,7 @@ class SetupActionTests(StarterCase):
         self.assertEqual((self.meta.created, self.templates_for()), ([], []))
 
     def test_a_business_without_a_whatsapp_account_is_refused(self):
-        with as_superuser() as cursor:
-            cursor.execute("update public.tenant_channels set status = 'disabled' where id = %s",
-                           (self.channel_id,))
-        with self.assertRaises(ServiceError) as caught:
+        with patch.object(mt, "channels", return_value=[]), self.assertRaises(ServiceError) as caught:
             self.setup()
         self.assertEqual(caught.exception.status, 409)
         self.assertEqual(self.meta.created, [])
