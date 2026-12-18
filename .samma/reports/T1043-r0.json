@@ -22,7 +22,8 @@
     "tests/test_plan_tiers.py",
     "docs/WHATSAPP_COEXISTENCE.md",
     "docs/meta/COEXISTENCE_META_REFERENCE.md",
-    ".samma/screenshots/T1043/"
+    ".samma/screenshots/T1043/",
+    ".samma/reports/T1043-r0.json"
   ],
   "tests": [
     {
