@@ -39,7 +39,7 @@ except ImportError:  # discovery inside the tests directory
     from test_meta_embedded_signup import ENV as SIGNUP_ENV  # type: ignore[no-redef]
     from test_platform_admin_app import PASSWORD, DashboardTestCase  # type: ignore[no-redef]
 
-SECRET = "app-secret"
+WEBHOOK_SIGNING_VALUE = "test-signing-value"
 FLAG = {"WHATSAPP_COEXISTENCE_ENABLED": "1"}
 CUSTOMER_A = "254700000101"
 CUSTOMER_B = "254700000102"
@@ -50,7 +50,7 @@ T0 = 1_790_000_000  # a fixed instant in 2026
 def _settings() -> Settings:
     return Settings(secret_key="s" * 40, cookie_secure=False,
                     app_database_url=app_backend_test_url(), whatsapp_verify_token="verify-me",
-                    whatsapp_app_secret=SECRET)
+                    whatsapp_app_secret=WEBHOOK_SIGNING_VALUE)
 
 
 def _wrap(field: str, value: dict) -> dict:
@@ -130,7 +130,7 @@ class CoexistenceBase(SaasDatabaseTestCase):
                                "and requested_mode = 'business_app'", (tenant,))
         conn.close()
 
-    def post(self, payload: dict, secret: str = SECRET):
+    def post(self, payload: dict, secret: str = WEBHOOK_SIGNING_VALUE):
         body = json.dumps(payload).encode()
         signature = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
         return self.client.post("/webhooks/whatsapp", data=body, headers={
