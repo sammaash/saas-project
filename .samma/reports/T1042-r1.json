@@ -1,0 +1,39 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1042",
+  "revision": 1,
+  "status": "completed",
+  "summary": "Revision 1 fixes the failing CI job 'isolation-tests'. The only failure in the full run (4656 tests) was tests/test_lead_qualification.py::test_scores_come_from_records_and_are_stored_with_reasons, which is unrelated to starter templates. The test built its 'needed by' date from the UTC date, but the lead scorer counts days in the tenant's timezone (Africa/Nairobi, UTC+3). CI ran at about 23:15 UTC, when it was already the next day in Nairobi, so the scorer said 'in 1 day' instead of 'in 2 days'. The test now builds the date in the same timezone. No product code changed in this revision; the r0 feature work is unchanged.",
+  "changes": [
+    "tests/test_lead_qualification.py"
+  ],
+  "tests": [
+    {
+      "command": "python -m unittest tests.test_lead_qualification tests.test_starter_templates tests.test_saas_starter_templates_isolation",
+      "passed": true,
+      "summary": "123 tests OK (local PostgreSQL 16, migrations applied)",
+      "output_tail": "Ran 123 tests in 10.267s\nOK"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p \"test_platform_admin_*.py\"",
+      "passed": true,
+      "summary": "228 tests OK",
+      "output_tail": "Ran 228 tests in 35.282s\nOK"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p \"test_saas_*.py\"",
+      "passed": false,
+      "summary": "282 run; 4 errors, all in the migration-runner tests, which need PostgreSQL 16/17/18 clusters and database names that this sandbox lacks (same as r0). Isolation tests pass.",
+      "output_tail": "Ran 282 tests in 3.106s\nFAILED (errors=4)"
+    }
+  ],
+  "findings_addressed": [
+    {
+      "title": "CI failure: isolation-tests",
+      "action": "fixed",
+      "reason": "Time-of-day flake in test_lead_qualification (UTC date vs tenant timezone); test now uses the tenant timezone. The full 4656-test run had no other failure."
+    }
+  ],
+  "blocked_reason": "",
+  "notes": "The full repository suite was not re-run here (about 19 minutes in CI); CI must confirm it. The 4 migration-runner errors in the saas_* run are environmental in this sandbox and passed in CI. The same UTC-versus-tenant-date pattern may exist in other tests that run near midnight UTC; I did not search for it. No migration."
+}
