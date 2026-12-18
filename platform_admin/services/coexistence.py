@@ -20,11 +20,15 @@ coexistence signup connected, so a payload for any other phone_number_id lands n
 
 No message text, name or phone number is ever logged.
 
-Processing model: the webhook did not defer inbound work before this change (it handles each
-delivery in the request), so none is deferred here either; no new worker or queue was added. A
-history chunk is written one thread per short transaction, idempotently (``on conflict do
-nothing``), under a time budget. If the budget runs out the request fails with 503 and Meta
-redelivers; the redelivery skips what is already stored and continues.
+Processing model: echoes and app-state syncs are cheap and handled in the request. History chunks
+are NOT imported in the request: the webhook validates the delivery, stores each chunk in the durable
+staging table ``public.whatsapp_history_chunks`` (idempotent on the chunk key, so a redelivery adds
+nothing), marks the import 'receiving' and answers 200 at once. A background loop in the web process
+(``history_import_pump``, the same pattern as ``broadcast_pump`` / ``automation_pump``; no new
+dependency) claims staged chunks under ``for update skip locked`` and imports them one thread per
+short transaction, idempotently (``on conflict do nothing``), then empties the staged text. A crash
+leaves the claim to expire and the chunk is retried; a chunk that keeps failing marks the import
+'failed'. The import status becomes 'complete' only when the final chunk has been imported.
 """
 
 from __future__ import annotations
@@ -52,8 +56,12 @@ FIELDS = (ECHO_FIELD, HISTORY_FIELD, STATE_SYNC_FIELD)
 
 #: Meta's "the business declined to share its history" error code on the history webhook.
 DECLINED_ERROR_CODE = 2593109
-#: Seconds one request may spend importing before it asks Meta to redeliver (503).
+#: Seconds one worker pass may keep claiming chunks before it lets the loop sleep.
 BUDGET_SECONDS = 20.0
+#: A claim older than this (a worker that died) is taken over.
+CLAIM_EXPIRES_MINUTES = 10
+#: A chunk that failed this many times marks the import 'failed' and stops being retried.
+MAX_ATTEMPTS = 5
 #: Rows per statement batch.
 BATCH = 500
 #: Longest stored text (the same bound the live inbound path uses).
@@ -83,10 +91,6 @@ _STORED_TYPE = {"image": "image", "video": "video", "audio": "audio", "voice": "
 #: SQL fragment (alias ``m`` = public.messages) true for every message that is NOT imported history.
 #: It reads the payload marker rather than the 0070 column so a database without 0070 still works.
 NOT_IMPORTED_SQL = "(m.payload ->> 'imported_from') is distinct from 'history'"
-
-
-class BudgetExceeded(Exception):
-    """The request ran out of time; Meta redelivers and the import continues."""
 
 
 def enabled(environ: dict[str, str] | None = None) -> bool:
@@ -243,8 +247,7 @@ def resolve_channel(settings: Settings, phone_number_id: str) -> dict[str, Any] 
 # --------------------------------------------------------------------------- handling
 def handle(settings: Settings, payload: Any) -> dict[str, int]:
     """Apply every coexistence field of one delivery. Returns counts only (safe to log)."""
-    result = {"echoes": 0, "history_messages": 0, "contacts": 0, "ignored": 0}
-    started = time.monotonic()
+    result = {"echoes": 0, "history_chunks": 0, "contacts": 0, "ignored": 0}
     channels: dict[str, dict[str, Any] | None] = {}
 
     def channel_of(phone_number_id: str) -> dict[str, Any] | None:
@@ -265,10 +268,10 @@ def handle(settings: Settings, payload: Any) -> dict[str, int]:
         if channel is None:
             result["ignored"] += 1
             continue
-        result["history_messages"] += import_chunk(
-            settings, channel["tenant_id"], channel["channel_id"], item, started)
-    logger.info("coexistence webhook echoes=%s history_messages=%s contacts=%s ignored=%s",
-                result["echoes"], result["history_messages"], result["contacts"], result["ignored"])
+        if stage_chunk(settings, channel["tenant_id"], channel["channel_id"], item) == "staged":
+            result["history_chunks"] += 1
+    logger.info("coexistence webhook echoes=%s history_chunks=%s contacts=%s ignored=%s",
+                result["echoes"], result["history_chunks"], result["contacts"], result["ignored"])
     return result
 
 
@@ -347,24 +350,126 @@ def _set_status(settings: Settings, tenant_id: str, channel_id: str, status: str
             (status, channel_id, status))
 
 
-def import_chunk(settings: Settings, tenant_id: str, channel_id: str, item: dict[str, Any],
-                 started: float) -> int:
-    """Store one history chunk. Returns the number of NEW messages stored (0 for a resend)."""
+def _dump_threads(threads: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{"customer_key": t["customer_key"],
+             "messages": [{**m, "at": m["at"].isoformat()} for m in t["messages"]]} for t in threads]
+
+
+def _load_threads(raw: Any) -> list[dict[str, Any]]:
+    out = []
+    for t in raw if isinstance(raw, list) else []:
+        out.append({"customer_key": t["customer_key"],
+                    "messages": [{**m, "at": datetime.fromisoformat(m["at"])}
+                                 for m in t["messages"]]})
+    return out
+
+
+def stage_chunk(settings: Settings, tenant_id: str, channel_id: str, item: dict[str, Any]) -> str:
+    """What the webhook does with a history entry: ``declined``/``failed`` are recorded at once, a
+    chunk is stored in the staging table (``staged``, or ``duplicate`` for a resend). Cheap by design."""
+    if item["outcome"] in ("declined", "failed"):
+        _set_status(settings, tenant_id, channel_id, item["outcome"])
+        return item["outcome"]
+    from psycopg.types.json import Jsonb  # noqa: PLC0415
+
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        _ensure_import_row(cursor, channel_id)
+        cursor.execute(
+            "insert into public.whatsapp_history_chunks (tenant_id, channel_id, chunk_key, progress, "
+            "threads) values (app.current_tenant_id(), %s, %s, %s, %s) "
+            "on conflict (tenant_id, channel_id, chunk_key) do nothing",
+            (channel_id, item["chunk"], item["progress"], Jsonb(_dump_threads(item["threads"]))))
+        staged = cursor.rowcount > 0
+        cursor.execute(
+            "update public.whatsapp_history_imports set status = 'receiving', updated_at = now() "
+            "where channel_id = %s and tenant_id = app.current_tenant_id() and status = 'pending'",
+            (channel_id,))
+    return "staged" if staged else "duplicate"
+
+
+def due_tenants(settings: Settings) -> list[str]:
+    """Tenants with a staged chunk to import (definer function from migration 0070)."""
+    try:
+        with connect(settings.app_database_url) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute("select * from app.whatsapp_history_chunk_tenants()")
+                return [str(r[0]) for r in cursor.fetchall() if r[0] is not None]
+    except Exception as error:  # noqa: BLE001
+        if getattr(error, "sqlstate", None) in ("42883", "42P01"):
+            return []
+        raise
+
+
+def _claim(settings: Settings, tenant_id: str) -> dict[str, Any] | None:
+    """Claim the oldest unprocessed chunk of the tenant, or None. A chunk that has failed too often
+    is retired and its import marked 'failed'."""
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        cursor.execute(
+            "select channel_id, chunk_key, progress, threads, attempts "
+            "from public.whatsapp_history_chunks where tenant_id = app.current_tenant_id() "
+            "and processed_at is null and (claimed_at is null or claimed_at < now() - "
+            "make_interval(mins => %s)) order by created_at, chunk_key limit 1 "
+            "for update skip locked", (CLAIM_EXPIRES_MINUTES,))
+        row = cursor.fetchone()
+        if row is None:
+            return None
+        channel_id, chunk_key, progress, threads, attempts = row
+        if attempts >= MAX_ATTEMPTS:
+            cursor.execute(
+                "update public.whatsapp_history_chunks set processed_at = now(), threads = '[]'::jsonb "
+                "where channel_id = %s and chunk_key = %s and tenant_id = app.current_tenant_id()",
+                (channel_id, chunk_key))
+            cursor.execute(
+                "update public.whatsapp_history_imports set status = 'failed', updated_at = now() "
+                "where channel_id = %s and tenant_id = app.current_tenant_id() "
+                "and status <> 'declined'", (channel_id,))
+            return {"retired": True}
+        cursor.execute(
+            "update public.whatsapp_history_chunks set claimed_at = now(), attempts = attempts + 1 "
+            "where channel_id = %s and chunk_key = %s and tenant_id = app.current_tenant_id()",
+            (channel_id, chunk_key))
+    return {"channel_id": str(channel_id), "chunk": chunk_key, "progress": progress,
+            "threads": _load_threads(threads)}
+
+
+def process_pending(settings: Settings, budget: float = BUDGET_SECONDS) -> int:
+    """One worker pass: import staged chunks (oldest first, every tenant) until none is left or the
+    time budget is spent. Returns the number of NEW messages stored. Never raises for one bad chunk."""
+    started = time.monotonic()
+    stored = 0
+    for tenant_id in due_tenants(settings):
+        while time.monotonic() - started < budget:
+            try:
+                claim = _claim(settings, tenant_id)
+                if claim is None:
+                    break
+                if claim.get("retired"):
+                    continue
+                stored += import_chunk(settings, tenant_id, claim["channel_id"], claim)
+                with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+                    cursor.execute(
+                        "update public.whatsapp_history_chunks set processed_at = now(), "
+                        "threads = '[]'::jsonb where channel_id = %s and chunk_key = %s "
+                        "and tenant_id = app.current_tenant_id()",
+                        (claim["channel_id"], claim["chunk"]))
+            except Exception as error:  # noqa: BLE001 - the claim expires and the chunk is retried
+                logger.error("History chunk import failed type=%s", type(error).__name__)
+                break
+    return stored
+
+
+def import_chunk(settings: Settings, tenant_id: str, channel_id: str, item: dict[str, Any]) -> int:
+    """Store one staged history chunk. Returns the number of NEW messages stored (0 for a resend)."""
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
         _ensure_import_row(cursor, channel_id)
         cursor.execute("select chunk_keys, status from public.whatsapp_history_imports "
                        "where channel_id = %s and tenant_id = app.current_tenant_id() for update",
                        (channel_id,))
         seen, status = cursor.fetchone()
-    if item["outcome"] in ("declined", "failed"):
-        _set_status(settings, tenant_id, channel_id, item["outcome"])
-        return 0
     if item["chunk"] in (seen or []) and status in ("receiving", "complete"):
-        return 0  # a resend of a chunk that was stored completely
+        return 0  # a chunk that was already imported completely
     stored = 0
     for thread in item["threads"]:
-        if time.monotonic() - started > BUDGET_SECONDS:
-            raise BudgetExceeded()
         stored += _import_thread(settings, tenant_id, channel_id, thread)
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
         cursor.execute(
@@ -372,7 +477,16 @@ def import_chunk(settings: Settings, tenant_id: str, channel_id: str, item: dict
             "where tenant_id = app.current_tenant_id() and channel_id = %s "
             "and imported_from = 'history'", (channel_id,))
         count, first, last = cursor.fetchone()
-        final = item["progress"] is not None and item["progress"] >= 100
+        # Complete once a chunk that reports 100% has been imported and no other chunk is still
+        # waiting (the in-flight chunk's own row is still unprocessed, so it is excluded).
+        cursor.execute(
+            "select exists (select 1 from public.whatsapp_history_chunks where channel_id = %s "
+            "and tenant_id = app.current_tenant_id() and progress >= 100 and "
+            "(processed_at is not null or chunk_key = %s)) and not exists (select 1 from "
+            "public.whatsapp_history_chunks where channel_id = %s and tenant_id = "
+            "app.current_tenant_id() and processed_at is null and chunk_key <> %s)",
+            (channel_id, item["chunk"], channel_id, item["chunk"]))
+        final = bool(cursor.fetchone()[0])
         cursor.execute(
             "update public.whatsapp_history_imports set "
             "chunk_keys = case when %s = any(chunk_keys) then chunk_keys "

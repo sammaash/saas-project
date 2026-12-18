@@ -173,6 +173,8 @@ TENANT_SCOPED_TABLES: tuple[tuple[str, str], ...] = (
     # Migration 0070: per-channel WhatsApp chat-history import record (backend only: select, insert,
     # update; no DELETE; removed with its channel / tenant by the FK cascade).
     ("whatsapp_history_imports", "tenant_id"),
+    # Migration 0070: staged history chunks waiting for the background importer (same grants).
+    ("whatsapp_history_chunks", "tenant_id"),
 )
 
 # Tables that the `authenticated` dashboard role holds no grant on at all, so a dashboard
@@ -260,6 +262,7 @@ AUTHENTICATED_INACCESSIBLE_TABLES = frozenset(
         "lead_profiles",
         # 0070: app_backend only.
         "whatsapp_history_imports",
+        "whatsapp_history_chunks",
     }
 )
 

@@ -43,10 +43,39 @@ appear in the inbox and conversation, in time order.
 
 ## Processing model
 
-The webhook did not defer inbound work before this change, so none is deferred now: a delivery is
-handled in the request. History is written one thread per short transaction with `on conflict do
-nothing`, under a 20-second budget; past it the request answers 503 and Meta redelivers, and the
-redelivery skips what is stored and continues. No new worker or queue.
+Echoes and contact syncs are cheap and handled in the request. **History chunks are deferred**: the
+webhook validates the delivery, stores each chunk in the staging table `whatsapp_history_chunks`
+(idempotent on `phase:chunk_order`, so a redelivery stages nothing), marks the import `receiving` and
+answers 200 at once. `history_import_pump` (a background thread in the web process, started by
+`railway_app` only when the flag is on; the same pattern as `broadcast_pump` and `automation_pump`, no
+new dependency) claims chunks with `for update skip locked`, imports them one thread per short
+transaction (`on conflict do nothing`), then empties the staged text (`threads = '[]'`) and sets
+`processed_at`. A crashed worker's claim expires after 10 minutes and the chunk is retried; after 5
+failed attempts the chunk is retired and the import is marked `failed`. The import becomes `complete`
+only when a chunk reporting `progress` 100 has been imported and no chunk is still waiting.
+
+## Meta documentation used
+
+Meta's developer site could not be fetched from the build session (the host did not resolve), so the
+pages were NOT read directly. The shapes below were cross-checked against search-result excerpts of
+these Meta pages and of partner guides that quote them, and must still be confirmed by the owner with a
+real test number before the flag is turned on:
+
+* "Onboard WhatsApp Business app users" (Embedded Signup):
+  `developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users`
+  — `featureType: "whatsapp_business_app_onboarding"`; history arrives in chunks that may be delivered out
+  of order (`chunk_order` gives the sequence); `phase` does not say a phase is complete; overall
+  `progress` of 100 means synchronisation is complete.
+* `history` webhook reference (`.../webhooks/reference/history/`): a `history` array whose entries carry
+  `metadata` (`phase`, `chunk_order`, `progress`) and `threads[].messages[]` (`from`, `id`, `timestamp`,
+  `type`); media arrives as a placeholder type.
+* `smb_message_echoes` webhook reference (`.../webhooks/reference/smb_message_echoes`): messages sent
+  from the Business app, with `to` present on echoes.
+* `smb_app_state_sync` webhook reference: contact synchronisation (ignored here).
+
+Not confirmed from a Meta page: the exact declined-history error code. `2593109` comes from a
+third-party issue report; any other error code on a history entry is treated as `failed`, so an unknown
+code never silently imports anything.
 
 ## Platform admin
 

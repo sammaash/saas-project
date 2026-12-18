@@ -123,7 +123,7 @@ class CoexistenceBase(SaasDatabaseTestCase):
         conn = _connect()
         with conn, conn.cursor() as cursor:
             for tenant in (TENANT_ONE_ID, TENANT_TWO_ID):
-                for table in ("whatsapp_history_imports", "messages", "conversation_control_events",
+                for table in ("whatsapp_history_chunks", "whatsapp_history_imports", "messages", "conversation_control_events",
                               "conversations", "customer_identity_aliases", "customers"):
                     cursor.execute(f"delete from public.{table} where tenant_id = %s", (tenant,))
                 cursor.execute("delete from public.whatsapp_signup_sessions where tenant_id = %s "
@@ -135,6 +135,12 @@ class CoexistenceBase(SaasDatabaseTestCase):
         signature = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
         return self.client.post("/webhooks/whatsapp", data=body, headers={
             "Content-Type": "application/json", "X-Hub-Signature-256": f"sha256={signature}"})
+
+    def drain(self) -> int:
+        """Run the background importer once (what history_import_pump does in production)."""
+        from platform_admin.services import coexistence  # noqa: PLC0415
+
+        return coexistence.process_pending(_settings())
 
     def rows(self, sql: str, params: tuple = ()) -> list:
         conn = _connect()
@@ -230,8 +236,58 @@ class HistoryTests(CoexistenceBase):
                         ("wamid.h5", False, T0 - 3900, "Ready tomorrow"))]
 
     def chunk(self, order: int, progress: int, threads: list[dict]):
-        return self.post(history_payload(TENANT_ONE_PHONE_NUMBER_ID, phase=1, chunk=order,
-                                         progress=progress, threads=threads))
+        response = self.post(history_payload(TENANT_ONE_PHONE_NUMBER_ID, phase=1, chunk=order,
+                                             progress=progress, threads=threads))
+        self.drain()
+        return response
+
+    def test_webhook_only_stages_the_chunk_and_answers_200_at_once(self):
+        response = self.post(history_payload(TENANT_ONE_PHONE_NUMBER_ID, phase=1, chunk=1,
+                                             progress=100, threads=self.CHUNK_ONE))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json["coexistence"]["history_chunks"], 1)
+        self.assertEqual(self.messages(), [])                         # nothing imported in the request
+        self.assertEqual(self.import_row()[0], "receiving")
+        self.assertEqual(self.rows("select count(*) from public.whatsapp_history_chunks "
+                                   "where tenant_id = %s and processed_at is null",
+                                   (TENANT_ONE_ID,))[0][0], 1)
+        self.assertEqual(self.drain(), 3)                              # the worker imports it
+        self.assertEqual(len(self.messages()), 3)
+        self.assertEqual(self.import_row()[0], "complete")
+        # the staged text is emptied once imported
+        self.assertEqual(self.rows("select threads::text, processed_at is not null from "
+                                   "public.whatsapp_history_chunks where tenant_id = %s",
+                                   (TENANT_ONE_ID,)), [("[]", True)])
+
+    def test_a_redelivered_chunk_is_not_staged_twice(self):
+        for _ in range(2):
+            self.post(history_payload(TENANT_ONE_PHONE_NUMBER_ID, phase=1, chunk=1, progress=50,
+                                      threads=self.CHUNK_ONE))
+        self.assertEqual(self.rows("select count(*) from public.whatsapp_history_chunks "
+                                   "where tenant_id = %s", (TENANT_ONE_ID,))[0][0], 1)
+
+    def test_complete_waits_until_no_chunk_is_still_staged(self):
+        self.post(history_payload(TENANT_ONE_PHONE_NUMBER_ID, phase=1, chunk=2, progress=100,
+                                  threads=self.CHUNK_TWO))
+        self.post(history_payload(TENANT_ONE_PHONE_NUMBER_ID, phase=1, chunk=1, progress=50,
+                                  threads=self.CHUNK_ONE))
+        self.drain()
+        self.assertEqual(self.import_row()[0], "complete")
+        self.assertEqual(len(self.messages()), 5)
+
+    def test_a_chunk_that_keeps_failing_is_retired_and_the_import_marked_failed(self):
+        from platform_admin.services import coexistence  # noqa: PLC0415
+
+        self.post(history_payload(TENANT_ONE_PHONE_NUMBER_ID, phase=1, chunk=1, progress=100,
+                                  threads=self.CHUNK_ONE))
+        conn = _connect()
+        with conn, conn.cursor() as cursor:
+            cursor.execute("update public.whatsapp_history_chunks set attempts = %s where tenant_id = %s",
+                           (coexistence.MAX_ATTEMPTS, TENANT_ONE_ID))
+        conn.close()
+        self.assertEqual(self.drain(), 0)
+        self.assertEqual(self.import_row()[0], "failed")
+        self.assertEqual(self.messages(), [])
 
     def test_chunks_out_of_order_and_repeated(self):
         self.assertEqual(self.chunk(2, 100, self.CHUNK_TWO).status_code, 200)   # the last one first
@@ -334,6 +390,7 @@ class GuardTests(CoexistenceBase):
             TENANT_ONE_PHONE_NUMBER_ID, phase=1, chunk=1, progress=100,
             threads=[thread(CUSTOMER_A, ("wamid.g1", True, int(time.time()) - 600, "How much is the cake?"),
                             ("wamid.g2", True, int(time.time()) - 500, "STOP"))]))
+        self.drain()
 
     def test_no_ai_reply_no_dispatch_no_usage_no_alert(self):
         self.assertEqual(self.provider.requests, [])
@@ -383,7 +440,10 @@ class IsolationTests(CoexistenceBase):
         self.post(echo_payload(TENANT_TWO_PHONE_NUMBER_ID, "wamid.iso-1", CUSTOMER_A))
         self.post(history_payload(TENANT_TWO_PHONE_NUMBER_ID, phase=1, chunk=1, progress=100,
                                   threads=[thread(CUSTOMER_B, ("wamid.iso-2", True, T0, "Hi"))]))
+        self.drain()
         self.assertEqual(self.messages(TENANT_ONE_ID), [])
+        self.assertEqual(self.rows("select count(*) from public.whatsapp_history_chunks "
+                                   "where tenant_id = %s", (TENANT_ONE_ID,))[0][0], 0)
         self.assertEqual(self.import_row(TENANT_ONE_ID, TENANT_ONE_CHANNEL_ID), None)
         self.assertEqual(len(self.messages(TENANT_TWO_ID)), 2)
         self.assertEqual(self.import_row(TENANT_TWO_ID, TENANT_TWO_CHANNEL_ID)[2], 1)

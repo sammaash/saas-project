@@ -667,6 +667,23 @@ class CoexistenceImportIsolationTests(SaasDatabaseTestCase):
                 cursor.execute("insert into public.whatsapp_history_imports (tenant_id, channel_id) "
                                "values (%s, %s)", (TENANT_ONE_ID, "c0000000-0000-4000-8000-000000000002"))
 
+    def test_staged_history_chunks_are_tenant_scoped(self):
+        with self.backend(TENANT_ONE_ID) as cursor:
+            cursor.execute("insert into public.whatsapp_history_chunks (tenant_id, channel_id, chunk_key) "
+                           "values (%s, %s, '1:1')", (TENANT_ONE_ID, TENANT_ONE_CHANNEL_ID))
+            cursor.execute("savepoint s")
+            with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+                cursor.execute("insert into public.whatsapp_history_chunks (tenant_id, channel_id, "
+                               "chunk_key) values (%s, %s, '1:1')",
+                               (TENANT_TWO_ID, "c0000000-0000-4000-8000-000000000002"))
+            cursor.execute("rollback to savepoint s")
+            cursor.execute("select set_config('app.tenant_id', %s, true)", (TENANT_TWO_ID,))
+            cursor.execute("select count(*) from public.whatsapp_history_chunks")
+            self.assertEqual(cursor.fetchone()[0], 0)
+        with self.backend(TENANT_ONE_ID) as cursor:   # no DELETE grant either
+            with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+                cursor.execute("delete from public.whatsapp_history_chunks")
+
     def test_resolver_returns_only_coexistence_channels(self):
         with self.backend(None) as cursor:
             for phone_id in (TENANT_ONE_PHONE_NUMBER_ID, "no-such-phone-id"):

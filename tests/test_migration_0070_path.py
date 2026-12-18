@@ -44,7 +44,7 @@ NAME = "0070_whatsapp_coexistence.sql"
 TEXT = (MIGRATIONS_DIR / NAME).read_text(encoding="utf-8")
 TEMPLATE = "m70_pre"
 INJECTED = "do $inj$ begin raise exception 'INJECTED 0070 FAILURE'; end $inj$;"
-NEW_TABLES = ("whatsapp_history_imports",)
+NEW_TABLES = ("whatsapp_history_imports", "whatsapp_history_chunks")
 
 
 def _inject(after: str) -> str:
@@ -133,7 +133,7 @@ class _Migration0070PathTests:
                                   "table_name <> all(%s) order by 1, 2, 3", (skip,)),
             "constraints": self._q(db, "select conrelid::regclass::text, conname, pg_get_constraintdef(oid) "
                                        "from pg_constraint where connamespace = 'public'::regnamespace and "
-                                       "conrelid::regclass::text not like '%%whatsapp_history_imports' order by 1, 2"),
+                                       "conrelid::regclass::text not like '%%whatsapp_history_%%' order by 1, 2"),
         }
 
     # ------------------------------------------------------------------ cases
@@ -178,6 +178,23 @@ class _Migration0070PathTests:
                          [(True, False, False)])
         self.assertEqual(dict(self._q(db, "select version, checksum from public.saas_schema_migrations"
                                           " where version = %s", (NAME,))), {NAME: runner._checksum(TEXT)})
+
+    def test_c01b_chunk_staging_table(self):
+        db = self._fresh_db()
+        self.assertIsNone(self._install(db)[0])
+        self.assertEqual(self._q(db, "select relrowsecurity, relforcerowsecurity from pg_class where relname = "
+                                     "'whatsapp_history_chunks' and relnamespace = 'public'::regnamespace"),
+                         [(True, True)])
+        self.assertEqual(self._q(db, "select string_agg(privilege_type, ',' order by privilege_type) from "
+                                     "information_schema.role_table_grants where table_name = "
+                                     "'whatsapp_history_chunks' and grantee = 'app_backend'"),
+                         [("INSERT,SELECT,UPDATE",)])
+        self.assertEqual(self._q(db, "select count(*) from information_schema.role_table_grants where "
+                                     "table_name = 'whatsapp_history_chunks' and grantee in ('anon', "
+                                     "'authenticated', 'service_role', 'PUBLIC')"), [(0,)])
+        self.assertEqual(self._q(db, "select proowner::regrole::text, prosecdef from pg_proc where proname = "
+                                     "'whatsapp_history_chunk_tenants'"),
+                         [("saas_platform_provisioner", True)])
 
     def test_c02_reapplication_is_a_noop(self):
         db = self._fresh_db()

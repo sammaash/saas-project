@@ -14,6 +14,13 @@
 --                                        distinct chunks arrived, how many messages were stored, and
 --                                        the period they cover. Derived bookkeeping only: no message
 --                                        text, no names, no phone numbers.
+--   public.whatsapp_history_chunks       durable staging for history chunks: the webhook stores the
+--                                        chunk here and answers 200 at once; a background worker
+--                                        imports it into messages and then empties it (threads is
+--                                        replaced by '[]' and processed_at set; the row stays as the
+--                                        "chunk already received" record, so a resend adds nothing).
+--   app.whatsapp_history_chunk_tenants() ids of tenants that have an unprocessed chunk (the one
+--                                        cross-tenant read the worker needs, as app.broadcast_due_tenants()).
 --   public.whatsapp_signup_sessions.requested_mode
 --                                        text null, check in ('new_number', 'business_app'): the
 --                                        connect choice the owner made when the signup started. A
@@ -37,19 +44,21 @@
 -- Security model (the 0064 / 0065 / 0068 pattern): RLS enabled AND forced; one app_backend policy
 -- keyed on app.current_tenant_id(); a composite FK (channel_id, tenant_id) makes a cross-tenant row
 -- impossible even if a bug passed a foreign id; Supabase default grants revoked; app_backend holds
--- select, insert and update only (no DELETE: a record leaves with its channel / tenant through the
+-- select, insert and update only (no DELETE on either table: a record leaves with its channel / tenant through the
 -- FK cascade, which is how the data-deletion process removes it). The resolver function is
 -- SECURITY DEFINER with a pinned search_path, owned by saas_platform_provisioner (the 0021 / 0069
 -- contract), PUBLIC revoked, EXECUTE only to app_backend.
 --
 -- Additive: one nullable column on messages (no rewrite, no default), one nullable column on
--- signup sessions, one new table, one new function, one replaced invoker function. No row of any
+-- signup sessions, two new tables, two new functions, one replaced invoker function. No row of any
 -- existing table is changed. Nothing is dropped or deleted.
 --
 -- ROLLBACK NOTE: while WHATSAPP_COEXISTENCE_ENABLED is off the application ignores all of this.
 -- To remove it, as a NEW forward migration (never by editing this file):
+--     drop function app.whatsapp_history_chunk_tenants();
 --     drop function app.resolve_whatsapp_coexistence_channel(text);
 --     drop policy whatsapp_signup_sessions_provisioner_resolve on public.whatsapp_signup_sessions;
+--     drop table public.whatsapp_history_chunks;
 --     drop table public.whatsapp_history_imports;
 --     alter table public.whatsapp_signup_sessions drop column requested_mode;
 --     -- only after deciding what to do with imported history (delete it, or keep it):
@@ -127,6 +136,97 @@ begin
 end
 $$;
 grant select, insert, update on public.whatsapp_history_imports to app_backend;
+
+-- ---------------------------------------------------------------------------
+-- 2b. Staging for history chunks (webhook answers at once, a worker imports)
+-- ---------------------------------------------------------------------------
+-- The staged threads hold the chunk's message text only until the worker has imported it; the worker
+-- then replaces threads with '[]'. Row-level security keeps it tenant-scoped like every tenant table.
+create table public.whatsapp_history_chunks (
+  tenant_id     uuid        not null references public.tenants (id) on delete cascade,
+  channel_id    uuid        not null,
+  chunk_key     text        not null,
+  progress      integer,
+  threads       jsonb       not null default '[]'::jsonb,
+  attempts      integer     not null default 0,
+  claimed_at    timestamptz,
+  processed_at  timestamptz,
+  created_at    timestamptz not null default now(),
+  primary key (tenant_id, channel_id, chunk_key),
+  constraint whatsapp_history_chunks_channel_fk
+    foreign key (channel_id, tenant_id) references public.tenant_channels (id, tenant_id)
+    on delete cascade,
+  constraint whatsapp_history_chunks_threads_check check (jsonb_typeof(threads) = 'array')
+);
+comment on table public.whatsapp_history_chunks is
+  'Chat-history chunks received from Meta (T1041), waiting for the background importer. After import threads is emptied and processed_at set; the row remains as the received-chunk record.';
+create index whatsapp_history_chunks_pending_idx
+  on public.whatsapp_history_chunks (created_at) where processed_at is null;
+
+alter table public.whatsapp_history_chunks enable row level security;
+alter table public.whatsapp_history_chunks force row level security;
+create policy whatsapp_history_chunks_backend_all on public.whatsapp_history_chunks
+  for all to app_backend
+  using (tenant_id = app.current_tenant_id())
+  with check (tenant_id = app.current_tenant_id());
+revoke all on public.whatsapp_history_chunks from public, anon, authenticated, app_backend;
+do $$
+begin
+  if exists (select 1 from pg_catalog.pg_roles where rolname = 'service_role') then
+    revoke all on public.whatsapp_history_chunks from service_role;
+  end if;
+end
+$$;
+grant select, insert, update on public.whatsapp_history_chunks to app_backend;
+
+-- The worker has no tenant context when it looks for work: a read-only provisioner policy on the
+-- unprocessed rows, used only by the definer function below (tenant ids only leave it).
+create policy whatsapp_history_chunks_provisioner_due on public.whatsapp_history_chunks
+  for select to saas_platform_provisioner using (processed_at is null);
+grant select on public.whatsapp_history_chunks to saas_platform_provisioner;
+
+create or replace function app.whatsapp_history_chunk_tenants()
+returns setof uuid
+language sql
+stable
+security definer
+set search_path = pg_catalog, pg_temp
+as $$
+  select distinct c.tenant_id
+    from public.whatsapp_history_chunks c
+    join public.tenants t on t.id = c.tenant_id and t.status in ('draft', 'active')
+   where c.processed_at is null
+   order by c.tenant_id
+$$;
+comment on function app.whatsapp_history_chunk_tenants() is
+  'Tenants with a history chunk waiting to be imported. Tenant ids only.';
+revoke all on function app.whatsapp_history_chunk_tenants() from public;
+do $$
+declare
+  v_granted boolean := false;
+begin
+  if not has_schema_privilege('saas_platform_provisioner', 'app', 'CREATE') then
+    grant create on schema app to saas_platform_provisioner;
+    v_granted := true;
+  end if;
+  alter function app.whatsapp_history_chunk_tenants() owner to saas_platform_provisioner;
+  if v_granted then
+    revoke create on schema app from saas_platform_provisioner;
+  end if;
+end
+$$;
+do $$
+declare
+  r text;
+begin
+  foreach r in array array['anon', 'authenticated', 'service_role'] loop
+    if exists (select 1 from pg_catalog.pg_roles where rolname = r) then
+      execute format('revoke all on function app.whatsapp_history_chunk_tenants() from %I', r);
+    end if;
+  end loop;
+end
+$$;
+grant execute on function app.whatsapp_history_chunk_tenants() to app_backend;
 
 -- ---------------------------------------------------------------------------
 -- 3. Resolver for pending-or-active coexistence channels
