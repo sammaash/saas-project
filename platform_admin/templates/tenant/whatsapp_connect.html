@@ -19,6 +19,12 @@ Facebook password, and your access token is stored encrypted on the server, neve
       {% if latest.status == 'cancelled' and latest.current_step %}<tr><th>Stopped at</th><td>{{ latest.current_step }}</td></tr>{% endif %}
     </tbody>
   </table>
+  {% if starter_notice and starter_notice.submitted %}
+  <p class="flash ok" data-starter-notice="submitted">We've submitted {{ starter_notice.submitted }} standard message template{{ 's' if starter_notice.submitted != 1 }} to Meta for you. They're only used if you switch on follow-ups or restock alerts.</p>
+  {% endif %}
+  {% if starter_notice and starter_notice.failed %}
+  <p class="flash error" data-starter-notice="failed">Your WhatsApp is connected, but we couldn't submit the standard message templates to Meta. {% if starter_notice.failed[0].message %}{{ starter_notice.failed[0].message }} {% endif %}You can try again with <strong>Set up starter templates</strong> on the <a href="{{ url_for('tenant_dashboard.automations', tenant_id=g.tenant_id) }}">Automations</a> page.</p>
+  {% endif %}
   {% if latest.status in resumable and latest.channel_id %}
   <form method="post" action="{{ url_for('tenant_dashboard.whatsapp_connect_resume', tenant_id=g.tenant_id, session_id=latest.id) }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

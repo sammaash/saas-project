@@ -1,0 +1,45 @@
+{# Standard templates panel (T1042). Needs: starter, starter_states, is_owner. #}
+{% if starter %}
+<div class="card" id="starter-templates">
+  <h2>Standard message templates</h2>
+  <p class="muted">Follow-ups and restock alerts that go out after the 24-hour window need a template
+  Meta has approved on your own WhatsApp account. Samma can prepare the two standard ones for you and send
+  them to Meta. They are only used if you switch the automation on, and switching it on is always up to you.</p>
+  {% if not starter.available %}
+  <p>{{ starter.reason }}</p>
+  {% else %}
+  <table>
+    <thead><tr><th>Automation</th><th>Template</th><th>Status</th><th></th></tr></thead>
+    <tbody>
+    {% for i in starter['items'] %}
+      <tr data-starter="{{ i.kind }}" data-state="{{ i.state }}">
+        <td>{{ i.label }}</td>
+        <td><code>{{ i.name }}</code> <span class="muted">{{ i.category|title }}</span></td>
+        <td>
+          <span class="badge {{ {'approved': 'ok', 'submitted': 'pending', 'rejected': 'bad', 'paused': 'bad', 'recategorised': 'pending'}.get(i.state, 'draft') }}">{{ starter_states[i.state] }}</span>
+          {% if i.state == 'rejected' %}<br><span class="muted">Meta's reason: {{ i.reason or 'none given' }}</span>{% endif %}
+          {% if i.state == 'recategorised' %}<br><span class="muted">Meta now treats it as {{ (i.meta_category or '')|title }}, not {{ i.category|title }}. It was not assigned: you decide whether to use it.</span>{% endif %}
+        </td>
+        <td>
+          {% if i.template and i.state in ('rejected', 'recategorised', 'paused', 'not_submitted') %}
+          <a class="button secondary small" href="{{ url_for('tenant_dashboard.templates_detail', tenant_id=g.tenant_id, template_id=i.template.id) }}">Open in the template editor</a>
+          {% elif i.template and i.state == 'approved' and not i.assigned %}
+            {% if is_owner %}<a class="button secondary small" href="{{ url_for('tenant_dashboard.automations_assign_confirm', tenant_id=g.tenant_id, kind=i.kind, template_id=i.template.id) }}">Use for this automation</a>{% endif %}
+          {% elif i.assigned %}<span class="muted">In use by this automation</span>{% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% set todo = starter['items'] | selectattr('state', 'in', ['not_created', 'not_submitted']) | list %}
+  {% if is_owner and todo %}
+  <form method="post" action="{{ url_for('tenant_dashboard.automations_starter_templates', tenant_id=g.tenant_id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit">Set up starter templates</button>
+  </form>
+  {% elif not todo %}
+  <p class="muted">Nothing more to set up. Anything Meta rejected or changed stays as it is until you open it.</p>
+  {% endif %}
+  {% endif %}
+</div>
+{% endif %}

@@ -47,6 +47,7 @@ from ..services import restock as restock_service
 from ..services import response_times as response_times_service
 from ..services import booking_reminders as booking_reminders_service
 from ..services import automations as automations_service
+from ..services import starter_templates as starter_service
 from ..services import degraded as degraded_service
 from ..services import handover as handover_service
 from ..services import human_request as human_request_service
@@ -3795,8 +3796,30 @@ def tenant_overview(tenant_id):
     except Exception:  # noqa: BLE001 - one row must never break the tenant page
         logging.getLogger("platform_admin.routes").warning("reply-time row failed")
         reply_times = None
+    try:
+        starter = starter_service.overview(context().settings, tenant["id"])
+    except Exception:  # noqa: BLE001 - cosmetic: never break the tenant page
+        logging.getLogger("platform_admin.routes").warning("starter templates row failed")
+        starter = None
     return render_template("tenant_overview.html", tenant=tenant, readiness=readiness,
-                           tab="overview", reply_times=reply_times)
+                           tab="overview", reply_times=reply_times, starter=starter,
+                           starter_states=starter_service.STATE_LABELS)
+
+
+@admin_bp.post("/tenants/<tenant_id>/starter-templates")
+@admin_required
+def tenant_starter_templates(tenant_id):
+    """Platform admin: create and submit this business's standard templates (idempotent)."""
+    tenant = _tenant(tenant_id)
+    try:
+        outcome = starter_service.setup(context().settings, tenant["id"], str(g.admin_id),
+                                        source="admin")
+    except ServiceError as error:
+        flash(error.message, "error")
+    else:
+        message, category = starter_service.summary_message(outcome)
+        flash(message, category)
+    return redirect(url_for("admin.tenant_overview", tenant_id=tenant["id"]))
 
 
 @admin_bp.post("/tenants/<tenant_id>/status")

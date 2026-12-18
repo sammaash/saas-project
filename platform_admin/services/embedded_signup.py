@@ -364,6 +364,10 @@ def _continue(settings: Settings, tenant_id: str, session_id: str, channel_id: s
                      "WhatsApp Manager, then press Resume.", status="action_required")
     _set(settings, tenant_id, session_id, status="ready", completed_at=_now(),
          last_error_code=None, last_error_message=None)
+    # T1042: optional, best effort, off by default; it can never fail or delay the signup.
+    from . import starter_templates  # noqa: PLC0415
+
+    starter_templates.autosubmit_after_ready(settings, tenant_id, session_id)
     return {"status": "ready"}
 
 

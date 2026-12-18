@@ -724,6 +724,7 @@ def handle_webhook(settings: Settings, payload: Any) -> int:
                 continue
             dedupe = hashlib.sha256(json.dumps({"w": waba_id, "f": field_name, "v": value},
                                                sort_keys=True).encode()).hexdigest()
+            approved_now = False
             with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
                 cursor.execute(
                     "select t.id, c.waba_id from public.whatsapp_templates t join public.tenant_channels c "
@@ -734,11 +735,13 @@ def handle_webhook(settings: Settings, payload: Any) -> int:
                     continue
                 template_id = str(found[0])
                 if field_name == "message_template_status_update":
-                    if _apply_meta(cursor, template_id, str(value.get("event") or "").upper(),
+                    event = str(value.get("event") or "").upper()
+                    if _apply_meta(cursor, template_id, event,
                                    str(value.get("message_template_category") or "").upper() or None,
                                    str(value.get("reason") or "") or None, source="webhook",
                                    dedupe_key=dedupe):
                         changed += 1
+                        approved_now = event == "APPROVED"
                 else:
                     new_category = str(value.get("new_category") or "").upper()
                     if new_category in ("UTILITY", "MARKETING", "AUTHENTICATION"):
@@ -757,6 +760,12 @@ def handle_webhook(settings: Settings, payload: Any) -> int:
                             cursor.execute("update public.whatsapp_templates set meta_category = %s, "
                                            "last_synced_at = now() where id = %s", (new_category, template_id))
                             changed += 1
+            if approved_now:
+                # Committed above. A starter template (T1042) is handed to its automation; this
+                # never raises and never changes whether the webhook is acknowledged.
+                from . import starter_templates  # noqa: PLC0415 - avoid an import cycle
+
+                starter_templates.auto_assign(settings, tenant_id, template_id)
     return changed
 
 
