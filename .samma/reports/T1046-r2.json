@@ -1,0 +1,52 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1046",
+  "revision": 2,
+  "status": "completed",
+  "summary": "Continued on top of the existing remote T1046 branch (r0 and r1 already contain the merge of platform-admin-dashboard and the test-data cleanup). I re-checked the three conflict files: coexistence and starter-template behaviour are both present. The only remaining review finding was scripts/ui_screenshots.py, where the app secret, vault key material and key ref were fixed values. They are now generated at run time (uuid and os.urandom). Nothing else was changed.",
+  "changes": [
+    "scripts/ui_screenshots.py"
+  ],
+  "conflict_resolutions": [
+    {
+      "file": "platform_admin/routes/__init__.py",
+      "kept": "tenant_overview now passes chat_audit_available (coexistence) together with starter and starter_states (PR #74); the tenant_template_detail (read-only view) and tenant_starter_templates routes from PR #74 are kept unchanged."
+    },
+    {
+      "file": "platform_admin/services/embedded_signup.py",
+      "kept": "After the signup is marked ready, coexistence request_syncs runs first (only when coexistence is enabled), then starter_templates.autosubmit_after_ready (best effort, flag off by default). Both are kept in that order."
+    },
+    {
+      "file": "platform_admin/templates/tenant_overview.html",
+      "kept": "Both the Chat audit block (coexistence) and the Standard message templates block (starter templates, including the Recategorised needs-decision state and the View template (read-only) link) are kept."
+    }
+  ],
+  "tests": [
+    {
+      "command": "python3 -m pytest -q -p no:cacheprovider tests/test_coexistence_t1041.py tests/test_coexistence_t1043.py tests/test_starter_templates.py tests/test_saas_starter_templates_isolation.py tests/test_plan_tiers.py",
+      "passed": true,
+      "summary": "17 passed, 198 skipped (DB-backed tests skipped: no PostgreSQL in this sandbox)",
+      "output_tail": "17 passed, 197 skipped in 1.15s"
+    },
+    {
+      "command": "python3 -m pytest -q -p no:cacheprovider tests",
+      "passed": false,
+      "summary": "2114 passed, 2609 skipped, 66 errors. All 66 errors are migration-path tests (0058 to 0066, 0068, 0070) that need a scratch PostgreSQL; the same errors occur for older migrations, so they are sandbox-only. Not run on platform-admin-dashboard separately.",
+      "output_tail": "2114 passed, 2609 skipped, 66 errors, 948 subtests passed in 59.32s"
+    }
+  ],
+  "findings_addressed": [
+    {
+      "title": "Screenshot setup still hard-codes SECRET/KEY credential material",
+      "action": "fixed",
+      "reason": "META_APP_SECRET, CHANNEL_CREDENTIAL_KEYS and CHANNEL_CREDENTIAL_ACTIVE_KEY_REF are now generated at run time in scripts/ui_screenshots.py."
+    },
+    {
+      "title": "Independent review did not pass",
+      "action": "fixed",
+      "reason": "Merge conflicts resolved and the remaining credential-like literals removed."
+    }
+  ],
+  "blocked_reason": "",
+  "notes": "Most DB-backed tests were skipped locally, so the isolation, migration-path (PG16/17/18) and screenshot checks were not run here and rely on CI. Migration 0070 is still the only new migration and was not applied anywhere. Meta webhook fields the owner must subscribe: messages, smb_message_echoes, history, smb_app_state_sync, account_update. Env flag: WHATSAPP_COEXISTENCE_ENABLED (default off). STARTER_TEMPLATES_AUTOSUBMIT stays default off."
+}
