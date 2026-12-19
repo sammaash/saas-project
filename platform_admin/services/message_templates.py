@@ -809,7 +809,8 @@ def window_state(settings: Settings, tenant_id: str, conversation_id: str) -> di
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
         cursor.execute(
             "select max(created_at), now() from public.messages where conversation_id = %s "
-            "and tenant_id = app.current_tenant_id() and direction = 'inbound'", (conversation_id,))
+            "and tenant_id = app.current_tenant_id() and direction = 'inbound' "
+            "and (payload ->> 'imported_from') is distinct from 'history'", (conversation_id,))
         last_inbound, now = cursor.fetchone()
     return window_from(last_inbound, now)
 

@@ -162,6 +162,20 @@ def waba_phone_numbers(version: str, token: str, waba_id: str) -> list[dict[str,
     return [row for row in data if isinstance(row, dict)] if isinstance(data, list) else []
 
 
+def request_smb_app_data(version: str, token: str, phone_number_id: str, sync_type: str) -> str:
+    """POST /<PHONE_NUMBER_ID>/smb_app_data: ask Meta to start the contacts or history sync of a
+    WhatsApp Business app number (coexistence). Meta allows each sync type once per onboarding.
+    Returns Meta's request_id (kept for Meta support)."""
+    if sync_type not in ("smb_app_state_sync", "history"):
+        raise ServiceError("Unknown sync type.", 500)
+    result = transport("POST", _url(version, f"{require_id(phone_number_id, 'Phone number')}/smb_app_data"),
+                       token=token, json_body={"messaging_product": "whatsapp", "sync_type": sync_type})
+    request_id = result.get("request_id")
+    if not isinstance(request_id, str) or not request_id.strip():
+        raise MetaGraphError("Meta did not confirm the sync request.", 502, ambiguous=True)
+    return request_id.strip()[:200]
+
+
 def subscribe_app(version: str, token: str, waba_id: str) -> None:
     """POST /<WABA_ID>/subscribed_apps: route this account's webhooks to our app."""
     result = transport("POST", _url(version, f"{require_id(waba_id, 'Account')}/subscribed_apps"),

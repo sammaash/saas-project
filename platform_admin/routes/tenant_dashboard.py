@@ -73,6 +73,7 @@ from ..services import (
     catalogue as catalogue_service,
     conversation_control,
     customers as customers_service,
+    coexistence as coexistence_service,
     embedded_signup,
     handover as handover_service,
     message_templates as templates_service,
@@ -275,7 +276,7 @@ def tenant_home(tenant_id):
         reply_times = None
     usage_data = _usage_summary() if g.get("tenant_role") == "owner" else None
     return render_template(
-        "tenant/overview.html", reply_times=reply_times, profile=profile, stats=stats, automations=automations,
+        "tenant/overview.html", whatsapp_disconnects=_whatsapp_disconnects(), reply_times=reply_times, profile=profile, stats=stats, automations=automations,
         usage_warnings=_usage_warnings(usage_data), usage=usage_data,
         today_bookings=today_bookings, when=_when_formatter(_tenant_zone(settings)),
         handovers=tenant_overview.handover_groups(summary),
@@ -1231,7 +1232,31 @@ def inbox_reply(tenant_id, conversation_id):
     )
 
 
+def _whatsapp_disconnects() -> list[dict]:
+    """Coexistence numbers whose Business-app link Meta reported as removed (owner-visible notice).
+    Empty with the flag off, before migration 0070, and on any lookup problem."""
+    if not coexistence_service.enabled():
+        return []
+    try:
+        return [row for row in coexistence_service.import_status(context().settings, g.tenant_id)
+                if row["disconnected_at"]]
+    except Exception:  # noqa: BLE001 - a notice must never break the Overview
+        return []
+
+
 # -- WhatsApp Embedded Signup (tenant OWNERS only) ----------------------------------------
+def _coexistence_context(channels) -> dict:
+    """Template values for the coexistence choice and the import status (flag off: nothing)."""
+    if not coexistence_service.enabled():
+        return {"coexistence_on": False, "imports": {}, "open_app_days": 0}
+    imports = {str(row["channel_id"]): row
+               for row in coexistence_service.import_status(context().settings, g.tenant_id)}
+    return {"coexistence_on": True, "imports": imports,
+            "import_labels": coexistence_service.IMPORT_LABELS,
+            "sync_labels": coexistence_service.SYNC_LABELS,
+            "open_app_days": coexistence_service.OPEN_APP_EVERY_DAYS}
+
+
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/whatsapp")
 @owner_required
 def whatsapp_connect(tenant_id):
@@ -1250,6 +1275,7 @@ def whatsapp_connect(tenant_id):
         channels=state["channels"],
         labels=embedded_signup.STATUS_LABELS,
         resumable=embedded_signup.RESUMABLE,
+        **_coexistence_context(state["channels"]),
     )
 
 
@@ -1257,7 +1283,10 @@ def whatsapp_connect(tenant_id):
 @owner_required
 def whatsapp_connect_start(tenant_id):
     try:
-        started = embedded_signup.start(context().settings, g.tenant_id, str(g.tenant_user_id))
+        body = request.get_json(silent=True)
+        mode = body.get("mode") if isinstance(body, dict) else None
+        started = embedded_signup.start(context().settings, g.tenant_id, str(g.tenant_user_id),
+                                        mode if isinstance(mode, str) else None)
     except ServiceError as error:
         return jsonify(ok=False, error=error.message), error.status
     # The state is returned once, to the owner's own page, over the same session.
@@ -1294,6 +1323,22 @@ def whatsapp_connect_resume(tenant_id, session_id):
         flash("WhatsApp is connected and ready.", "success")
     else:
         flash(result.get("message") or "WhatsApp signup still needs attention.", "error")
+    return redirect(url_for("tenant_dashboard.whatsapp_connect", tenant_id=g.tenant_id))
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/whatsapp/channels/<uuid:channel_id>/sync-retry")
+@owner_required
+def whatsapp_sync_retry(tenant_id, channel_id):
+    """Owner presses "Request again" after a contacts / chat-history sync request failed."""
+    try:
+        outcomes = embedded_signup.retry_sync(context().settings, g.tenant_id, str(channel_id))
+    except ServiceError as error:
+        flash(error.message, "error")
+        return redirect(url_for("tenant_dashboard.whatsapp_connect", tenant_id=g.tenant_id))
+    if "failed" in outcomes.values() or "error" in outcomes.values():
+        flash("Meta did not accept the request again. See the message below for what to do.", "error")
+    else:
+        flash("Requested again. Your chats will arrive in a few minutes.", "success")
     return redirect(url_for("tenant_dashboard.whatsapp_connect", tenant_id=g.tenant_id))
 
 

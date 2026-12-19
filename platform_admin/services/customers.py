@@ -1040,11 +1040,13 @@ _UNREAD_COUNT_SQL = """(
     where um.conversation_id = {conv}.id
       and um.tenant_id = app.current_tenant_id()
       and um.direction = 'inbound'
+      and (um.payload ->> 'imported_from') is distinct from 'history'
       and um.received_at > coalesce((
           select max(uo.received_at) from public.messages uo
           where uo.conversation_id = {conv}.id
             and uo.tenant_id = app.current_tenant_id()
-            and uo.direction = 'outbound'), '-infinity'::timestamptz)
+            and uo.direction = 'outbound'
+            and (uo.payload ->> 'imported_from') is distinct from 'history'), '-infinity'::timestamptz)
 )"""
 
 
@@ -1062,6 +1064,7 @@ _UNREAD_EXISTS_SQL = """(
     select um.direction from public.messages um
     where um.conversation_id = {conv}.id
       and um.tenant_id = app.current_tenant_id()
+      and (um.payload ->> 'imported_from') is distinct from 'history'
     order by um.received_at desc, (um.direction = 'outbound') desc
     limit 1
 ) = 'inbound'"""

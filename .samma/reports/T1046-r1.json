@@ -1,0 +1,39 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1046",
+  "revision": 1,
+  "status": "completed",
+  "summary": "Continued on top of the existing T1046 r0 branch (merge of platform-admin-dashboard into the coexistence work, three conflicts resolved keeping both coexistence and starter-template behaviour, as described in the r0 report). Re-checked the resolved routes, embedded_signup and tenant_overview files: coexistence request_syncs and the starter autosubmit both run, and the overview keeps the Chat audit block, the Standard message templates block, the recategorised state and the read-only template link.\n\nThis revision addresses the two review findings. The disconnect send guard now does nothing while WHATSAPP_COEXISTENCE_ENABLED is off (coexistence.is_disconnected returns False when the flag is off), so the flag is a real kill switch; a new regression test creates a disconnected row, shows sending blocked with the flag on and allowed with it off. The hard-coded webhook signing literal in tests/test_coexistence_t1041.py is now generated at runtime.",
+  "changes": [
+    "platform_admin/services/coexistence.py",
+    "tests/test_coexistence_t1041.py",
+    "tests/test_coexistence_t1043.py"
+  ],
+  "tests": [
+    {
+      "command": "python -m unittest discover -s tests -p \"test_*.py\" (unprivileged user, scratch local PostgreSQL 16 on loopback, migrations through 0070 applied with --include-local --seed)",
+      "passed": true,
+      "summary": "Ran 4504 tests, OK (skipped=39)",
+      "output_tail": "{\"ts\": \"2026-12-19T20:15:29.086Z\", \"level\": \"info\", \"service\": \"saas-project\", \"environment\": \"local\", \"logger\": \"platform_admin.access\", \"message\": \"request\", \"request_id\": \"751f2bac058c40d4bdfaaf1d6bdf8aad\", \"correlation_id\": \"751f2bac058c40d4bdfaaf1d6bdf8aad\", \"method\": \"GET\", \"route\": \"/webhooks/whatsapp\", \"status\": 403, \"duration_ms\": 0.0}\n.{\"ts\": \"2026-12-19T20:15:29.135Z\", \"level\": \"info\", \"service\": \"saas-project\", \"environment\": \"local\", \"logger\": \"platform_admin.access\", \"message\": \"request\", \"request_id\": \"cbdb886dc71642a1b0fd599e04bf6742\", \"correlation_id\": \"cbdb886dc71642a1b0fd599e04bf6742\", \"method\": \"POST\", \"route\": \"/webhooks/whatsapp\", \"status\": 200, \"duration_ms\": 0.1}\n.\n----------------------------------------------------------------------\nRan 4504 tests in 490.601s\nOK (skipped=39)"
+    }
+  ],
+  "findings_addressed": [
+    {
+      "title": "Coexistence disconnect send guard ignores WHATSAPP_COEXISTENCE_ENABLED",
+      "action": "fixed",
+      "reason": "is_disconnected() returns False while the flag is off; new test test_flag_off_ignores_an_existing_disconnect_row; the send_allowed test helper sets the flag explicitly."
+    },
+    {
+      "title": "Hard-coded signing/secret-looking literal remains in cleanup-targeted test data",
+      "action": "fixed",
+      "reason": "WEBHOOK_SIGNING_VALUE is now a uuid4 hex value generated at runtime and used for both settings and request signing."
+    },
+    {
+      "title": "Independent review did not pass",
+      "action": "fixed",
+      "reason": "Both major findings are fixed and the full suite was run against a real scratch database."
+    }
+  ],
+  "blocked_reason": "",
+  "notes": "Migration 0070 is still the only new migration and was applied only to a throwaway local PostgreSQL. Owner must subscribe these Meta webhook fields: messages, smb_message_echoes, history, smb_app_state_sync, account_update. Env flag: WHATSAPP_COEXISTENCE_ENABLED (default off); STARTER_TEMPLATES_AUTOSUBMIT stays default off. As root the migration path tests cannot run initdb, so the suite was run as an unprivileged user."
+}

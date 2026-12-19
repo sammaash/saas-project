@@ -1,0 +1,79 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1041",
+  "revision": 1,
+  "status": "completed",
+  "summary": "Revision 1 addresses the reviewer's findings. Everything from revision 0 is unchanged except the history-import processing model.\n\nHistory import is now deferred. The webhook validates the delivery, stores each history chunk in a new staging table (public.whatsapp_history_chunks, added to the same migration 0070, with RLS and no DELETE grant), marks the import 'receiving' and answers 200 at once; a redelivered chunk is not staged twice. A background loop (platform_admin/services/history_import_pump.py, the same in-process pattern as broadcast_pump and automation_pump, started from railway_app only while WHATSAPP_COEXISTENCE_ENABLED is on, no new dependency) claims chunks with 'for update skip locked' and imports them idempotently one thread per short transaction, then empties the staged text. A crashed worker's claim expires after 10 minutes; a chunk that fails 5 times is retired and the import marked 'failed'. The import is 'complete' only when a chunk reporting progress 100 has been imported and no chunk is still waiting. The 503-on-budget behaviour is gone. A definer function app.whatsapp_history_chunk_tenants() lets the worker find tenants with work (tenant ids only).\n\nMeta documentation: developers.facebook.com and docs.360dialog.com cannot be reached from this session (hosts do not resolve, so they must be allowed in the session network settings). I could not read the pages. I cross-checked the shapes against search-result excerpts of Meta's pages and partner guides: history[] entries with metadata phase/chunk_order/progress and threads[].messages[]; chunks may arrive out of order and progress 100 means complete; smb_message_echoes messages carry 'to'. Those match the parsers and fixtures. The declined-history code 2593109 is confirmed only by a third-party issue report, not a Meta page. Sections and URLs are cited in docs/WHATSAPP_COEXISTENCE.md. This finding is therefore only partly resolved and needs a check on a real test number before the flag is enabled.",
+  "changes": [
+    "db/migrations/0070_whatsapp_coexistence.sql",
+    "docs/WHATSAPP_COEXISTENCE.md",
+    "platform_admin/railway_app.py",
+    "platform_admin/routes/__init__.py",
+    "platform_admin/routes/legal.py",
+    "platform_admin/routes/prospect_audit.py",
+    "platform_admin/routes/tenant_dashboard.py",
+    "platform_admin/services/automations.py",
+    "platform_admin/services/broadcasts.py",
+    "platform_admin/services/coexistence.py",
+    "platform_admin/services/customers.py",
+    "platform_admin/services/embedded_signup.py",
+    "platform_admin/services/history_import_pump.py",
+    "platform_admin/services/message_templates.py",
+    "platform_admin/services/prospect_audit.py",
+    "platform_admin/services/quotation_followups.py",
+    "platform_admin/services/response_times.py",
+    "platform_admin/static/app.css",
+    "platform_admin/static/embedded_signup.js",
+    "platform_admin/templates/legal/privacy.html",
+    "platform_admin/templates/tenant/whatsapp_connect.html",
+    "platform_admin/templates/tenant_overview.html",
+    "platform_admin/templates/tenant_whatsapp.html",
+    "saas/lead_qualification.py",
+    "scripts/ui_screenshots.py",
+    "tests/saas_test_support.py",
+    "tests/test_chat_one_connection.py",
+    "tests/test_coexistence_t1041.py",
+    "tests/test_migration_0070_path.py",
+    "tests/test_performance_t1026.py",
+    "tests/test_saas_isolation.py"
+  ],
+  "tests": [
+    {
+      "command": "python -m unittest discover -s tests -p \"test_*.py\"  (local PostgreSQL 16 migrated 0001-0070 + local + seed; run as a non-root user)",
+      "passed": true,
+      "summary": "Ran 4388 tests, 1 failure, skipped=39 (PG17/PG18 binaries not installed). The one failure, test_bookings_db LifecycleTests.test_create_confirms_and_records_events_without_pii, is an existing flaky assertion (a random UUID happened to contain the digits '2555'); it is unrelated to this change and passed on re-run (82 passed in test_bookings_db.py). Everything else passed.",
+      "output_tail": "Ran 4388 tests in 546.887s\n\nFAILED (failures=1, skipped=39)\n[re-run] python -m unittest discover -s tests -p test_bookings_db.py -> Ran 82 tests, OK"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p test_coexistence_t1041.py",
+      "passed": true,
+      "summary": "34 passed (30 earlier plus staging, redelivery, completion ordering and retired-chunk tests)",
+      "output_tail": "Ran 34 tests\n\nOK"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p test_migration_0070_path.py (SAAS_REQUIRE_PG16_REGRESSION=1)",
+      "passed": true,
+      "summary": "10 passed on PG16; PG17/PG18 variants skipped here (no binaries)",
+      "output_tail": "Ran 10 tests\n\nOK (skipped=2)"
+    }
+  ],
+  "findings_addressed": [
+    {
+      "title": "Meta docs requirement was not satisfied",
+      "action": "partially_fixed",
+      "reason": "Meta's docs host does not resolve from this session, so the pages could not be read. Payload shapes were cross-checked against search excerpts of the Meta pages and partner guides and match the code; sections/URLs are cited in docs/WHATSAPP_COEXISTENCE.md with what is and is not confirmed (the declined code 2593109 is only confirmed by a third-party report; any other error code is treated as failed). Owner must verify with a real test number, or allow developers.facebook.com in the session network settings so a further revision can verify."
+    },
+    {
+      "title": "History import does not acknowledge large chunks quickly",
+      "action": "fixed",
+      "reason": "Chunks are staged in whatsapp_history_chunks and acknowledged with 200; history_import_pump imports them in the background, idempotently, updating whatsapp_history_imports. No 503 by design."
+    },
+    {
+      "title": "Independent review did not pass",
+      "action": "partially_fixed",
+      "reason": "Both major findings were worked on; the first is only partly resolvable without access to Meta's docs (see above)."
+    }
+  ],
+  "blocked_reason": "",
+  "notes": "WEBHOOK FIELDS the owner must subscribe in the Meta app: smb_message_echoes, history, smb_app_state_sync (plus messages, already subscribed). ENV FLAG: WHATSAPP_COEXISTENCE_ENABLED=1 (default off); it also starts the background history importer in each web process. Apply migration 0070 first (not applied by this change; additive; rollback note at the top of the file; now includes the whatsapp_history_chunks staging table and app.whatsapp_history_chunk_tenants()). Staged chunks hold message text only until imported, then are emptied.\n\nNOT DONE / NOT VERIFIED: Meta's documentation could not be read (see summary). CI (isolation job, UI screenshots at desktop and phone width, PG17/PG18 migration paths) has not run on this branch; the screenshot script was not re-run in this revision and screenshots are not committed. If a worker process dies, a claimed chunk is retried after 10 minutes."
+}

@@ -467,6 +467,7 @@ with conv as (
   select m.id, m.direction, m.received_at, m.body_text
     from public.messages m join conv on conv.id = m.conversation_id
    where m.tenant_id = app.current_tenant_id()
+     and (m.payload ->> 'imported_from') is distinct from 'history'
 ), last_out as (
   select max(received_at) as at from msgs where direction = 'outbound'
 )
@@ -486,6 +487,7 @@ def read_evidence(cursor: Any, customer_id: str, wa_id: str | None) -> Evidence:
         "select m.body_text from public.messages m "
         "join public.conversations c on c.id = m.conversation_id and c.tenant_id = m.tenant_id "
         "where m.tenant_id = app.current_tenant_id() and c.customer_id = %s "
+        "and (m.payload ->> 'imported_from') is distinct from 'history' "
         "and m.direction = 'inbound' and m.body_text is not null "
         "order by m.received_at desc limit 50", (customer_id,))
     price_asked = any(PRICE_WORDS.search(str(r[0] or "")) for r in cursor.fetchall())
@@ -617,6 +619,7 @@ select cu.id, cu.wa_id
                  join public.conversations c on c.id = m.conversation_id and c.tenant_id = m.tenant_id
                 where m.tenant_id = cu.tenant_id and c.customer_id = cu.id
                   and m.direction = 'inbound' and m.body_text is not null
+                  and (m.payload ->> 'imported_from') is distinct from 'history'
                   and (lp.extracted_at is null or m.created_at > lp.extracted_at))
  order by lp.extracted_at nulls first, cu.last_interaction_at desc nulls last
  limit %(limit)s
@@ -647,6 +650,7 @@ select m.id, m.body_text, m.received_at
   from public.messages m join public.conversations c on c.id = m.conversation_id and c.tenant_id = m.tenant_id
  where m.tenant_id = app.current_tenant_id() and c.customer_id = %s
    and m.direction = 'inbound' and m.body_text is not null and btrim(m.body_text) <> ''
+   and (m.payload ->> 'imported_from') is distinct from 'history'
  order by m.received_at desc, m.id desc limit %s
 """
 

@@ -856,6 +856,19 @@ def require_sendable_channel(settings: Settings, tenant_id: str, phone_number_id
         raise ServiceError(
             "This business's WhatsApp channel is not active, so nothing was sent.", 409
         )
+    # WhatsApp coexistence (T1043): Meta reported (account_update) that the Business-app link was
+    # removed. Nothing is sent on that number until ACCOUNT_RECONNECTED clears the state.
+    try:
+        from . import coexistence  # noqa: PLC0415 - avoids an import cycle at module load
+
+        disconnected = coexistence.is_disconnected(settings, tenant_id, phone_number_id)
+    except Exception as error:  # noqa: BLE001 - fail closed, like the check above
+        raise ServiceError("Sending is unavailable right now.", 503) from error
+    if disconnected:
+        raise ServiceError(
+            "This WhatsApp number was disconnected from the WhatsApp Business app link, so "
+            "nothing was sent. Reconnect it on the WhatsApp page.", 409
+        )
 
 
 def _channel_already_verified(

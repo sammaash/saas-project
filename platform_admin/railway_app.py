@@ -41,3 +41,9 @@ broadcast_pump.start(settings)
 from platform_admin.services import automation_pump  # noqa: E402
 
 automation_pump.start(settings)
+
+# WhatsApp coexistence (0070): imports staged chat-history chunks in the background, only when
+# WHATSAPP_COEXISTENCE_ENABLED=1 (default off).
+from platform_admin.services import history_import_pump  # noqa: E402
+
+history_import_pump.start(settings)

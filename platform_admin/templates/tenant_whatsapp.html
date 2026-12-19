@@ -41,6 +41,25 @@
   {% else %}<tr><td colspan="6" class="muted">No channel recorded.</td></tr>{% endfor %}
 </table>
 
+{% if history_imports %}
+<section class="card" id="history-import">
+  <h3>Chat history import</h3>
+  <table>
+    <tr><th>Status</th><th>Messages</th><th>Chunks</th><th>Period</th><th>Contacts sync</th><th>History sync</th><th>Connection</th></tr>
+    {% for i in history_imports %}
+    <tr>
+      <td>{{ import_labels.get(i.status, i.status) }}</td><td>{{ i.message_count }}</td><td>{{ i.chunks_received }}</td>
+      <td>{% if i.first_message_at and i.last_message_at %}{{ i.first_message_at.strftime('%Y-%m-%d') }} to {{ i.last_message_at.strftime('%Y-%m-%d') }}{% else %}-{% endif %}</td>
+      <td>{{ sync_labels.get(i.contacts_sync_status, 'Not requested') }}{% if i.contacts_sync_request_id %}<br><span class="muted">request {{ i.contacts_sync_request_id }}</span>{% endif %}{% if i.contacts_sync_error %}<br><span class="muted">{{ i.contacts_sync_error }}</span>{% endif %}</td>
+      <td>{{ sync_labels.get(i.history_sync_status, 'Not requested') }}{% if i.history_sync_request_id %}<br><span class="muted">request {{ i.history_sync_request_id }}</span>{% endif %}{% if i.history_sync_error %}<br><span class="muted">{{ i.history_sync_error }}</span>{% endif %}</td>
+      <td>{% if i.disconnect_text %}<span class="badge disabled">Disconnected</span><br><span class="muted">{{ i.disconnect_reason or i.disconnect_event }}</span>{% else %}Connected{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  <p class="muted">A WhatsApp Business app number stays linked only if the owner opens the app at least every {{ open_app_days }} days.</p>
+</section>
+{% endif %}
+
 {% for c in channels if c.status != 'active' %}
 {% set r = readiness.get(c.id|string) %}
 <section class="card readiness" id="readiness-{{ c.id }}">

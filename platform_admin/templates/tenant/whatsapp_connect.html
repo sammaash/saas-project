@@ -37,6 +37,28 @@ Facebook password, and your access token is stored encrypted on the server, neve
 <div class="card">
   <h2>Connect WhatsApp</h2>
   {% if enabled %}
+  {% if coexistence_on %}
+  <fieldset class="es-mode">
+    <legend>Where is your WhatsApp number today?</legend>
+    <label class="es-mode-option">
+      <input type="radio" name="es-mode" value="business_app" checked>
+      <span><strong>My number is on the WhatsApp Business app (keep using the app)</strong></span>
+    </label>
+    <label class="es-mode-option">
+      <input type="radio" name="es-mode" value="new_number">
+      <span><strong>New number / number not on WhatsApp</strong></span>
+    </label>
+  </fieldset>
+  <div class="es-notes" id="es-business-app-notes">
+    <p><strong>Before you start:</strong></p>
+    <ul class="muted">
+      <li>You keep using the WhatsApp Business app on your phone. The number stays there and connects to Samma too.</li>
+      <li>Open the app at least every {{ open_app_days }} days or the link stops.</li>
+      <li>Broadcast lists in the app become read-only.</li>
+      <li>Meta will ask whether to share your past chats. Samma uses them to show your reply times and recommend a plan.</li>
+    </ul>
+  </div>
+  {% endif %}
   <ol class="muted">
     <li>Press <strong>Connect WhatsApp</strong>. Meta's own window opens.</li>
     <li>Sign in to Facebook, choose or create your business and WhatsApp account, and verify your phone number.</li>
@@ -56,6 +78,43 @@ Facebook password, and your access token is stored encrypted on the server, neve
   <p class="muted">Ask your platform administrator to finish the server setup, or to connect your number manually.</p>
   {% endif %}
 </div>
+
+{% if coexistence_on %}{% set coex_imports = imports.values() | list %}{% if coex_imports %}
+{% for i in coex_imports if i.disconnect_text %}
+<div class="card plan-notice limit" role="alert" id="whatsapp-disconnected" data-whatsapp-disconnected="{{ i.disconnect_reason or i.disconnect_event }}">
+  <p><strong>WhatsApp is disconnected: Samma has stopped sending messages on this number.</strong></p>
+  <p>{{ i.disconnect_text }}{% if i.disconnect_initiated_by %} (started by {{ 'you' if i.disconnect_initiated_by == 'USER' else 'WhatsApp' }}){% endif %}</p>
+  <p class="muted">To fix it: open the WhatsApp Business app on your phone, then connect the number again with the button above. Sending resumes as soon as Meta confirms the link is back.</p>
+</div>
+{% endfor %}
+<div class="card" id="history-import">
+  <h2>Chat history import</h2>
+  {% for i in coex_imports %}
+  <table>
+    <tbody>
+      <tr><th>Status</th><td><span class="badge {{ i.status }}">{{ import_labels.get(i.status, i.status) }}</span></td></tr>
+      <tr><th>Messages imported</th><td>{{ i.message_count }}</td></tr>
+      {% if i.first_message_at and i.last_message_at %}<tr><th>Period</th><td>{{ i.first_message_at.strftime('%Y-%m-%d') }} to {{ i.last_message_at.strftime('%Y-%m-%d') }}</td></tr>{% endif %}
+      <tr><th>Contacts sync</th><td>{{ sync_labels.get(i.contacts_sync_status, 'Not requested yet') }}</td></tr>
+      <tr><th>Chat history sync</th><td>{{ sync_labels.get(i.history_sync_status, 'Not requested yet') }}</td></tr>
+    </tbody>
+  </table>
+  {% for p in i.sync_problems %}
+  <div class="card plan-notice limit" role="alert" data-sync-problem="{{ p.which }}">
+    <p><strong>{{ p.label }} could not be started.</strong>{% if p.error and p.error != 'unknown_outcome' %} <span class="muted">(code {{ p.error }})</span>{% endif %}</p>
+    <p>{{ p.fix }}</p>
+    {% if p.retry %}
+    <form method="post" action="{{ url_for('tenant_dashboard.whatsapp_sync_retry', tenant_id=g.tenant_id, channel_id=i.channel_id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button type="submit">Request again</button>
+    </form>
+    {% endif %}
+  </div>
+  {% endfor %}
+  {% endfor %}
+  <p class="muted">Open the WhatsApp Business app on your phone at least every {{ open_app_days }} days, or the link to Samma stops.</p>
+</div>
+{% endif %}{% endif %}
 
 <div class="card">
   <h2>Your WhatsApp numbers</h2>

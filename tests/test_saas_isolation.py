@@ -640,6 +640,64 @@ class TenantContextHelperTests(SaasDatabaseTestCase):
             conn.close()
 
 
+class CoexistenceImportIsolationTests(SaasDatabaseTestCase):
+    """WhatsApp coexistence (T1041, migration 0070): the history-import record is tenant-scoped, and
+    the resolver for echo / history webhooks never returns another tenant's (or an unconnected) channel."""
+
+    def test_import_record_is_invisible_and_unwritable_across_tenants(self):
+        with self.backend(TENANT_ONE_ID) as cursor:
+            cursor.execute("insert into public.whatsapp_history_imports (tenant_id, channel_id) "
+                           "values (%s, %s)", (TENANT_ONE_ID, TENANT_ONE_CHANNEL_ID))
+            cursor.execute("select count(*) from public.whatsapp_history_imports")
+            self.assertEqual(cursor.fetchone()[0], 1)
+            # another tenant's id (even with its own channel) is refused by the RLS policy
+            cursor.execute("savepoint s")
+            with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+                cursor.execute("insert into public.whatsapp_history_imports (tenant_id, channel_id) "
+                               "values (%s, %s)", (TENANT_TWO_ID, "c0000000-0000-4000-8000-000000000002"))
+            cursor.execute("rollback to savepoint s")
+            # the same transaction, switched to tenant two, sees none of tenant one's rows
+            cursor.execute("select set_config('app.tenant_id', %s, true)", (TENANT_TWO_ID,))
+            cursor.execute("select count(*) from public.whatsapp_history_imports")
+            self.assertEqual(cursor.fetchone()[0], 0)
+
+    def test_a_channel_cannot_hold_another_tenants_import_record(self):
+        with self.backend(TENANT_ONE_ID) as cursor:
+            with self.assertRaises(psycopg.errors.ForeignKeyViolation):
+                cursor.execute("insert into public.whatsapp_history_imports (tenant_id, channel_id) "
+                               "values (%s, %s)", (TENANT_ONE_ID, "c0000000-0000-4000-8000-000000000002"))
+
+    def test_staged_history_chunks_are_tenant_scoped(self):
+        with self.backend(TENANT_ONE_ID) as cursor:
+            cursor.execute("insert into public.whatsapp_history_chunks (tenant_id, channel_id, chunk_key) "
+                           "values (%s, %s, '1:1')", (TENANT_ONE_ID, TENANT_ONE_CHANNEL_ID))
+            cursor.execute("savepoint s")
+            with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+                cursor.execute("insert into public.whatsapp_history_chunks (tenant_id, channel_id, "
+                               "chunk_key) values (%s, %s, '1:1')",
+                               (TENANT_TWO_ID, "c0000000-0000-4000-8000-000000000002"))
+            cursor.execute("rollback to savepoint s")
+            cursor.execute("select set_config('app.tenant_id', %s, true)", (TENANT_TWO_ID,))
+            cursor.execute("select count(*) from public.whatsapp_history_chunks")
+            self.assertEqual(cursor.fetchone()[0], 0)
+        with self.backend(TENANT_ONE_ID) as cursor:   # no DELETE grant either
+            with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+                cursor.execute("delete from public.whatsapp_history_chunks")
+
+    def test_resolver_returns_only_coexistence_channels(self):
+        with self.backend(None) as cursor:
+            for phone_id in (TENANT_ONE_PHONE_NUMBER_ID, "no-such-phone-id"):
+                cursor.execute("select count(*) from app.resolve_whatsapp_coexistence_channel(%s)",
+                               (phone_id,))
+                self.assertEqual(cursor.fetchone()[0], 0)  # the seeded channels were not connected that way
+
+    def test_imported_from_only_accepts_history(self):
+        with self.superuser() as cursor:
+            cursor.execute("select pg_get_constraintdef(oid) from pg_constraint "
+                           "where conname = 'messages_imported_from_check'")
+            self.assertIn("history", cursor.fetchone()[0])
+
+
 if __name__ == "__main__":
     unittest.main()
 

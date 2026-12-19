@@ -21,7 +21,7 @@ OPERATOR = {
     "website": "https://sammymacharia.com/",
 }
 #: Shown on every page; change it whenever the text of a page changes.
-EFFECTIVE_DATE = "4 December 2026"
+EFFECTIVE_DATE = "18 December 2026"
 
 
 def _render(template: str, title: str):
