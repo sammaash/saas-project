@@ -303,10 +303,21 @@ def auto_assign(settings: Settings, tenant_id: str, template_id: str,
         if kind is None or kind not in eligible_kinds(settings, tenant_id):
             return None
         meta_category = template.get("meta_category")
+        with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+            if not confirmed_category:
+                # An approval that carries no category: use what an earlier category webhook said
+                # (the newest one wins). A submit-time category is never a confirmation.
+                cursor.execute(
+                    "select detail->>'to' from public.whatsapp_template_events "
+                    "where template_id = %s and tenant_id = app.current_tenant_id() "
+                    "and event = 'category_changed' and detail->>'source' = 'webhook' "
+                    "and coalesce(detail->>'ignored', '') = '' order by created_at desc, id desc limit 1",
+                    (template_id,))
+                row = cursor.fetchone()
+                confirmed_category = str(row[0]).upper() if row and row[0] else None
         if not confirmed_category or confirmed_category != template["category"] \
                 or meta_category != confirmed_category:
-            # Not confirmed by a webhook (a submit-time category is not final), or Meta
-            # recategorised it: the owner decides.
+            # Never confirmed by a webhook, or Meta recategorised it: the owner decides.
             return None
         with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
             if not _is_starter(cursor, template, kind):

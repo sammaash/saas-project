@@ -480,6 +480,26 @@ class AutoAssignTests(StarterCase):
         self.assertEqual(self.assigned("restock"), (self.template_id("back_in_stock"), False))
         self.assertEqual(len(self.assigned_events("restock")), 1)
 
+    def test_a_same_category_update_before_a_category_less_approval_assigns_once(self):
+        self.setup()
+        category = next(r[2] for r in self.templates_for() if r[0] == "back_in_stock")
+        self.assertEqual(self.category_update("back_in_stock", category), 1)  # not approved yet
+        self.assertEqual(self.assigned("restock"), (None, False))
+        self.assertEqual(self.approve("back_in_stock", category=None), 1)
+        self.assertEqual(self.assigned("restock"), (self.template_id("back_in_stock"), False))
+        self.assertEqual(self.assigned_events("restock"), [(None, "system", "starter_templates")])
+        self.approve("back_in_stock", category=None)  # replay: nothing more happens
+        self.assertEqual(len(self.assigned_events("restock")), 1)
+
+    def test_a_changed_category_update_before_a_category_less_approval_is_not_assigned(self):
+        self.setup()
+        category = next(r[2] for r in self.templates_for() if r[0] == "back_in_stock")
+        other = "MARKETING" if category != "MARKETING" else "UTILITY"
+        self.category_update("back_in_stock", other)
+        self.approve("back_in_stock", category=None)
+        self.assertEqual(self.assigned("restock"), (None, False))
+        self.assertEqual(self.assigned_events("restock"), [])
+
     def test_a_later_same_category_update_assigns_once(self):
         self.setup()
         self.forget_meta_category("back_in_stock")
