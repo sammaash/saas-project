@@ -466,6 +466,20 @@ class AutoAssignTests(StarterCase):
         self.assertEqual(self.assigned("restock"), (None, False))
         self.assertEqual(self.assigned_events("restock"), [])
 
+    def test_an_approval_without_a_category_is_not_assigned_even_with_a_submit_time_category(self):
+        self.setup()  # normal state: the submit reply stored a matching meta_category
+        stored = next(r[2] for r in self.templates_for() if r[0] == "back_in_stock")
+        with as_superuser() as cursor:
+            cursor.execute("select meta_category from public.whatsapp_templates where id = %s",
+                           (self.template_id("back_in_stock"),))
+            self.assertEqual(cursor.fetchone()[0], stored)
+        self.assertEqual(self.approve("back_in_stock", category=None), 1)
+        self.assertEqual(self.assigned("restock"), (None, False))
+        self.assertEqual(self.assigned_events("restock"), [])
+        self.assertEqual(self.category_update("back_in_stock", stored), 1)  # later confirmation
+        self.assertEqual(self.assigned("restock"), (self.template_id("back_in_stock"), False))
+        self.assertEqual(len(self.assigned_events("restock")), 1)
+
     def test_a_later_same_category_update_assigns_once(self):
         self.setup()
         self.forget_meta_category("back_in_stock")

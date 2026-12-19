@@ -18,7 +18,7 @@
         <td>
           <span class="badge {{ {'approved': 'ok', 'submitted': 'pending', 'rejected': 'bad', 'paused': 'bad', 'recategorised': 'pending'}.get(i.state, 'draft') }}">{{ starter_states[i.state] }}</span>
           {% if i.state == 'rejected' %}<br><span class="muted">Meta's reason: {{ i.reason or 'none given' }}</span>{% endif %}
-          {% if i.state == 'recategorised' %}<br><span class="muted">Meta now treats it as {{ (i.meta_category or '')|title }}, not {{ i.category|title }}. It is not assigned automatically: you decide whether to use it.</span>{% endif %}
+          {% if i.state == 'recategorised' %}<br><span class="muted">Meta now treats it as {{ (i.meta_category or '')|title }}, not {{ i.category|title }}. {% if i.assigned %}It is still assigned, but you decide whether to keep using it.{% else %}It is not assigned automatically: you decide whether to use it.{% endif %}</span>{% endif %}
         </td>
         <td>
           {% if i.template and i.state in ('rejected', 'recategorised', 'paused', 'not_submitted') %}

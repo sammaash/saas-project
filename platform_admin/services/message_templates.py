@@ -725,7 +725,7 @@ def handle_webhook(settings: Settings, payload: Any) -> int:
             dedupe = hashlib.sha256(json.dumps({"w": waba_id, "f": field_name, "v": value},
                                                sort_keys=True).encode()).hexdigest()
             approved_now = False
-            category_confirmed = False
+            confirmed_category: str | None = None
             with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
                 cursor.execute(
                     "select t.id, c.waba_id from public.whatsapp_templates t join public.tenant_channels c "
@@ -743,6 +743,10 @@ def handle_webhook(settings: Settings, payload: Any) -> int:
                                    dedupe_key=dedupe):
                         changed += 1
                         approved_now = event == "APPROVED"
+                        # Only a category carried by this very webhook counts as Meta's answer;
+                        # the one stored at submit time is not a confirmation.
+                        confirmed_category = (str(value.get("message_template_category") or "").upper()
+                                              or None)
                 else:
                     new_category = str(value.get("new_category") or "").upper()
                     if new_category in ("UTILITY", "MARKETING", "AUTHENTICATION"):
@@ -761,14 +765,15 @@ def handle_webhook(settings: Settings, payload: Any) -> int:
                             cursor.execute("update public.whatsapp_templates set meta_category = %s, "
                                            "last_synced_at = now() where id = %s", (new_category, template_id))
                             changed += 1
-                            category_confirmed = True
-            if approved_now or category_confirmed:
+                            confirmed_category = new_category
+            if approved_now or confirmed_category:
                 # Committed above. An approved starter template (T1042) whose category is known and
                 # unchanged is handed to its automation (auto_assign re-checks everything); this
                 # never raises and never changes whether the webhook is acknowledged.
                 from . import starter_templates  # noqa: PLC0415 - avoid an import cycle
 
-                starter_templates.auto_assign(settings, tenant_id, template_id)
+                starter_templates.auto_assign(settings, tenant_id, template_id,
+                                              confirmed_category=confirmed_category)
     return changed
 
 

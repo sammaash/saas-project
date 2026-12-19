@@ -289,9 +289,10 @@ def summary_message(outcome: dict[str, Any]) -> tuple[str, str]:
 
 
 # --------------------------------------------------------------------------- webhook
-def auto_assign(settings: Settings, tenant_id: str, template_id: str) -> str | None:
+def auto_assign(settings: Settings, tenant_id: str, template_id: str,
+                confirmed_category: str | None = None) -> str | None:
     """Called after Meta's status webhook approved ``template_id``. Assigns it to its
-    automation when it is one of our starters, Meta's category is known and equals the starter's, and the automation has no
+    automation when it is one of our starters, the category Meta just confirmed (``confirmed_category``, from the webhook itself) equals the starter's, and the automation has no
     template yet. Returns the kind assigned, else None. Never enables the automation, never
     raises (the webhook must be acknowledged whatever happens here)."""
     try:
@@ -302,8 +303,11 @@ def auto_assign(settings: Settings, tenant_id: str, template_id: str) -> str | N
         if kind is None or kind not in eligible_kinds(settings, tenant_id):
             return None
         meta_category = template.get("meta_category")
-        if not meta_category or meta_category != template["category"]:
-            return None  # category unknown, or Meta recategorised it: the owner decides
+        if not confirmed_category or confirmed_category != template["category"] \
+                or meta_category != confirmed_category:
+            # Not confirmed by a webhook (a submit-time category is not final), or Meta
+            # recategorised it: the owner decides.
+            return None
         with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
             if not _is_starter(cursor, template, kind):
                 return None
