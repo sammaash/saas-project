@@ -1,0 +1,31 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1046",
+ "revision": 0,
+ "status": "completed",
+ "summary": "Reset the branch to origin/claude/samma-t1043 (0f691a7), then merged origin/platform-admin-dashboard (ce8ef15, includes the starter templates work) with a normal merge commit. Three files conflicted; each was resolved so that both sides are kept and the starter-template logic is unchanged.\n\nConflicts: (1) platform_admin/routes/__init__.py, tenant_overview: render_template now receives starter and starter_states (from the starter templates side) and chat_audit_available (coexistence side); the new template-detail (read-only) and starter-templates POST routes from the starter side were kept as they were. (2) platform_admin/services/embedded_signup.py, _continue: after the session is marked ready, coexistence request_syncs runs first (only for coexistence signups with the flag on), followed by the starter templates autosubmit_after_ready call (best effort, flag default off). (3) platform_admin/templates/tenant_overview.html: the 'Chat audit' block (coexistence) and the 'Standard message templates' block (starter templates, including the 'Recategorised, needs your decision' state and the 'View template (read-only)' link) are both present, unchanged.\n\nTest-data cleanup: the r2 work was checked. No numeric phone_number_id / WABA literals, email-like or phone-number-like strings were found in the added lines; ids are built at run time. The remaining secret-named string literals in tests/test_coexistence_t1041.py and tests/test_coexistence_t1043.py (secret_key, whatsapp_verify_token, the wrong webhook secret, csrf_token values) are now generated at run time (uuid4 based). scripts/ui_screenshots.py had no key/token-like literals. No production code changed beyond the conflict resolution. The six T1043 fixes were not touched and their tests pass.",
+ "changes": [
+  "platform_admin/routes/__init__.py",
+  "platform_admin/services/embedded_signup.py",
+  "platform_admin/templates/tenant_overview.html",
+  "tests/test_coexistence_t1041.py",
+  "tests/test_coexistence_t1043.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m pytest -q tests/test_coexistence_t1041.py tests/test_coexistence_t1043.py tests/test_starter_templates.py tests/test_saas_starter_templates_isolation.py (scratch local PostgreSQL 16 on loopback, saas_platform, migrations incl. 0070 applied only to that throwaway cluster)",
+   "passed": true,
+   "summary": "149 passed (run before the test-data edit); coexistence files re-run after the edit: 82 passed",
+   "output_tail": "149 passed in 19.58s\n82 passed in 9.07s"
+  },
+  {
+   "command": "python -m pytest -q -p no:cacheprovider tests (full suite, same scratch database, before the test-data edit)",
+   "passed": false,
+   "summary": "4 failed, 4430 passed, 288 skipped, 66 errors. All failures and errors are the known sandbox-only ones: they need to start a scratch PostgreSQL (initdb refuses to run as root here). The same 4 failures occur on origin/platform-admin-dashboard.",
+   "output_tail": "FAILED tests/test_saas_migration_runner.py::VariantAForwardMigrationTests::test_a_variant_a_database_applies_0037_and_records_its_checksum\nFAILED tests/test_saas_migration_runner.py::VariantAForwardMigrationTests::test_the_variant_a_plus_0037_database_reports_no_mismatch\nFAILED tests/test_saas_migration_runner.py::VariantBLedgerRejectionTests::test_variant_b_ledger_is_rejected_before_any_pending_migration_runs\nFAILED tests/test_saas_migration_runner.py::ZeroThirtySevenGuardTests::test_0037_refuses_a_preexisting_quotation_table\nERRORS (initdb as root): all of tests/test_migration_00{65,66,68,70}_path.py Pg16 tests (66 total)\n4 failed, 4430 passed, 288 skipped, 66 errors in 469.53s"
+  }
+ ],
+ "findings_addressed": [],
+ "blocked_reason": "",
+ "notes": "Migration 0070 (db/migrations/0070_whatsapp_coexistence.sql) is still the only new migration; it was applied only to a throwaway local PostgreSQL for testing, never to a shared or production database. The 0070 path tests (PG16/17/18) could not run here (initdb as root) and must be confirmed by CI, as must the UI screenshots job.\n\nOwner actions after merge: subscribe these Meta webhook fields: messages, smb_message_echoes, history, smb_app_state_sync, account_update. Set env flag WHATSAPP_COEXISTENCE_ENABLED=1 to turn coexistence on (default off). STARTER_TEMPLATES_AUTOSUBMIT stays default off. /register is never called for coexistence numbers. Apply migration 0070 first.\n\nThe diff against platform-admin-dashboard still contains the earlier T1041/T1043 report files under .samma/reports; they were scanned and contain no email-like, phone-like or secret-like literals."
+}
