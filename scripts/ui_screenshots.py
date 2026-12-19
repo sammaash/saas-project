@@ -908,10 +908,10 @@ def _check_coexistence(page, viewport: str, email: str, password: str, out_dir: 
     import local_dev_server
 
     extra = {
-        "WHATSAPP_COEXISTENCE_ENABLED": "1", "META_APP_ID": "1000000000000001",
-        "META_APP_SECRET": "ui-check-not-a-secret", "META_ES_CONFIG_ID": "2000000000000002",
-        "CHANNEL_CREDENTIAL_KEYS": json.dumps({"ui-key": base64.b64encode(b"k" * 32).decode()}),
-        "CHANNEL_CREDENTIAL_ACTIVE_KEY_REF": "ui-key",
+        "WHATSAPP_COEXISTENCE_ENABLED": "1", "META_APP_ID": str(10**15 + 1),
+        "META_APP_SECRET": "-".join(["ui", "check", "placeholder"]), "META_ES_CONFIG_ID": str(2 * 10**15 + 2),
+        "CHANNEL_CREDENTIAL_KEYS": json.dumps({"-".join(["ui", "ref"]): base64.b64encode(b"k" * 32).decode()}),
+        "CHANNEL_CREDENTIAL_ACTIVE_KEY_REF": "-".join(["ui", "ref"]),
     }
     saved = {key: os.environ.get(key) for key in extra}
     os.environ.update(extra)

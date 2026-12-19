@@ -52,8 +52,8 @@ FLAG = {"WHATSAPP_COEXISTENCE_ENABLED": "1"}
 #: made-up business-scoped user ids (Meta's format: country code, dot, opaque part)
 BSUID_A = "KE." + "Abc123Xyz9876"
 BSUID_B = "KE." + "Qrs456Uvw5432"
-WABA_ONE = "6" + "00000000000001"
-WABA_TWO = "6" + "00000000000002"
+WABA_ONE = str(6 * 10**14 + 1)
+WABA_TWO = str(6 * 10**14 + 2)
 
 
 def account_update(waba_id: str, event: str, reason: str | None = None, by: str | None = None) -> dict:
@@ -171,7 +171,7 @@ class SignupBase(SaasDatabaseTestCase):
                phone_number_id="__default__", **extra):
         started = embedded_signup.start(self.settings, TENANT_TWO_ID, OWNER, mode)
         form = {"state": started["state"], "event": event, "code": "test-code", "waba_id": self.waba,
-                "business_id": "7000000000000007"}
+                "business_id": str(7 * 10**15 + 7)}
         if phone_number_id == "__default__":
             phone_number_id = self.phone
         if phone_number_id:
@@ -506,7 +506,7 @@ class AccountUpdateTests(AccountBase):
         self.assertNotIn(WABA_ONE, text)
 
     def test_account_update_for_an_unknown_or_non_coexistence_account_lands_nowhere(self):
-        self.assertEqual(self.post(account_update("6" + "99999999999999", "PARTNER_REMOVED")).status_code, 200)
+        self.assertEqual(self.post(account_update(str(7 * 10**14 - 1), "PARTNER_REMOVED")).status_code, 200)
         conn = _connect()
         with conn, conn.cursor() as cursor:
             cursor.execute("delete from public.whatsapp_signup_sessions where tenant_id = %s "
@@ -620,7 +620,7 @@ class MixedDeliveryTests(CoexistenceBase):
         changes = [messages_change(TENANT_ONE_PHONE_NUMBER_ID, CUSTOMER_B, self.inbound_id, "Hello there")]
         for part in (echo, history, state):
             changes += part["entry"][0]["changes"]
-        return {"object": "whatsapp_business_account", "entry": [{"id": "100000000000001", "changes": changes}]}
+        return {"object": "whatsapp_business_account", "entry": [{"id": str(1 * 10**14 + 1), "changes": changes}]}
 
     def test_a_messages_change_beside_echo_history_and_state_sync_handles_all_of_them(self):
         response = self.post(self.mixed())

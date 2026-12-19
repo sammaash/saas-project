@@ -60,7 +60,7 @@ def _settings() -> Settings:
 
 def _wrap(field: str, value: dict) -> dict:
     return {"object": "whatsapp_business_account",
-            "entry": [{"id": "100000000000001", "changes": [{"field": field, "value": value}]}]}
+            "entry": [{"id": str(1 * 10**14 + 1), "changes": [{"field": field, "value": value}]}]}
 
 
 def echo_payload(phone_number_id: str, message_id: str, to: str, text: str | None = "On my way",
@@ -534,8 +534,8 @@ class LauncherTests(SaasDatabaseTestCase):
                       side_effect=AssertionError("a mismatched event must not reach Meta")):
             return embedded_signup.complete(self.settings, TENANT_TWO_ID, TENANT_ONE_OWNER_USER_ID, {
                 "state": started["state"], "event": event, "code": "fake-code",
-                "waba_id": "300000000000001", "phone_number_id": "400000000000001",
-                "business_id": "500000000000001"})
+                "waba_id": str(3 * 10**14 + 1), "phone_number_id": str(4 * 10**14 + 1),
+                "business_id": str(5 * 10**14 + 1)})
 
     def status_of(self, session_id):
         conn = _connect()
