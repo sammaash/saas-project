@@ -474,7 +474,10 @@ def set_connection_state(settings: Settings, tenant_id: str, channel_id: str,
 
 def is_disconnected(settings: Settings, tenant_id: str, phone_number_id: str) -> bool:
     """True while the Business-app link of this number is marked disconnected. Used as a send guard,
-    so it is cheap and answers False before migration 0070 exists."""
+    so it is cheap and answers False before migration 0070 exists. Answers False while
+    WHATSAPP_COEXISTENCE_ENABLED is off, so the flag is a real kill switch."""
+    if not enabled():
+        return False
     try:
         with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
             cursor.execute(

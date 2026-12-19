@@ -436,9 +436,11 @@ class AccountBase(CoexistenceBase):
                          "where tenant_id = %s and channel_id = %s", (tenant, channel))
         return rows[0] if rows else None
 
-    def send_allowed(self, tenant=TENANT_ONE_ID, phone=TENANT_ONE_PHONE_NUMBER_ID) -> bool:
+    def send_allowed(self, tenant=TENANT_ONE_ID, phone=TENANT_ONE_PHONE_NUMBER_ID,
+                     flag: str = "1") -> bool:
         try:
-            whatsapp.require_sendable_channel(_settings(), tenant, phone)
+            with patch.dict(os.environ, {"WHATSAPP_COEXISTENCE_ENABLED": flag}):
+                whatsapp.require_sendable_channel(_settings(), tenant, phone)
             return True
         except ServiceError as error:
             self.assertEqual(error.status, 409)
@@ -459,6 +461,11 @@ class AccountUpdateTests(AccountBase):
         self.assertEqual(audit, [("whatsapp_coexistence.disconnected", "PRIMARY_INACTIVITY")])
         (status,) = coexistence.import_status(_settings(), TENANT_ONE_ID)
         self.assertIn("not opened for about 14 days", status["disconnect_text"])
+
+    def test_flag_off_ignores_an_existing_disconnect_row(self):
+        self.post(account_update(WABA_ONE, "PARTNER_REMOVED", "PRIMARY_INACTIVITY", "SYSTEM"))
+        self.assertFalse(self.send_allowed())
+        self.assertTrue(self.send_allowed(flag="0"))      # kill switch: the flag really turns it off
 
     def test_account_offboarded_disconnects_too(self):
         self.post(account_update(WABA_ONE, "ACCOUNT_OFFBOARDED"))

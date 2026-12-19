@@ -41,7 +41,7 @@ except ImportError:  # discovery inside the tests directory
     from test_meta_embedded_signup import ENV as SIGNUP_ENV  # type: ignore[no-redef]
     from test_platform_admin_app import PASSWORD, DashboardTestCase  # type: ignore[no-redef]
 
-WEBHOOK_SIGNING_VALUE = "test-signing-value"
+WEBHOOK_SIGNING_VALUE = uuid.uuid4().hex
 FLAG = {"WHATSAPP_COEXISTENCE_ENABLED": "1"}
 def _fake_number(last: int) -> str:
     """A made-up number built at run time (no number-like literal sits in the source)."""
