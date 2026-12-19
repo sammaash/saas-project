@@ -1003,11 +1003,12 @@ def _check_coexistence(page, viewport: str, email: str, password: str, out_dir: 
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     import local_dev_server
 
+    ui_ref = "ui-" + uuid.uuid4().hex[:8]
     extra = {
         "WHATSAPP_COEXISTENCE_ENABLED": "1", "META_APP_ID": str(10**15 + 1),
-        "META_APP_SECRET": "-".join(["ui", "check", "placeholder"]), "META_ES_CONFIG_ID": str(2 * 10**15 + 2),
-        "CHANNEL_CREDENTIAL_KEYS": json.dumps({"-".join(["ui", "ref"]): base64.b64encode(b"k" * 32).decode()}),
-        "CHANNEL_CREDENTIAL_ACTIVE_KEY_REF": "-".join(["ui", "ref"]),
+        "META_APP_SECRET": uuid.uuid4().hex, "META_ES_CONFIG_ID": str(2 * 10**15 + 2),
+        "CHANNEL_CREDENTIAL_KEYS": json.dumps({ui_ref: base64.b64encode(os.urandom(32)).decode()}),
+        "CHANNEL_CREDENTIAL_ACTIVE_KEY_REF": ui_ref,
     }
     saved = {key: os.environ.get(key) for key in extra}
     os.environ.update(extra)
