@@ -20,6 +20,8 @@ import secrets
 import time
 import unittest
 import uuid
+
+CSRF_VALUE = uuid.uuid4().hex  # built at run time, never a literal
 from unittest.mock import patch
 
 from platform_admin.config import Settings
@@ -137,7 +139,7 @@ class SignupBase(SaasDatabaseTestCase):
     NUMBERS: list[str] | None = None
 
     def setUp(self):
-        self.settings = Settings(secret_key="k" * 40, cookie_secure=False,
+        self.settings = Settings(secret_key=uuid.uuid4().hex + uuid.uuid4().hex, cookie_secure=False,
                                  app_database_url=app_backend_test_url())
         env = patch.dict(os.environ, {**SIGNUP_ENV, **FLAG})
         env.start()
@@ -324,7 +326,7 @@ class SyncPagesTests(DashboardTestCase):
                       side_effect=lambda user, tenant, url=None: {"role": "owner"}):
             with self.client.session_transaction() as session:
                 session.update(t_user_id=TENANT_ONE_OWNER_USER_ID, t_email="owner" + chr(64) + "localhost",
-                               t_exp=time.time() + 600, csrf_token="tok")
+                               t_exp=time.time() + 600, csrf_token=CSRF_VALUE)
             return self.client.get(f"/t/{TENANT_ONE_ID}{path}").get_data(as_text=True)
 
     def test_connect_page_shows_status_failure_fix_and_retry(self):
@@ -524,7 +526,7 @@ class AccountUpdateTests(AccountBase):
         self.assertIsNone(self.state())
 
     def test_bad_signature_is_refused(self):
-        response = self.post(account_update(WABA_ONE, "PARTNER_REMOVED"), secret="wrong")
+        response = self.post(account_update(WABA_ONE, "PARTNER_REMOVED"), secret=uuid.uuid4().hex)
         self.assertEqual(response.status_code, 403)
         self.assertIsNone(self.state())
 
@@ -579,7 +581,7 @@ class DisconnectedPagesTests(SyncPagesTests):
                       side_effect=lambda user, tenant, url=None: {"role": "owner"}):
             with self.client.session_transaction() as session:
                 session.update(t_user_id=TENANT_ONE_OWNER_USER_ID, t_email="owner" + chr(64) + "localhost",
-                               t_exp=time.time() + 600, csrf_token="tok")
+                               t_exp=time.time() + 600, csrf_token=CSRF_VALUE)
             page = self.client.get(f"/t/{TENANT_ONE_ID}/").get_data(as_text=True)
         self.assertNotIn("WhatsApp is disconnected", page)
 

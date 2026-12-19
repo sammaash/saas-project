@@ -15,6 +15,8 @@ import secrets
 import time
 import unittest
 import uuid
+
+CSRF_VALUE = uuid.uuid4().hex  # built at run time, never a literal
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -53,8 +55,8 @@ T0 = 1_790_000_000  # a fixed instant in 2026
 
 
 def _settings() -> Settings:
-    return Settings(secret_key="s" * 40, cookie_secure=False,
-                    app_database_url=app_backend_test_url(), whatsapp_verify_token="verify-me",
+    return Settings(secret_key=uuid.uuid4().hex + uuid.uuid4().hex, cookie_secure=False,
+                    app_database_url=app_backend_test_url(), whatsapp_verify_token=uuid.uuid4().hex,
                     whatsapp_app_secret=WEBHOOK_SIGNING_VALUE)
 
 
@@ -229,7 +231,7 @@ class EchoTests(CoexistenceBase):
 
     def test_bad_signature_is_refused(self):
         response = self.post(echo_payload(TENANT_ONE_PHONE_NUMBER_ID, "wamid.echo-6", CUSTOMER_A),
-                             secret="wrong")
+                             secret=uuid.uuid4().hex)
         self.assertEqual(response.status_code, 403)
         self.assertEqual(self.messages(), [])
 
@@ -570,7 +572,7 @@ class PagesTests(DashboardTestCase):
                       side_effect=lambda user, tenant, url=None: {"role": "owner"}):
             with self.client.session_transaction() as session:
                 session.update(t_user_id=TENANT_ONE_OWNER_USER_ID, t_email="owner" + chr(64) + "localhost",
-                               t_exp=time.time() + 600, csrf_token="tok")
+                               t_exp=time.time() + 600, csrf_token=CSRF_VALUE)
             return self.client.get(f"/t/{TENANT_ONE_ID}/whatsapp").get_data(as_text=True)
 
     def test_connect_page_flag_on_shows_the_choice_and_the_warnings(self):
@@ -653,8 +655,8 @@ class AuditButtonTests(DashboardTestCase):
     def test_tenant_user_is_refused(self):
         with self.client.session_transaction() as session:
             session.update(t_user_id=TENANT_ONE_OWNER_USER_ID, t_email="owner" + chr(64) + "tenant" + chr(46) + "test",
-                           t_exp=2 ** 40, csrf_token="tenant-token")
-        response = self.client.post(self.PATH, data={"csrf_token": "tenant-token"})
+                           t_exp=2 ** 40, csrf_token=CSRF_VALUE)
+        response = self.client.post(self.PATH, data={"csrf_token": CSRF_VALUE})
         self.assertIn(response.status_code, (302, 403))
         self.assertNotIn(b"Customer 1", response.data)
 
