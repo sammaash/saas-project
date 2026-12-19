@@ -278,6 +278,27 @@ class SyncRequestTests(SignupBase):
         (status,) = coexistence.import_status(self.settings, TENANT_TWO_ID)
         self.assertEqual([p["error"] for p in status["sync_problems"]], ["unknown_outcome"])
 
+    def test_autosubmit_runs_before_the_sync_requests_each_once(self):
+        from platform_admin.services import starter_templates
+        order: list[str] = []
+        with patch.object(starter_templates, "autosubmit_after_ready",
+                          side_effect=lambda *a, **k: order.append("autosubmit")), \
+                patch.object(coexistence, "request_syncs",
+                             side_effect=lambda *a, **k: order.append("syncs")):
+            _started, result = self.signup()
+        self.assertEqual(result["status"], "ready", result)
+        self.assertEqual(order, ["autosubmit", "syncs"])
+
+    def test_autosubmit_failure_does_not_stop_the_syncs_or_the_signup(self):
+        from platform_admin.services import starter_templates
+        with patch.object(starter_templates, "autosubmit_after_ready",
+                          side_effect=RuntimeError("boom")) as auto, \
+                patch.object(coexistence, "request_syncs") as syncs:
+            _started, result = self.signup()
+        self.assertEqual(result["status"], "ready", result)
+        auto.assert_called_once()
+        syncs.assert_called_once()
+
     def test_flag_off_requests_nothing(self):
         with patch.dict(os.environ, {"WHATSAPP_COEXISTENCE_ENABLED": "0"}):
             _started, result = self.signup(event="FINISH", mode=None)

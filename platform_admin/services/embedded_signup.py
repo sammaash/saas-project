@@ -458,14 +458,20 @@ def _continue(settings: Settings, tenant_id: str, session_id: str, channel_id: s
                      "WhatsApp Manager, then press Resume.", status="action_required")
     _set(settings, tenant_id, session_id, status="ready", completed_at=_now(),
          last_error_code=None, last_error_message=None)
-    if coexistence and coexistence_service.enabled():
-        # History and contacts only start after these two once-only calls (Meta: within 24 h of
-        # onboarding). Idempotent and never raises: a failure is recorded and shown to the owner.
-        coexistence_service.request_syncs(settings, tenant_id, channel_id, token, phone_number_id)
     # T1042: optional, best effort, off by default; it can never fail or delay the signup.
     from . import starter_templates  # noqa: PLC0415
 
-    starter_templates.autosubmit_after_ready(settings, tenant_id, session_id)
+    try:
+        starter_templates.autosubmit_after_ready(settings, tenant_id, session_id)
+    except Exception:  # noqa: BLE001 - best effort; must not stop the coexistence syncs
+        logger.warning("Starter-template autosubmit failed tenant=%s session=%s", tenant_id, session_id)
+    if coexistence and coexistence_service.enabled():
+        # History and contacts only start after these two once-only calls (Meta: within 24 h of
+        # onboarding). Idempotent and never raises: a failure is recorded and shown to the owner.
+        try:
+            coexistence_service.request_syncs(settings, tenant_id, channel_id, token, phone_number_id)
+        except Exception:  # noqa: BLE001 - best effort; must not fail the signup
+            logger.warning("Coexistence sync request failed tenant=%s session=%s", tenant_id, session_id)
     return {"status": "ready"}
 
 
