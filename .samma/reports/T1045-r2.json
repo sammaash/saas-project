@@ -1,0 +1,39 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1045",
+ "revision": 2,
+ "status": "completed",
+ "summary": "Built on the existing r0/r1 work on this branch (on top of origin/claude/samma-t1042 0709df5).\n\nFinding (major): a same-category template_category_update that arrives before the APPROVED webhook, where APPROVED carries no category, was not auto-assigned, because auto_assign only used the category carried by the current webhook. auto_assign now, when the current webhook gives no category, reads the newest category_changed event recorded from a webhook (source=webhook, not an ignored/archived one) for that template in the tenant. That is Meta's last word and needs no migration. Assignment still requires that category to equal the starter's category and the stored meta_category, and still goes through automations.assign_template(only_if_unassigned). A submit-time category is still never a confirmation, so an approval with no webhook category history is not assigned. A changed category never assigns. The enabled flag is untouched and webhook acknowledgement is unaffected by failures.\n\nThe relabelled admin link ('View template (read-only)' plus the owner-edits line) and the conditional recategorised copy were already done in r0/r1 and are unchanged.\n\nTests added (webhook level): same-category update first, then APPROVED without category assigns exactly once and a replay adds nothing; changed-category update first, then APPROVED without category is not assigned.",
+ "changes": [
+  "platform_admin/services/starter_templates.py",
+  "tests/test_starter_templates.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m unittest tests.test_starter_templates",
+   "passed": true,
+   "summary": "Ran 62 tests, OK (local PostgreSQL 16, migrations applied)",
+   "output_tail": "Ran 62 tests in 16.465s\nOK"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p \"test_*.py\"",
+   "passed": false,
+   "summary": "Ran 4350 tests, 14 errors, 37 skipped. All 14 errors are in setUpClass or setup of tests that start a private PostgreSQL cluster (migration 0058-0068 path tests and test_saas_migration_runner); cluster.start fails because the sandbox runs as root and initdb refuses. Test names: Migration0058..0066 and 0068 PathPg16Tests (10 classes), and in test_saas_migration_runner: VariantAForwardMigrationTests (2 tests), VariantBLedgerRejectionTests, ZeroThirtySevenGuardTests. No starter-template, webhook, automation or admin test failed. I did not run these on main; they do not touch the changed code and fail in environment setup, so CI (non-root) is the authority for them.",
+   "output_tail": "Ran 4350 tests in 649.381s\nFAILED (errors=14, skipped=37)"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Same-category update before category-less approval is not auto-assigned",
+   "action": "fixed",
+   "reason": "auto_assign falls back to the newest webhook-recorded category_changed event; tested at webhook level."
+  },
+  {
+   "title": "Independent review did not pass",
+   "action": "fixed",
+   "reason": "The single major finding is fixed and tests were run."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "No migration. STARTER_TEMPLATES_AUTOSUBMIT default unchanged. The 14 local errors are sandbox-only (root cannot run initdb); the previous reports' 'tests FAILED' came from the same cause."
+}
