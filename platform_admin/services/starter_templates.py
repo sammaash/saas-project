@@ -52,7 +52,7 @@ STATE_LABELS = {
     "submitted": "Submitted, waiting for Meta",
     "approved": "Approved",
     "rejected": "Rejected by Meta",
-    "recategorised": "Meta changed the category",
+    "recategorised": "Recategorised, needs your decision",
     "paused": "Paused or disabled by Meta",
 }
 _PRE_SUBMIT = ("draft", "validated", "owner_approved")
@@ -291,7 +291,7 @@ def summary_message(outcome: dict[str, Any]) -> tuple[str, str]:
 # --------------------------------------------------------------------------- webhook
 def auto_assign(settings: Settings, tenant_id: str, template_id: str) -> str | None:
     """Called after Meta's status webhook approved ``template_id``. Assigns it to its
-    automation when it is one of our starters, was not recategorised, and the automation has no
+    automation when it is one of our starters, Meta's category is known and equals the starter's, and the automation has no
     template yet. Returns the kind assigned, else None. Never enables the automation, never
     raises (the webhook must be acknowledged whatever happens here)."""
     try:
@@ -302,8 +302,8 @@ def auto_assign(settings: Settings, tenant_id: str, template_id: str) -> str | N
         if kind is None or kind not in eligible_kinds(settings, tenant_id):
             return None
         meta_category = template.get("meta_category")
-        if meta_category and meta_category != template["category"]:
-            return None  # Meta recategorised it: the owner decides
+        if not meta_category or meta_category != template["category"]:
+            return None  # category unknown, or Meta recategorised it: the owner decides
         with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
             if not _is_starter(cursor, template, kind):
                 return None

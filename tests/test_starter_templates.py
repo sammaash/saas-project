@@ -165,7 +165,11 @@ class StarterCase(SaasDatabaseTestCase):
         view = st.overview(self.settings, tenant)
         return next(i for i in view["items"] if i["kind"] == kind)
 
-    def approve(self, name, tenant=TENANT_TWO_ID, waba=None, category=None):
+    def approve(self, name, tenant=TENANT_TWO_ID, waba=None, category="same"):
+        """Meta approves the template. By default it reports the starter's own category
+        (as Meta's webhook does); pass category=None for an approval with no category."""
+        if category == "same":
+            category = next(r[2] for r in self.templates_for(tenant) if r[0] == name)
         return mt.handle_webhook(self.settings, webhook(waba or self.waba, self.meta_id(name, tenant),
                                                         "APPROVED", category))
 
@@ -446,11 +450,69 @@ class AutoAssignTests(StarterCase):
         self.assertEqual(self.state("quotation_followup")["state"], "recategorised")
         self.assertEqual(self.assigned_events("quotation_followup"), [])
 
+    def forget_meta_category(self, name):
+        """Meta's submit reply carried no category yet: nothing is known until a webhook says so."""
+        with as_superuser() as cursor:
+            cursor.execute("update public.whatsapp_templates set meta_category = null where id = %s",
+                           (self.template_id(name),))
+
+    def category_update(self, name, category):
+        return mt.handle_webhook(self.settings, category_webhook(self.waba, self.meta_id(name), category))
+
+    def test_an_approval_without_a_category_is_not_assigned(self):
+        self.setup()
+        self.forget_meta_category("back_in_stock")
+        self.assertEqual(self.approve("back_in_stock", category=None), 1)
+        self.assertEqual(self.assigned("restock"), (None, False))
+        self.assertEqual(self.assigned_events("restock"), [])
+
+    def test_a_later_same_category_update_assigns_once(self):
+        self.setup()
+        self.forget_meta_category("back_in_stock")
+        self.approve("back_in_stock", category=None)
+        own = self.templates_for()
+        category = next(r[2] for r in own if r[0] == "back_in_stock")
+        self.assertEqual(self.category_update("back_in_stock", category), 1)
+        self.assertEqual(self.assigned("restock"), (self.template_id("back_in_stock"), False))
+        self.assertEqual(self.assigned_events("restock"), [(None, "system", "starter_templates")])
+        self.category_update("back_in_stock", category)  # replay: nothing more happens
+        self.assertEqual(len(self.assigned_events("restock")), 1)
+
+    def test_approved_first_then_a_changed_category_is_not_assigned_and_shows_recategorised(self):
+        self.setup()
+        self.forget_meta_category("quotation_follow_up")
+        self.approve("quotation_follow_up", category=None)
+        category = next(r[2] for r in self.templates_for() if r[0] == "quotation_follow_up")
+        other = "MARKETING" if category != "MARKETING" else "UTILITY"
+        self.assertEqual(self.category_update("quotation_follow_up", other), 1)
+        self.assertEqual(self.assigned("quotation_followup"), (None, False))
+        self.assertEqual(self.assigned_events("quotation_followup"), [])
+        self.assertEqual(self.state("quotation_followup")["state"], "recategorised")
+
+    def test_a_change_after_a_system_assignment_keeps_it_but_shows_recategorised(self):
+        self.setup()
+        self.approve("quotation_follow_up")
+        category = next(r[2] for r in self.templates_for() if r[0] == "quotation_follow_up")
+        other = "MARKETING" if category != "MARKETING" else "UTILITY"
+        self.category_update("quotation_follow_up", other)
+        template, enabled = self.assigned("quotation_followup")
+        self.assertEqual(template, self.template_id("quotation_follow_up"))
+        self.assertFalse(enabled)
+        self.assertEqual(self.state("quotation_followup")["state"], "recategorised")
+        self.assertEqual(len(self.assigned_events("quotation_followup")), 1)
+
+    def test_replaying_the_approval_twice_assigns_and_audits_once(self):
+        self.setup()
+        self.approve("back_in_stock")
+        self.approve("back_in_stock")
+        self.assertEqual(len(self.assigned_events("restock")), 1)
+
     def test_a_category_change_before_approval_blocks_assignment(self):
         self.setup()
-        mt.handle_webhook(self.settings, category_webhook(self.waba, self.meta_id("back_in_stock"),
-                                                          "UTILITY"))
-        self.approve("back_in_stock")
+        category = next(r[2] for r in self.templates_for() if r[0] == "back_in_stock")
+        other = "MARKETING" if category != "MARKETING" else "UTILITY"
+        mt.handle_webhook(self.settings, category_webhook(self.waba, self.meta_id("back_in_stock"), other))
+        self.approve("back_in_stock", category=None)
         self.assertEqual(self.assigned("restock"), (None, False))
 
     def test_other_statuses_do_not_assign(self):
@@ -679,7 +741,7 @@ class StarterPageTests(StarterCase):
         template_id = self.template_id("quotation_follow_up")
         self.approve("quotation_follow_up", category="MARKETING")
         page = self.html()
-        self.assertIn("Meta changed the category", page)
+        self.assertIn("Recategorised, needs your decision", page)
         self.assertIn(f"/t/{TENANT_TWO_ID}/templates/{template_id}", page)
         self.assertEqual(self.assigned("quotation_followup"), (None, False))
 
@@ -806,6 +868,9 @@ class AdminStarterTests(StarterCase):
         self.assertIn("INVALID_FORMAT", page)
         self.assertIn('data-editor-link="restock"', page)
         self.assertIn(f"/tenants/{TENANT_TWO_ID}/templates/", page)
+        self.assertIn("View template (read-only)", page)
+        self.assertNotIn("Open in the template editor", page)
+        self.assertIn("edits or resubmits it under Message templates", page)
         link = re.search(r'data-editor-link="restock" href="([^"]+)"', page).group(1)
         followed = self.client.get(link)
         self.assertEqual(followed.status_code, 200)

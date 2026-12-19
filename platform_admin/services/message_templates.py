@@ -725,6 +725,7 @@ def handle_webhook(settings: Settings, payload: Any) -> int:
             dedupe = hashlib.sha256(json.dumps({"w": waba_id, "f": field_name, "v": value},
                                                sort_keys=True).encode()).hexdigest()
             approved_now = False
+            category_confirmed = False
             with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
                 cursor.execute(
                     "select t.id, c.waba_id from public.whatsapp_templates t join public.tenant_channels c "
@@ -760,8 +761,10 @@ def handle_webhook(settings: Settings, payload: Any) -> int:
                             cursor.execute("update public.whatsapp_templates set meta_category = %s, "
                                            "last_synced_at = now() where id = %s", (new_category, template_id))
                             changed += 1
-            if approved_now:
-                # Committed above. A starter template (T1042) is handed to its automation; this
+                            category_confirmed = True
+            if approved_now or category_confirmed:
+                # Committed above. An approved starter template (T1042) whose category is known and
+                # unchanged is handed to its automation (auto_assign re-checks everything); this
                 # never raises and never changes whether the webhook is acknowledged.
                 from . import starter_templates  # noqa: PLC0415 - avoid an import cycle
 
