@@ -1,0 +1,42 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1045",
+ "revision": 0,
+ "status": "completed",
+ "summary": "Built on origin/claude/samma-t1042 (0709df5); main (c96f6b7) had not moved past its base.\n\nauto_assign now assigns only when Meta's category is known AND equals the starter's own category (unknown -> not assigned). handle_webhook now also calls auto_assign after a template_category_update that was applied (new event, not a replay), so a same-category confirmation assigns an approved platform-made starter whose automation still has no template, through the same automations.assign_template(only_if_unassigned) checks, after the transaction commits. A changed category is never assigned; a starter already auto-assigned by the system is left in place (not unassigned) and shows as 'Recategorised, needs your decision' on the Automations page and admin tenant page. Failures are still logged and never affect the webhook acknowledgement. The enabled flag is never touched. No migration.\n\nAdmin tenant page link is now 'View template (read-only)' with a line saying the business owner edits or resubmits it under Message templates. The recategorised label is now 'Recategorised, needs your decision' (the Automations page note was reworded from 'was not assigned' to 'is not assigned automatically', since it may now already be assigned).",
+ "changes": [
+  "platform_admin/services/starter_templates.py",
+  "platform_admin/services/message_templates.py",
+  "platform_admin/templates/tenant/_starter_templates.html",
+  "platform_admin/templates/tenant_overview.html",
+  "tests/test_starter_templates.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m unittest tests.test_starter_templates",
+   "passed": true,
+   "summary": "Ran 59 tests, OK (local PostgreSQL 16, throwaway database)",
+   "output_tail": "Ran 59 tests in 15.2s\nOK"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p \"test_*.py\"",
+   "passed": false,
+   "summary": "Ran 4347 tests, 14 errors, 37 skipped. All 14 are ERRORs from the local sandbox, unrelated to this change: 10 setUpClass errors in the PostgreSQL 16 migration-path tests and 4 tests in test_saas_migration_runner, which need a scratch PostgreSQL via initdb (fails as root here) or an approved database target. No starter-template, webhook, automation or admin test failed. I did NOT run these on main, so I cannot confirm they also fail there; they touch only migration-runner/initdb code this change does not modify. CI (which has the PostgreSQL binaries and proper users) is the authority for them.",
+   "output_tail": "Ran 4347 tests in 651.021s\nFAILED (errors=14, skipped=37)"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Auto-assignment can happen before a later category change is known",
+   "action": "fixed",
+   "reason": "auto_assign requires a known meta_category equal to the starter's category; a same-category template_category_update re-runs it after commit; a changed category never assigns and an existing system assignment is kept but shown as recategorised. Tests a-e added/updated in tests/test_starter_templates.py (plus a test for a change after a system assignment)."
+  },
+  {
+   "title": "Admin link says 'Open in the template editor' but opens a read-only page",
+   "action": "fixed",
+   "reason": "Relabelled 'View template (read-only)' with an explanatory line; test updated."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "Existing tests that approved with no category now pass the starter's category, because the old behaviour (assign without a category) is intentionally gone. Meta's submit reply also stores a category on the template (meta_category); the fake Meta in tests returns the starter's own category there, so tests a-c clear meta_category first to model a reply with no category. In production, a category in the submit response counts as 'known', so a starter whose submit reply already carried a matching category is still assigned on APPROVED; a stricter rule (require the category to come from a webhook) would be a follow-up if wanted. Local test run used a throwaway local PostgreSQL; no real database was touched. No migration needed."
+}

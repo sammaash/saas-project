@@ -343,7 +343,7 @@ class RouteMatrixTests(GateCase):
 
 OPEN_ENDPOINTS = [
     "tenant_dashboard." + n for n in (
-        "automations", "bookings_cancel", "bookings_cancel_confirm", "bookings_closure_add",
+        "automations", "automations_starter_templates", "bookings_cancel", "bookings_cancel_confirm", "bookings_closure_add",
         "bookings_create", "bookings_detail", "bookings_home", "bookings_list", "bookings_new",
         "bookings_note", "bookings_reschedule", "bookings_reschedule_form",
         "bookings_service_create", "bookings_service_detail", "bookings_service_new",

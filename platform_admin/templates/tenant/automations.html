@@ -18,9 +18,12 @@ but no automated message goes out until the platform operator switches the autom
 {% set q = data.quotation_followup %}
 {% set r = data.restock %}
 
+{% include "tenant/_starter_templates.html" %}
+
 <div class="card">
   {% if 'quotation_followup' in locked %}<p class="callout">Available on {{ locked['quotation_followup'] }}. Your existing settings are kept and shown read-only.</p>{% endif %}
-  <h2>Quotation follow-ups <span class="badge {{ 'ok' if q.enabled else 'draft' }}">{{ 'On' if q.enabled else 'Off' }}</span></h2>
+  <h2>Quotation follow-ups <span class="badge {{ 'ok' if q.enabled else 'draft' }}">{{ 'On' if q.enabled else 'Off' }}</span>
+    {% if readiness %}<span class="badge {{ {'ready': 'ok', 'waiting': 'pending'}.get(readiness.quotation_followup, 'draft') }}" data-template-readiness="{{ readiness.quotation_followup }}">{{ readiness_labels[readiness.quotation_followup] }}</span>{% endif %}</h2>
   <p class="muted">After a quotation is delivered on WhatsApp, Samma checks in once while the
   customer can still be messaged freely (within 24 hours of their last message). Optionally, a
   second reminder goes out later using an approved template, only to customers who opted in to
@@ -72,7 +75,8 @@ but no automated message goes out until the platform operator switches the autom
 </div>
 
 <div class="card">
-  <h2>Restock notifications <span class="badge {{ 'ok' if r.state == 'Ready' else ('draft' if r.state != 'Paused due to an issue' else 'bad') }}">{{ r.state }}</span></h2>
+  <h2>Restock notifications <span class="badge {{ 'ok' if r.state == 'Ready' else ('draft' if r.state != 'Paused due to an issue' else 'bad') }}">{{ r.state }}</span>
+    {% if readiness %}<span class="badge {{ {'ready': 'ok', 'waiting': 'pending'}.get(readiness.restock, 'draft') }}" data-template-readiness="{{ readiness.restock }}">{{ readiness_labels[readiness.restock] }}</span>{% endif %}</h2>
   {% if 'restock' in locked %}<p class="callout">Available on {{ locked['restock'] }}. Your existing settings are kept and shown read-only.</p>{% endif %}
   <p class="muted">When a customer asks for a product that is out of stock, Samma asks whether they
   want a message when it is available again. Customers who tap "Yes, notify me" get one message

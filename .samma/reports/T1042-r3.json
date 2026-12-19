@@ -1,0 +1,41 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1042",
+  "revision": 3,
+  "status": "completed",
+  "summary": "Review finding fixed: the admin tenant page linked rejected/recategorised starter templates to the tenant-only editor route, which a platform admin cannot open. Added a read-only admin route (GET /tenants/<tenant>/templates/<template>, admin_required, scoped to that tenant) with its own page showing status, categories, Meta's reason and a preview. The admin overview now links there and says editing is the business owner's decision. No migration, no change to the tenant-side editor, and nothing is resubmitted.\n\nThe admin test now follows the link as a platform admin (200, shows the rejection reason and template name) and checks that a non-admin gets 403.",
+  "changes": [
+    "platform_admin/routes/__init__.py",
+    "platform_admin/templates/tenant_template_detail.html",
+    "platform_admin/templates/tenant_overview.html",
+    "tests/test_starter_templates.py"
+  ],
+  "tests": [
+    {
+      "command": "python -m pytest tests/test_starter_templates.py tests/test_saas_starter_templates_isolation.py tests/test_tenant_overview.py -q",
+      "passed": true,
+      "summary": "62 passed",
+      "output_tail": "62 passed in 16.26s"
+    },
+    {
+      "command": "python -m pytest tests -q (local Postgres 16, superuser test DB)",
+      "passed": false,
+      "summary": "4333 passed, 6 failed, 56 errors. Failures/errors are outside this change: 2 also fail on the base branch without my edits (test_platform_admin_units quotation diagnostics, test_tenant_inbox composer); 4 are migration-runner tests and 56 errors are migration PG16 path tests that need the CI server setup (non-superuser PG16/17/18 clusters). CI should confirm.",
+      "output_tail": "6 failed, 4333 passed, 268 skipped, 56 errors, 2747 subtests passed in 643.65s"
+    }
+  ],
+  "findings_addressed": [
+    {
+      "title": "Admin-page editor link targets a tenant-only route and likely cannot be opened by platform admins",
+      "action": "fixed",
+      "reason": "Added admin.tenant_template_detail (read-only, admin_required) and pointed the admin page link at it; test follows the link as admin and as non-admin."
+    },
+    {
+      "title": "Independent review did not pass",
+      "action": "fixed",
+      "reason": "The only major finding is addressed above."
+    }
+  ],
+  "blocked_reason": "",
+  "notes": "No migration. The admin view is read-only by design; changes stay with the business owner. Full-suite failures listed in tests need CI's PG setup to confirm; I could not run those locally."
+}
