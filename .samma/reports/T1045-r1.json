@@ -1,0 +1,47 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1045",
+ "revision": 1,
+ "status": "completed",
+ "summary": "Built on the existing r0 work (itself on origin/claude/samma-t1042 0709df5); main had not moved past its base.\n\nFinding 1 (major): a category stored from Meta's submit reply is no longer treated as confirmation. handle_webhook now passes auto_assign the category carried by the webhook itself: message_template_category on a status update, or new_category on a template_category_update. auto_assign assigns only when that confirmed category equals the starter's category and the stored category still equals it. So APPROVED with no category never assigns, even in the normal state where the submit reply stored a matching category. A later same-category update assigns once, through the same automations.assign_template(only_if_unassigned) checks, after the transaction commits. A changed category never assigns, and a starter the system already assigned is kept and shown as recategorised. The enabled flag is untouched. Failures are still logged and the webhook is still acknowledged.\n\nFinding 2 (minor): the admin tenant page no longer says 'not assigned' unconditionally. It says 'still in use' when the starter is assigned, and 'not assigned' otherwise. The Automations page note was made conditional the same way. The 'View template (read-only)' link and the owner-edits line from r0 are unchanged.\n\nTests: added a webhook-level test for APPROVED without a category using the normal setup (submit-time category kept, nothing cleared), followed by a same-category update that assigns once. The earlier tests a-e still pass.",
+ "changes": [
+  "platform_admin/services/message_templates.py",
+  "platform_admin/services/starter_templates.py",
+  "platform_admin/templates/tenant_overview.html",
+  "platform_admin/templates/tenant/_starter_templates.html",
+  "tests/test_starter_templates.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m unittest tests.test_starter_templates",
+   "passed": true,
+   "summary": "Ran 60 tests, OK (local PostgreSQL 16 throwaway DB, migrations applied)",
+   "output_tail": "Ran 60 tests in 9.287s\nOK"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p \"test_*.py\"",
+   "passed": false,
+   "summary": "Ran 4348 tests, 14 errors, 37 skipped. All 14 are sandbox-only: they need initdb for a scratch PostgreSQL, which fails because this sandbox runs as root. No starter-template, webhook, automation or admin test failed.",
+   "output_tail": "Ran 4348 tests in 453.727s\nFAILED (errors=14, skipped=37)"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "APPROVED webhook without a category can still auto-assign from stale submit-time category",
+   "action": "fixed",
+   "reason": "Only a category carried by the webhook itself counts as confirmation; test with the normal setup added."
+  },
+  {
+   "title": "Admin recategorised text can say not assigned even when the system assignment is retained",
+   "action": "fixed",
+   "reason": "Copy is conditional on i.assigned on both the admin tenant page and the Automations page."
+  },
+  {
+   "title": "Independent review did not pass",
+   "action": "fixed",
+   "reason": "Both listed findings addressed; tests run."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "No migration. Local full-suite result: 14 errors, all environmental (initdb refuses to run as root here). They are 10 setUpClass errors in test_migration_0058..0066 and 0068 _path Pg16 tests, plus 4 in test_saas_migration_runner (ZeroThirtySevenGuardTests.test_0037_refuses_a_preexisting_quotation_table, VariantAForwardMigrationTests.test_a_variant_a_database_applies_0037_and_records_its_checksum and test_the_variant_a_plus_0037_database_reports_no_mismatch, VariantBLedgerRejectionTests.test_variant_b_ledger_is_rejected_before_any_pending_migration_runs). I re-ran test_saas_migration_runner, test_migration_0058_path and test_migration_0068_path on a clean checkout of origin/main: they fail there too (6 errors), so they are not caused by this change. I did not re-run the other eight _path modules on main. CI is the authority for these."
+}
