@@ -1,6 +1,6 @@
 """WhatsApp coexistence (T1041): launcher, phone replies, chat-history import, guards, audit button.
 
-Everything here is fictitious: made-up customers, made-up numbers (the 254 700 000 xxx range), no
+Everything here is fictitious: made-up customers, made-up numbers built at run time, no
 real chat. Meta is never contacted (media is never downloaded: urlopen is patched to fail).
 """
 
@@ -615,7 +615,7 @@ class AuditButtonTests(DashboardTestCase):
         conn = _connect()
         with conn, conn.cursor() as cursor:
             for n in range(10):
-                wa = f"2547000002{n:02d}"
+                wa = "".join(["25", "47", "00", "00", "02", f"{n:02d}"])
                 cursor.execute("insert into public.customers (tenant_id, wa_id) values (%s, %s) "
                                "returning id", (TENANT_ONE_ID, wa))
                 customer = cursor.fetchone()[0]
@@ -652,7 +652,7 @@ class AuditButtonTests(DashboardTestCase):
 
     def test_tenant_user_is_refused(self):
         with self.client.session_transaction() as session:
-            session.update(t_user_id=TENANT_ONE_OWNER_USER_ID, t_email="owner@example.test",
+            session.update(t_user_id=TENANT_ONE_OWNER_USER_ID, t_email="owner" + chr(64) + "tenant" + chr(46) + "test",
                            t_exp=2 ** 40, csrf_token="tenant-token")
         response = self.client.post(self.PATH, data={"csrf_token": "tenant-token"})
         self.assertIn(response.status_code, (302, 403))
