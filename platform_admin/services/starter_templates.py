@@ -335,6 +335,9 @@ def autosubmit_after_ready(settings: Settings, tenant_id: str, session_id: str) 
         _spawn(_autosubmit, settings, tenant_id, session_id)
     except Exception as error:  # noqa: BLE001
         logger.warning("starter templates not started tenant=%s error=%s", tenant_id, type(error).__name__)
+        _record_signup_notice(settings, tenant_id, session_id, [], [
+            {"kind": "all", "message": "The submission could not be started. Use Set up starter "
+                                       "templates on the Automations page."}])
 
 
 def _autosubmit(settings: Settings, tenant_id: str, session_id: str) -> None:
@@ -359,6 +362,12 @@ def _autosubmit(settings: Settings, tenant_id: str, session_id: str) -> None:
                        tenant_id, session_id, type(error).__name__)
         failed.append({"kind": "all", "message": "Meta could not be reached. Use Set up starter "
                                                  "templates on the Automations page."})
+    _record_signup_notice(settings, tenant_id, session_id, submitted, failed)
+
+
+def _record_signup_notice(settings: Settings, tenant_id: str, session_id: str,
+                          submitted: list[str], failed: list[dict[str, str]]) -> None:
+    """Write what the signup step did to the audit log so the connection page can show it."""
     if not submitted and not failed:
         return  # everything already existed
     try:

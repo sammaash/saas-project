@@ -592,6 +592,9 @@ class SignupStarterTests(StarterCase):
             session_id, result = self.connect(True)
         self.assertEqual((result["status"], self.session_status(session_id)), ("ready", "ready"))
         self.assertEqual(self.meta.created, [])
+        notice = st.signup_notice(self.settings, TENANT_TWO_ID, session_id)
+        self.assertEqual(notice["submitted"], 0)
+        self.assertTrue(notice["failed"])
 
     def test_a_signup_that_is_not_ready_submits_nothing(self):
         self.signup_meta.verified = "NOT_VERIFIED"
@@ -800,6 +803,8 @@ class AdminStarterTests(StarterCase):
                                                  reason="INVALID_FORMAT"))
         page = self.client.get(f"/tenants/{TENANT_TWO_ID}").get_data(as_text=True)
         self.assertIn("INVALID_FORMAT", page)
+        self.assertIn('data-editor-link="restock"', page)
+        self.assertIn("/templates/", page)
 
     def test_only_a_platform_admin_can_press_it(self):
         self.is_admin = False
