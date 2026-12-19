@@ -323,6 +323,7 @@ def _load(cursor: Any, tenant_id: str, first: date, last: date) -> tuple[ZoneInf
           from public.messages m
           where m.tenant_id = app.current_tenant_id() and m.tenant_id = %s
             and m.direction = 'inbound' and m.sender_type = 'customer'
+            and (m.payload ->> 'imported_from') is distinct from 'history'
             and m.received_at >= %s and m.received_at < %s
           union
           select h.conversation_id
@@ -337,6 +338,7 @@ def _load(cursor: Any, tenant_id: str, first: date, last: date) -> tuple[ZoneInf
                     and p.conversation_id = a.conversation_id
                     and p.direction = 'outbound' and p.sender_type in ('assistant', 'staff')
                     and p.provider_message_id is not null
+                    and (p.payload ->> 'imported_from') is distinct from 'history'
                     and coalesce(p.delivery_status, '') <> 'failed'
                     and p.created_at < %s
                     {_not_automation("p")}) as anchor
@@ -353,6 +355,7 @@ def _load(cursor: Any, tenant_id: str, first: date, last: date) -> tuple[ZoneInf
           and ({at}) >= coalesce(a.anchor, '-infinity'::timestamptz)
           and ({at}) < %s
           and m.sender_type in ('customer', 'assistant', 'staff')
+          and (m.payload ->> 'imported_from') is distinct from 'history'
           and ((m.direction = 'inbound' and m.sender_type = 'customer')
                or (m.direction = 'outbound' and m.sender_type in ('assistant', 'staff')))
         """ + _not_automation("m") + f" order by m.conversation_id, {at}, m.id",

@@ -1,0 +1,67 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1041",
+  "revision": 0,
+  "status": "completed",
+  "summary": "Added WhatsApp coexistence behind WHATSAPP_COEXISTENCE_ENABLED (default off; with it off the connect page, the FB.login extras and the webhook are unchanged).\n\nLauncher: the tenant connect page offers 'My number is on the WhatsApp Business app' or 'New number'. The start endpoint records requested_mode on the signup session; only the Business-app choice adds featureType 'whatsapp_business_app_onboarding' to the extras (decided on the server). A finish event that does not match the recorded mode is audited, the session set to error (mode_mismatch), and nothing is connected or sent to Meta. The pre-launch notices (keep the app, open it every 14 days, broadcast lists read-only, 'Meta will ask whether to share your past chats...') are shown. /register stays skipped for coexistence numbers.\n\nWebhook: smb_message_echoes become outbound 'staff' messages (deduplicated on provider_message_id, text as sent, media as a placeholder, nothing downloaded) and take over the conversation exactly like a staff reply in the Samma inbox (ai_mode human, human_takeover event with source phone_reply, attention cleared); never answered, never run through the bot, no automation. history chunks are stored as earlier messages with Meta's original timestamps (received_at and created_at), customer messages inbound/'customer', the business's outbound/'staff', imported_from='history', idempotent on (tenant, channel, provider_message_id), chunk accounting by phase:chunk_order, declined (error 2593109) -> 'declined', other errors -> 'failed'. smb_app_state_sync is acknowledged and only a count is logged. Echoes and history arrive before activation, so the channel is resolved by a new app.resolve_whatsapp_coexistence_channel (pending or active, only channels a coexistence signup connected).\n\nGuards: imported rows are written only by the import code (no reply path). Readers that could act on an old message now skip them (payload marker): 24h window, quotation follow-up reply check, lead candidates/evidence/messages, reply-time stats, broadcast replied count, template window, inbox waiting/unread predicates; migration 0070 also makes the marks trigger ignore them.\n\nAdmin: tenant page 'Run chat audit' (POST, CSRF, admin only) feeds the last 180 days (imported plus live) to saas/chat_audit.py with source='history' and renders the existing report; nothing stored. Import status/count/period and the 14-day reminder show on the tenant connect page and the admin WhatsApp tab. Privacy policy has the new section 11 (later sections renumbered) and effective date 18 December 2026.\n\nProcessing model: the webhook did not defer inbound work before, so none is deferred: history is written one thread per short transaction with ON CONFLICT DO NOTHING under a 20 s budget; past it the request answers 503 and Meta redelivers and the import continues. No new worker/queue.",
+  "changes": [
+    "db/migrations/0070_whatsapp_coexistence.sql",
+    "platform_admin/services/coexistence.py",
+    "platform_admin/services/embedded_signup.py",
+    "platform_admin/services/customers.py",
+    "platform_admin/services/automations.py",
+    "platform_admin/services/quotation_followups.py",
+    "platform_admin/services/response_times.py",
+    "platform_admin/services/broadcasts.py",
+    "platform_admin/services/message_templates.py",
+    "platform_admin/services/prospect_audit.py",
+    "saas/lead_qualification.py",
+    "platform_admin/routes/__init__.py",
+    "platform_admin/routes/tenant_dashboard.py",
+    "platform_admin/routes/prospect_audit.py",
+    "platform_admin/routes/legal.py",
+    "platform_admin/static/embedded_signup.js",
+    "platform_admin/static/app.css",
+    "platform_admin/templates/tenant/whatsapp_connect.html",
+    "platform_admin/templates/tenant_whatsapp.html",
+    "platform_admin/templates/tenant_overview.html",
+    "platform_admin/templates/legal/privacy.html",
+    "scripts/ui_screenshots.py",
+    "docs/WHATSAPP_COEXISTENCE.md",
+    "tests/test_coexistence_t1041.py",
+    "tests/test_migration_0070_path.py",
+    "tests/test_saas_isolation.py",
+    "tests/saas_test_support.py",
+    "tests/test_chat_one_connection.py",
+    "tests/test_performance_t1026.py"
+  ],
+  "tests": [
+    {
+      "command": "python -m unittest discover -s tests -p \"test_*.py\"  (PostgreSQL 16, local, migrated 0001-0070 + local + seed; run as a non-root user)",
+      "passed": true,
+      "summary": "Ran 4382 tests, OK (skipped=39: the PG17/PG18 binaries are not installed here)",
+      "output_tail": "Ran 4382 tests in 517.702s\n\nOK (skipped=39)"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p test_coexistence_t1041.py",
+      "passed": true,
+      "summary": "30 passed: launcher, echo, history out of order/repeated/declined/failed, app-state sync, guards, isolation, audit button, pages, privacy",
+      "output_tail": "Ran 30 tests\n\nOK"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p test_migration_0070_path.py (SAAS_REQUIRE_PG16_REGRESSION=1)",
+      "passed": true,
+      "summary": "9 passed on PG16; the PG17 and PG18 variants were skipped here (no binaries)",
+      "output_tail": "Ran 9 tests\n\nOK (skipped=2)"
+    },
+    {
+      "command": "python scripts/ui_screenshots.py pages for T1041 (privacy, connect choice, import status) at desktop and iPhone width against a local dashboard",
+      "passed": true,
+      "summary": "6 captures, no problems (the full script and CI were not run here)",
+      "output_tail": "desktop privacy []\ndesktop biz_whatsapp_coexistence_choice []\ndesktop biz_whatsapp_history_import_status []\niphone ... []"
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "WEBHOOK FIELDS the owner must subscribe in the Meta app: smb_message_echoes, history, smb_app_state_sync (plus messages, already subscribed). ENV FLAG: WHATSAPP_COEXISTENCE_ENABLED=1 (default off). Apply migration 0070 first (not applied by this change; additive; rollback note at the top of the file).\n\nMETA DOCS: developers.facebook.com could not be reached from this session, so the payload shapes were built from my knowledge of Meta's 'Onboarding WhatsApp Business app users' page (Embedded Signup): featureType 'whatsapp_business_app_onboarding' in FB.login extras and the FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING event; webhooks 'smb_message_echoes' (value.message_echoes), 'history' (metadata.phase / chunk_order / progress, threads[].id and messages[], declined = error code 2593109) and 'smb_app_state_sync' (value.state_sync). These were NOT verified against the live docs. Please check field names (especially the declined code, thread id being the customer's number, and progress==100 marking the last chunk) before enabling in production.\n\nCI: the workflow was not changed and has not run on this branch. scripts/ui_screenshots.py now captures the privacy page and, for the flag-on connect page, starts a second in-process copy of the local dashboard on port 5056 with throwaway Meta/vault settings (no Meta calls); it should be watched on the first CI run. PG17/18 migration-path tests and the isolation job run only in CI. Screenshots were produced locally and not committed.\n\nMigration details to review: a new read-only provisioner policy on whatsapp_signup_sessions (coexistence rows only) lets the definer resolver work without tenant context; app.track_conversation_message_marks() is replaced (same signature) so imports leave no waiting marks; tests/test_chat_one_connection.py re-applies that replacement after its 0065 rollback/restore. Imported messages are recognised by payload {imported_from: history} in other readers so they work with or without 0070. Deleting a business removes imports through FK cascades. Contacts, groups, prospect tenants are out of scope and untouched."
+}

@@ -178,6 +178,8 @@ PLAN_PAGES: tuple[Page, ...] = (
 )
 PUBLIC_PAGES: tuple[Page, ...] = (
     Page("offline", "/offline"),
+    # T1041: the privacy policy, with the WhatsApp Business app chat-history paragraph.
+    Page("privacy", "/privacy"),
 )
 
 VIEWPORTS = {
@@ -849,6 +851,105 @@ def _check_prospect_audit(page, base_url: str, viewport: str, out_dir: Path) -> 
     return results
 
 
+def _seed_history_import(state: str = "complete") -> None:
+    """Show a chat-history import record for the seeded Test Bakery channel in the disposable CI
+    database (the app role may insert and update, never delete). Fictitious figures; loopback
+    databases only. ``state``: ``complete`` (synced fine), ``sync_failed`` (the chat-history sync
+    request failed) or ``disconnected`` (Meta reported PARTNER_REMOVED, PRIMARY_INACTIVITY)."""
+    import psycopg
+
+    url = os.environ.get("SAAS_DATABASE_URL", "")
+    if (urlsplit(url).hostname or "") not in LOOPBACK_HOSTS:
+        raise SystemExit("Refusing to seed an import record: SAAS_DATABASE_URL is not a loopback database.")
+    failed = state == "sync_failed"
+    gone = state == "disconnected"
+    with psycopg.connect(url) as conn:
+        conn.execute("select set_config('app.tenant_id', %s, true)", (TEST_BAKERY,))
+        conn.execute(
+            "insert into public.whatsapp_history_imports (tenant_id, channel_id, status, chunks_received, "
+            "message_count, first_message_at, last_message_at, contacts_sync_status, "
+            "contacts_sync_request_id, history_sync_status, history_sync_error, disconnected_at, "
+            "disconnect_event, disconnect_reason, disconnect_initiated_by) "
+            "select tenant_id, id, %(status)s, 4, 1280, now() - interval '170 days', "
+            "now() - interval '2 days', 'requested', 'ui-check-request', %(history)s, %(error)s, "
+            "%(gone_at)s, %(event)s, %(reason)s, %(by)s from public.tenant_channels "
+            "where tenant_id = app.current_tenant_id() order by created_at limit 1 "
+            "on conflict (tenant_id, channel_id) do update set status = excluded.status, "
+            "chunks_received = 4, message_count = 1280, first_message_at = excluded.first_message_at, "
+            "last_message_at = excluded.last_message_at, "
+            "contacts_sync_status = excluded.contacts_sync_status, "
+            "contacts_sync_request_id = excluded.contacts_sync_request_id, "
+            "history_sync_status = excluded.history_sync_status, "
+            "history_sync_error = excluded.history_sync_error, "
+            "disconnected_at = excluded.disconnected_at, disconnect_event = excluded.disconnect_event, "
+            "disconnect_reason = excluded.disconnect_reason, "
+            "disconnect_initiated_by = excluded.disconnect_initiated_by",
+            {"status": "receiving" if failed else "complete",
+             "history": "failed" if failed else "requested", "error": "meta:100" if failed else None,
+             "gone_at": None, "event": "PARTNER_REMOVED" if gone else None,
+             "reason": "PRIMARY_INACTIVITY" if gone else None, "by": "SYSTEM" if gone else None})
+        if gone:
+            conn.execute(
+                "update public.whatsapp_history_imports set disconnected_at = now() "
+                "where tenant_id = app.current_tenant_id()")
+
+
+def _check_coexistence(page, viewport: str, email: str, password: str, out_dir: Path) -> list[Result]:
+    """T1041: the connect page with WHATSAPP_COEXISTENCE_ENABLED on (a second in-process copy of the
+    local dashboard on port 5056, with throwaway Meta/vault settings so the connect card renders;
+    nothing contacts Meta). Captures the connect choice, the page with an import status, a failed
+    sync request (T1043) and a disconnected (PARTNER_REMOVED) notice."""
+    import base64
+    import threading
+
+    from werkzeug.serving import make_server
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    import local_dev_server
+
+    extra = {
+        "WHATSAPP_COEXISTENCE_ENABLED": "1", "META_APP_ID": "1000000000000001",
+        "META_APP_SECRET": "ui-check-not-a-secret", "META_ES_CONFIG_ID": "2000000000000002",
+        "CHANNEL_CREDENTIAL_KEYS": json.dumps({"ui-key": base64.b64encode(b"k" * 32).decode()}),
+        "CHANNEL_CREDENTIAL_ACTIVE_KEY_REF": "ui-key",
+    }
+    saved = {key: os.environ.get(key) for key in extra}
+    os.environ.update(extra)
+    server = make_server("127.0.0.1", 5056, local_dev_server.build_local_dev_app(dict(os.environ)))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    results: list[Result] = []
+    base = "http://127.0.0.1:5056"
+    try:
+        context = page.context.browser.new_context(viewport=VIEWPORTS[viewport], device_scale_factor=1)
+        coex = context.new_page()
+        _sign_in(coex, base, email, password, path="/t/login")
+        for name, state, expected in (
+                ("biz_whatsapp_coexistence_choice", None, None),
+                ("biz_whatsapp_history_import_status", "complete", "Chat history import"),
+                ("biz_whatsapp_sync_failure", "sync_failed", "Chat history sync could not be started"),
+                ("biz_whatsapp_disconnected", "disconnected",
+                 "WhatsApp is disconnected: Samma has stopped sending messages")):
+            if state:
+                _seed_history_import(state)
+            result = _check(coex, base, Page(name, f"{OWNER_T}/whatsapp"), viewport, out_dir)
+            body = coex.content()
+            if "My number is on the WhatsApp Business app" not in body:
+                result.problems.append("the Business app choice is not on the page")
+            if expected and expected not in body:
+                result.problems.append(f"{expected!r} is not on the page")
+            results.append(result)
+        context.close()
+    finally:
+        server.shutdown()
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+    return results
+
+
 def main() -> int:
     base_url = _require_loopback(os.environ.get("UI_BASE_URL", "http://127.0.0.1:5055"))
     email = os.environ.get("LOCAL_DEV_EMAIL", "")
@@ -886,6 +987,10 @@ def main() -> int:
                     results.append(audit)
                     print(f"{viewport:7} {audit.page.name:28} "
                           f"{'; '.join(audit.problems) or 'ok'}", flush=True)
+                for coex in _check_coexistence(page, viewport, email, password, out_dir):
+                    results.append(coex)
+                    print(f"{viewport:7} {coex.page.name:28} {'; '.join(coex.problems) or 'ok'}", flush=True)
+                # _check_coexistence signs in on its own browser context; this one is still signed in.
                 if viewport in ("desktop", "iphone"):
                     workspace = _check_catalogue_workspace(page, base_url, viewport)
                     results.append(workspace)

@@ -14,6 +14,14 @@
   <tr><td>Last 7 days</td>
       <td>{% if reply_times is none %}<span class="muted">Unavailable right now</span>{% elif reply_times.text %}{{ reply_times.text }}{% if reply_times.ai.total.unanswered or reply_times.staff.total.unanswered %} <span class="muted">· {{ reply_times.ai.total.unanswered }} AI and {{ reply_times.staff.total.unanswered }} staff not answered in time</span>{% endif %}{% else %}<span class="muted">No replies to measure</span>{% endif %}</td></tr>
 </table>
+{% if chat_audit_available %}
+<h2>Chat audit</h2>
+<form method="post" action="{{ url_for('admin.tenant_chat_audit', tenant_id=tenant.id) }}" class="inline">
+  {{ csrf_field() }}
+  <button type="submit">Run chat audit</button>
+  <span class="muted">Reads this business's messages from the last 180 days (imported and live) and shows reply times and a plan recommendation. Nothing is saved.</span>
+</form>
+{% endif %}
 <h2>Status</h2>
 {% if tenant.status != 'active' %}
 <form method="post" action="{{ url_for('admin.tenant_status', tenant_id=tenant.id) }}" class="card narrow">

@@ -6,6 +6,13 @@
 <h1>{{ profile.tenant.name }}{% if profile.tenant.status != 'active' %} <span class="badge {{ profile.tenant.status }}">{{ profile.tenant.status }}</span>{% endif %}</h1>
 <p class="muted">Insights: today at a glance.</p>
 {% include "tenant/_usage_notices.html" %}
+{% for d in whatsapp_disconnects or [] %}
+<div class="card plan-notice limit" role="alert" data-whatsapp-disconnected="{{ d.disconnect_reason or d.disconnect_event }}">
+  <p><strong>WhatsApp is disconnected: Samma has stopped sending messages on this number.</strong></p>
+  <p>{{ d.disconnect_text }}</p>
+  <p class="muted"><a href="{{ url_for('tenant_dashboard.whatsapp_connect', tenant_id=t) }}">See what to do on the WhatsApp page</a>.</p>
+</div>
+{% endfor %}
 
 {% if stats is none %}
 <div class="card"><p class="muted">Today's figures are unavailable right now. Refresh the page in a minute.</p></div>

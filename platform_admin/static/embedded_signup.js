@@ -76,6 +76,21 @@
     report();
   });
 
+  // Embedded Signup v5 offers the WhatsApp Business app flow by default. The server returns
+  // `features` (the opt-out) for every launch except "Business app" with coexistence switched on,
+  // so the extras are {version, features: [{name, enabled: false}]} there and only {version} when
+  // coexistence is allowed. (featureType is a v4-only setting and is not sent.)
+  function extras() {
+    var result = { version: session.es_version };
+    if (session.features && session.features.length) { result.features = session.features; }
+    return result;
+  }
+
+  function chosenMode() {
+    var picked = document.querySelector("input[name='es-mode']:checked");
+    return picked ? picked.value : null;
+  }
+
   function launch() {
     window.FB.init({ appId: session.app_id, autoLogAppEvents: false, xfbml: false,
                      version: session.graph_version });
@@ -90,7 +105,7 @@
       config_id: session.config_id,
       response_type: "code",
       override_default_response_type: true,
-      extras: { version: session.es_version }
+      extras: extras()
     });
   }
 
@@ -106,10 +121,18 @@
     document.head.appendChild(script);
   }
 
+  // The Business-app notes only apply to that option.
+  var notes = document.getElementById("es-business-app-notes");
+  function syncNotes() { if (notes) { notes.hidden = chosenMode() === "new_number"; } }
+  Array.prototype.forEach.call(document.querySelectorAll("input[name='es-mode']"),
+    function (radio) { radio.addEventListener("change", syncNotes); });
+  syncNotes();
+
   button.addEventListener("click", function () {
     button.disabled = true;
     say("Starting...");
-    post(startUrl, {}).then(function (result) {
+    var mode = chosenMode();
+    post(startUrl, mode ? { mode: mode } : {}).then(function (result) {
       if (!result.ok) { say(result.error || "Could not start."); button.disabled = false; return; }
       session = result; info = null; code = null; reported = false;
       loadSdk(launch);

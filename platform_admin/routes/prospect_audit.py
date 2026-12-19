@@ -8,7 +8,7 @@ straight back: nothing is saved, no database write, no external call.
 
 from __future__ import annotations
 
-from flask import render_template, request
+from flask import flash, redirect, render_template, request, url_for
 
 from saas import chat_audit, chat_export
 
@@ -38,6 +38,23 @@ def _form_page(*, form: dict, error: str | None = None, skipped=(), warnings=(),
     return render_template("prospect_audit.html", form=form, error=error, skipped=list(skipped),
                            warnings=list(warnings), timezones=audit_service.TIMEZONES,
                            limits=chat_export), status
+
+
+@admin_bp.post("/tenants/<tenant_id>/chat-audit")
+@admin_required
+def tenant_chat_audit(tenant_id):
+    """Audit one tenant's stored messages (last 180 days, imported plus live). Platform admins only;
+    the app-wide CSRF check runs before this. Stores nothing."""
+    from . import _tenant  # noqa: PLC0415  (defined in this package's __init__)
+
+    tenant = _tenant(tenant_id)
+    try:
+        result = audit_service.audit_tenant_history(context().settings, tenant["id"])
+    except audit_service.NoChats:
+        flash("This business has no messages in the last 180 days to audit.", "error")
+        return redirect(url_for("admin.tenant_overview", tenant_id=tenant["id"]))
+    return render_template("prospect_audit_report.html", dur=chat_audit.fmt_duration,
+                           weekdays=chat_audit.WEEKDAYS, **result)
 
 
 @admin_bp.get("/prospect-audit")

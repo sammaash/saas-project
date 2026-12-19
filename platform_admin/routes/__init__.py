@@ -39,6 +39,7 @@ from ..services import bookings as bookings_admin_service
 from ..services import channels as channel_service
 from ..services import channel_activation as activation_service
 from ..services import customers as customer_service
+from ..services import coexistence as coexistence_service
 from ..services import feedback as feedback_service
 from ..services import identity as identity_service
 from ..services import conversation_control
@@ -2344,6 +2345,31 @@ def _whatsapp_webhook_turn(state: dict):
         event = whatsapp_service.parse_event(payload)
     except (TypeError, ValueError):
         event = None
+    # WhatsApp coexistence (T1041/T1043): phone replies (echoes), chat-history chunks, contact syncs
+    # and account_update for a Business-app number. Off by default; with the flag off this does
+    # nothing and the delivery is handled exactly as before. A delivery can carry these changes AND
+    # ordinary messages/statuses: every change is handled independently, so neither kind is dropped
+    # because the other is present. The delivery is answered 2xx only if all of it was handled (or
+    # ignored on purpose and idempotently); a coexistence change that could not be stored makes it a
+    # 503 AFTER the rest has been processed, and Meta's redelivery repeats only idempotent work.
+    coexistence_counts = None
+    coexistence_failed = False
+    if coexistence_service.enabled() and coexistence_service.has_coexistence_fields(payload):
+        try:
+            coexistence_counts = coexistence_service.handle(settings, payload)
+        except Exception as error:  # noqa: BLE001
+            coexistence_failed = True
+            logger.error("Coexistence webhook failed type=%s", type(error).__name__)
+    response = _whatsapp_webhook_deliver(state, settings, payload, event, coexistence_counts)
+    if coexistence_failed:
+        return jsonify(ok=False, error="Temporarily unavailable."), 503
+    return response
+
+
+def _whatsapp_webhook_deliver(state, settings, payload, event, coexistence_counts):
+    """The ordinary part of one verified delivery (messages, statuses, templates, reactions).
+    ``coexistence_counts`` is what the coexistence handler stored for the same delivery (or None)."""
+    co = {"coexistence": coexistence_counts} if coexistence_counts is not None else {}
     # Customer reactions (T1035) are feedback only: stored on their own, best effort, and never part
     # of how the rest of the delivery is handled (a text beside one is still handled normally; a
     # reaction alone is still acknowledged as ignored, exactly as before).
@@ -2366,10 +2392,12 @@ def _whatsapp_webhook_turn(state: dict):
         if message_templates_service.is_template_webhook(payload):
             changed = message_templates_service.handle_webhook(settings, payload)
             if statuses:
-                return jsonify(ok=True, statuses=len(statuses), templates=changed)
-            return jsonify(ok=True, templates=changed)
+                return jsonify(ok=True, statuses=len(statuses), templates=changed, **co)
+            return jsonify(ok=True, templates=changed, **co)
         if statuses:
-            return jsonify(ok=True, statuses=len(statuses))
+            return jsonify(ok=True, statuses=len(statuses), **co)
+        if co:
+            return jsonify(ok=True, **co)
         return jsonify(ok=True, ignored=True)
     if event["kind"] != "text":
         action_id = str(event.get("action_id") or "")
@@ -3796,7 +3824,8 @@ def tenant_overview(tenant_id):
         logging.getLogger("platform_admin.routes").warning("reply-time row failed")
         reply_times = None
     return render_template("tenant_overview.html", tenant=tenant, readiness=readiness,
-                           tab="overview", reply_times=reply_times)
+                           tab="overview", reply_times=reply_times,
+                           chat_audit_available=coexistence_service.enabled())
 
 
 @admin_bp.post("/tenants/<tenant_id>/status")
@@ -4485,6 +4514,11 @@ def _render_whatsapp(tenant: dict, status: int = 200, live_channel: str | None =
         readiness[str(channel["id"])] = report
     return render_template(
         "tenant_whatsapp.html", tenant=tenant, channels=channels, tab="whatsapp",
+        history_imports=(coexistence_service.import_status(settings, tenant["id"])
+                         if coexistence_service.enabled() else []),
+        import_labels=coexistence_service.IMPORT_LABELS,
+        sync_labels=coexistence_service.SYNC_LABELS,
+        open_app_days=coexistence_service.OPEN_APP_EVERY_DAYS,
         readiness=readiness, activation_policy=settings.channel_activation,
     ), status
 
