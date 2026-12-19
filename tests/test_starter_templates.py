@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import time
 import unittest
 import uuid
@@ -804,7 +805,15 @@ class AdminStarterTests(StarterCase):
         page = self.client.get(f"/tenants/{TENANT_TWO_ID}").get_data(as_text=True)
         self.assertIn("INVALID_FORMAT", page)
         self.assertIn('data-editor-link="restock"', page)
-        self.assertIn("/templates/", page)
+        self.assertIn(f"/tenants/{TENANT_TWO_ID}/templates/", page)
+        link = re.search(r'data-editor-link="restock" href="([^"]+)"', page).group(1)
+        followed = self.client.get(link)
+        self.assertEqual(followed.status_code, 200)
+        detail = followed.get_data(as_text=True)
+        self.assertIn("INVALID_FORMAT", detail)
+        self.assertIn("back_in_stock", detail)
+        self.is_admin = False
+        self.assertEqual(self.client.get(link).status_code, 403)
 
     def test_only_a_platform_admin_can_press_it(self):
         self.is_admin = False
