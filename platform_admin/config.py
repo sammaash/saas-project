@@ -346,6 +346,9 @@ class Settings:
     #: by a background loop in the web process only when MESSAGING_AUTOMATIONS_ENABLED=1 (and
     #: WHATSAPP_SEND_ENABLED=1). Each tenant still switches each automation on itself.
     messaging_automations_enabled: bool = False
+    #: Starter templates (T1042): when 1, a WhatsApp signup that reaches 'ready' also submits the
+    #: business's standard follow-up and back-in-stock templates to Meta (best effort).
+    starter_templates_autosubmit: bool = False
     broadcast_send_per_minute: int = 20
     broadcast_daily_limit: int = 250
     #: Explicit opt-in for the Menu Simulator to use a non-loopback configured database.
@@ -471,6 +474,7 @@ class Settings:
             consent_prompt_enabled=_flag(environ, "CONSENT_PROMPT_ENABLED"),
             broadcast_sender_enabled=_flag(environ, "BROADCAST_SENDER_ENABLED"),
             messaging_automations_enabled=_flag(environ, "MESSAGING_AUTOMATIONS_ENABLED"),
+            starter_templates_autosubmit=_flag(environ, "STARTER_TEMPLATES_AUTOSUBMIT"),
             broadcast_send_per_minute=broadcast_per_minute,
             broadcast_daily_limit=broadcast_daily_limit,
             menu_simulator_allow_remote_database=_strict_flag(

@@ -22,6 +22,25 @@
   <span class="muted">Reads this business's messages from the last 180 days (imported and live) and shows reply times and a plan recommendation. Nothing is saved.</span>
 </form>
 {% endif %}
+{% if starter %}
+<h2>Standard message templates</h2>
+{% if not starter.available %}
+<p class="muted">{{ starter.reason }}</p>
+{% else %}
+<table>
+  {% for i in starter['items'] %}
+  <tr data-starter="{{ i.kind }}" data-state="{{ i.state }}"><td>{{ i.label }} <span class="muted">({{ i.name }}, {{ i.category|title }})</span></td>
+      <td>{{ starter_states[i.state] }}{% if i.state == 'rejected' %}: {{ i.reason or 'no reason given' }}{% elif i.state == 'recategorised' %}: Meta now treats it as {{ (i.meta_category or '')|title }}; {% if i.assigned %}still in use, but the business owner needs to decide{% else %}not assigned, the business owner needs to decide{% endif %}{% endif %}
+      {% if i.state in ('rejected', 'recategorised', 'paused', 'not_submitted') %}{% if i.template %}<a data-editor-link="{{ i.kind }}" href="{{ url_for('admin.tenant_template_detail', tenant_id=tenant.id, template_id=i.template.id) }}">View template (read-only)</a> <span class="muted">(the business owner edits or resubmits it under Message templates)</span>{% else %}<span class="muted"> &middot; the business owner reviews it under Message templates</span>{% endif %}{% endif %}</td></tr>
+  {% endfor %}
+</table>
+{% if starter['items'] | selectattr('state', 'in', ['not_created', 'not_submitted']) | list %}
+<form method="post" action="{{ url_for('admin.tenant_starter_templates', tenant_id=tenant.id) }}" class="inline">
+  {{ csrf_field() }}<button type="submit">Set up starter templates</button>
+</form>
+{% endif %}
+{% endif %}
+{% endif %}
 <h2>Status</h2>
 {% if tenant.status != 'active' %}
 <form method="post" action="{{ url_for('admin.tenant_status', tenant_id=tenant.id) }}" class="card narrow">

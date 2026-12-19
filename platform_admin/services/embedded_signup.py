@@ -462,6 +462,10 @@ def _continue(settings: Settings, tenant_id: str, session_id: str, channel_id: s
         # History and contacts only start after these two once-only calls (Meta: within 24 h of
         # onboarding). Idempotent and never raises: a failure is recorded and shown to the owner.
         coexistence_service.request_syncs(settings, tenant_id, channel_id, token, phone_number_id)
+    # T1042: optional, best effort, off by default; it can never fail or delay the signup.
+    from . import starter_templates  # noqa: PLC0415
+
+    starter_templates.autosubmit_after_ready(settings, tenant_id, session_id)
     return {"status": "ready"}
 
 

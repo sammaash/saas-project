@@ -342,6 +342,102 @@ def _ensure_pending_channel(page, base_url: str) -> None:
         form.locator("button[type=submit]").click()
 
 
+# T1042: the starter-template states on the Automations page and the connection-page notice.
+_STARTER_ROWS = (("quotation_followup", "quotation_follow_up", "UTILITY",
+                  "Hello {{customer_name}}, your quotation {{quotation_number}} is still available."),
+                 ("restock", "back_in_stock", "MARKETING",
+                  "Hello {{customer_name}}, good news: {{product_name}} is available again at "
+                  "{{business_name}}."))
+_STARTER_ACCOUNT = "1" + "0" * 13 + "1"
+
+
+def _give_pending_channel_an_account(page, base_url: str) -> None:
+    """Starter templates live on a WhatsApp account: give the fake pending channel an account id
+    through the platform-admin form (disposable database only). Idempotent."""
+    page.goto(f"{base_url}/tenants/{TEST_BAKERY}/whatsapp", wait_until="networkidle")
+    field = page.locator("details form input[name=waba_id]").first
+    if not field.count() or field.input_value():
+        return
+    page.locator("details > summary").first.click()
+    field.fill(_STARTER_ACCOUNT)
+    with page.expect_navigation(wait_until="networkidle"):
+        field.locator("xpath=ancestor::form").locator("button[type=submit]").click()
+
+
+def _seed_starter_state(state: str) -> None:
+    """Put the seeded Test Bakery's two starter templates in ``state`` (missing, waiting for Meta
+    or ready) as the application role for that one tenant. Nothing is deleted: "missing" archives
+    the rows, and no automation is ever switched on. Loopback databases only."""
+    import hashlib
+
+    import psycopg
+
+    url = os.environ.get("SAAS_DATABASE_URL", "")
+    if (urlsplit(url).hostname or "") not in LOOPBACK_HOSTS:
+        raise SystemExit("Refusing to seed templates: SAAS_DATABASE_URL is not a loopback database.")
+    with psycopg.connect(url) as conn:
+        conn.execute("select set_config('app.tenant_id', %s, true)", (TEST_BAKERY,))
+        channel = conn.execute(
+            "select id from public.tenant_channels where tenant_id = app.current_tenant_id() "
+            "and waba_id ~ '^[0-9]+$' order by created_at limit 1").fetchone()
+        if channel is None:
+            return
+        for kind, name, category, body in _STARTER_ROWS:
+            conn.execute(
+                "update public.messaging_automations set template_id = null where kind = %s "
+                "and tenant_id = app.current_tenant_id()", (kind,))
+            if state == "missing":
+                conn.execute("update public.whatsapp_templates set status = 'archived_local' "
+                             "where tenant_id = app.current_tenant_id() and name = %s "
+                             "and status <> 'archived_local'", (name,))
+                continue
+            row = conn.execute(
+                "select id from public.whatsapp_templates where tenant_id = app.current_tenant_id() "
+                "and channel_id = %s and name = %s and language = 'en' order by created_at desc",
+                (channel[0], name)).fetchone()  # an archived row (from "missing") is reused
+            digest = hashlib.sha256(name.encode()).hexdigest()
+            meta_id = "91" + "0" * 8 + ("1" if kind == "restock" else "2")
+            if row is None:
+                row = conn.execute(
+                    "insert into public.whatsapp_templates (tenant_id, channel_id, name, language, "
+                    "category, body_text, variables, status, meta_template_id, meta_status, "
+                    "content_hash) values (app.current_tenant_id(), %s, %s, 'en', %s, %s, '[]'::jsonb, "
+                    "'pending', %s, 'PENDING', %s) returning id",
+                    (channel[0], name, category, body, meta_id, digest)).fetchone()
+            ready = state == "ready"
+            conn.execute(
+                "update public.whatsapp_templates set status = %s, meta_status = %s, meta_category = %s "
+                "where id = %s", ("approved" if ready else "pending", "APPROVED" if ready else "PENDING",
+                                  category if ready else None, row[0]))
+            if ready:
+                conn.execute(
+                    "insert into public.messaging_automations (tenant_id, kind, template_id) values "
+                    "(app.current_tenant_id(), %s, %s) on conflict (tenant_id, kind) do update "
+                    "set template_id = excluded.template_id", (kind, row[0]))
+
+
+def _seed_starter_notice() -> None:
+    """A signup that reached 'ready' and had both templates submitted at the end (the notice)."""
+    import psycopg
+
+    url = os.environ.get("SAAS_DATABASE_URL", "")
+    if (urlsplit(url).hostname or "") not in LOOPBACK_HOSTS:
+        raise SystemExit("Refusing to seed a signup: SAAS_DATABASE_URL is not a loopback database.")
+    with psycopg.connect(url) as conn:
+        conn.execute("select set_config('app.tenant_id', %s, true)", (TEST_BAKERY,))
+        user = conn.execute("select user_id from public.tenant_users where tenant_id = "
+                            "app.current_tenant_id() and role = 'owner' limit 1").fetchone()
+        session = conn.execute(
+            "insert into public.whatsapp_signup_sessions (tenant_id, started_by, state_hash, expires_at, "
+            "status, completed_at) values (app.current_tenant_id(), %s, %s, now() + interval '1 hour', "
+            "'ready', now()) returning id", (user[0] if user else None, uuid.uuid4().hex * 2)).fetchone()
+        conn.execute(
+            "insert into public.audit_log (tenant_id, actor_type, action, entity_type, entity_id, metadata) "
+            "values (app.current_tenant_id(), 'system', 'whatsapp_signup.starter_templates', "
+            "'whatsapp_signup_session', %s, %s::jsonb)",
+            (str(session[0]), json.dumps({"submitted": ["quotation_followup", "restock"], "failed": []})))
+
+
 def _enable_bookings(page, base_url: str) -> None:
     """Switch Bookings on (hybrid model) for the seeded Test Bakery so the business screens exist.
 
@@ -980,6 +1076,7 @@ def main() -> int:
                     # base_url is forced to loopback by _require_loopback(); set
                     # UI_SEED_PENDING_CHANNEL=0 to skip creating the fake channel.
                     _ensure_pending_channel(page, base_url)
+                    _give_pending_channel_an_account(page, base_url)
                 _enable_bookings(page, base_url)
                 for target in PAGES + ADMIN_EXTRA:
                     run(target)
@@ -1009,6 +1106,15 @@ def main() -> int:
                         run(target)
                 finally:
                     _set_bookings_flag(True)
+                # T1042: the Automations page with its starter templates missing, waiting for
+                # Meta and ready (the owner's on/off switches are never touched), then the
+                # connection page after a signup that submitted them.
+                for starter_state in ("missing", "waiting", "ready"):
+                    _seed_starter_state(starter_state)
+                    run(Page(f"biz_automations_templates_{starter_state}", f"{OWNER_T}/automations"))
+                if viewport == "desktop":
+                    _seed_starter_notice()
+                run(Page("biz_whatsapp_starter_notice", f"{OWNER_T}/whatsapp"))
                 _use_plan("starter")
                 for target in PLAN_PAGES:
                     run(target)

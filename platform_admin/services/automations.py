@@ -334,12 +334,15 @@ def custom_template_blocked(settings: Settings, tenant_id: str, template_id: str
         return True
 
 
-def assign_template(settings: Settings, tenant_id: str, user_id: str, kind: str,
-                    template_id: str) -> None:
+def assign_template(settings: Settings, tenant_id: str, user_id: str | None, kind: str,
+                    template_id: str, *, system_source: str | None = None,
+                    only_if_unassigned: bool = False) -> None:
     """Owner, after the confirmation page: use this template for this automation.
 
     Re-checked here (server side): the confirmation page is not trusted. Never enables the
-    automation.
+    automation. ``system_source`` marks an assignment made by Samma itself (no user): it is
+    recorded in the audit event as done by the system. ``only_if_unassigned`` refuses (409)
+    when the automation already has a template, decided inside the same transaction.
     """
     _check_kind(kind)
     template = templates.get_template(settings, tenant_id, template_id)
@@ -350,12 +353,15 @@ def assign_template(settings: Settings, tenant_id: str, user_id: str, kind: str,
         if problems:
             raise ServiceError("This template cannot be used: " + " ".join(problems), 409)
         before = load(cursor, kind)
+        if only_if_unassigned and before["template_id"]:
+            raise ServiceError("This automation already has a template.", 409)
         _upsert(cursor, kind, {"template_id": str(template["id"]), "attention": None}, user_id)
+        detail = {"name": template["name"], "language": template["language"],
+                  "replaced": str(before["template_id"]) if before["template_id"] else None}
+        if system_source:
+            detail.update(by="system", source=system_source)
         record_event(cursor, kind, "template_assigned", subject_id=str(template["id"]),
-                     actor=user_id, detail={"name": template["name"],
-                                            "language": template["language"],
-                                            "replaced": str(before["template_id"])
-                                            if before["template_id"] else None})
+                     actor=user_id, detail=detail)
 
 
 def clear_template(settings: Settings, tenant_id: str, user_id: str, kind: str) -> None:

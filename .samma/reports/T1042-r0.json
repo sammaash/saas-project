@@ -1,0 +1,60 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1042",
+  "revision": 0,
+  "status": "completed",
+  "summary": "Adds a 'Set up starter templates' action for each business (owner on Messaging -> Automations, platform admin on the tenant overview page). For every automation the plan includes (quotation_followup, restock) it creates the matching STARTERS template (wording and categories untouched) on the business's own WhatsApp account and submits it through the existing validate -> approve -> submit lifecycle. It is idempotent: an existing template (any status, including rejected, paused, recategorised or made by a person) is never touched or resubmitted; the only retry is a platform-made template that never reached Meta (refused submission). Each template is shown as not created / not sent / submitted / approved / rejected (with Meta's reason) / recategorised / paused, with a link to the template editor for rejected, recategorised, paused and unsent ones.\n\nWhen Meta's status webhook reports APPROVED for one of these platform-made starters, message_templates.handle_webhook (after its transaction commits) calls starter_templates.auto_assign, which assigns via automations.assign_template (same approval, ownership, placeholder and plan checks) only if the automation has no template (checked inside the same transaction), the category was not changed by Meta, and the plan includes the automation. The enabled flag is never touched; the audit event records actor null with by=system. Failures are logged and never affect the webhook acknowledgement.\n\nBehind STARTER_TEMPLATES_AUTOSUBMIT (default off), embedded_signup._continue calls starter_templates.autosubmit_after_ready (3 lines) after the session is committed as 'ready'. It runs in a background thread, never raises, and records the outcome in audit_log (action whatsapp_signup.starter_templates, system actor); the connection page shows the 'We've submitted N standard message templates...' notice or a failure notice. The Automations page shows each automation as Template missing / Waiting for Meta / Template ready; the owner's on/off switch is untouched. Routes: owner POST /t/<id>/automations/starter-templates (owner_required, CSRF middleware) and admin POST /tenants/<id>/starter-templates (admin_required). No migration.",
+  "changes": [
+    "platform_admin/services/starter_templates.py",
+    "platform_admin/services/message_templates.py",
+    "platform_admin/services/automations.py",
+    "platform_admin/services/embedded_signup.py",
+    "platform_admin/config.py",
+    "platform_admin/routes/tenant_dashboard.py",
+    "platform_admin/routes/__init__.py",
+    "platform_admin/templates/tenant/_starter_templates.html",
+    "platform_admin/templates/tenant/automations.html",
+    "platform_admin/templates/tenant/whatsapp_connect.html",
+    "platform_admin/templates/tenant_overview.html",
+    "scripts/ui_screenshots.py",
+    "tests/test_starter_templates.py",
+    "tests/test_saas_starter_templates_isolation.py",
+    "tests/test_plan_tiers.py",
+    ".samma/screenshots/T1042/ (8 PNGs: desktop and iphone; missing, waiting, ready, connection notice)"
+  ],
+  "tests": [
+    {
+      "command": "python -m unittest tests.test_starter_templates tests.test_saas_starter_templates_isolation tests.test_plan_tiers tests.test_automations tests.test_message_templates tests.test_meta_embedded_signup",
+      "passed": true,
+      "summary": "271 tests, OK (1 skipped, pre-existing)",
+      "output_tail": "Ran 271 tests in 38.673s\nOK (skipped=1)"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p \"test_platform_admin_*.py\"",
+      "passed": true,
+      "summary": "228 passed",
+      "output_tail": "Ran 228 tests in 35.043s\nOK"
+    },
+    {
+      "command": "python scripts/ui_screenshots.py (local dev server, PLAN_ENFORCEMENT=1, Chromium via a local wrapper)",
+      "passed": true,
+      "summary": "433 captures, 0 with problems, incl. the new Automations states and connection notice at desktop, tablet, android and iphone widths",
+      "output_tail": "433 captures, 0 with problems."
+    },
+    {
+      "command": "python -m unittest discover -s tests -p \"test_saas_*.py\"",
+      "passed": false,
+      "summary": "Only 4 migration-runner errors and 3 'database name' failures, all environmental (need cluster/DB names the sandbox lacks); all isolation tests incl. the new ones pass",
+      "output_tail": "Ran 282 tests; errors=4 in test_saas_migration_runner; 3 FAIL on 'Current database ... does not match' (test_saas_migration_runner)"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p \"test_*.py\" (full suite, earlier run before final test-cleanup fixes)",
+      "passed": false,
+      "summary": "4342 tests; failures were the migration-path pg16 setUpClass errors (sandbox runs as root and cannot start throwaway clusters), the migration-runner env tests above, and test_lead_qualification.test_scores_come_from_records_and_are_stored_with_reasons, which also fails on the unmodified base commit (date-dependent). No failure touches changed code.",
+      "output_tail": "Ran 4342 tests in 454.948s\nFAILED (failures=2, errors=14, skipped=37) [before: 1 flake of my own isolation test, fixed]"
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "Please run CI: I could not run GitHub CI; the full-suite and test_saas_* runs above show environmental failures that CI (with PG16/17/18 binaries and the expected DB names) should not have. Decisions to review: (1) Starters are created with created_by null ('Samma-made'), which makes them usable on Starter-plan tenants per automations.custom_template_blocked, and are recognised by a 'starter' marker in their created history event. (2) The person pressing the button (owner, or the platform admin's user id) is recorded as approving the fixed wording (approved_by); at signup it is the owner who started the signup. (3) Starters go on ONE number: the oldest active (else pending) channel whose WhatsApp account id is a numeric Meta id; businesses with several accounts get them on the first. (4) A newly connected number is 'pending' until activated and assign_template requires an active channel, so an approval that arrives before activation is not auto-assigned; the Automations page then offers the existing 'Use for this automation' one-click link. (5) Webhook assignment fires on APPROVED only (not on 'Check with Meta' refresh). (6) The signup step runs in a background thread so Meta latency cannot delay the signup; a restart mid-run just leaves the button to do the work. (7) The screenshot script now gives the fake pending channel a fictional account id via the admin form and seeds template rows for the three states; fake ids are built at runtime. The 8 PNGs in .samma/screenshots/T1042 contain the seeded fictional fixtures already used by that script. T1041: embedded_signup.py has one 4-line hunk inside _continue after the 'ready' write; the webhook route is untouched (hook is inside message_templates.handle_webhook)."
+}

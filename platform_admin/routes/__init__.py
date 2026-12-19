@@ -48,6 +48,8 @@ from ..services import restock as restock_service
 from ..services import response_times as response_times_service
 from ..services import booking_reminders as booking_reminders_service
 from ..services import automations as automations_service
+from ..services import starter_templates as starter_service
+from ..services import message_templates as message_templates_service
 from ..services import degraded as degraded_service
 from ..services import handover as handover_service
 from ..services import human_request as human_request_service
@@ -3823,9 +3825,44 @@ def tenant_overview(tenant_id):
     except Exception:  # noqa: BLE001 - one row must never break the tenant page
         logging.getLogger("platform_admin.routes").warning("reply-time row failed")
         reply_times = None
+    try:
+        starter = starter_service.overview(context().settings, tenant["id"])
+    except Exception:  # noqa: BLE001 - cosmetic: never break the tenant page
+        logging.getLogger("platform_admin.routes").warning("starter templates row failed")
+        starter = None
     return render_template("tenant_overview.html", tenant=tenant, readiness=readiness,
-                           tab="overview", reply_times=reply_times,
+                           tab="overview", reply_times=reply_times, starter=starter,
+                           starter_states=starter_service.STATE_LABELS,
                            chat_audit_available=coexistence_service.enabled())
+
+
+@admin_bp.get("/tenants/<tenant_id>/templates/<uuid:template_id>")
+@admin_required
+def tenant_template_detail(tenant_id, template_id):
+    """Platform admin: read-only view of one of this business's message templates."""
+    tenant = _tenant(tenant_id)
+    template = message_templates_service.get_template(context().settings, tenant["id"],
+                                                      str(template_id))
+    return render_template(
+        "tenant_template_detail.html", tenant=tenant, tab="overview", template=template,
+        labels=message_templates_service.STATUS_LABELS,
+        preview=message_templates_service.render_preview(template))
+
+
+@admin_bp.post("/tenants/<tenant_id>/starter-templates")
+@admin_required
+def tenant_starter_templates(tenant_id):
+    """Platform admin: create and submit this business's standard templates (idempotent)."""
+    tenant = _tenant(tenant_id)
+    try:
+        outcome = starter_service.setup(context().settings, tenant["id"], str(g.admin_id),
+                                        source="admin")
+    except ServiceError as error:
+        flash(error.message, "error")
+    else:
+        message, category = starter_service.summary_message(outcome)
+        flash(message, category)
+    return redirect(url_for("admin.tenant_overview", tenant_id=tenant["id"]))
 
 
 @admin_bp.post("/tenants/<tenant_id>/status")

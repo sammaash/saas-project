@@ -68,6 +68,7 @@ from ..services import (
     bookings as bookings_service,
     broadcasts as broadcasts_service,
     quotation_followups as followups_service,
+    starter_templates as starter_service,
     restock as restock_service,
     catalogue as catalogue_service,
     conversation_control,
@@ -1263,8 +1264,11 @@ def whatsapp_connect(tenant_id):
     enabled, reason = embedded_signup.availability(settings)
     state = embedded_signup.overview(settings, g.tenant_id)
     g.csp_allow_meta_sdk = enabled and state["schema"]
+    latest = state["latest"]
+    starter_notice = (starter_service.signup_notice(settings, g.tenant_id, latest["id"])
+                      if latest and latest["status"] == "ready" else None)
     return render_template(
-        "tenant/whatsapp_connect.html",
+        "tenant/whatsapp_connect.html", starter_notice=starter_notice,
         enabled=enabled and state["schema"],
         reason=reason if state["schema"] else "WhatsApp signup is not enabled on this server yet.",
         latest=state["latest"],
@@ -1801,6 +1805,36 @@ def _locked_automation_kinds() -> dict[str, str]:
     return out
 
 
+def _starter_view(settings, data):
+    """(starter-template overview, {kind: missing|waiting|ready}) for the Automations page.
+    Cosmetic: a failure here shows no panel and never breaks the page."""
+    if not data.get("schema"):
+        return None, {}
+    try:
+        starter = starter_service.overview(settings, g.tenant_id)
+    except Exception:  # noqa: BLE001
+        logging.getLogger("platform_admin.tenant_dashboard").warning("starter templates overview failed")
+        starter = None
+    by_kind = {i["kind"]: i for i in (starter or {}).get("items", [])}
+    readiness = {kind: starter_service.readiness(data[kind], by_kind.get(kind))
+                 for kind in starter_service.STARTER_KINDS}
+    return starter, readiness
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/automations/starter-templates")
+@owner_required
+def automations_starter_templates(tenant_id):
+    """Create and submit this business's standard templates (idempotent). Owner only."""
+    try:
+        outcome = starter_service.setup(context().settings, g.tenant_id, str(g.tenant_user_id))
+    except ServiceError as error:
+        flash(error.message, "error")
+    else:
+        message, category = starter_service.summary_message(outcome)
+        flash(message, category)
+    return _automations_redirect()
+
+
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/automations")
 @member_required
 def automations(tenant_id):
@@ -1810,8 +1844,11 @@ def automations(tenant_id):
     bookings_visible = _bookings_state(g.tenant_id, fresh=True)["visible"]
     followup_hours = (bookings_service.get_booking_settings(settings, g.tenant_id)
                       ["followup_after_hours"] if bookings_visible else None)
+    starter, readiness = _starter_view(settings, data)
     return render_template(
         "tenant/automations.html", data=data, fmt_time=_time_formatter(zone),
+        starter=starter, readiness=readiness, starter_states=starter_service.STATE_LABELS,
+        readiness_labels=starter_service.READINESS_LABELS,
         reasons=automations_service.REASON_LABELS,
         followup_labels=followups_service.STATUS_LABELS,
         restock_labels=restock_service.STATUS_LABELS,

@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block content %}
+{% from "_macros.html" import tenant_tabs %}
+{{ tenant_tabs(tenant, tab) }}
+<p><a href="{{ url_for('admin.tenant_overview', tenant_id=tenant.id) }}">&larr; Back to the tenant</a></p>
+<h2>{{ template.name }} <span class="muted">v{{ template.version }}</span></h2>
+<p>{{ labels.get(template.status, template.status) }}</p>
+<table>
+  <tr><th>Language</th><td>{{ template.language }}</td></tr>
+  <tr><th>Category chosen</th><td>{{ template.category|title }}</td></tr>
+  {% if template.meta_category %}<tr><th>Category per Meta</th><td>{{ template.meta_category|title }}{% if template.meta_category != template.category %} (Meta changed it){% endif %}</td></tr>{% endif %}
+  {% if template.meta_status %}<tr><th>Meta status</th><td>{{ template.meta_status }}</td></tr>{% endif %}
+  {% if template.rejected_reason %}<tr><th>Rejection reason</th><td>{{ template.rejected_reason }}</td></tr>{% endif %}
+</table>
+<h3>Preview</h3>
+<div class="card">
+  {% if preview.header %}<strong>{{ preview.header }}</strong><br>{% endif %}
+  <span>{{ preview.body }}</span>
+  {% if preview.footer %}<br><small class="muted">{{ preview.footer }}</small>{% endif %}
+</div>
+<p class="muted">Read-only. Editing, revising and resubmitting are done by the business owner under Message templates.</p>
+{% endblock %}

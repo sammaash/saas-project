@@ -532,7 +532,9 @@ class LeadDatabaseTests(unittest.TestCase):
         c = self.customer(tenant, name, [("outbound", "Welcome! How can we help?", 60),
                                          ("inbound", "How much for 40 cupcakes? I need them by Friday", 55),
                                          ("inbound", "Delivery to Kilimani please", 50)])
-        due = (datetime.now(UTC) + timedelta(days=2)).date().isoformat()
+        # The scorer counts days in the tenant's timezone, so build the date there (a UTC date is off by one
+        # when CI runs near midnight UTC).
+        due = (datetime.now(lq._zone(lq.DEFAULT_ZONE)) + timedelta(days=2)).date().isoformat()
         self.sql("insert into quotations (tenant_id, quotation_number, customer_name, issue_date, expiry_date, "
                  "currency, subtotal, total, tax_treatment, status, customer_wa_id, source) values "
                  "(%s, %s, 'Fictional', current_date, current_date + 7, 'KES', 100, 100, 'none', 'issued', %s, 'dashboard')",
