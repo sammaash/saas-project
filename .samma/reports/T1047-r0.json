@@ -1,0 +1,17 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1047",
+  "revision": 0,
+  "status": "completed",
+  "summary": "Branch started identical to origin/claude/samma-t1046 (4cdc0a1). In platform_admin/services/embedded_signup.py _continue(), after the session is marked ready, starter_templates.autosubmit_after_ready(...) now runs first (as on platform-admin-dashboard) and the coexistence block (if coexistence and coexistence_service.enabled(): request_syncs(...)) runs after it, then {\"status\": \"ready\"} is returned. Each call is wrapped in its own try/except Exception that logs a warning with tenant and session ids only, so a failure in one never stops the other or fails the signup.\n\nTwo tests were added to SyncRequestTests in tests/test_coexistence_t1043.py: one records call order with patched fakes and asserts autosubmit then syncs; the other makes autosubmit raise and asserts request_syncs is still called once, autosubmit once, and the result is ready. No other changes; no new migration (0070 remains the only new one).",
+  "changes": ["platform_admin/services/embedded_signup.py", "tests/test_coexistence_t1043.py"],
+  "tests": [
+    {"command": "python -m pytest -q tests/test_coexistence_t1043.py tests/test_coexistence_t1041.py tests/test_meta_embedded_signup.py tests/test_starter_templates.py (scratch local PostgreSQL 16, migrations + local + seed applied)", "passed": true, "summary": "172 passed, 7 skipped, 0 failed", "output_tail": "172 passed, 7 skipped in 22.88s"},
+    {"command": "python -m pytest -q tests/test_platform_admin_channel_activation.py tests/test_message_templates.py tests/test_coexistence_t1043.py (same scratch DB)", "passed": true, "summary": "141 passed, 0 failed", "output_tail": "141 passed in 24.20s"}
+  ],
+  "findings_addressed": [
+    {"title": "Coexistence sync calls run before the starter-template autosubmit", "action": "fixed", "reason": "Order restored in embedded_signup.py _continue(): autosubmit first, then request_syncs, each best effort and isolated; covered by two new tests."}
+  ],
+  "blocked_reason": "",
+  "notes": "The full suite was NOT run locally, only the signup/coexistence/starter-template/channel-activation/message-template files listed above, so rely on CI for the rest. The 7 skips are in the first run and were not investigated. The scratch PostgreSQL was local and disposable; nothing was applied to a shared or production database. Code change is in embedded_signup.py around lines 458-472."
+}
