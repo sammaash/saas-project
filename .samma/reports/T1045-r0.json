@@ -21,7 +21,7 @@
   {
    "command": "python -m unittest discover -s tests -p \"test_*.py\"",
    "passed": false,
-   "summary": "Ran 4347 tests, 14 errors/failures, 37 skipped. All 14 are local-environment problems unrelated to this change: 10 setUpClass errors plus 4 tests in the migration path/variant tests, where initdb for a scratch PostgreSQL cannot run as root in this sandbox, and 3 tests expecting database names 'railway'/'other_database' that conflict with my local database name 'saas_platform'. No starter-template, webhook, automation or admin test failed. I did NOT run these on main, so I cannot confirm they also fail there; they touch only migration-runner/initdb code this change does not modify. CI (which has the PostgreSQL 16/17/18 binaries and proper users) is the authority for them.",
+   "summary": "Ran 4347 tests, 14 errors, 37 skipped. All 14 are ERRORs from the local sandbox, unrelated to this change: 10 setUpClass errors in the PostgreSQL 16 migration-path tests and 4 tests in test_saas_migration_runner, which need a scratch PostgreSQL via initdb (fails as root here) or an approved database target. No starter-template, webhook, automation or admin test failed. I did NOT run these on main, so I cannot confirm they also fail there; they touch only migration-runner/initdb code this change does not modify. CI (which has the PostgreSQL binaries and proper users) is the authority for them.",
    "output_tail": "Ran 4347 tests in 651.021s\nFAILED (errors=14, skipped=37)"
   }
  ],
