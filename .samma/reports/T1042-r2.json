@@ -1,0 +1,45 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1042",
+ "revision": 2,
+ "status": "completed",
+ "summary": "Addressed both review findings. On the admin tenant page, rejected, recategorised, paused and not-submitted starter templates now show an 'Open in the template editor' link (to the existing tenant template detail/editor route) instead of text only. When the signup background worker cannot be started, autosubmit_after_ready now records the same signup audit-log failure notice as a failed submission, so the connection page shows it; the signup stays 'ready'. The notice write was extracted into a small helper shared by both paths.",
+ "changes": [
+  "platform_admin/templates/tenant_overview.html",
+  "platform_admin/services/starter_templates.py",
+  "tests/test_starter_templates.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m pytest tests/test_starter_templates.py -q",
+   "passed": true,
+   "summary": "54 passed",
+   "output_tail": "54 passed in 8.70s (against a disposable local PostgreSQL 16 with all migrations applied)"
+  },
+  {
+   "command": "python -m pytest tests -q --ignore=tests/test_migration_0058_path.py",
+   "passed": false,
+   "summary": "4335 passed, 4 failed, 50 errors; all failures are migration-path tests (test_migration_00NN_path, test_saas_migration_runner) that provision their own PostgreSQL clusters and fail at initdb locale in this sandbox",
+   "output_tail": "4 failed, 4335 passed, 256 skipped, 50 errors, 2747 subtests passed in 524.61s. No failures in starter, isolation, webhook or signup tests."
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Admin tenant page does not link rejected/recategorised templates to the editor",
+   "action": "fixed",
+   "reason": "Added an editor link per affected template on the admin page; test asserts the link on a rejected template. Note: the editor is the tenant route, so it opens for the business's own staff; platform admins have no admin-side editor route."
+  },
+  {
+   "title": "Autosubmit startup failure is logged but not shown on the connection page",
+   "action": "fixed",
+   "reason": "A failed worker start now records the signup failure notice; the test now expects the notice."
+  },
+  {
+   "title": "Independent review did not pass",
+   "action": "fixed",
+   "reason": "Both listed findings fixed."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "No migration. The environmental migration-test errors above were not run to success locally; CI should confirm. The admin editor link targets the tenant editor route and needs a tenant member session."
+}
