@@ -608,10 +608,10 @@ class UnreadPredicateDifferentialTests(SaasDatabaseTestCase):
         with self.superuser() as cursor:
             cursor.execute(
                 "create temp table t1026_messages (conversation_id uuid, tenant_id uuid, "
-                "direction text, received_at timestamptz not null) on commit drop")
+                "direction text, received_at timestamptz not null, payload jsonb) on commit drop")
             cursor.executemany(
                 "insert into pg_temp.t1026_messages values "
-                "(%s, %s, %s, timestamptz '2026-01-01' + %s * interval '1 minute')",
+                "(%s, %s, %s, timestamptz '2026-01-01' + %s * interval '1 minute', null)",
                 [(c, tenant, d, m) for c, d, m in rows])
             cursor.execute(
                 f"""

@@ -647,6 +647,14 @@ class ChatOneConnectionWithoutMigration0065Tests(ChatOneConnectionTests):
                / "0065_conversation_message_marks.sql").read_text(encoding="utf-8")
         with psycopg.connect(cls._admin_url) as conn:
             psycopg.ClientCursor(conn).execute(sql)  # simple protocol: a multi-statement script
+            if conn.execute("select 1 from information_schema.columns where table_name = 'messages' "
+                            "and column_name = 'imported_from'").fetchone():
+                # Migration 0070 replaces the marks function (imported messages are not marks):
+                # put its definition back on top of 0065's.
+                later = (Path(__file__).resolve().parent.parent / "db" / "migrations"
+                         / "0070_whatsapp_coexistence.sql").read_text(encoding="utf-8")
+                marker = "create or replace function app.track_conversation_message_marks()"
+                psycopg.ClientCursor(conn).execute(later[later.index(marker):])
             conn.commit()
         cls.restore_needed = False
 
