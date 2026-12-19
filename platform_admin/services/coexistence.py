@@ -139,12 +139,16 @@ def has_coexistence_fields(payload: Any) -> bool:
                for change in entry.get("changes") or [])
 
 
+_EPOCH_MIN = int(datetime(2000, 1, 1, tzinfo=timezone.utc).timestamp())
+_EPOCH_MAX = int(datetime(2100, 1, 1, tzinfo=timezone.utc).timestamp())
+
+
 def _when(value: Any) -> datetime | None:
     try:
         seconds = int(str(value))
     except (TypeError, ValueError):
         return None
-    if not 946684800 <= seconds <= 4102444800:  # year 2000 .. 2100
+    if not _EPOCH_MIN <= seconds <= _EPOCH_MAX:  # year 2000 .. 2100
         return None
     return datetime.fromtimestamp(seconds, tz=timezone.utc)
 
