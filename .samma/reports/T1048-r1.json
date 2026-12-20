@@ -1,0 +1,57 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1048",
+  "revision": 1,
+  "status": "completed",
+  "summary": "Revision 1 fixes the three major review findings.\n\n1) A paused turn always records the inbound webhook event as processed / ai_paused_plan_limit, even if the pause-message send fails or is ambiguous (the failure is logged and left on the outbound message by the dispatch boundary; the response carries delivery=failed/uncertain).\n\n2) usage.summary no longer reports paused / would_pause when the extras table is unreadable, matching the runtime fail-open in ai_paused.\n\n3) The extra-reply insert and its audit event now happen in one transaction: usage.add_extra_replies takes an on_recorded callback that runs the audit write inside the grant's transaction, so an audit failure rolls the grant back.",
+  "changes": [
+    "platform_admin/routes/__init__.py",
+    "saas/usage.py",
+    "platform_admin/services/tenant_config.py",
+    "tests/test_plan_limit_pause_t1048.py"
+  ],
+  "tests": [
+    {
+      "command": "python -m unittest tests.test_plan_limit_pause_t1048",
+      "passed": true,
+      "summary": "42 tests OK (incl. 3 new regression tests)",
+      "output_tail": "Ran 42 tests in 19.187s\nOK"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p 'test_*.py' (as root, PG16)",
+      "passed": false,
+      "summary": "4482 run, 0 failures, 16 errors, 41 skipped; all 16 errors are setUpClass of PG16 path tests that need a non-root postgres user (initdb refuses root)",
+      "output_tail": "Ran 4482 tests in 964.697s\nFAILED (errors=16, skipped=41)"
+    },
+    {
+      "command": "(as non-root postgres) python -m unittest tests.test_saas_migration_runner tests.test_migration_0066_path tests.test_migration_0070_path tests.test_migration_numbering tests.test_migration_0071_path",
+      "passed": true,
+      "summary": "65 tests OK (11 skipped: PG17/18 classes)",
+      "output_tail": "Ran 65 tests in 6.447s\nOK (skipped=11)"
+    }
+  ],
+  "findings_addressed": [
+    {
+      "title": "Paused webhook can be recorded as failed when pause-message dispatch fails",
+      "action": "fixed",
+      "reason": "Event always processed/ai_paused_plan_limit; test added with failing sends."
+    },
+    {
+      "title": "Usage summary can show `paused` when extras table is unavailable and runtime fails open",
+      "action": "fixed",
+      "reason": "paused/would_pause require extras_ok; test added with usage far over threshold and extras read failing."
+    },
+    {
+      "title": "Extra-reply grant is not atomically audit-logged",
+      "action": "fixed",
+      "reason": "Audit runs inside the grant transaction via on_recorded; test forces audit.record to fail and asserts no row committed."
+    },
+    {
+      "title": "Independent review did not pass",
+      "action": "fixed",
+      "reason": "Aggregate of the three major findings above, all fixed."
+    }
+  ],
+  "blocked_reason": "",
+  "notes": "The full suite was run as root locally, so the 16 PG16 path-test classes errored for environmental reasons; the relevant ones were re-run as the postgres user and passed. PG17/18 classes did not run locally (only PG16 binaries); CI is the authority. UI screenshots were not re-run in r1 (no template changes). Migration 0071 is still unapplied and must be applied by the owner before enabling PLAN_ENFORCEMENT. Small overshoot from concurrent messages near the threshold is accepted (no locking)."
+}
