@@ -1,0 +1,55 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1049",
+  "revision": 0,
+  "status": "completed",
+  "summary": "Implemented the five Plan Tiers v1.4 items, all gated by PLAN_ENFORCEMENT (default off) and fail-open (one warning per process when counters cannot be read).\n\n1) Broadcasts stop at floor(limit x 1.5) recipients (plans.broadcast_stop_threshold reuses the single AI_PAUSE_FACTOR; no second constant). In send_next the check runs under the broadcast lock before claiming: queued recipients are skipped with skip_reason 'plan_limit', the broadcast finishes as the existing 'completed' status with paused_reason 'Stopped: plan limit reached (150%)', already-sent recipients are untouched, and no send call is made. confirm() (start or schedule) is refused at or over the threshold with the same message. Extra AI replies do not raise it; unlimited and Starter (limit 0) are unchanged. The broadcast detail shows the stop reason and the plan-limit skipped count; the Usage card has a 'Broadcasts are paused' state worded like T1048's. Bookings are never refused; the dashboard notice shows \"You have used 150% of your plan's bookings this month. Ask Samma about upgrading.\" at 150% or more.\n\n2) EXTRA_REPLIES_KES_PER_1000 is now {starter 1200, growth 500, business 400}; shown as KES 1,200 on the Usage card and the admin subscription page; docs and tests updated; migration 0072 updates the stored Starter value (only where it still holds 600).\n\n3) Admin-only Starter Meta message count: a read-only query on public.messages (outbound, delivery_status delivered/read, tenant-timezone month, excluding payload.source=business_app_echo and imported history). Shown on the admin subscription tab for Starter only ('Meta messages this month: N of 2,000', warning style at 2,000+), and on the admin tenants list via ?meta=show (column) and ?meta=over (filter). Never blocks or sends anything.\n\n4) New limit key whatsapp_numbers (Starter 1, Growth 1, Business 2) in LIMIT_KEYS/PLAN_DEFINITIONS. validate_limits accepts stored rows without it and definition_for fills the code default, so the app runs with 0072 absent. New saas/whatsapp_numbers.py: counts active+pending channels (disabled do not count), exempts reconnecting a number the tenant already has, fails open. Checked in channels.connect_channel and in embedded_signup._complete_claimed before exchange_code / subscribe / register (and again after Meta names the number when the session did not). 'WhatsApp numbers: used / limit' shows on the Usage card and the admin subscription page.\n\n5) Activity-log CSV export: POST /tenants/<id>/audit/export (admin_required + CSRF), Business plan only (others see 'Available on Business'), default last 90 days, max 12 months, columns Time (tenant timezone labelled) / What happened / Who / Details using the page's own labels, formula-injection prefixing, cross-tenant id 404, and an 'audit.csv_exported' audit entry (actor, range, row count) written before the file is returned. No tenant-side route exists.\n\nMigration 0072 (not applied): adds limits.whatsapp_numbers to plan rows, updates a Starter price of 600 to 1200, adds a partial index messages_meta_count_idx. Additive and idempotent, with row-count checks.",
+  "changes": [
+    "saas/plans.py",
+    "saas/usage.py",
+    "saas/whatsapp_numbers.py",
+    "saas/tenant_admin.py",
+    "platform_admin/services/broadcasts.py",
+    "platform_admin/services/channels.py",
+    "platform_admin/services/embedded_signup.py",
+    "platform_admin/services/audit_export.py",
+    "platform_admin/routes/__init__.py",
+    "platform_admin/templates/tenant/_usage_card.html",
+    "platform_admin/templates/tenant/_usage_notices.html",
+    "platform_admin/templates/tenant/broadcast_detail.html",
+    "platform_admin/templates/tenant_audit.html",
+    "platform_admin/templates/tenant_subscription.html",
+    "platform_admin/templates/tenants.html",
+    "db/migrations/0072_plan_tiers_v14.sql",
+    "scripts/ui_screenshots.py",
+    "docs/PLAN_TIERS.md",
+    "tests/test_plan_followups_t1049.py",
+    "tests/test_migration_0072_path.py",
+    "tests/test_plan_tiers.py",
+    "tests/test_migration_0066_path.py",
+    "tests/test_migration_0068_path.py"
+  ],
+  "tests": [
+    {
+      "command": "python -m unittest tests.test_plan_followups_t1049",
+      "passed": true,
+      "summary": "55 passed (new T1049 tests)",
+      "output_tail": "request\n........meta message count failed error=RuntimeError\n...........................\n----------------------------------------------------------------------\nRan 55 tests in 7.922s\n\nOK"
+    },
+    {
+      "command": "su postgres: python3 -m unittest tests.test_migration_0066_path.Migration0066PathPg16Tests tests.test_migration_0068_path.Migration0068PathPg16Tests tests.test_migration_0072_path.Migration0072PathPg16Tests (non-root, PG16 throwaway cluster)",
+      "passed": true,
+      "summary": "19 passed on PG16 (0072 path: clean apply, idempotent, additive, rollback on failure, hand-set values kept, fails closed)",
+      "output_tail": "Ran 19 tests\nOK"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p 'test_*.py' (as root, local PG16 saas_platform, migrations 0001-0072 applied)",
+      "passed": false,
+      "summary": "4538 run, 17 errors, 43 skipped. All 17 are environmental and identical to the T1048 baseline: 13 PG path-test setUpClass errors (initdb refuses to run as root; the path tests I touched were re-run as a non-root user and pass), 4 migration-runner tests that depend on the sandbox database name/owner (plus 3 database-name assertions). No failure is in code changed by T1049.",
+      "output_tail": "^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    )\n    ^\n  File \"/usr/local/lib/python3.13/subprocess.py\", line 578, in run\n    raise CalledProcessError(retcode, process.args,\n                             output=stdout, stderr=stderr)\nsubprocess.CalledProcessError: Command '['/usr/lib/postgresql/16/bin/initdb', '-D', '/tmp/saas-runner-variants-pg16-6l05hult/data', '-U', 'supabase_admin', '-A'\n\n----------------------------------------------------------------------\nRan 4538 tests in 544.584s\n\nFAILED (errors=17, skipped=43)"
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "NOT RUN LOCALLY: PG17/PG18 path tests (only PG16 binaries exist here) and the ui-screenshots job (no browser run; scripts/ui_screenshots.py gained captures for the bookings upgrade prompt, broadcasts-paused Usage card, Usage card with numbers, admin Meta count, admin tenants list, and the export button on Business and non-Business tenants). CI is the authority. A seeded 'broadcast stopped' detail page is not captured; the stopped state is covered by tests and the paused Usage card.\n\nDecisions to review: (a) the WhatsApp-number count includes active AND pending channels (disabled excluded) so a tenant cannot queue several pending numbers and activate them; (b) a broadcast stopped at 150% ends as 'completed' with the reason in paused_reason (no new status); (c) the Starter Meta count on the tenants list is computed only with ?meta=show or ?meta=over because it needs a few read-only statements per tenant on the page (test_admin_paging_t1031 bounds statements per page); (d) stored_limits() gained before_0072=True and the 0066/0068 path tests use it, since those migrations legitimately wrote the 6-key shape; (e) 'Stopped: plan limit reached (150%)' is shown to the owner as the broadcast outcome; the refusal on confirm adds 'Ask Samma about upgrading.'\n\nConcurrency: as requested there is no locking on the hot path. The stop check runs under the broadcast row lock, so one sender at a time decides, but usage is recorded after each send, so concurrent broadcasts on different numbers can overshoot the threshold by a few messages.\n\nMigration 0072 must be applied by the owner with the backup-first package. Until then plan rows lack whatsapp_numbers (code default applies), the Starter price comes from code, and the Meta count/export work without the index."
+}
