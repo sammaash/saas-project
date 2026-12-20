@@ -25,10 +25,10 @@
   ],
   "tests": [
     {
-      "command": "python -m unittest discover -s tests -p 'test_*.py'  (local PostgreSQL 16, migrations 0001-0071 + local + seed, run as root)",
-      "passed": false,
-      "summary": "4479 run, 0 failures, 16 errors, 41 skipped. All 16 errors are the throwaway-cluster tests (test_migration_00NN_path setUpClass x12, test_saas_migration_runner x4) that call initdb, which refuses to run as root in this sandbox. They are environmental, not caused by this change; see the next two entries, which ran them as a non-root user.",
-      "output_tail": "Ran 4479 tests in 515.905s\nFAILED (errors=16, skipped=41)"
+      "command": "(as non-root 'postgres' user, local PostgreSQL 16 with migrations 0001-0071 + local + seed) python -m unittest discover -s tests -p 'test_*.py'",
+      "passed": true,
+      "summary": "4552 passed, 0 failures, 0 errors, 41 skipped (skips include the PG 17 / PG 18 classes, no such binaries here). An earlier run as root showed only the 16 throwaway-cluster tests erroring because initdb refuses root; they pass as non-root.",
+      "output_tail": "Ran 4552 tests in 499.484s\nOK (skipped=41)"
     },
     {
       "command": "(as non-root 'postgres' user) python -m unittest tests.test_saas_migration_runner tests.test_migration_0066_path.Migration0066PathPg16Tests tests.test_migration_0070_path.Migration0070PathPg16Tests tests.test_migration_numbering tests.test_migration_0071_path.Migration0071PathPg16Tests",
