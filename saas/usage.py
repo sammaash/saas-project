@@ -521,7 +521,7 @@ def summary(tenant_id: str, url: str | None = None, *, now: datetime | None = No
             if not _missing(error):
                 raise
             cursor.execute("rollback to savepoint spec_read")
-        # T1049: WhatsApp numbers (active + pending channels), and the admin-only Starter Meta count.
+        # T1049: WhatsApp numbers (active channels), and the admin-only Starter Meta count.
         try:
             cursor.execute("savepoint numbers_read")
             caps.append({"key": plans.WHATSAPP_NUMBERS, "label": "WhatsApp numbers",

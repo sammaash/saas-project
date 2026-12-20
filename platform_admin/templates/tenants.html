@@ -15,7 +15,7 @@
 </nav>
 <p class="muted" data-meta-filters>Starter Meta messages (information only):
   <a href="{{ url_for('admin.tenants', status=status, meta=('' if meta_mode == 'show' else 'show'), page_size=request.args.get('page_size')) }}" data-meta-show>{{ 'Hide counts' if meta_mode == 'show' else 'Show counts for this page' }}</a> &middot;
-  <a href="{{ url_for('admin.tenants', status=status, meta=('' if meta_mode == 'over' else 'over'), page_size=request.args.get('page_size')) }}" data-meta-filter>{{ 'Show all businesses' if meta_mode == 'over' else 'Only Starter businesses at or over 2,000 (this page)' }}</a></p>
+  <a href="{{ url_for('admin.tenants', status=status, meta=('' if meta_mode == 'over' else 'over'), page_size=request.args.get('page_size')) }}" data-meta-filter>{{ 'Show all businesses' if meta_mode == 'over' else 'Only Starter businesses at or over 2,000 (all pages)' }}</a></p>
 <table>
   <tr><th>Name</th><th>Slug</th><th>Status</th><th>Products</th><th>Active variants</th><th>Owners</th><th>WhatsApp</th><th>Subscription</th><th>Meta messages (Starter)</th><th></th></tr>
   {% for t in tenants %}

@@ -3902,11 +3902,24 @@ def tenants():
     meta_mode = request.args.get("meta") if request.args.get("meta") in ("show", "over") else ""
     meta: dict = {}
     rows = page.rows
-    if meta_mode:
+    if meta_mode == "over":
+        # The filter covers ALL matching tenants (every page, bounded), not just the page on screen.
+        scanned, token, hops = [], None, 0
+        current = page
+        while True:
+            scanned.extend(current.rows)
+            token, hops = current.older, hops + 1
+            if not token or hops >= 100:
+                break
+            current = tenant_service.list_tenants_page(
+                context().settings, g.admin_id, status or None, token, paging.MAX_PAGE_SIZE)
+        meta = usage.starter_meta_counts([str(t["id"]) for t in scanned],
+                                         context().settings.app_database_url)
+        rows = [t for t in scanned if (meta.get(str(t["id"])) or {}).get("over")]
+        page = paging.Page(rows=rows, older=None, newer=None, page_size=len(rows) or 1)
+    elif meta_mode:
         meta = usage.starter_meta_counts([str(t["id"]) for t in page.rows],
                                          context().settings.app_database_url)
-    if meta_mode == "over":
-        rows = [t for t in rows if (meta.get(str(t["id"])) or {}).get("over")]
     return render_template("tenants.html", tenants=rows, page=page, status=status, meta=meta,
                            meta_mode=meta_mode)
 

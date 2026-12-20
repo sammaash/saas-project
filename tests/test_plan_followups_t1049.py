@@ -550,8 +550,8 @@ class NumberLimitTests(tpt.PlanFixtureMixin, unittest.TestCase):
     def test_disabled_channels_do_not_count(self):
         self.set_plan("growth", T2)
         with superuser() as cur:
-            cur.execute("select count(*) from public.tenant_channels where tenant_id = %s and status in "
-                        "('active','pending')", (T2,))
+            cur.execute("select count(*) from public.tenant_channels where tenant_id = %s and status = "
+                        "'active'", (T2,))
             counted = cur.fetchone()[0]
         self.assertEqual(counted, 1)
         conn = _connect()
@@ -628,7 +628,7 @@ class NumberLimitTests(tpt.PlanFixtureMixin, unittest.TestCase):
                 register.assert_not_called()
                 subscribe.assert_not_called()
 
-    def test_embedded_signup_for_an_unnamed_number_is_checked_once_meta_shows_it(self):
+    def test_embedded_signup_for_an_unnamed_number_is_refused_before_any_meta_call(self):
         from platform_admin.config import Settings  # noqa: PLC0415
 
         settings = Settings(secret_key="k" * 40, cookie_secure=False, app_database_url=self.url,
@@ -636,16 +636,26 @@ class NumberLimitTests(tpt.PlanFixtureMixin, unittest.TestCase):
         self.set_plan("growth", T2)
         session = {"id": str(uuid.uuid4()), "phone_number_id": None, "waba_id": "w1",
                    "coexistence": True, "status": "claimed"}
-        with patch.object(embedded_signup.meta_graph, "exchange_code", return_value={"access_token": "t"}), \
+        with patch.object(embedded_signup.meta_graph, "exchange_code", return_value={"access_token": "t"}) as exchange, \
                 patch.object(embedded_signup.meta_graph, "waba_phone_numbers",
-                             return_value=[{"id": "109876543210987", "display_phone_number": "+15550002222"}]), \
+                             return_value=[{"id": "109876543210987", "display_phone_number": "+15550002222"}]) as waba, \
                 patch.object(embedded_signup.meta_graph, "register_phone") as register, \
                 patch.object(embedded_signup.meta_graph, "subscribe_app") as subscribe, \
                 patch.object(embedded_signup, "_set"):
             with self.assertRaises(ServiceError):
                 embedded_signup._complete_claimed(settings, T2, "user", session, "code")
+            exchange.assert_not_called()
+            waba.assert_not_called()
             register.assert_not_called()
             subscribe.assert_not_called()
+
+    def test_a_pending_channel_does_not_consume_the_limit(self):
+        self.set_plan("business", T2)
+        with superuser() as cur:
+            cur.execute("insert into public.tenant_channels (tenant_id, channel_type, phone_number_id, status, "
+                        "is_default) values (%s, 'whatsapp', %s, 'pending', false)",
+                        (T2, f"pend-{uuid.uuid4().hex[:8]}"))
+        self.assertIsNone(self.refused())                        # 1 active + 1 pending: a 2nd active is fine
 
     def test_usage_summary_lists_used_and_limit(self):
         for code, limit in (("starter", 1), ("growth", 1), ("business", 2)):
