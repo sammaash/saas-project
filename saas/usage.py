@@ -250,11 +250,15 @@ def ai_paused(tenant_id: str, url: str | None = None, *, now: datetime | None = 
 
 
 def add_extra_replies(tenant_id: str, url: str | None, amount: Any, reason: Any,
-                      created_by: str | None, *, now: datetime | None = None) -> dict[str, Any]:
+                      created_by: str | None, *, now: datetime | None = None,
+                      on_recorded: Any = None) -> dict[str, Any]:
     """Record extra AI replies for the tenant's CURRENT period (admin only; additive).
 
     Raises ``ValueError`` (message safe to show) on bad input and ``LookupError`` when migration
-    0071 is not applied. Billing stays manual: nothing is charged."""
+    0071 is not applied. Billing stays manual: nothing is charged.
+
+    ``on_recorded(entry)`` (e.g. the audit write) runs INSIDE the same transaction after the
+    insert: if it raises, the grant is rolled back, so no grant is committed unaudited."""
     try:
         qty = int(str(amount).strip())
     except (TypeError, ValueError):
@@ -274,6 +278,8 @@ def add_extra_replies(tenant_id: str, url: str | None, amount: Any, reason: Any,
                 "insert into public.tenant_usage_extras (tenant_id, metric, period, amount, "
                 "reason, created_by) values (app.current_tenant_id(), %s, %s, %s, %s, %s)",
                 (AI_REPLIES, period, qty, text, str(created_by)[:100] if created_by else None))
+            if on_recorded is not None:
+                on_recorded({"period": period, "amount": qty, "reason": text})
     except Exception as error:  # noqa: BLE001
         if _missing(error):
             raise LookupError("Extra replies are not available yet.") from error
@@ -371,9 +377,10 @@ def summary(tenant_id: str, url: str | None = None, *, now: datetime | None = No
     pause_at = None if base is None else base + extra
     pause = {"limit": ai_limit, "pause_at": pause_at, "base_pause_at": base, "extra": extra,
              "extras_available": extras_ok, "extra_entries": entries,
-             "paused": bool(plans.enforcement_enabled() and pause_at is not None
+             # Mirrors ai_paused(): fail open, so an unreadable extras table never shows "paused".
+             "paused": bool(plans.enforcement_enabled() and extras_ok and pause_at is not None
                             and ai_used >= pause_at),
-             "would_pause": bool(pause_at is not None and ai_used >= pause_at)}
+             "would_pause": bool(extras_ok and pause_at is not None and ai_used >= pause_at)}
     for cap in caps:
         cap["state"] = state_for(cap["used"], cap["limit"])
     return {"plan": info, "period": period, "resets_on": reset_date(now, zone_name),

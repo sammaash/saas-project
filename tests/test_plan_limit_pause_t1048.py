@@ -231,6 +231,18 @@ class PausedBehaviourTests(_PauseCase):
             self.assertTrue(self.inbound_stored(mid), "the inbound message is never dropped")
             self.assertEqual(self.event(mid), ("processed", "ai_paused_plan_limit"))
 
+    def test_a_failed_or_ambiguous_pause_send_still_records_the_event_as_processed(self):
+        def boom(*a, **k):
+            raise RuntimeError("provider down")
+        for n, send in enumerate((boom, boom)):
+            with self.subTest(n=n):
+                sender = f"25471100{n}444"
+                mid, body = self.inbound(sender=sender, send=send)
+                self.assertEqual(self.event(mid), ("processed", "ai_paused_plan_limit"))
+                self.assertTrue(body.get("ai_paused"))
+                self.assertTrue(self.inbound_stored(mid))
+                self.assertEqual(self.provider.calls, 0)
+
     def test_the_conversation_is_flagged_but_its_mode_is_left_alone(self):
         self.inbound()
         _cid, mode, attention = self.conv()
@@ -427,6 +439,17 @@ class SummaryAndWarningTests(_PauseCase):
             data = usage.summary(T2, self.url)
         self.assertEqual((data["ai_pause"]["extra"], data["ai_pause"]["extras_available"]), (0, False))
 
+    def test_summary_never_shows_paused_when_the_extras_table_is_unreadable(self):
+        self.set_plan("starter")
+        self.set_used(5000)                      # far over 150%
+        err = type("E", (Exception,), {"sqlstate": "42P01"})("missing")
+        with patch.object(usage, "extras_total", side_effect=err):
+            data = usage.summary(T2, self.url)
+            self.assertFalse(usage.ai_paused(T2, self.url).paused)   # runtime fails open too
+        self.assertFalse(data["ai_pause"]["paused"])
+        self.assertFalse(data["ai_pause"]["would_pause"])
+        self.assertNotIn("paused", [w["level"] for w in usage.warnings(data)])
+
     def test_enforcement_off_shows_would_pause_as_information(self):
         self.set_plan("starter")
         self.set_used(1600)
@@ -529,6 +552,15 @@ class AdminFormTests(unittest.TestCase):
                 self.case.post(f"{self.base}/extra-ai-replies", data)
         self.assertEqual(self.extras(), [])
         self.assertNotIn("usage.extra_ai_replies_added", self.case.audit_actions(self.tenant))
+
+    def test_an_audit_failure_rolls_the_grant_back(self):
+        from platform_admin.services import audit  # noqa: PLC0415
+        with patch.object(audit, "record", side_effect=RuntimeError("audit down")):
+            try:
+                self.case.post(f"{self.base}/extra-ai-replies", {"amount": "5", "reason": "x"})
+            except RuntimeError:
+                pass
+        self.assertEqual(self.extras(), [], "no grant may be committed without its audit event")
 
     def test_a_tenant_id_that_does_not_exist_is_404(self):
         response = self.case.post(f"/tenants/{uuid.uuid4()}/extra-ai-replies", {"amount": "5", "reason": "x"})

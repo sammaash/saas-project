@@ -1061,12 +1061,12 @@ def _plan_limit_pause_turn(
         ),
     )
     if outcome.kind in ("failed", "unknown"):
-        whatsapp_service.update_event(
-            settings, tenant_id, message_id, "failed",
-            "ambiguous_send" if outcome.kind == "unknown"
-            else (outcome.error_code or "send_failed"))
-        return jsonify(ok=True, ai_paused=True, reason=PLAN_LIMIT_REASON,
-                       delivery="uncertain" if outcome.kind == "unknown" else "failed")
+        # The inbound event is still PROCESSED (never failed: no webhook retry). The delivery
+        # problem is already recorded on the outbound message by the dispatch boundary.
+        logger.warning("Plan-limit pause message not delivered tenant=%s outcome=%s", tenant_id,
+                       outcome.kind)
+        return done(message_sent=False,
+                    delivery="uncertain" if outcome.kind == "unknown" else "failed")
     return done(message_sent=outcome.kind == "sent", _kw={"response_message_id": outcome.wamid})
 
 
