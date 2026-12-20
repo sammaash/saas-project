@@ -674,14 +674,14 @@ def add_staff_reply(
 def plan_limit_pause_sent(settings: Settings, tenant_id: str, conversation_id: str,
                           period: str) -> bool:
     """T1048: has the plan-limit pause message already been recorded for this conversation in
-    ``period`` (``YYYY-MM``)? A row whose send failed outright does not count, so the next
-    inbound tries once more."""
+    ``period`` (``YYYY-MM``)? Any recorded row counts, whatever its delivery outcome: the
+    message is sent at most once per conversation per period (a failed send is not retried)."""
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
         cursor.execute(
             "select 1 from public.messages where conversation_id = %s "
             "and tenant_id = app.current_tenant_id() and direction = 'outbound' "
             "and payload->>'kind' = 'plan_limit_pause' and payload->>'period' = %s "
-            "and error_code is null limit 1",
+            "limit 1",
             (conversation_id, period),
         )
         return cursor.fetchone() is not None

@@ -243,6 +243,20 @@ class PausedBehaviourTests(_PauseCase):
                 self.assertTrue(self.inbound_stored(mid))
                 self.assertEqual(self.provider.calls, 0)
 
+    def test_a_failed_first_pause_send_is_not_retried_on_the_second_inbound(self):
+        def boom(*a, **k):
+            raise RuntimeError("provider down")
+        sender = "254711000555"
+        self.inbound(sender=sender, send=boom)
+        self.assertEqual(len(self.pause_rows(sender)), 1)
+        self.provider.calls = 0
+        mid2, _ = self.inbound("Anyone?", sender=sender)
+        self.assertEqual(self.sent_texts(), [], "no second send_text attempt")
+        self.assertEqual(len(self.pause_rows(sender)), 1)
+        self.assertEqual(self.provider.calls, 0)
+        self.assertTrue(self.inbound_stored(mid2))
+        self.assertEqual(self.event(mid2), ("processed", "ai_paused_plan_limit"))
+
     def test_the_conversation_is_flagged_but_its_mode_is_left_alone(self):
         self.inbound()
         _cid, mode, attention = self.conv()
