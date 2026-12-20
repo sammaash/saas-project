@@ -202,6 +202,10 @@ jobs:
           exit 1
 
       - name: Capture and check pages
+        env:
+          # The usage cleanup's setup login: no password in the URL; libpq reads PGPASSWORD.
+          UI_SETUP_DATABASE_URL: postgresql://postgres@localhost:5432/saas_platform
+          PGPASSWORD: postgres
         run: python scripts/ui_screenshots.py
 
       - name: Add the report to the job summary

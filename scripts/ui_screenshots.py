@@ -669,7 +669,10 @@ def _pause_ai(on: bool) -> None:
     else:
         # The application role cannot delete usage rows (by design), so the throwaway CI database's
         # own setup login removes exactly the one row added above. Loopback only.
-        setup = os.environ.get("UI_SETUP_DATABASE_URL", "postgresql://postgres:postgres@localhost:5432/saas_platform")
+        # No built-in login: CI sets UI_SETUP_DATABASE_URL (password via PGPASSWORD).
+        setup = os.environ.get("UI_SETUP_DATABASE_URL", "")
+        if not setup:
+            raise SystemExit("Refusing to clean up usage: UI_SETUP_DATABASE_URL is not set.")
         if (urlsplit(setup).hostname or "") not in LOOPBACK_HOSTS:
             raise SystemExit("Refusing to clean up usage: UI_SETUP_DATABASE_URL is not a loopback database.")
         try:
