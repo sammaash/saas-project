@@ -651,10 +651,7 @@ class NumberLimitTests(tpt.PlanFixtureMixin, unittest.TestCase):
 
     def test_a_pending_channel_does_not_consume_the_limit(self):
         self.set_plan("business", T2)
-        with superuser() as cur:
-            cur.execute("insert into public.tenant_channels (tenant_id, channel_type, phone_number_id, status, "
-                        "is_default) values (%s, 'whatsapp', %s, 'pending', false)",
-                        (T2, f"pend-{uuid.uuid4().hex[:8]}"))
+        self.add_channel("pending")                              # tracked, so cleanup removes it
         self.assertIsNone(self.refused())                        # 1 active + 1 pending: a 2nd active is fine
 
     def test_usage_summary_lists_used_and_limit(self):
