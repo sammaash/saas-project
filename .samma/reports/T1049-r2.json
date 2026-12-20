@@ -1,0 +1,33 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1049",
+ "revision": 2,
+ "status": "completed",
+ "summary": "CI failure fixed: isolation-tests failed in test_saas_isolation (tenant two had 2 tenant_channels rows instead of 1). Cause: my own test test_a_pending_channel_does_not_consume_the_limit inserted a pending channel for the seeded tenant two and never removed it, so it leaked into the shared CI database and test_saas_isolation (which runs later alphabetically in the full suite) counted it. The test now uses the tracked add_channel helper, so cleanup deletes the row. No production code changed.",
+ "changes": [
+  "tests/test_plan_followups_t1049.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m unittest tests.test_plan_followups_t1049 tests.test_saas_isolation (fresh local PG16 DB, migrated incl. 0072, in that order)",
+   "passed": true,
+   "summary": "94 tests OK",
+   "output_tail": "Ran 94 tests in 9.401s\nOK"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p 'test_[a-s]*.py' (PG16, as root)",
+   "passed": false,
+   "summary": "4043 run; 17 errors, all initdb-refuses-to-run-as-root in this sandbox (migration path / runner-variant tests); no failures",
+   "output_tail": "initdb returned non-zero exit status 1 ... Ran 4043 tests in 550.965s FAILED (errors=17, skipped=43)"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "CI isolation-tests failure: tenant_channels count 2 != 1 in test_saas_isolation",
+   "action": "fixed",
+   "reason": "Leaked pending channel row from my test is now tracked and deleted in cleanup; verified the two suites pass back to back on a fresh DB."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "The 17 local errors are environmental (initdb cannot run as root here); CI (PG 16/17/18) remains the authority for those. Migration 0072 is not applied to any real database. Concurrent-send overshoot near the broadcast threshold is accepted by design."
+}
