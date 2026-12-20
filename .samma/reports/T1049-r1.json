@@ -1,0 +1,59 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1049",
+ "revision": 1,
+ "status": "completed",
+ "summary": "Revision 1 addresses the reviewer's three findings.\n\n1) The WhatsApp-number limit now counts only ACTIVE channels (saas/whatsapp_numbers.py used_in / COUNTED_STATUSES), for both enforcement and the displayed 'used' on the Usage card and admin page. A regression test shows a pending channel does not consume the limit.\n\n2) Embedded Signup sessions that do not yet name a phone number are now checked BEFORE exchange_code / waba_phone_numbers, as 'adding a number'. Documented exception: if the tenant already has a channel on the same WABA the early refusal is skipped (so reconnecting its own account is not blocked, per the 'never block reconnect' rule) and the check runs again once Meta reveals the number. The test now asserts exchange_code, waba_phone_numbers, register and subscribe are all not called on refusal.\n\n3) The admin tenants '?meta=over' filter now scans all matching tenants across pages (bounded to 100 pages of 200) rather than the current page only, and the link text says '(all pages)'. '?meta=show' stays page-local and labelled so.",
+ "changes": [
+  "saas/whatsapp_numbers.py",
+  "saas/usage.py",
+  "platform_admin/services/embedded_signup.py",
+  "platform_admin/routes/__init__.py",
+  "platform_admin/templates/tenants.html",
+  "tests/test_plan_followups_t1049.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m unittest tests.test_plan_followups_t1049 tests.test_saas_isolation (fresh local PG16 DB, migrated incl. 0072)",
+   "passed": true,
+   "summary": "94 tests OK",
+   "output_tail": "Ran 94 tests ... OK"
+  },
+  {
+   "command": "python -m unittest tests.test_migration_0072_path (run as non-root postgres user, PG16)",
+   "passed": true,
+   "summary": "6 tests OK, 2 skipped (PG17/18 binaries not installed here)",
+   "output_tail": "Ran 6 tests in 1.554s OK (skipped=2)"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p 'test_*.py' (whole suite, root, PG16)",
+   "passed": false,
+   "summary": "4539 run; 2 failures + 17 errors, all environmental in this sandbox, none in code touched by this change",
+   "output_tail": "FAILED (failures=2, errors=17, skipped=43). Errors: migration path tests' setUpClass (initdb refuses to run as root; 0072 path test re-run OK as postgres user), test_saas_migration_runner (same initdb-as-root cause) and 2 test_saas_isolation failures caused by rows left in the shared DB by an earlier killed run; test_saas_isolation passes on a freshly migrated DB. Not re-run as a single full-suite pass after the DB reset, so CI (PG 16/17/18) remains the authority."
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "WhatsApp-number limit counts pending channels instead of only active channels",
+   "action": "fixed",
+   "reason": "used_in counts status = 'active' only; regression test added for a pending channel."
+  },
+  {
+   "title": "Unnamed embedded-signup sessions can call Meta before an over-limit refusal",
+   "action": "fixed",
+   "reason": "Early limit check before exchange_code when the number is unnamed, skipped only when the tenant already has a channel on the same WABA (reconnect); tests assert no Meta call on refusal."
+  },
+  {
+   "title": "Admin tenants over-2,000 Meta filter only filters the current page",
+   "action": "fixed",
+   "reason": "meta=over now scans all pages (bounded) and lists every Starter tenant at or over 2,000; label updated."
+  },
+  {
+   "title": "Independent review did not pass",
+   "action": "fixed",
+   "reason": "All listed findings addressed."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "Migration 0072 is not applied anywhere real; only a throwaway local test DB was migrated. Unnamed-session trade-off: a tenant at its limit that reconnects via a session with no phone_number_id AND a different WABA is refused up front (no Meta call). Concurrent-send overshoot near the broadcast threshold is accepted by design (no locking added). The meta=over scan reads a few statements per tenant over all tenants (bounded to 20,000), admin-triggered only. The full suite was not green in this sandbox for the environmental reasons listed in the tests entry; CI must confirm, including PG17/18 path tests and screenshots."
+}
