@@ -21,6 +21,35 @@
       {% endfor %}
     </tbody>
   </table>
+  {% set pause = data.usage.ai_pause %}
+  <div data-admin-ai-pause data-state="{{ 'paused' if pause.paused else 'ok' }}">
+    {% if pause.pause_at is none %}
+    <p class="muted">AI replies are unlimited on this plan: the AI never pauses.</p>
+    {% else %}
+    <p>{% if pause.paused %}<strong class="badge bad">AI replies paused</strong> {% endif %}AI pause point: <strong>{{ '{:,}'.format(pause.pause_at) }}</strong> replies this month
+      (150% of {{ '{:,}'.format(pause.limit) }} = {{ '{:,}'.format(pause.base_pause_at) }}{% if pause.extra %} + {{ '{:,}'.format(pause.extra) }} extra{% endif %}).
+      {% if data.usage.enforced %}{% if pause.paused %}Customers get one polite message and the team takes over until the month resets, the plan changes or extra replies are added.{% else %}Not paused.{% endif %}
+      {% else %}Plan limits are OFF, so the AI would pause at this point once they are on (information only).{% endif %}</p>
+    {% endif %}
+    {% if pause.extra_entries %}
+    <table data-admin-extra-entries>
+      <thead><tr><th>Extra replies this month</th><th>Reason</th></tr></thead>
+      <tbody>{% for e in pause.extra_entries %}<tr><td>+{{ '{:,}'.format(e.amount) }}</td><td>{{ e.reason }}</td></tr>{% endfor %}</tbody>
+    </table>
+    {% endif %}
+  </div>
+  {% if pause.extras_available %}
+  <form method="post" action="{{ url_for('admin.tenant_extra_ai_replies', tenant_id=tenant.id) }}" class="card narrow" data-extra-replies-form>
+    {{ csrf_field() }}
+    <h4>Add extra AI replies for this month</h4>
+    <label>Extra replies (1 to 100,000) <input type="number" name="amount" min="1" max="100000" step="1" required></label>
+    <label>Reason <input type="text" name="reason" maxlength="500" required></label>
+    <button type="submit">Add extra replies</button>
+    <p class="muted">Adds to this month only. Nothing is charged: billing stays manual.</p>
+  </form>
+  {% else %}
+  <p class="muted" data-extra-replies-unavailable>Extra AI replies: not available yet.</p>
+  {% endif %}
 </div>
 {% endif %}
 <form method="post" class="card narrow">

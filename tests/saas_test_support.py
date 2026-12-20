@@ -164,6 +164,9 @@ TENANT_SCOPED_TABLES: tuple[tuple[str, str], ...] = (
     ("conversation_message_marks", "tenant_id"),
     # Migration 0066: monthly usage events (backend only: select + insert, no UPDATE/DELETE).
     ("tenant_usage_events", "tenant_id"),
+    # Migration 0071: extra AI replies granted by a Samma admin for one month (backend only: select +
+    # insert, no UPDATE/DELETE, same grants as the 0066 usage table).
+    ("tenant_usage_extras", "tenant_id"),
     # Migration 0067: current customer emoji reaction per message (backend only: select, insert,
     # delete, and update of three columns).
     ("message_reactions", "tenant_id"),
@@ -256,6 +259,8 @@ AUTHENTICATED_INACCESSIBLE_TABLES = frozenset(
         "conversation_message_marks",
         # 0066: app_backend only.
         "tenant_usage_events",
+        # 0071: app_backend only.
+        "tenant_usage_extras",
         # 0067: app_backend only.
         "message_reactions",
         # 0068: app_backend only.

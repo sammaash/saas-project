@@ -1,0 +1,61 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1048",
+  "revision": 0,
+  "status": "completed",
+  "summary": "AI replies now pause at 150% of the plan's monthly AI-reply limit, plus any extra replies a Samma admin recorded for the month. The rule is one check, usage.ai_paused(tenant_id, url, now=None) -> PauseState (paused, used, threshold, period, resets_on...), computed in the tenant-timezone month like the other counters. The 1.5 factor is the single constant plans.AI_PAUSE_FACTOR (ai_pause_threshold uses integer maths, so Starter 1,500 / Growth 7,500 / Business 22,500). It is always false with PLAN_ENFORCEMENT off (nothing is read) and for an unlimited limit.\n\nWebhook: _plan_limit_pause_turn runs in the inbound handler after the mode check, consent, the human-request path and the deterministic booking / quotation / delivery flows, immediately before _db_gate('pre_model'), so a paused tenant makes no model call. The inbound message is already stored. The conversation is flagged via the new conversation_control.flag_plan_limit (needs_attention + audit event with source plan_limit; ai_mode is deliberately NOT changed, otherwise the AI could not resume by itself). The first time per conversation per period the customer gets exactly 'Thanks for your message. The team will reply shortly.' through outbound_dispatch.dispatch_reply (not a notice, so the mode recheck under the row lock applies), stored as a system message with payload kind plan_limit_pause + period. Later messages in that period send nothing. The pause message is not metered. The event is recorded processed / ai_paused_plan_limit.\n\nAdmin: the Samma admin subscription page has 'Add extra AI replies for this month' (whole number 1-100,000, reason required), POST /tenants/<id>/extra-ai-replies (admin-required, global CSRF, cross-tenant/unknown id 404). Entries add up per tenant per period, are audit-logged (usage.extra_ai_replies_added with actor, amount, reason) and shown on the admin page and the tenant Usage card. Tenant dashboard: third notice state 'paused' with the requested text; Usage card shows pause point / extras / reset date; inbox shows 'AI paused: plan limit reached' for conversations flagged with source plan_limit. Fail open: any read error or missing table (0066 or 0071) means not paused plus one warning per process. Migration 0071 adds only public.tenant_usage_extras (RLS forced, app_backend select+insert like 0066). It is NOT applied here.",
+  "changes": [
+    "saas/plans.py",
+    "saas/usage.py",
+    "db/migrations/0071_ai_extra_replies.sql",
+    "platform_admin/routes/__init__.py",
+    "platform_admin/routes/tenant_dashboard.py",
+    "platform_admin/services/conversation_control.py",
+    "platform_admin/services/customers.py",
+    "platform_admin/services/tenant_config.py",
+    "platform_admin/templates/tenant_subscription.html",
+    "platform_admin/templates/tenant/_usage_notices.html",
+    "platform_admin/templates/tenant/_usage_card.html",
+    "platform_admin/templates/tenant/_inbox_regions.html",
+    "scripts/ui_screenshots.py",
+    "docs/PLAN_TIERS.md",
+    "tests/saas_test_support.py",
+    "tests/test_plan_limit_pause_t1048.py",
+    "tests/test_migration_0071_path.py"
+  ],
+  "tests": [
+    {
+      "command": "(as non-root 'postgres' user, local PostgreSQL 16 with migrations 0001-0071 + local + seed) python -m unittest discover -s tests -p 'test_*.py'",
+      "passed": true,
+      "summary": "4552 passed, 0 failures, 0 errors, 41 skipped (skips include the PG 17 / PG 18 classes, no such binaries here). An earlier run as root showed only the 16 throwaway-cluster tests erroring because initdb refuses root; they pass as non-root.",
+      "output_tail": "Ran 4552 tests in 499.484s\nOK (skipped=41)"
+    },
+    {
+      "command": "(as non-root 'postgres' user) python -m unittest tests.test_saas_migration_runner tests.test_migration_0066_path.Migration0066PathPg16Tests tests.test_migration_0070_path.Migration0070PathPg16Tests tests.test_migration_numbering tests.test_migration_0071_path.Migration0071PathPg16Tests",
+      "passed": true,
+      "summary": "65 passed, 5 skipped (the PG17/PG18 classes: no such server binaries in this sandbox)",
+      "output_tail": "Ran 65 tests in 4.945s\nOK (skipped=5)"
+    },
+    {
+      "command": "(as non-root 'postgres' user) python -m unittest tests.test_migration_0058_path ... tests.test_migration_0065_path tests.test_migration_0068_path",
+      "passed": true,
+      "summary": "50 run, OK (skipped=18: PG17/PG18)",
+      "output_tail": "Ran 50 tests in 15.106s\nOK (skipped=18)"
+    },
+    {
+      "command": "python -m unittest tests.test_plan_limit_pause_t1048 tests.test_plan_tiers tests.test_saas_schema_structure tests.test_saas_isolation tests.test_migration_numbering tests.test_handover_flow tests.test_inbox_handover_stage2 tests.test_messaging_consent tests.test_tenant_inbox (fresh database)",
+      "passed": true,
+      "summary": "313 passed (39 are the new T1048 tests)",
+      "output_tail": "Ran 313 tests in 35.510s\nOK"
+    },
+    {
+      "command": "python scripts/ui_screenshots.py (local_dev_server.py with PLAN_ENFORCEMENT=1, Chromium via executable_path, loopback DB)",
+      "passed": true,
+      "summary": "465 captures, 0 with problems, including plan_overview_ai_paused_banner, plan_settings_ai_paused_usage_card and admin_subscription_extra_ai_replies at desktop/tablet/phone widths",
+      "output_tail": "465 captures, 0 with problems. Report: /tmp/claude-0/ui/report.md"
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "NOT RUN LOCALLY: the PG 17 and PG 18 classes of test_migration_0071_path (only PG 16 binaries exist in this sandbox; they skip here and CI sets SAAS_REQUIRE_PG17/18_REGRESSION=1). The isolation tests ran on PG 16 only. The GitHub CI run is the authority for the 16/17/18 requirement.\nMigration 0071 must be applied by the owner (backup-first package) before extras work and before the AI can ever pause: with 0071 absent ai_paused cannot read extras and, per the fail-open rule, the AI is never paused (one warning per process). Apply 0071 BEFORE turning PLAN_ENFORCEMENT on. The migration pre-check requires 0066.\nDesign decisions the reviewer should look at: (1) the plan_limit flag does not touch ai_mode (request_human would set it to paused and the AI could then never resume automatically, contradicting requirement 4), so a flagged conversation stays ai_active/orange. Staff 'Take over' / staff reply behaviour is unchanged. (2) The 'once per period' memory is the stored plan_limit_pause message row (payload.period); a row whose send failed outright (error_code set) does not count, so the next inbound retries once; if that lookup itself fails the AI stays silent rather than risk a double send. (3) A limit of 0 would pause immediately (literal rule); no current plan has 0 AI replies. (4) The admin insert and its audit event use different databases/transactions: insert first, then audit; an audit failure after the insert surfaces as an error but the grant stays. (5) The 'would pause at 150%' info is shown on the admin page while enforcement is off; the tenant Usage card is still only shown while enforcement is on (unchanged).\nAccepted overshoot: concurrent inbound messages near the threshold can each pass the check and be answered (no locking on the hot reply path, as instructed); the pause takes hold from the next message once usage is recorded.\nNot touched: 0066, 0070, sending rules, consent rules, CSRF, AI prompts, bookings/quotations flows, the 80%/100% thresholds, coexistence paths. No payment code, no messages to business owners. Staff sends never call ai_paused (a test asserts the only caller is the webhook model step).\nScreenshot script: ui_screenshots.py now adds a 'paused' state for Test Bakery (one extra usage row 'uicheck-ai-paused'), removes it again through UI_SETUP_DATABASE_URL (default postgres:postgres@localhost, loopback only, because the application role cannot delete usage rows) and reuses the still-valid admin session for the admin page."
+}

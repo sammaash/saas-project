@@ -1,0 +1,39 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1048",
+  "revision": 2,
+  "status": "completed",
+  "summary": "Revision 2 fixes the one major review finding. plan_limit_pause_sent no longer ignores a pause-message row whose send failed: any recorded plan_limit_pause message for the conversation and period now satisfies the once-per-conversation-per-period rule. A failed first send is therefore not retried on the next inbound; the inbound is stored, no model call and no send_text happen, and the event is processed / ai_paused_plan_limit.\n\nA regression test covers exactly this: first paused inbound with a failing send_text, then a second inbound in the same conversation and period.",
+  "changes": [
+    "platform_admin/services/customers.py",
+    "tests/test_plan_limit_pause_t1048.py"
+  ],
+  "tests": [
+    {
+      "command": "python -m unittest tests.test_plan_limit_pause_t1048",
+      "passed": true,
+      "summary": "43 tests OK (incl. 1 new regression test)",
+      "output_tail": "Ran 43 tests in 11.061s\nOK"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p 'test_*.py' (as root, local PG16, db named saas_platform)",
+      "passed": false,
+      "summary": "4483 run, 2 failures, 16 errors, 41 skipped. All are environmental, none in code touched by this change: 12 PG16 path-test setUpClass errors (initdb refuses root), 4 migration-runner tests and 2 s6_0047 owner/database-name checks that depend on the sandbox database name and owner. The r1 non-root run of the path tests passed; CI is the authority.",
+      "output_tail": "Ran 4483 tests in 550.932s\nFAILED (failures=2, errors=16, skipped=41)"
+    }
+  ],
+  "findings_addressed": [
+    {
+      "title": "Failed pause-message rows do not count, allowing repeated pause-message attempts in the same conversation/period",
+      "action": "fixed",
+      "reason": "Removed the error_code filter from plan_limit_pause_sent; any recorded plan_limit_pause row counts. Regression test test_a_failed_first_pause_send_is_not_retried_on_the_second_inbound added."
+    },
+    {
+      "title": "Independent review did not pass",
+      "action": "fixed",
+      "reason": "Aggregate of the major finding above, now fixed."
+    }
+  ],
+  "blocked_reason": "",
+  "notes": "Behaviour trade-off: if the first pause send fails, the customer gets no pause text that period (the conversation is still flagged for the team and the inbound stored). Migration 0071 is still unapplied; the owner applies it before enabling PLAN_ENFORCEMENT. PG17/18 and UI screenshots were not run locally; CI is the authority. Small overshoot near the threshold from concurrent messages is accepted (no locking)."
+}

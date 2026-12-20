@@ -195,6 +195,71 @@ def request_human(
         raise
 
 
+PLAN_LIMIT_SOURCE = "plan_limit"
+
+
+def flag_plan_limit(settings: Settings, *, tenant_id: str, conversation_id: str) -> bool:
+    """T1048: raise the inbox alert because the tenant's AI is paused by its plan limit.
+
+    Unlike ``request_human`` this does NOT change ``ai_mode``: the conversation stays
+    ``ai_active``, so the AI resumes by itself the moment the limit stops applying (monthly
+    reset, plan change, extra replies). Idempotent: the alert already being up changes nothing.
+    Returns True when the alert was newly raised. Audited with source ``plan_limit``."""
+    try:
+        with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+            cursor.execute(
+                "select set_config('lock_timeout', %s, true)",
+                (outbound_dispatch.LOCK_TIMEOUT_SQL,),
+            )
+            cursor.execute(
+                "select needs_attention from public.conversations "
+                "where id = %s and tenant_id = app.current_tenant_id() for update",
+                (conversation_id,),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                raise ServiceError("Conversation not found.", 404)
+            if bool(row[0]):
+                return False
+            cursor.execute(
+                "update public.conversations set needs_attention = true, updated_at = now() "
+                "where id = %s and tenant_id = app.current_tenant_id()",
+                (conversation_id,),
+            )
+            record_event(
+                cursor,
+                conversation_id=conversation_id,
+                actor_user_id=None,
+                event_type="needs_attention_set",
+                previous_mode=None,
+                new_mode=None,
+                metadata={"source": PLAN_LIMIT_SOURCE, "reason": "ai_paused_plan_limit"},
+            )
+            return True
+    except ServiceError:
+        raise
+    except Exception as error:  # noqa: BLE001
+        if _lock_timeout(error):
+            raise ServiceError("Conversation is busy - try again.", 409) from error
+        raise
+
+
+def attention_source(settings: Settings, tenant_id: str, conversation_id: str) -> str | None:
+    """Source of the alert currently up on a conversation (``plan_limit``, ``customer_message``
+    ...), from the newest ``needs_attention_set`` event after the last clear; None when no alert
+    is up or the source is unknown."""
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        cursor.execute(
+            "select event_type, metadata->>'source' from public.conversation_control_events "
+            "where conversation_id = %s and tenant_id = app.current_tenant_id() "
+            "and event_type in ('needs_attention_set', 'needs_attention_cleared') "
+            "order by created_at desc, id desc limit 1",
+            (conversation_id,),
+        )
+        row = cursor.fetchone()
+    return row[1] if row and row[0] == "needs_attention_set" else None
+
+
 def record_generation_skipped(
     settings: Settings,
     *,

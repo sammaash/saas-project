@@ -24,6 +24,28 @@ def get_subscription(settings: Settings, tenant_id: str) -> dict[str, Any]:
     return data
 
 
+def add_extra_ai_replies(
+    settings: Settings, admin_id: str, tenant_id: str, form: dict[str, Any]
+) -> None:
+    """T1048: record extra AI replies for the tenant's current month (additive, audited).
+
+    Billing stays manual: nothing is charged and nobody is messaged."""
+    def audited(entry: dict[str, Any]) -> None:
+        # Inside the grant's own transaction: an audit failure rolls the grant back.
+        audit.record(settings, admin_id, tenant_id, "usage.extra_ai_replies_added", "usage", None,
+                     {"metric": usage.AI_REPLIES, "period": entry["period"],
+                      "amount": entry["amount"], "reason": entry["reason"]})
+
+    try:
+        usage.add_extra_replies(tenant_id, settings.app_database_url,
+                                form.get("amount"), form.get("reason"), admin_id,
+                                on_recorded=audited)
+    except ValueError as error:
+        raise v.ServiceError(str(error)) from None
+    except LookupError:
+        raise v.ServiceError("Extra replies are not available yet.", 409) from None
+
+
 def set_subscription(
     settings: Settings, admin_id: str, tenant_id: str, form: dict[str, Any]
 ) -> None:

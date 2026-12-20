@@ -980,6 +980,96 @@ def _handle_human_request(
     )
 
 
+PLAN_LIMIT_PAUSE_TEXT = "Thanks for your message. The team will reply shortly."
+PLAN_LIMIT_REASON = "ai_paused_plan_limit"
+
+
+def _plan_limit_pause_turn(
+    settings,
+    *,
+    tenant_id: str,
+    channel: dict,
+    channel_id: str,
+    phone_number_id: str,
+    conversation: dict | None,
+    customer_key: str,
+    message_id: str,
+):
+    """T1048: the model step for a tenant whose AI is paused by its plan limit.
+
+    Returns None when the AI may answer (always, with PLAN_ENFORCEMENT off or if the counters
+    cannot be read: ``usage.ai_paused`` fails open). Otherwise NO model call happens: the inbound
+    message is already stored, the conversation is flagged for the team (``plan_limit``; its
+    ``ai_mode`` is left alone so the AI resumes by itself), and the first time in the period the
+    customer gets one polite platform-worded message through the normal dispatch boundary. That
+    message is not an AI reply and is never metered. Small overshoot from concurrent messages
+    near the threshold is accepted (no locking on the hot path).
+    """
+    state = usage.ai_paused(tenant_id, settings.app_database_url)
+    if not state.paused:
+        return None
+
+    def done(**extra):
+        whatsapp_service.update_event(settings, tenant_id, message_id, "processed",
+                                      PLAN_LIMIT_REASON, **extra.pop("_kw", {}))
+        return jsonify(ok=True, ai_paused=True, reason=PLAN_LIMIT_REASON, **extra)
+
+    if conversation is None:
+        return done()
+    conversation_id = str(conversation["id"])
+    try:
+        conversation_control.flag_plan_limit(
+            settings, tenant_id=tenant_id, conversation_id=conversation_id)
+    except Exception as error:  # noqa: BLE001 - the pause itself must still hold
+        logger.error("Plan-limit flag failed tenant=%s error=%s", tenant_id,
+                     type(error).__name__)
+    try:
+        already = customer_service.plan_limit_pause_sent(
+            settings, tenant_id, conversation_id, str(state.period))
+    except Exception as error:  # noqa: BLE001 - when unsure, stay silent (never double-send)
+        logger.error("Plan-limit pause lookup failed tenant=%s error=%s", tenant_id,
+                     type(error).__name__)
+        already = True
+    if already:
+        return done(message_sent=False)
+    text = PLAN_LIMIT_PAUSE_TEXT
+    payload = {"text": text, "kind": "plan_limit_pause", "period": state.period}
+    try:
+        outbox_row = customer_service.save_message(
+            settings, tenant_id, channel_id, conversation_id,
+            direction="outbound", sender_type="system", message_type="text", body_text=text,
+            payload=payload, reply_to_provider_message_id=message_id)
+    except customer_service.DuplicateReplyError:
+        return done(message_sent=False)
+    except Exception as error:  # noqa: BLE001 - no intent row: do not send what we cannot record
+        logger.error("Plan-limit pause message not recorded tenant=%s error=%s", tenant_id,
+                     type(error).__name__)
+        return done(message_sent=False)
+    outcome = outbound_dispatch.dispatch_reply(
+        settings,
+        tenant_id=tenant_id,
+        conversation_id=conversation_id,
+        message_row_id=str(outbox_row["id"]) if (outbox_row or {}).get("id") else None,
+        sender_type="system",
+        send=lambda: whatsapp_service.send_text(
+            settings,
+            phone_number_id=phone_number_id,
+            tenant_id=tenant_id,
+            credentials_ref=channel.get("credentials_ref"),
+            recipient=customer_key,
+            text=text,
+        ),
+    )
+    if outcome.kind in ("failed", "unknown"):
+        # The inbound event is still PROCESSED (never failed: no webhook retry). The delivery
+        # problem is already recorded on the outbound message by the dispatch boundary.
+        logger.warning("Plan-limit pause message not delivered tenant=%s outcome=%s", tenant_id,
+                       outcome.kind)
+        return done(message_sent=False,
+                    delivery="uncertain" if outcome.kind == "unknown" else "failed")
+    return done(message_sent=outcome.kind == "sent", _kw={"response_message_id": outcome.wamid})
+
+
 DISCOUNT_ACKNOWLEDGEMENT = (
     "Thanks for asking. Pricing changes are handled by our team, so I've passed your "
     "request to them. A member of our team will reply here as soon as they can."
@@ -2928,6 +3018,13 @@ def _whatsapp_webhook_deliver(state, settings, payload, event, coexistence_count
         )
         if handled is not None:
             return handled
+    # T1048: past 150% of the plan's AI-reply limit the AI is paused: no model call, no cost.
+    paused = _plan_limit_pause_turn(
+        settings, tenant_id=tenant_id, channel=channel, channel_id=channel_id,
+        phone_number_id=event["phone_number_id"], conversation=conversation,
+        customer_key=customer_key, message_id=event["message_id"])
+    if paused is not None:
+        return paused
     _db_gate("pre_model")
 
     try:
@@ -4791,6 +4888,15 @@ def tenant_subscription(tenant_id):
     data = tenant_config.get_subscription(settings, tenant["id"])
     return render_template("tenant_subscription.html", tenant=tenant, data=data,
                            statuses=tenant_config.SUBSCRIPTION_STATUSES, tab="subscription")
+
+
+@admin_bp.post("/tenants/<tenant_id>/extra-ai-replies")
+@admin_required
+def tenant_extra_ai_replies(tenant_id):
+    tenant = _tenant(tenant_id)  # a tenant id this admin cannot see is a 404, never data
+    settings = context().settings
+    return _act("admin.tenant_subscription", tenant["id"], "Extra AI replies added for this month.",
+                lambda: tenant_config.add_extra_ai_replies(settings, g.admin_id, tenant["id"], _form()))
 
 
 @admin_bp.get("/tenants/<tenant_id>/audit")

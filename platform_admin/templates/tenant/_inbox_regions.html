@@ -115,7 +115,8 @@
         <h2 class="conv-name">{{ chat.name }}</h2>
         <p class="conv-status state-pill state-{{ indicator }}" id="conv-status" title="{{ indicator_labels[indicator] }}">
           <span class="dot dot-{{ indicator }}" aria-hidden="true"></span>
-          {%- if indicator == 'orange' %} Customer asked for a person
+          {%- if indicator == 'orange' and attention_source == 'plan_limit' %} AI paused: plan limit reached
+          {%- elif indicator == 'orange' %} Customer asked for a person
           {%- elif mode == 'ai_active' %} Samma AI is replying
           {%- elif mode == 'paused' %} Samma AI is paused
           {%- else %} You&rsquo;re handling this{% endif -%}
@@ -155,7 +156,9 @@
       </div>
     </header>
 
-    {% if indicator == 'orange' %}
+    {% if indicator == 'orange' and attention_source == 'plan_limit' %}
+    <p class="state-banner state-orange" data-attention-reason="plan_limit">AI paused: plan limit reached. The AI is not replying this month, so the team needs to answer this customer. Reply below; the AI resumes by itself once the plan is upgraded or extra replies are added.</p>
+    {% elif indicator == 'orange' %}
     <p class="state-banner state-orange">This customer asked to speak to a person. The AI has stopped replying to them.
       Reply below (you take over), or resume the AI if it should continue.</p>
     {% elif indicator == 'red' %}

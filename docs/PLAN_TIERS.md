@@ -59,3 +59,41 @@ refused. Scheduled sends for gated features are skipped and logged.
 
 Additive (new table, three nullable/defaulted `subscriptions` columns, plan rows by code, backfill).
 Not applied by this change. See the header of `db/migrations/0066_plan_tiers.sql`.
+
+## AI pause at 150% (T1048, Plan Tiers v1.3 section 4)
+
+AI replies stay soft up to **150%** of the plan's monthly limit; then the AI pauses for the month.
+
+    paused  <=>  PLAN_ENFORCEMENT on
+                 AND the plan's ai_replies_per_month is not unlimited
+                 AND AI replies used this period >= floor(limit x 1.5) + extra AI replies this period
+
+Starter 1,000 pauses at 1,500; Growth 5,000 at 7,500; Business 15,000 at 22,500. The factor is
+`plans.AI_PAUSE_FACTOR`. The single check is `usage.ai_paused(tenant_id, url, now=None) -> PauseState`
+(the period is the tenant's timezone month, like every other counter).
+
+* **Where**: the inbound webhook, at the model step: after the conversation-mode check, consent
+  handling, the human-request path and the deterministic booking / quotation / delivery flows,
+  immediately before `_db_gate("pre_model")`. A paused tenant makes **no model call**. Bookings,
+  quotations and delivery answers are not AI replies and are not changed.
+* **When paused**: the inbound message is stored as always; the conversation gets the inbox alert
+  with source `plan_limit` (`conversation_control.flag_plan_limit`; `ai_mode` is NOT changed, so the AI
+  resumes by itself); the first time in the period the customer gets exactly
+  `Thanks for your message. The team will reply shortly.` through `outbound_dispatch.dispatch_reply`
+  (stored as a `system` message with payload `kind: plan_limit_pause`, `period`). Later messages send
+  nothing. The pause message is not an AI reply and is not metered. The webhook event is
+  `processed` with reason `ai_paused_plan_limit`.
+* **Resumes** with no other action when the rule turns false: monthly reset, a plan change, or extra
+  replies recorded.
+* **Extra AI replies**: Samma admin tenant subscription page, "Add extra AI replies for this month"
+  (1 to 100,000, reason required). Stored in `public.tenant_usage_extras` (migration 0071), additive,
+  audit-logged (`usage.extra_ai_replies_added`, actor and reason). No charging: billing stays manual.
+* **Fail open**: if the usage counters or the extras table cannot be read (0066 / 0071 absent, database
+  error) the AI is not paused and one warning is logged per process. With 0071 absent the app runs, extras
+  read as 0 on the screens and the form says "not available yet" (and the AI never pauses until 0071 exists).
+* **Enforcement off** (default): `ai_paused` reads nothing and is always false; behaviour is as before.
+* **Accepted overshoot**: concurrent messages near the threshold can each pass the check; there is
+  deliberately no lock on the hot reply path.
+
+Migration 0071 is additive (one table, RLS forced, `app_backend` select + insert, as 0066). Not applied
+by this change.
