@@ -1,6 +1,8 @@
 {% for w in usage_warnings or [] %}
-<div class="card plan-notice {{ 'limit' if w.level == 'limit' else '' }}" role="status" data-usage-notice="{{ w.metric }}" data-level="{{ w.level }}">
-  {% if w.level == 'warn' %}
+<div class="card plan-notice {{ 'limit' if w.level in ('limit', 'paused') else '' }}" role="status" data-usage-notice="{{ w.metric }}" data-level="{{ w.level }}">
+  {% if w.level == 'paused' %}
+  <p><strong>AI replies paused: you have used 150% of your plan this month.</strong> Your team can still reply. Ask Samma to upgrade or add extra replies.</p>
+  {% elif w.level == 'warn' %}
   <p><strong>{{ w.label }}: {{ '{:,}'.format(w.used) }} of {{ '{:,}'.format(w.limit) }} used this month (80% or more).</strong></p>
   {% else %}
   <p><strong>{{ w.label }}: you have used {{ '{:,}'.format(w.used) }} of {{ '{:,}'.format(w.limit) }} this month.</strong> Your customers are still being served.</p>

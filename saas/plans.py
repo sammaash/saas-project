@@ -69,6 +69,11 @@ LIMIT_KEYS = (AI_REPLIES, SEATS, CATALOGUE_PRODUCTS, BOOKING_SPECIALISTS, BOOKIN
 METERED = {AI_REPLIES: "ai_replies", BOOKINGS: "bookings", BROADCAST_RECIPIENTS:
            "broadcast_recipients"}
 #: Hard caps on adding NEW rows (existing rows are never deleted or hidden).
+#: T1048: AI replies stay SOFT up to this multiple of the plan's monthly AI-reply limit; at or
+#: above ``floor(limit * AI_PAUSE_FACTOR)`` (plus admin-recorded extras) the AI pauses for the month.
+AI_PAUSE_FACTOR = 1.5
+AI_PAUSE_PERCENT = 150
+
 HARD_CAPS = (SEATS, CATALOGUE_PRODUCTS, BOOKING_SPECIALISTS)
 
 #: Extra AI replies, KES per 1,000 (display only; billing is manual).
@@ -174,6 +179,16 @@ def definition_for(code: str, db_limits: Any = None) -> PlanInfo:
 
 
 # --- the rollout switch ------------------------------------------------------------------------
+def ai_pause_threshold(limit: int | None) -> int | None:
+    """``floor(limit x AI_PAUSE_FACTOR)``; None for an unlimited plan. Integer maths where the
+    factor is 3/2 so a float rounding error can never move a boundary."""
+    if limit is None:
+        return None
+    if AI_PAUSE_FACTOR == 1.5:
+        return (int(limit) * 3) // 2
+    return int(int(limit) * AI_PAUSE_FACTOR)
+
+
 def enforcement_enabled() -> bool:
     return os.environ.get("PLAN_ENFORCEMENT", "").strip().lower() in ("1", "true", "yes", "on")
 

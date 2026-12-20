@@ -176,6 +176,14 @@ PLAN_PAGES: tuple[Page, ...] = (
     Page("plan_settings_usage_card", f"{OWNER_T}/settings"),
     Page("plan_more_menu_locks", f"{OWNER_T}/inbox", click="[data-nav-open]"),
 )
+#: T1048: the same screens with the AI paused at 150% (tenant side), then the Samma admin page.
+PLAN_PAUSED_PAGES: tuple[Page, ...] = (
+    Page("plan_overview_ai_paused_banner", f"{OWNER_T}/"),
+    Page("plan_settings_ai_paused_usage_card", f"{OWNER_T}/settings"),
+)
+PLAN_PAUSED_ADMIN_PAGES: tuple[Page, ...] = (
+    Page("admin_subscription_extra_ai_replies", f"/tenants/{TEST_BAKERY}/subscription"),
+)
 PUBLIC_PAGES: tuple[Page, ...] = (
     Page("offline", "/offline"),
     # T1041: the privacy policy, with the WhatsApp Business app chat-history paragraph.
@@ -638,6 +646,38 @@ def _use_plan(code: str) -> str | None:
             "app.current_tenant_id()), 'Africa/Nairobi'), 'YYYY-MM'), 'uicheck-ai-replies', 850) "
             "on conflict (tenant_id, metric, event_key) do nothing")
     return row[0] if row else None
+
+
+def _pause_ai(on: bool) -> None:
+    """T1048: push the seeded Test Bakery past 150% of Starter's AI replies (850 + 700 = 1,550 of
+    a 1,500 pause point) so the tenant ``paused`` banner, the Usage card and the admin extra-replies
+    form can be captured; ``on=False`` removes exactly what this added (loopback database only)."""
+    import psycopg
+
+    url = os.environ.get("SAAS_DATABASE_URL", "")
+    if (urlsplit(url).hostname or "") not in LOOPBACK_HOSTS:
+        raise SystemExit("Refusing to change usage: SAAS_DATABASE_URL is not a loopback database.")
+    if on:
+        with psycopg.connect(url) as conn:
+            conn.execute("select set_config('app.tenant_id', %s, true)", (TEST_BAKERY,))
+            conn.execute(
+                "insert into public.tenant_usage_events (tenant_id, metric, period, event_key, qty) "
+                "values (app.current_tenant_id(), 'ai_replies', to_char(now() at time zone "
+                "coalesce((select timezone from public.tenant_settings where tenant_id = "
+                "app.current_tenant_id()), 'Africa/Nairobi'), 'YYYY-MM'), 'uicheck-ai-paused', 700) "
+                "on conflict (tenant_id, metric, event_key) do nothing")
+    else:
+        # The application role cannot delete usage rows (by design), so the throwaway CI database's
+        # own setup login removes exactly the one row added above. Loopback only.
+        setup = os.environ.get("UI_SETUP_DATABASE_URL", "postgresql://postgres:postgres@localhost:5432/saas_platform")
+        if (urlsplit(setup).hostname or "") not in LOOPBACK_HOSTS:
+            raise SystemExit("Refusing to clean up usage: UI_SETUP_DATABASE_URL is not a loopback database.")
+        try:
+            with psycopg.connect(setup) as conn:
+                conn.execute("delete from public.tenant_usage_events where tenant_id = %s "
+                             "and event_key = 'uicheck-ai-paused'", (TEST_BAKERY,))
+        except psycopg.Error as error:
+            print(f"warning: could not remove the paused-AI usage row ({type(error).__name__})", flush=True)
 
 
 def _chat_pages() -> tuple[Page, ...]:
@@ -1119,6 +1159,16 @@ def main() -> int:
                 _use_plan("starter")
                 for target in PLAN_PAGES:
                     run(target)
+                _pause_ai(True)
+                try:
+                    for target in PLAN_PAUSED_PAGES:
+                        run(target)
+                    # The Samma admin session from the start of this run is still valid (the tenant
+                    # portal keeps its own session keys), so the admin page needs no new sign-in.
+                    for target in PLAN_PAUSED_ADMIN_PAGES:
+                        run(target)
+                finally:
+                    _pause_ai(False)
                 _use_plan(original_plan or "growth")
                 if viewport != "desktop":
                     drawer = _check_drawer(page, base_url, viewport)

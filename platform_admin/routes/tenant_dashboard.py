@@ -895,6 +895,7 @@ def _inbox_context(settings, selected_id: str | None, *, fragment: bool = False,
     older = None
     customer = None
     indicator = None
+    attention_source = None
     upcoming_booking = None
     before = (request.args.get("before") or "").strip() or None
     if selected_id is not None:
@@ -915,6 +916,12 @@ def _inbox_context(settings, selected_id: str | None, *, fragment: bool = False,
         if customer is not None:
             upcoming_booking = _try_bookings(
                 bookings_service.next_booking_for_customer, str(customer["id"]))
+        if indicator == "orange":
+            # Why the alert is up (T1048: "plan_limit" = the AI paused at 150% of the plan).
+            attention_source = _safe(
+                "attention source",
+                lambda: conversation_control.attention_source(
+                    settings, g.tenant_id, str(selected_id)), None)
     if signature is None:
         signature = customers_service.inbox_signature(settings, g.tenant_id, selected_id)
     counts = _safe("inbox counts", lambda: customers_service.inbox_counts(settings, g.tenant_id), None)
@@ -992,6 +999,7 @@ def _inbox_context(settings, selected_id: str | None, *, fragment: bool = False,
         before=before,
         customer=customer,
         indicator=indicator,
+        attention_source=attention_source,
         indicator_labels=conversation_control.INDICATOR_LABELS,
         search=search,
         status=status,

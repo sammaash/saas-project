@@ -26,6 +26,11 @@
       {% endfor %}
     </tbody>
   </table>
-  <p class="muted">Going over a monthly limit never stops your customers being served. Need more AI replies? Upgrade, or ask your Samma contact for extra replies at KES {{ usage.extra_replies_price }} per 1,000. Seats and products stop at the limit for NEW ones only; nothing you have is deleted or hidden.</p>
+  {% set pause = usage.ai_pause %}
+  {% if pause and pause.pause_at is not none %}
+  <p class="muted" data-usage-pause data-state="{{ 'paused' if pause.paused else 'ok' }}">AI replies: {{ '{:,}'.format(pause.limit) }} included; they pause at <strong>{{ '{:,}'.format(pause.pause_at) }}</strong> (150% of your plan{% if pause.extra %} + {{ '{:,}'.format(pause.extra) }} extra replies{% endif %}). Extra replies this month: {{ '{:,}'.format(pause.extra) }}. Counters reset on {{ usage.resets_on.strftime('%d %b %Y') }}.
+    {% if pause.paused %}<strong>AI replies are paused.</strong> Your team can still reply.{% endif %}</p>
+  {% endif %}
+  <p class="muted">Going over a monthly limit never stops your customers being served: the AI only pauses at 150%, and your team can always reply. Need more AI replies? Upgrade, or ask your Samma contact for extra replies at KES {{ usage.extra_replies_price }} per 1,000. Seats and products stop at the limit for NEW ones only; nothing you have is deleted or hidden.</p>
 </div>
 {% endif %}
