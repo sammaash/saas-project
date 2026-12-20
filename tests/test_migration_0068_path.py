@@ -163,7 +163,7 @@ class _Migration0068PathTests:
         rows = {r[0]: json.loads(r[1]) for r in self._q(db, "select code, limits::text from public.plans "
                                                              "where code in ('starter', 'growth', 'business')")}
         for code, limits in rows.items():
-            self.assertEqual(plans.validate_limits(limits), plans.validate_limits(plans.stored_limits(code)))
+            self.assertEqual(plans.validate_limits(limits), plans.validate_limits(plans.stored_limits(code, before_0072=True)))
             self.assertEqual(plans.LEAD_QUALIFICATION in limits["features"], code in ("growth", "business"))
         self.assertEqual(dict(self._q(db, "select version, checksum from public.saas_schema_migrations"
                                           " where version = %s", (NAME,))), {NAME: runner._checksum(TEXT)})

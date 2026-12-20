@@ -120,7 +120,7 @@ class DefinitionTests(unittest.TestCase):
                          [0, 2000, 10000])
         self.assertEqual([plans.PLAN_DEFINITIONS[c]["monthly_price"] for c in plans.PLAN_ORDER],
                          [2900, 7500, 18000])
-        self.assertEqual(plans.EXTRA_REPLIES_KES_PER_1000, {"starter": 600, "growth": 500,
+        self.assertEqual(plans.EXTRA_REPLIES_KES_PER_1000, {"starter": 1200, "growth": 500,
                                                              "business": 400})
 
     def test_features_match_the_approved_matrix(self):

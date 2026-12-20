@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from saas import platform
+from saas import platform, plans, whatsapp_numbers
 from saas.tenant_admin import tenant_admin
 
 from ..config import Settings
@@ -47,6 +47,12 @@ def connect_channel(
     if (form.get("confirm_slug") or "").strip() != tenant["slug"]:
         raise v.ServiceError("Type the tenant's slug exactly to confirm this tenant.")
     phone_number_id, waba_id, display = _identifiers(form)
+    # T1049: plan's WhatsApp-number limit (enforcement-gated, fail-open, reconnect exempt).
+    try:
+        whatsapp_numbers.check_can_add(str(tenant["id"]), phone_number_id,
+                                       settings.app_database_url)
+    except plans.PlanLimitError as error:
+        raise v.ServiceError(error.message, 409) from None
     with v.translated():
         return platform.create_channel(
             admin_id, tenant["id"], phone_number_id, waba_id, display,

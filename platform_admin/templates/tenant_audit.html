@@ -1,10 +1,24 @@
 {% extends "base.html" %}
 {% block title %}Audit log{% endblock %}
 {% block content %}
-{% from "_macros.html" import tenant_tabs %}
+{% from "_macros.html" import tenant_tabs, csrf_field %}
 {{ tenant_tabs(tenant, tab) }}
 <h2>Audit log</h2>
 <p class="muted">The latest 100 changes to this business. Times are in {{ zone_name }}.</p>
+<div class="card narrow" data-audit-export data-available="{{ 'yes' if export_available else 'no' }}">
+  <h3>Export activity log (CSV)</h3>
+  {% if export_available %}
+  <form method="post" action="{{ url_for('admin.tenant_audit_export', tenant_id=tenant.id) }}">
+    {{ csrf_field() }}
+    <label>From <input type="date" name="from" value="{{ export_default_from }}"></label>
+    <label>To <input type="date" name="to" value="{{ export_default_to }}"></label>
+    <button type="submit">Export CSV</button>
+    <p class="muted">Default: the last 90 days; at most 12 months. Times are in {{ zone_name }}. This export is recorded in the audit log.</p>
+  </form>
+  {% else %}
+  <p class="muted" data-audit-export-unavailable>Available on Business.</p>
+  {% endif %}
+</div>
 <table>
   <thead><tr><th>When</th><th>What happened</th><th>Who</th><th>Details</th></tr></thead>
   <tbody>

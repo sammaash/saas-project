@@ -38,6 +38,19 @@
     </table>
     {% endif %}
   </div>
+  {% set bstop = data.usage.broadcast_stop %}
+  <div data-admin-broadcast-stop data-state="{{ 'paused' if bstop.paused else 'ok' }}">
+    {% if bstop.stop_at is none %}<p class="muted">Broadcasts never stop on this plan (unlimited or not included).</p>
+    {% else %}<p>{% if bstop.paused %}<strong class="badge bad">Broadcasts paused</strong> {% endif %}Broadcast stop point: <strong>{{ '{:,}'.format(bstop.stop_at) }}</strong> recipients this month (150% of {{ '{:,}'.format(bstop.limit) }}). Extra AI replies do not raise it.</p>{% endif %}
+  </div>
+  {% set meta = data.usage.meta_messages %}
+  {% if meta %}
+  <div data-admin-meta-messages data-state="{{ 'over' if meta.over else 'ok' }}">
+    {% if meta.count is none %}<p class="muted">Meta messages this month: unavailable.</p>
+    {% else %}<p class="{{ 'badge bad' if meta.over else '' }}">Meta messages this month: <strong>{{ '{:,}'.format(meta.count) }}</strong> of {{ '{:,}'.format(meta.cap) }}{% if meta.over %} &mdash; at or over the Starter allowance. Samma still pays this month; move the client to Growth next month.{% endif %}</p>{% endif %}
+    <p class="muted small">Delivered or read messages Samma's API sent (replies and templates). Messages typed in the WhatsApp Business app, imported history and failed messages are not counted. Information only: nothing is blocked or sent.</p>
+  </div>
+  {% endif %}
   {% if pause.extras_available %}
   <form method="post" action="{{ url_for('admin.tenant_extra_ai_replies', tenant_id=tenant.id) }}" class="card narrow" data-extra-replies-form>
     {{ csrf_field() }}
@@ -45,7 +58,7 @@
     <label>Extra replies (1 to 100,000) <input type="number" name="amount" min="1" max="100000" step="1" required></label>
     <label>Reason <input type="text" name="reason" maxlength="500" required></label>
     <button type="submit">Add extra replies</button>
-    <p class="muted">Adds to this month only. Nothing is charged: billing stays manual.</p>
+    <p class="muted" data-extra-price>Adds to this month only. Price on this plan: KES {{ '{:,}'.format(data.usage.extra_replies_price) }} per 1,000 extra replies. Nothing is charged: billing stays manual.</p>
   </form>
   {% else %}
   <p class="muted" data-extra-replies-unavailable>Extra AI replies: not available yet.</p>

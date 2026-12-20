@@ -23,6 +23,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from saas import plans, whatsapp_numbers
 from saas.tenant_context import tenant_transaction
 
 from ..config import Settings
@@ -323,6 +324,11 @@ def _complete_claimed(settings: Settings, tenant_id: str, user_id: str,
     """Steps after a successful FINISH claim. Handled failures return a result."""
     session_id = str(session["id"])
     version = settings.whatsapp_graph_api_version
+    # 0. T1049: the plan's WhatsApp-number limit, BEFORE any Meta call so nothing is half-connected.
+    #    When the session does not name the number yet it is checked again once Meta shows it.
+    number_named = session["phone_number_id"] is not None
+    if number_named:
+        _check_number_limit(settings, tenant_id, session["phone_number_id"])
     # 1. Code -> business token (5-minute TTL; single use).
     try:
         exchanged = meta_graph.exchange_code(version, meta_graph.config(), code)
@@ -363,6 +369,8 @@ def _complete_claimed(settings: Settings, tenant_id: str, user_id: str,
             cursor.execute("update public.whatsapp_signup_sessions set phone_number_id = %s "
                            "where id = %s and tenant_id = app.current_tenant_id()",
                            (session["phone_number_id"], session_id))
+    if not number_named:
+        _check_number_limit(settings, tenant_id, session["phone_number_id"])
     match = next((n for n in numbers if str(n.get("id")) == session["phone_number_id"]), None)
     if match is None:
         return {**_fail(settings, tenant_id, session_id, "verify:ids_mismatch",
@@ -400,6 +408,15 @@ def _complete_claimed(settings: Settings, tenant_id: str, user_id: str,
                         coexistence=bool(session["coexistence"]),
                         waba_id=session["waba_id"], phone_number_id=session["phone_number_id"]),
             "session_id": session_id}
+
+
+def _check_number_limit(settings: Settings, tenant_id: str, phone_number_id: str | None) -> None:
+    """Refuse (409) a signup that would add a number past the plan's limit. Reconnecting a number
+    the tenant already has is never refused. Raises before any Meta registration call."""
+    try:
+        whatsapp_numbers.check_can_add(tenant_id, phone_number_id, settings.app_database_url)
+    except plans.PlanLimitError as error:
+        raise ServiceError(error.message, 409) from None
 
 
 def coexistence_service_pending(cursor: Any, channel_id: str) -> None:

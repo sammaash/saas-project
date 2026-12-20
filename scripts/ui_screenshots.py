@@ -184,6 +184,24 @@ PLAN_PAUSED_PAGES: tuple[Page, ...] = (
 PLAN_PAUSED_ADMIN_PAGES: tuple[Page, ...] = (
     Page("admin_subscription_extra_ai_replies", f"/tenants/{TEST_BAKERY}/subscription"),
 )
+#: T1049: Growth at 150% of broadcast recipients (3,000 of 2,000 included), Starter at 150% of
+#: bookings (225 of 150), then the Samma admin pages (Meta count, export button).
+PLAN_BROADCAST_PAGES: tuple[Page, ...] = (
+    Page("plan_overview_broadcast_paused", f"{OWNER_T}/"),
+    Page("plan_settings_broadcast_paused_usage_card", f"{OWNER_T}/settings"),
+)
+PLAN_BOOKINGS_PAGES: tuple[Page, ...] = (
+    Page("plan_overview_bookings_upgrade_prompt", f"{OWNER_T}/"),
+    Page("plan_settings_usage_card_numbers", f"{OWNER_T}/settings"),
+)
+ADMIN_STARTER_PAGES: tuple[Page, ...] = (
+    Page("admin_subscription_meta_count", f"/tenants/{TEST_BAKERY}/subscription"),
+    Page("admin_tenants_meta_column", "/tenants"),
+    Page("admin_audit_export_not_business", f"/tenants/{TEST_BAKERY}/audit"),
+)
+ADMIN_BUSINESS_PAGES: tuple[Page, ...] = (
+    Page("admin_audit_export_business", f"/tenants/{TEST_BAKERY}/audit"),
+)
 PUBLIC_PAGES: tuple[Page, ...] = (
     Page("offline", "/offline"),
     # T1041: the privacy policy, with the WhatsApp Business app chat-history paragraph.
@@ -683,6 +701,37 @@ def _pause_ai(on: bool) -> None:
             print(f"warning: could not remove the paused-AI usage row ({type(error).__name__})", flush=True)
 
 
+def _extra_usage(on: bool, metric: str, qty: int, key: str) -> None:
+    """T1049: add (or remove) one fictional usage row for the seeded Test Bakery so the 150% screens
+    can be captured. Same loopback-only rules and cleanup login as ``_pause_ai``."""
+    import psycopg
+
+    url = os.environ.get("SAAS_DATABASE_URL", "")
+    if (urlsplit(url).hostname or "") not in LOOPBACK_HOSTS:
+        raise SystemExit("Refusing to change usage: SAAS_DATABASE_URL is not a loopback database.")
+    if on:
+        with psycopg.connect(url) as conn:
+            conn.execute("select set_config('app.tenant_id', %s, true)", (TEST_BAKERY,))
+            conn.execute(
+                "insert into public.tenant_usage_events (tenant_id, metric, period, event_key, qty) "
+                "values (app.current_tenant_id(), %s, to_char(now() at time zone "
+                "coalesce((select timezone from public.tenant_settings where tenant_id = "
+                "app.current_tenant_id()), 'Africa/Nairobi'), 'YYYY-MM'), %s, %s) "
+                "on conflict (tenant_id, metric, event_key) do nothing", (metric, key, qty))
+        return
+    setup = os.environ.get("UI_SETUP_DATABASE_URL", "")
+    if not setup:
+        raise SystemExit("Refusing to clean up usage: UI_SETUP_DATABASE_URL is not set.")
+    if (urlsplit(setup).hostname or "") not in LOOPBACK_HOSTS:
+        raise SystemExit("Refusing to clean up usage: UI_SETUP_DATABASE_URL is not a loopback database.")
+    try:
+        with psycopg.connect(setup) as conn:
+            conn.execute("delete from public.tenant_usage_events where tenant_id = %s and event_key = %s",
+                         (TEST_BAKERY, key))
+    except psycopg.Error as error:
+        print(f"warning: could not remove the {key} usage row ({type(error).__name__})", flush=True)
+
+
 def _chat_pages() -> tuple[Page, ...]:
     """Conversation screens built from the seeded chats (real ids)."""
     ids = _seed_chats()
@@ -1172,6 +1221,27 @@ def main() -> int:
                         run(target)
                 finally:
                     _pause_ai(False)
+                # T1049: bookings past 150% (Starter), the Samma admin Meta count and export button
+                # (Starter = "Available on Business"), then broadcasts stopped (Growth) and the
+                # export button on a Business tenant.
+                _extra_usage(True, "bookings", 400, "uicheck-bookings-150")
+                try:
+                    for target in PLAN_BOOKINGS_PAGES:
+                        run(target)
+                    for target in ADMIN_STARTER_PAGES:
+                        run(target)
+                finally:
+                    _extra_usage(False, "bookings", 400, "uicheck-bookings-150")
+                _use_plan("growth")
+                _extra_usage(True, "broadcast_recipients", 3100, "uicheck-broadcast-stop")
+                try:
+                    for target in PLAN_BROADCAST_PAGES:
+                        run(target)
+                finally:
+                    _extra_usage(False, "broadcast_recipients", 3100, "uicheck-broadcast-stop")
+                _use_plan("business")
+                for target in ADMIN_BUSINESS_PAGES:
+                    run(target)
                 _use_plan(original_plan or "growth")
                 if viewport != "desktop":
                     drawer = _check_drawer(page, base_url, viewport)

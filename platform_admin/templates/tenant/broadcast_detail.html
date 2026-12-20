@@ -4,6 +4,9 @@
 <p><a href="{{ url_for('tenant_dashboard.broadcasts', tenant_id=g.tenant_id) }}">&larr; Broadcasts</a></p>
 <h1>{{ broadcast.name }} <span class="badge bc-{{ broadcast.status }}">{{ labels.get(broadcast.status, broadcast.status) }}</span></h1>
 
+{% if broadcast.status == 'completed' and (broadcast.paused_reason or '').startswith('Stopped: plan limit') %}
+<div class="card" data-broadcast-stopped><p><strong>{{ broadcast.paused_reason }}</strong> {{ report.plan_limit_skipped }} message{{ '' if report.plan_limit_skipped == 1 else 's' }} skipped because of the plan limit.</p></div>
+{% endif %}
 {% if broadcast.paused_reason and broadcast.status == 'paused' %}
 <div class="card"><p><strong>Paused:</strong> {{ broadcast.paused_reason }}</p></div>
 {% endif %}
@@ -103,7 +106,7 @@
   <div class="stat"><div class="v">{{ report.queued }}</div><div class="l">Waiting</div></div>
 </div>
 {% if report.unknown or report.skipped %}
-<p class="muted">{% if report.unknown %}{{ report.unknown }} with an unknown outcome (never resent). {% endif %}{% if report.skipped %}{{ report.skipped }} skipped (opted out, cancelled or no longer eligible).{% endif %}</p>
+<p class="muted">{% if report.unknown %}{{ report.unknown }} with an unknown outcome (never resent). {% endif %}{% if report.skipped %}{{ report.skipped }} skipped (opted out, cancelled, plan limit or no longer eligible).{% endif %}</p>
 {% endif %}
 
 <div class="card">

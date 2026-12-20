@@ -9,7 +9,7 @@ from typing import Any, Callable
 import re
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from flask import (
@@ -20,6 +20,7 @@ from flask import (
     g,
     jsonify,
     redirect,
+    Response,
     render_template,
     request,
     send_file,
@@ -63,6 +64,7 @@ from ..services import playground as playground_service
 from ..services import booking_flow as booking_flow_service
 from ..services import quotation_flow
 from ..services import quotations as quotation_service
+from ..services import audit_export as audit_export_service
 from ..services import tenant_config
 from ..services import tenants as tenant_service
 from ..services import whatsapp as whatsapp_service
@@ -3893,7 +3895,20 @@ def tenants():
         abort(400)
     page = tenant_service.list_tenants_page(
         context().settings, g.admin_id, status or None, _cursor_arg(), _page_size_arg())
-    return render_template("tenants.html", tenants=page.rows, page=page, status=status)
+    # T1049: Starter tenants' Meta message count (information only; nothing is blocked or sent).
+    # It costs a few read-only statements per tenant on the page, so it is computed only when the
+    # admin asks for it (``?meta=show``) or filters to the Starter tenants at or over 2,000
+    # (``?meta=over``); the default list stays at a fixed number of statements.
+    meta_mode = request.args.get("meta") if request.args.get("meta") in ("show", "over") else ""
+    meta: dict = {}
+    rows = page.rows
+    if meta_mode:
+        meta = usage.starter_meta_counts([str(t["id"]) for t in page.rows],
+                                         context().settings.app_database_url)
+    if meta_mode == "over":
+        rows = [t for t in rows if (meta.get(str(t["id"])) or {}).get("over")]
+    return render_template("tenants.html", tenants=rows, page=page, status=status, meta=meta,
+                           meta_mode=meta_mode)
 
 
 @admin_bp.route("/tenants/new", methods=["GET", "POST"])
@@ -4899,12 +4914,10 @@ def tenant_extra_ai_replies(tenant_id):
                 lambda: tenant_config.add_extra_ai_replies(settings, g.admin_id, tenant["id"], _form()))
 
 
-@admin_bp.get("/tenants/<tenant_id>/audit")
-@admin_required
-def tenant_audit(tenant_id):
-    tenant = _tenant(tenant_id)
+def _audit_view(tenant: dict, rows: list[dict]) -> str:
+    """Add readable labels and local times to audit ``rows`` (in place); returns the zone name.
+    Shared by the page and the Business CSV export so both read the same."""
     settings = context().settings
-    rows = tenant_service.tenant_audit(settings, tenant["id"])
     # Audit F-011: readable action names, who acted, and times in the business's timezone.
     people: dict[str, str] = {}
     try:
@@ -4915,21 +4928,70 @@ def tenant_audit(tenant_id):
     except Exception:  # noqa: BLE001 - names are a convenience; the log must still render
         logger.warning("audit log: member names unavailable")
     people[str(g.admin_id)] = f"You ({session.get('email') or 'platform admin'})"
-    zone_name = "UTC"
-    try:
-        zone_name = (tenant_service.get_profile(settings, tenant["id"]).get("settings") or {}).get(
-            "timezone") or "UTC"
-        zone = ZoneInfo(zone_name)
-    except Exception:  # noqa: BLE001 - unknown zone: show UTC, labelled
-        zone_name, zone = "UTC", ZoneInfo("UTC")
+    zone_name = _audit_zone_name(tenant)
+    zone = ZoneInfo(zone_name)
     for row in rows:
         row["action_label"] = audit_action_label(row.get("action"))
         row["actor_label"] = audit_actor_label(row, people)
         created = row.get("created_at")
         row["when"] = (created.astimezone(zone).strftime("%d %b %Y, %H:%M %Z")
                        if isinstance(created, datetime) else "")
+    return zone_name
+
+
+def _audit_zone_name(tenant: dict) -> str:
+    try:
+        name = (tenant_service.get_profile(context().settings, tenant["id"]).get("settings")
+                or {}).get("timezone") or "UTC"
+        ZoneInfo(name)
+        return name
+    except Exception:  # noqa: BLE001 - unknown zone: show UTC, labelled
+        return "UTC"
+
+
+@admin_bp.get("/tenants/<tenant_id>/audit")
+@admin_required
+def tenant_audit(tenant_id):
+    tenant = _tenant(tenant_id)
+    settings = context().settings
+    rows = tenant_service.tenant_audit(settings, tenant["id"])
+    zone_name = _audit_view(tenant, rows)
+    business = audit_export_service.is_business(settings, tenant["id"])
+    today = datetime.now(timezone.utc).astimezone(ZoneInfo(zone_name)).date()
     return render_template("tenant_audit.html", tenant=tenant, rows=rows, tab="audit",
-                           zone_name=zone_name)
+                           zone_name=zone_name, export_available=business,
+                           export_default_from=today - timedelta(days=audit_export_service.DEFAULT_DAYS),
+                           export_default_to=today)
+
+
+@admin_bp.post("/tenants/<tenant_id>/audit/export")
+@admin_required
+def tenant_audit_export(tenant_id):
+    """Business plan only, platform admins only (no tenant-side route exists). POST + CSRF like
+    every other admin action; the export itself is audit-logged."""
+    tenant = _tenant(tenant_id)  # another tenant's id (or an unknown one) is a 404
+    settings = context().settings
+    if not audit_export_service.is_business(settings, tenant["id"]):
+        flash("Activity log export is available on Business.", "error")
+        return redirect(url_for("admin.tenant_audit", tenant_id=tenant["id"]))
+    try:
+        zone_name = _audit_zone_name(tenant)
+        zone = ZoneInfo(zone_name)
+        first, last = audit_export_service.parse_range(
+            request.form.get("from"), request.form.get("to"), zone)
+        rows = audit_export_service.fetch_rows(settings, tenant["id"], first, last, zone)
+        _audit_view(tenant, rows)
+        body = audit_export_service.build_csv(rows, zone, zone_name)
+        audit_export_service.record_export(settings, g.admin_id, tenant["id"], first, last,
+                                           len(rows))
+    except ServiceError as error:
+        flash(error.message, "error")
+        return redirect(url_for("admin.tenant_audit", tenant_id=tenant["id"]))
+    response = Response(body, mimetype="text/csv")
+    response.headers["Content-Disposition"] = (
+        f'attachment; filename="{audit_export_service.filename(tenant.get("slug", ""), first, last)}"')
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 def audit_action_label(code) -> str:
