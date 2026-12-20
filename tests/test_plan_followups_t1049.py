@@ -547,6 +547,27 @@ class NumberLimitTests(tpt.PlanFixtureMixin, unittest.TestCase):
         self.assertIsNone(self.refused(self.existing))
         self.assertIsNotNone(self.refused())                     # adding another is blocked
 
+    def test_only_active_whatsapp_channels_are_counted(self):
+        # tenant_channels currently only allows channel_type 'whatsapp', so a non-WhatsApp row cannot
+        # be inserted; assert the counting query itself carries both predicates.
+        import inspect
+        src = inspect.getsource(whatsapp_numbers.used_in)
+        self.assertIn("channel_type = 'whatsapp'", src)
+        self.assertIn("status = 'active'", src)
+        self.add_channel("pending")                              # pending does not count either
+        self.set_plan("growth", T2)
+        with superuser() as cur:
+            cur.execute("select count(*) from public.tenant_channels where tenant_id = %s and "
+                        "channel_type = 'whatsapp' and status = 'active'", (T2,))
+            expected = cur.fetchone()[0]
+        conn = _connect()
+        with conn, conn.cursor() as cur:
+            cur.execute("select set_config('app.tenant_id', %s, true)", (T2,))
+            cur.execute("select app.current_tenant_id()")
+            if cur.fetchone()[0] is not None:
+                self.assertEqual(whatsapp_numbers.used_in(cur), expected)
+        conn.close()
+
     def test_disabled_channels_do_not_count(self):
         self.set_plan("growth", T2)
         with superuser() as cur:

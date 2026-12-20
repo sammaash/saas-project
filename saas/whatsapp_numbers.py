@@ -34,7 +34,8 @@ def reset_warnings() -> None:
 def used_in(cursor: Any) -> int:
     """Numbers that count against the limit, inside an open tenant transaction."""
     cursor.execute("select count(*) from public.tenant_channels "
-                   "where tenant_id = app.current_tenant_id() and status = 'active'")
+                   "where tenant_id = app.current_tenant_id() and channel_type = 'whatsapp' "
+                   "and status = 'active'")
     return int(cursor.fetchone()[0])
 
 

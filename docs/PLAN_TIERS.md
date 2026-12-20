@@ -115,6 +115,6 @@ All of this is gated by `PLAN_ENFORCEMENT` (default off), fails open when a coun
   messages Samma's API sent in the tenant-timezone month, excluding coexistence app-sent and
   imported messages and failed ones. Warning at 2,000 or more. Nothing is blocked or sent.
 - **WhatsApp numbers**: Starter 1, Growth 1, Business 2 (`whatsapp_numbers`). Only adding is blocked
-  (admin connect and Embedded Signup, before any Meta call); active and pending channels count,
-  disabled ones do not; reconnecting a number the tenant already has is never blocked.
+  (admin connect and Embedded Signup, before any Meta call); only active WhatsApp channels count;
+  pending, disabled or disconnected ones do not; reconnecting a number the tenant already has is never blocked.
 - **Activity log CSV export** (Business, Samma admin only, POST + CSRF, audit-logged).
