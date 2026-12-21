@@ -265,6 +265,151 @@ class SwitchTests(OutOfStockCase):
                              {"enabled": "1", "summary_time": "25:99"})
 
 
+STARTERS = "platform_admin.services.starter_templates"
+
+
+class RestockTemplateSetupTests(OutOfStockCase):
+    """T1069: the standard restock template is set up behind the scenes (best effort)."""
+
+    def setUp(self):
+        super().setUp()
+        self.patcher = patch(f"{STARTERS}.ensure_kind",
+                             return_value={"outcome": "submitted", "message": None, "assigned": False})
+        self.ensure_kind = self.patcher.start()
+        self.addCleanup(self.patcher.stop)
+
+    def _outside_window(self):
+        with as_superuser() as cursor:
+            cursor.execute("update public.messages set created_at = now() - interval '3 days' "
+                           "where conversation_id = %s and direction = 'inbound'",
+                           (self.conversation_id,))
+
+    def _send(self, now=SIX_PM):
+        return so.send_notices(self.settings, TENANT_TWO_ID, send_text=whatsapp.send_text,
+                               send_template=whatsapp.send_template, dispatch=self._dispatch(),
+                               now=now)
+
+    def _switch(self, on=True):
+        so.save_settings(self.settings, TENANT_TWO_ID, TENANT_TWO_OWNER_USER_ID,
+                         {"enabled": "1"} if on else {})
+
+    def test_switching_the_flow_on_sets_up_the_restock_template_once(self):
+        self._switch()
+        self.ensure_kind.assert_called_once()
+        args = self.ensure_kind.call_args.args
+        self.assertEqual((args[1], args[2], args[3]), (TENANT_TWO_ID, TENANT_TWO_OWNER_USER_ID, "restock"))
+        self._switch()                      # saving again while on changes nothing
+        self.ensure_kind.assert_called_once()
+
+    def test_switching_it_off_sets_nothing_up(self):
+        self._switch(on=False)
+        self.ensure_kind.assert_not_called()
+
+    def test_a_new_tenants_default_sets_it_up_once(self):
+        self._tenant_created(datetime.now(UTC) - timedelta(days=1))
+        self._inbound(5)
+        self.assertEqual(self._offer(), "sent")
+        self.ensure_kind.assert_called_once()
+        self.assertEqual(self.ensure_kind.call_args.args[3], "restock")
+        self._offer()
+        self._ask()
+        self.ensure_kind.assert_called_once()
+
+    def test_an_existing_tenant_that_is_off_sets_nothing_up(self):
+        self._tenant_created(datetime.now(UTC) + timedelta(days=1))
+        self.assertIsNone(self._offer())
+        self.ensure_kind.assert_not_called()
+
+    def test_a_failing_setup_never_stops_the_switch_saving(self):
+        self.ensure_kind.side_effect = RuntimeError("Meta is down")
+        self._switch()
+        self.assertTrue(so.overview(self.settings, TENANT_TWO_ID)["enabled"])
+        self.ensure_kind.side_effect = so.ServiceError("Connect a WhatsApp number first.", 409)
+        self._switch(on=False)
+        self._switch()
+        self.assertTrue(so.overview(self.settings, TENANT_TWO_ID)["enabled"])
+
+    def test_a_failing_setup_never_stops_the_customer_reply_or_logs_personal_data(self):
+        self._tenant_created(datetime.now(UTC) - timedelta(days=1))
+        self._inbound(5)
+        self.ensure_kind.side_effect = RuntimeError(f"boom {self.wa_id}")
+        with self.assertLogs("platform_admin.services.stockout", level="INFO") as logs:
+            self.assertEqual(self._offer(), "sent")
+        self.assertNotIn(self.wa_id, "\n".join(logs.output))
+        self.assertEqual(self._interactive()["interactive"]["action"]["buttons"][0]["reply"]["title"],
+                         "Notify me")
+
+    def test_outside_the_window_with_no_template_sets_it_up_and_holds_honestly(self):
+        self._enable("restock")
+        self._inbound(5)
+        self._subscribe()
+        self._outside_window()
+        so.mark_back_in_stock(self.settings, TENANT_TWO_ID, OWNER_ID, self.product_id)
+        before = len(self.sent)
+        counts = self._send()
+        self.assertEqual((counts["sent"], counts["held"]), (0, 1))
+        self.assertEqual(len(self.sent), before)                      # nothing sent
+        self.ensure_kind.assert_called_once()
+        self.assertEqual(self.ensure_kind.call_args.args[3], "restock")
+        self.assertIn("will go out automatically", so.results_text(counts))
+
+    def test_once_a_template_is_assigned_the_outside_window_notice_goes_with_it(self):
+        self._enable("restock")
+        self._inbound(5)
+        self._subscribe()
+        template_id = self._template("Good news {{customer_name}}: {{product_name}} is back at "
+                                     "{{business_name}}.", category="UTILITY")
+        self._enable("restock", template_id=template_id)
+        self._outside_window()
+        so.mark_back_in_stock(self.settings, TENANT_TWO_ID, OWNER_ID, self.product_id)
+        before = len(self.sent)
+        self.assertEqual(self._send()["sent"], 1)
+        self.assertEqual(self.sent[before]["type"], "template")
+        self.ensure_kind.assert_not_called()                           # nothing to set up
+
+    def test_inside_the_window_a_notice_is_text_and_sets_nothing_up(self):
+        self._enable("restock")
+        self._inbound(5)
+        self._subscribe()
+        so.mark_back_in_stock(self.settings, TENANT_TWO_ID, OWNER_ID, self.product_id)
+        before = len(self.sent)
+        self.assertEqual(self._send()["sent"], 1)
+        self.assertEqual(self.sent[before]["type"], "text")
+        self.ensure_kind.assert_not_called()
+
+    def test_a_template_someone_chose_is_never_replaced(self):
+        chosen = self._template("Hello {{customer_name}}, {{product_name}} is back.",
+                                category="UTILITY")
+        self._enable("restock", template_id=chosen)
+        # the real mechanism, with only the call to Meta replaced: it must leave the choice alone
+        from platform_admin.services import starter_templates as st  # noqa: PLC0415
+
+        self.patcher.stop()
+        with patch.object(st.templates, "submit", return_value={}):
+            so.ensure_template(self.settings, TENANT_TWO_ID, TENANT_TWO_OWNER_USER_ID)
+            so.ensure_template(self.settings, TENANT_TWO_ID)
+        self.assertEqual(self._rows("select template_id::text from public.messaging_automations "
+                                    "where tenant_id = %s and kind = 'restock'", TENANT_TWO_ID),
+                         [(chosen,)])
+
+    def test_the_card_says_where_the_template_stands(self):
+        self._enable("restock")
+        info = {"available": True, "reason": None, "channel": {"id": "c"},
+                "items": [{"kind": "restock", "state": "submitted", "assigned": False,
+                           "automation_has_template": False}]}
+        with patch(f"{STARTERS}.overview", return_value=info):
+            self.assertIn("start once WhatsApp approves the message",
+                          so.overview(self.settings, TENANT_TWO_ID)["template_note"])
+            info["items"][0].update(state="approved", assigned=True)
+            self.assertEqual(so.overview(self.settings, TENANT_TWO_ID)["template_note"],
+                             so.TEMPLATE_READY)
+            info["items"][0].update(state="rejected", assigned=False)
+            self.assertEqual(so.overview(self.settings, TENANT_TWO_ID)["template_note"],
+                             so.TEMPLATE_PROBLEM)
+        with patch(f"{STARTERS}.overview", side_effect=RuntimeError("x")):
+            self.assertIsNone(so.overview(self.settings, TENANT_TWO_ID)["template_note"])
+
+
 class CustomerReplyTests(OutOfStockCase):
     def setUp(self):
         super().setUp()
@@ -281,6 +426,11 @@ class CustomerReplyTests(OutOfStockCase):
         buttons = message["interactive"]["action"]["buttons"]
         sub_id = self._sub_for(self.customer)[0]
         self.assertEqual(buttons[0]["reply"], {"id": f"restock.v1.yes.{sub_id}", "title": "Notify me"})
+
+    def test_with_the_menu_off_the_buttons_are_exactly_notify_me_and_no_thanks(self):
+        self.assertEqual(self._offer(), "sent")
+        titles = [b["reply"]["title"] for b in self._interactive()["interactive"]["action"]["buttons"]]
+        self.assertEqual(titles, ["Notify me", "No thanks"])
 
     def test_with_the_menu_on_it_offers_notify_see_similar_and_talk_to_staff(self):
         self._menu_on()

@@ -93,3 +93,34 @@ text), `stockout_notices` (the alert / summary ledger) and `app.stockout_due_ten
 enabled and forced, `app_backend` has no DELETE. The application runs with 0076 absent: the flow
 detects the missing tables and does nothing.
 Rollback (a new forward migration): drop the function, then the four tables.
+
+## The restock template (set up behind the scenes)
+
+Back-in-stock notices to customers whose 24-hour WhatsApp window has closed need a Meta-approved
+template. The business never sees a template screen (the template editor is admin-only since T1061):
+the existing mechanism, `starter_templates.ensure_kind(settings, tenant_id, user_id, 'restock')`,
+creates the standard `restock_notification` starter, submits it to Meta and, once approved,
+`starter_templates.auto_assign` assigns it from the status webhook. Nothing new is built and there
+are no new settings.
+
+`stockout.ensure_template` calls it, best effort, at three moments:
+
+1. the owner switches the flow **on** on the Catalogue page (only when it goes from off to on; saving
+   again changes nothing, and `ensure_kind` is idempotent anyway);
+2. a **new tenant's default** turns it on (the first time the switch is read, see above);
+3. **lazily**, when an outside-window notice finds no template assigned.
+
+A failure (no WhatsApp number, a plan without Automations, a Meta error) never stops the switch
+saving or the customer's reply. It is logged with the tenant id and the error type only (no phone
+numbers, names or message text). A template someone already chose is never replaced.
+
+**What the business sees.** Inside the 24-hour window notices go out as text straight away. Outside
+it they are held, not dropped, until the template is approved; then they go out with it (the
+Back in stock page says how many "will go out automatically a little later"). The Catalogue card
+says where things stand:
+
+* "Back-in-stock messages outside 24 hours start once WhatsApp approves the message (usually minutes
+  to a few hours)..." while Meta reviews it;
+* "...are ready." once it is approved and assigned (or someone already chose a template);
+* a plain note if WhatsApp did not approve it (contact Samma support), or if it could not be set up
+  yet (it is tried again on the next save and whenever a notice is waiting).

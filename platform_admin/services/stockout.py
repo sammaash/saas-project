@@ -99,13 +99,16 @@ def summary_text(items: list[tuple[str, int]], url: str | None) -> str:
 
 
 # --------------------------------------------------------------------------- switch + settings
-def ensure_default(cursor: Any) -> None:
+def ensure_default(cursor: Any) -> bool:
     """New tenants start with the switch ON. A tenant created before 0076 was applied has no row
-    and is never switched on here (its owner does that on the Catalogue page)."""
+    and is never switched on here (its owner does that on the Catalogue page).
+
+    Returns True only when this call switched the default on (the caller then sets up the
+    restock template, after its transaction)."""
     cursor.execute("select 1 from public.messaging_automations "
                    "where tenant_id = app.current_tenant_id() and kind = %s", (KIND,))
     if cursor.fetchone():
-        return
+        return False
     cursor.execute(
         "insert into public.messaging_automations (tenant_id, kind, enabled) "
         "select t.id, %s, true from public.tenants t, public.stockout_rollout r "
@@ -114,6 +117,8 @@ def ensure_default(cursor: Any) -> None:
     if cursor.fetchone():
         automations.record_event(cursor, KIND, "settings_changed",
                                  detail={"enabled": True, "default_for_new_tenant": True})
+        return True
+    return False
 
 
 def effective_enabled(cursor: Any) -> bool:
@@ -129,12 +134,97 @@ def effective_enabled(cursor: Any) -> bool:
     return bool(cursor.fetchone()[0])
 
 
+def check_on(cursor: Any, *, what: str = "out-of-stock flow") -> tuple[bool, bool]:
+    """(the switch is on AND the plan includes automations, the default was just switched on)."""
+    created = ensure_default(cursor)
+    if not automations.load(cursor, KIND)["enabled"]:
+        return False, created
+    return plans.worker_allows_in(cursor, plans.AUTOMATIONS, what=what), created
+
+
 def is_on(cursor: Any, *, what: str = "out-of-stock flow") -> bool:
     """The switch is on AND the plan includes automations."""
-    ensure_default(cursor)
-    if not automations.load(cursor, KIND)["enabled"]:
-        return False
-    return plans.worker_allows_in(cursor, plans.AUTOMATIONS, what=what)
+    return check_on(cursor, what=what)[0]
+
+
+# --------------------------------------------------------------------------- restock template
+#: Shown on the Catalogue card. Honest at every step; no template screen for the business.
+TEMPLATE_READY = "Back-in-stock messages outside 24 hours are ready."
+TEMPLATE_WAITING = ("Back-in-stock messages outside 24 hours start once WhatsApp approves the "
+                    "message (usually minutes to a few hours). Until then they are held, and "
+                    "customers who wrote in the last 24 hours still get theirs.")
+TEMPLATE_PROBLEM = ("WhatsApp did not approve the standard back-in-stock message, so notices to "
+                    "customers who wrote more than 24 hours ago are being held. Please contact "
+                    "Samma support.")
+TEMPLATE_NOT_SET_UP = ("Back-in-stock messages outside 24 hours are not set up yet. Samma will "
+                       "try again when you save or when a notice is waiting.")
+
+
+def _owner_id(settings: Settings, tenant_id: str) -> str | None:
+    """The person recorded as approving the fixed standard wording when nobody is pressing a
+    button (the template is made by the platform; its wording is fixed)."""
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        cursor.execute("select user_id from public.tenant_users where tenant_id = "
+                       "app.current_tenant_id() and role = 'owner' and status = 'active' "
+                       "order by created_at limit 1")
+        row = cursor.fetchone()
+    return str(row[0]) if row else None
+
+
+def ensure_template(settings: Settings, tenant_id: str, user_id: str | None = None, *,
+                    source: str = "switch") -> dict[str, Any] | None:
+    """Set up the standard restock template behind the scenes (best effort, never raises).
+
+    Uses the existing ``starter_templates.ensure_kind``: create, submit to Meta, and assign once
+    approved (``auto_assign`` does that on the status webhook). Never assigns over a template
+    someone chose. A failure (no WhatsApp number, plan without Automations, Meta error) is logged
+    without personal data and returned as None."""
+    from . import starter_templates  # noqa: PLC0415
+
+    try:
+        who = user_id or _owner_id(settings, tenant_id)
+        if not who:
+            logger.info("Restock template not set up tenant=%s source=%s: no owner", tenant_id, source)
+            return None
+        outcome = starter_templates.ensure_kind(settings, tenant_id, who, KIND)
+        if outcome.get("outcome") == "failed":
+            logger.info("Restock template not set up tenant=%s source=%s reason=%s", tenant_id,
+                        source, str(outcome.get("message") or "")[:80])
+        return outcome
+    except ServiceError as error:
+        logger.info("Restock template not set up tenant=%s source=%s reason=%s", tenant_id, source,
+                    error.message[:80])
+    except Exception as error:  # noqa: BLE001 - saving the switch / the customer reply never depends on this
+        logger.warning("Restock template setup failed tenant=%s source=%s error=%s", tenant_id,
+                       source, type(error).__name__)
+    return None
+
+
+def template_note(settings: Settings, tenant_id: str) -> str | None:
+    """One honest sentence about the restock template for the Catalogue card (None: nothing to say)."""
+    from . import starter_templates  # noqa: PLC0415
+
+    try:
+        info = starter_templates.overview(settings, tenant_id)
+        if not info["available"]:
+            reason = str(info.get("reason") or "").strip()
+            return f"Back-in-stock messages outside 24 hours: {reason}" if reason else None
+        item = next((i for i in info["items"] if i["kind"] == KIND), None)
+        if item is None:
+            return None
+        if item["automation_has_template"] and not item["assigned"]:
+            return TEMPLATE_READY            # a template someone chose: never touched
+        if item["assigned"] and item["state"] == "approved":
+            return TEMPLATE_READY
+        if item["state"] == "submitted" or (item["state"] == "approved" and not item["assigned"]):
+            return TEMPLATE_WAITING
+        if item["state"] in ("rejected", "recategorised", "paused"):
+            return TEMPLATE_PROBLEM
+        return TEMPLATE_NOT_SET_UP
+    except Exception as error:  # noqa: BLE001 - the Catalogue page must keep working
+        logger.warning("Restock template status failed tenant=%s error=%s", tenant_id,
+                       type(error).__name__)
+        return None
 
 
 def load_settings(cursor: Any) -> dict[str, Any]:
@@ -157,7 +247,8 @@ def overview(settings: Settings, tenant_id: str) -> dict[str, Any]:
             logger.error("Out-of-stock overview failed tenant=%s error=%s", tenant_id,
                          type(error).__name__)
         return {"schema": False}
-    return {"schema": True, "enabled": enabled, "plan_allows": allowed,
+    note = template_note(settings, tenant_id) if enabled and allowed else None
+    return {"schema": True, "enabled": enabled, "plan_allows": allowed, "template_note": note,
             "summary_enabled": values["summary_enabled"],
             "summary_time": values["summary_time"].strftime("%H:%M")}
 
@@ -194,6 +285,10 @@ def save_settings(settings: Settings, tenant_id: str, user_id: str, form: Any) -
         if changes:
             automations.record_event(cursor, KIND, "settings_changed", actor=user_id,
                                      detail=changes)
+    if enabled and not before.get("enabled"):
+        # Switched on: the standard template is set up behind the scenes, after the switch is
+        # saved. Best effort: a failure never undoes or blocks the save.
+        ensure_template(settings, tenant_id, user_id, source="switch")
 
 
 # --------------------------------------------------------------------------- asks + team alert
@@ -267,9 +362,12 @@ def on_customer_ask(settings: Settings, tenant_id: str, *, product: dict[str, An
     try:
         day = tenant_day(settings, tenant_id, now)
         with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
-            if not is_on(cursor, what="out-of-stock ask"):
+            on, created = check_on(cursor, what="out-of-stock ask")
+            if not on:
                 return None
             notice_id, count = record_ask(cursor, str(product["id"]), str(customer_id), day)
+        if created:
+            ensure_template(settings, tenant_id, source="new_tenant_default")
         alerted = False
         if notice_id is not None:
             alerted = _alert_team(settings, tenant_id, notice_id, product_name=str(product["name"]),

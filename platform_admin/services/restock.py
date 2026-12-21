@@ -119,8 +119,11 @@ def maybe_offer(settings: Settings, tenant_id: str, *, conversation: dict[str, A
     try:
         with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
             # The owner's switch ("When something is out of stock") and the plan (automations).
-            if not stockout.is_on(cursor, what="restock offer"):
+            on, created = stockout.check_on(cursor, what="restock offer")
+            if not on:
                 return None
+        if created:
+            stockout.ensure_template(settings, tenant_id, source="new_tenant_default")
         catalogue = CatalogueService(tenant_id, settings.app_database_url).list_active_products()
         product = unavailable_product(catalogue, text)
         if product is None:
@@ -485,6 +488,12 @@ def send_next(settings: Settings, tenant_id: str, *, send_text: Callable[..., st
             channel = cursor.fetchone()
     if held is not None:
         if held == "template_unavailable":
+            if template is None:
+                # No template yet: set the standard one up behind the scenes (best effort; it is
+                # held until WhatsApp approves it, and an existing choice is never replaced).
+                from . import stockout  # noqa: PLC0415 - stockout imports this module
+
+                stockout.ensure_template(settings, tenant_id, source="outside_window")
             automations.flag_attention(
                 settings, tenant_id, KIND, "Restock notifications are waiting: the 24-hour window "
                 "has closed and no approved restock template is assigned.")
