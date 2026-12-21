@@ -128,9 +128,9 @@ def send_alert(
         window = staff_window_open(settings, tenant_id, channel, target)
     template = None
     if window is not True:
-        template = starter_templates.staff_alert_template(settings, tenant_id)
+        template = starter_templates.staff_alert_template(settings, tenant_id, channel)
     if template is None:
-        starter_templates.ensure_staff_alert_in_background(settings, tenant_id)
+        starter_templates.ensure_staff_alert_in_background(settings, tenant_id, channel)
 
     if window is False and template is not None:
         try:

@@ -234,9 +234,9 @@ therefore decides per alert (handover alerts and the hot lead alert use the same
 
 | Staff phone's window | Alert is sent as |
 | --- | --- |
-| open (staff phone messaged this number in the last 24 h, less a 30 minute margin) | plain text, as before (hot lead alerts keep the "Take over" button) |
+| open (staff phone messaged this number in the last 24 h, less a 30 minute margin) | plain text, as before (hot lead alerts keep the "Take over" button, which only works inside the window) |
 | closed, approved `staff_alert` template exists | the template: `A customer {{customer_name}} asked for help: {{reason}}. Open Samma to reply.` The customer is named, or masked like the inbox; no phone number or message text |
-| closed, no approved template yet | still tried as text; the request records "may not deliver" so the dashboard is honest |
+| closed, no approved template yet | still tried as text (hot lead alerts too, without the button); the request records "may not deliver" so the dashboard is honest |
 | cannot be read | text, as before |
 
 The window is read from the inbound webhook log (`whatsapp_webhook_events`), matching the staff number on its
@@ -247,7 +247,7 @@ automation starter, and is set up behind the scenes by `starter_templates.ensure
 alert is sent for a tenant that has a staff contact and no approved template, the template is created,
 validated, approved (as the platform) and submitted to Meta in the background, once per tenant (a template
 that already exists, in any state, is never touched or resubmitted, and a process looks at most once an
-hour). Nothing needs assigning: the sender finds the approved template by its fixed name. A rejected or
+hour). The template is looked up and created on the WhatsApp account of the channel that actually sends the alert, so a tenant with several numbers on different accounts never uses another account's template. Nothing needs assigning: the sender finds the approved template by its fixed name. A rejected or
 paused template waits for a person.
 
 ### Failed deliveries are not lost

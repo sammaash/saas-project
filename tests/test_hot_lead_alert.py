@@ -177,6 +177,10 @@ class HotLeadAlertDatabaseTests(unittest.TestCase):
         lq.reset_probe()
         plans.clear_cache()
         self.buttons, self.texts = [], []
+        # T1071: by default the staff phone's 24-hour window is open (tests that need it closed patch it).
+        window = patch("platform_admin.services.lead_alerts.staff_alerts.staff_window_open", return_value=True)
+        window.start()
+        self.addCleanup(window.stop)
         self.channel = {"phone_number_id": "phone-test-1057", "credentials_ref": "ref-1057",
                         "status": "active", "id": CH1}
         for target, kind in (("platform_admin.services.whatsapp.send_buttons", "buttons"),
@@ -331,7 +335,7 @@ class HotLeadAlertDatabaseTests(unittest.TestCase):
                       "ensure_staff_alert_in_background") as ensure:
             result = self.send()
         self.assertEqual(result.outcome, "sent", result)
-        self.assertEqual(len(self.buttons), 1)
+        self.assertEqual((len(self.buttons), len(self.texts)), (0, 1))   # plain text, no button outside the window
         ensure.assert_called_once()
         self.assertIn("may not deliver", self.marker(c)["reason"])
 

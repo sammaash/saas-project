@@ -324,12 +324,25 @@ _staff_alert_checked: dict[str, float] = {}
 _STAFF_ALERT_RECHECK_SECONDS = 3600.0
 
 
-def staff_alert_template(settings: Settings, tenant_id: str) -> dict[str, Any] | None:
+def _alert_channel(settings: Settings, tenant_id: str, channel: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The channel the staff alert template belongs to: the SENDING channel when given (a template is
+    only valid on the WhatsApp account that sends it), else the tenant's primary channel."""
+    if channel is not None and channel.get("id"):
+        for candidate in templates.channels(settings, tenant_id):
+            if str(candidate["id"]) == str(channel["id"]) and re.fullmatch(
+                    r"[0-9]{1,32}", str(candidate.get("waba_id") or "")):
+                return candidate
+        return None   # the sending channel has no usable account: never borrow another account's template
+    return primary_channel(settings, tenant_id)
+
+
+def staff_alert_template(settings: Settings, tenant_id: str,
+                         channel: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """The tenant's APPROVED staff alert template (made by the platform, category as submitted), or None.
 
     Reads only; never creates or submits anything. Any problem reading is "no template yet"."""
     try:
-        channel = primary_channel(settings, tenant_id)
+        channel = _alert_channel(settings, tenant_id, channel)
         if channel is None:
             return None
         with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
@@ -344,7 +357,8 @@ def staff_alert_template(settings: Settings, tenant_id: str) -> dict[str, Any] |
         return None
 
 
-def ensure_staff_alert(settings: Settings, tenant_id: str, *, source: str = "staff_alert") -> dict[str, Any]:
+def ensure_staff_alert(settings: Settings, tenant_id: str, *, source: str = "staff_alert",
+                       channel: dict[str, Any] | None = None) -> dict[str, Any]:
     """Make sure the staff alert template exists and is submitted to Meta (once per tenant).
 
     Idempotent: an existing template (submitted, approved, rejected, paused ...) is never touched, and
@@ -352,7 +366,7 @@ def ensure_staff_alert(settings: Settings, tenant_id: str, *, source: str = "sta
     template by its fixed name. Never raises; returns ``{"outcome": exists|submitted|failed|skipped}``.
     """
     try:
-        channel = primary_channel(settings, tenant_id)
+        channel = _alert_channel(settings, tenant_id, channel)
         if channel is None:
             return {"outcome": "skipped", "message": "No WhatsApp account is connected yet."}
         return _ensure(settings, tenant_id, SYSTEM_ACTOR, channel, STAFF_ALERT_KIND, source)
@@ -362,18 +376,20 @@ def ensure_staff_alert(settings: Settings, tenant_id: str, *, source: str = "sta
         return {"outcome": "failed", "message": "The staff alert template could not be set up."}
 
 
-def ensure_staff_alert_in_background(settings: Settings, tenant_id: str) -> bool:
+def ensure_staff_alert_in_background(settings: Settings, tenant_id: str,
+                                     channel: dict[str, Any] | None = None) -> bool:
     """Start ``ensure_staff_alert`` off the request (a slow Meta never delays an alert). At most one
     look per tenant per hour per process. Returns True when one was started."""
     import time  # noqa: PLC0415
 
     now = time.monotonic()
-    last = _staff_alert_checked.get(tenant_id)
+    key = f"{tenant_id}:{(channel or {}).get('id') or ''}"
+    last = _staff_alert_checked.get(key)
     if last is not None and now - last < _STAFF_ALERT_RECHECK_SECONDS:
         return False
-    _staff_alert_checked[tenant_id] = now
+    _staff_alert_checked[key] = now
     try:
-        _spawn(ensure_staff_alert, settings, tenant_id)
+        _spawn(ensure_staff_alert, settings, tenant_id, channel=channel)
         return True
     except Exception as error:  # noqa: BLE001
         logger.warning("staff alert template not started tenant=%s error=%s", tenant_id,

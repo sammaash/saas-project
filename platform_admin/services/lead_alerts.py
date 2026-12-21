@@ -180,15 +180,12 @@ def send_next(settings: Settings, tenant_id: str, *,
                      "title": hot_lead_takeover.BUTTON_TITLE}] if conversation_id else None)
         error = None
         sent = False
-        # Same rule as handover alerts: free-form text (and the Take over button) reaches the staff
-        # phone only while its 24-hour window is open. Outside it the approved staff alert template
-        # is sent instead (no button: the link/inbox is the next step); with no approved template yet
-        # the alert is still tried as before and recorded as possibly undelivered.
+        # Same rule as handover alerts (``staff_alerts.send_alert``): free-form text (and the Take over
+        # button) reaches the staff phone only while its 24-hour window is open. Outside it the approved
+        # staff alert template is sent, or with none yet plain text with an honest may-not-deliver note.
+        # No button outside the window: the link/inbox is the next step.
         window = staff_alerts.staff_window_open(settings, tenant_id, channel, target)
-        template = starter_templates.staff_alert_template(settings, tenant_id) if window is not True else None
-        if template is None:
-            starter_templates.ensure_staff_alert_in_background(settings, tenant_id)
-        if window is False and template is not None:
+        if window is False:
             result = staff_alerts.send_alert(
                 settings, tenant_id=tenant_id, channel=channel, phone_number_id=phone_number_id,
                 target=target, text=text, send_text=send_text, window=window,
@@ -196,7 +193,8 @@ def send_next(settings: Settings, tenant_id: str, *,
                     customer[0], customer[1],
                     "hot lead: " + ("; ".join(plain_reasons(claim.get("reasons"))) or "ready to buy")))
             if result.error is None:
-                settle(lq.ALERT_SENT, "sent with the staff alert template")
+                settle(lq.ALERT_SENT, ("sent with the staff alert template" if result.via == "template"
+                                       else (result.note or "")[:190] or None))
                 return Result(customer_id, "sent")
             settle(lq.ALERT_FAILED, result.error)
             logger.error("Hot lead alert failed tenant=%s reason=%s", tenant_id, result.error)
@@ -219,7 +217,7 @@ def send_next(settings: Settings, tenant_id: str, *,
                                      tenant_id=tenant_id, target=target, text=text) if send_text is None \
                 else _custom_text(send_text, settings, channel, phone_number_id, tenant_id, target, text)
         if error is None:
-            settle(lq.ALERT_SENT, staff_alerts.NO_TEMPLATE_NOTE[:190] if window is False else None)
+            settle(lq.ALERT_SENT)
             return Result(customer_id, "sent")
         settle(lq.ALERT_FAILED, error)
         logger.error("Hot lead alert failed tenant=%s reason=%s", tenant_id, error)
