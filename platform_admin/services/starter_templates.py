@@ -83,7 +83,7 @@ def primary_channel(settings: Settings, tenant_id: str) -> dict[str, Any] | None
 
 # --------------------------------------------------------------------------- reads
 def _find(cursor: Any, channel_id: str, name: str) -> dict[str, Any] | None:
-    cursor.execute(templates._SELECT + " where tenant_id = app.current_tenant_id() "  # noqa: SLF001
+    cursor.execute(templates._select(cursor) + " where tenant_id = app.current_tenant_id() "  # noqa: SLF001
                    "and channel_id = %s and name = %s and language = %s "
                    "and status <> 'archived_local'", (channel_id, name, LANGUAGE))
     return templates._row(cursor.fetchone())  # noqa: SLF001

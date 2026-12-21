@@ -45,6 +45,7 @@ from saas.tenant_context import tenant_transaction
 
 from ..config import Settings
 from . import message_templates as templates
+from . import product_images
 from .validation import ServiceError
 
 logger = logging.getLogger(__name__)
@@ -168,8 +169,26 @@ def template_category(template: dict[str, Any]) -> str:
 
 def template_variables(template: dict[str, Any]) -> list[str]:
     """The template's variable names, in the order the staff template send uses."""
-    return list(dict.fromkeys(templates.placeholders(template.get("header_text"))
-                              + templates.placeholders(template.get("body_text"))))
+    return templates.all_placeholders(template)
+
+
+#: Reserved key of ``variable_values``: the picture chosen for this broadcast's image header.
+HEADER_IMAGE_KEY = "__header_image_url"
+
+
+def header_image_for(broadcast: dict[str, Any], template: dict[str, Any]) -> str | None:
+    """The https image an image-header broadcast sends: the one chosen for it, else the template's
+    example image. ``None`` for any other template."""
+    if templates.header_format(template) != "IMAGE":
+        return None
+    spec = (broadcast.get("variable_values") or {}).get(HEADER_IMAGE_KEY)
+    chosen = product_images.check_image_url(spec.get("value")) if isinstance(spec, dict) else None
+    return chosen or product_images.check_image_url(template.get("header_image_url"))
+
+
+def _send_extras(broadcast: dict[str, Any], template: dict[str, Any]) -> dict[str, Any]:
+    image = header_image_for(broadcast, template)
+    return {"header_image_url": image} if image else {}
 
 
 def is_sendable(template: dict[str, Any]) -> bool:
@@ -204,6 +223,12 @@ def _clean_values(template: dict[str, Any], form: dict[str, Any]) -> dict[str, A
                 raise ServiceError(f"{name} must be a single line of at most 1024 characters.",
                                    400)
             values[name] = {"source": "fixed", "value": value}
+    if templates.header_format(template) == "IMAGE":
+        # The picture for this send (a link, e.g. a product's photo); blank = the example image.
+        raw = str(form.get("header_image_url") or "").strip()
+        if raw:
+            image = product_images.validate_image_url(raw, "The header image")
+            values[HEADER_IMAGE_KEY] = {"source": "fixed", "value": image}
     return values
 
 
@@ -383,7 +408,9 @@ def preview(settings: Settings, tenant_id: str, broadcast_id: str) -> dict[str, 
         rendered = templates.render_preview(template, values)
         samples.append({"to": mask_number(person["wa_id"]), "name": person["name"],
                         "text": "\n".join(p for p in (rendered["header"], rendered["body"],
-                                                      rendered["footer"]) if p)})
+                                                      rendered["footer"]) if p),
+                        "image_url": header_image_for(broadcast, template) or "",
+                        "cards": rendered["cards"]})
     return {**audience, "samples": samples, "template": template,
             "too_many": audience["count"] > MAX_RECIPIENTS,
             "sendable": is_sendable(template)}
@@ -417,7 +444,7 @@ def test_send(settings: Settings, tenant_id: str, user_id: str, broadcast_id: st
     try:
         wamid = send(phone_number_id=str(channel["phone_number_id"]),
                      credentials_ref=channel.get("credentials_ref"), recipient=number.lstrip("+"),
-                     template=template, values=values)
+                     template=template, values=values, **_send_extras(broadcast, template))
         detail["result"] = "sent"
     except Exception as error:  # noqa: BLE001 - recorded, then reported to the owner
         detail.update(result="failed", error=str(getattr(error, "provider_code", "") or
@@ -905,8 +932,7 @@ def send_next(settings: Settings, tenant_id: str, *, send_template: Callable[...
             conversation = customers.get_or_create_conversation(
                 settings, tenant_id, claim["customer_id"], str(broadcast["channel_id"]))
             preview_text = templates.render_preview(template, values)
-            body = "\n".join(p for p in (preview_text["header"], preview_text["body"],
-                                         preview_text["footer"]) if p)
+            body = templates.plain_text(preview_text)
             row = customers.save_message(
                 settings, tenant_id, str(broadcast["channel_id"]), str(conversation["id"]),
                 direction="outbound", sender_type="system", message_type="template",
@@ -932,7 +958,7 @@ def send_next(settings: Settings, tenant_id: str, *, send_template: Callable[...
                 send=lambda: send_template(
                     settings, phone_number_id=str(channel["phone_number_id"]), tenant_id=tenant_id,
                     credentials_ref=channel.get("credentials_ref"), recipient=claim["wa_id"],
-                    template=template, values=values),
+                    template=template, values=values, **_send_extras(broadcast, template)),
             )
         except Exception as error:  # noqa: BLE001 - outcome unknown: never resend
             wamid = getattr(error, "sent_wamid", None)
@@ -995,6 +1021,9 @@ def describe_values(broadcast: dict[str, Any]) -> list[dict[str, str]]:
     out = []
     for name, spec in (broadcast.get("variable_values") or {}).items():
         if not isinstance(spec, dict):
+            continue
+        if name == HEADER_IMAGE_KEY:
+            out.append({"name": "Header image", "text": f"image from {product_images.url_host(spec.get('value'))}"})
             continue
         if spec.get("source") == "customer_name":
             out.append({"name": name, "text": f"Customer's first name (or \"{spec.get('fallback')}\")"})

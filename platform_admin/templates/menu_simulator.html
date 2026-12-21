@@ -73,6 +73,7 @@
         </div>
         {% if message.reply %}
         <div class="menu-simulator-reply">
+          {% if message.reply.image_url %}<img class="wa-image-header" src="{{ message.reply.image_url }}" alt="{{ message.reply.header or 'Product photo' }}" loading="lazy" referrerpolicy="no-referrer" style="display:block;max-width:100%;border-radius:6px;margin-bottom:6px">{% endif %}
           {% if message.reply.header %}<strong>{{ message.reply.header }}</strong>{% endif %}
           {% if message.reply.kind == 'list' %}
             {% for section in message.reply.sections %}

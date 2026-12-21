@@ -146,6 +146,7 @@ def reply_view(reply: menu.MenuReply | None) -> dict[str, Any] | None:
         "header": reply.header,
         "body": reply.body,
         "footer": reply.footer,
+        "image_url": reply.image_url,
         "button_text": reply.button_text,
         "buttons": [dict(button) for button in reply.buttons],
         "sections": [

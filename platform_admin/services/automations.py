@@ -476,7 +476,7 @@ def overview(settings: Settings, tenant_id: str) -> dict[str, Any]:
             item = load(cursor, kind)
             item["template"] = None
             if item["template_id"]:
-                cursor.execute(templates._SELECT + " where id = %s and tenant_id = "  # noqa: SLF001
+                cursor.execute(templates._select(cursor) + " where id = %s and tenant_id = "  # noqa: SLF001
                                "app.current_tenant_id()", (str(item["template_id"]),))
                 item["template"] = templates._row(cursor.fetchone())  # noqa: SLF001
             item["template_problems"] = (template_problems(item["template"], kind, ids)

@@ -244,3 +244,61 @@ def find_templates(version: str, token: str, waba_id: str, name: str) -> list[di
     }), token=token)
     data = result.get("data")
     return [row for row in data if isinstance(row, dict)] if isinstance(data, list) else []
+
+
+# --------------------------------------------------------------------------- media (T1054)
+BinaryTransport = Callable[..., dict[str, Any]]
+_UPLOAD_ID_RE = re.compile(r"^upload:[A-Za-z0-9_=:.\-]{1,300}$")
+
+
+def urllib_binary_transport(url: str, *, token: str, data: bytes, headers: Mapping[str, str]
+                            ) -> dict[str, Any]:
+    """POST raw bytes (the Resumable Upload API's second step). Same error mapping as the JSON one."""
+    request = urllib.request.Request(url, data=data, method="POST", headers={
+        "Authorization": f"OAuth {token}", "Accept": "application/json", **headers})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310
+            body = response.read()
+    except urllib.error.HTTPError as error:
+        raise MetaGraphError("Meta refused the image upload.", 502 if error.code >= 500 else 400,
+                             ambiguous=error.code >= 500) from None
+    except (urllib.error.URLError, TimeoutError, OSError):
+        raise MetaGraphError("Meta could not be reached.", 504, ambiguous=True) from None
+    try:
+        parsed = json.loads(body or b"{}")
+    except ValueError:
+        raise MetaGraphError("Meta returned an unreadable response.", 502, ambiguous=True) from None
+    if not isinstance(parsed, dict):
+        raise MetaGraphError("Meta returned an unexpected response.", 502, ambiguous=True)
+    return parsed
+
+
+#: Replaced by tests with a scripted fake, like ``transport``.
+binary_transport: BinaryTransport = urllib_binary_transport
+
+
+def upload_header_image(version: str, token: str, app_id: str, data: bytes, mime: str,
+                        filename: str = "header") -> str:
+    """Resumable Upload API: create an upload session on the app, send the bytes, return the
+    ``header_handle`` ("4::...") Meta wants in a template's ``example.header_handle``.
+
+    https://developers.facebook.com/docs/graph-api/guides/upload (UNVERIFIED here: the docs host
+    was unreachable from this session; steps as last known: POST /<APP_ID>/uploads?file_length&
+    file_type&file_name -> {"id": "upload:..."}, then POST /<upload id> with ``file_offset: 0``
+    and the bytes -> {"h": "<handle>"}).
+    """
+    app_id = require_id(app_id, "App")
+    if mime not in ("image/jpeg", "image/png") or not data:
+        raise ServiceError("The image must be a JPEG or PNG file.", 400)
+    session = transport("POST", _url(version, f"{app_id}/uploads", {
+        "file_length": str(len(data)), "file_type": mime,
+        "file_name": re.sub(r"[^A-Za-z0-9_.-]", "_", filename)[:100] or "header"}), token=token)
+    upload_id = str(session.get("id") or "")
+    if not _UPLOAD_ID_RE.match(upload_id):
+        raise MetaGraphError("Meta returned no upload session.", 502, ambiguous=False)
+    result = binary_transport(_url(version, upload_id), token=token, data=data,
+                              headers={"file_offset": "0", "Content-Type": mime})
+    handle = str(result.get("h") or "")
+    if not handle or len(handle) > 2000:
+        raise MetaGraphError("Meta returned no image handle.", 502, ambiguous=False)
+    return handle

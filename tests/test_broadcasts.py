@@ -421,6 +421,81 @@ class BroadcastDatabaseTests(SaasDatabaseTestCase):
         self.assertEqual(self._status(broadcast_id)[0], "completed")
         self.assertEqual(self._send().outcome, "idle")
 
+    def _approved_media(self, name, **media):
+        """An approved MARKETING template with image / carousel columns (migration 0074)."""
+        fields = {**TEMPLATE, "name": name, "category": "MARKETING", "channel_id": SEED_CHANNEL,
+                  "header_text": None, **media}
+        digest = mt.content_hash(fields)
+        with as_superuser() as cursor:
+            cursor.execute(
+                "insert into public.whatsapp_templates (tenant_id, channel_id, name, language, category, "
+                "header_text, body_text, variables, status, meta_template_id, meta_status, content_hash, "
+                "approved_hash, approved_by, approved_at, header_format, header_image_url, "
+                "header_image_handle, template_type, cards) values (%s, %s, %s, 'en', 'MARKETING', null, "
+                "%s, %s::jsonb, 'approved', %s, 'APPROVED', %s, %s, %s, now(), %s, %s, %s, %s, %s::jsonb) "
+                "returning id",
+                (TENANT_TWO_ID, SEED_CHANNEL, name, TEMPLATE["body_text"], json.dumps(TEMPLATE["variables"]),
+                 str(uuid.uuid4().int)[:15], digest, digest, OWNER, media.get("header_format"),
+                 media.get("header_image_url"), "4::h" if media.get("header_format") else None,
+                 media.get("template_type", "standard"), json.dumps(media.get("cards", []))))
+            template_id = str(cursor.fetchone()[0])
+        self.addCleanup(self._drop_media_template, template_id)
+        return template_id
+
+    def _drop_media_template(self, template_id):
+        with as_superuser() as cursor:
+            cursor.execute("delete from public.broadcasts where template_id = %s", (template_id,))
+            cursor.execute("delete from public.whatsapp_templates where id = %s", (template_id,))
+
+    def _mine(self):
+        return [s for s in self.sent if s["body"]["to"].startswith(f"1555{self.suffix}")]
+
+    def test_broadcast_of_an_image_template_sends_the_chosen_picture(self):
+        example = "https://img.example.com/example.jpg"
+        chosen = "https://img.example.com/product.png"
+        template_id = self._approved_media("img_promo_" + self.suffix, header_format="IMAGE",
+                                           header_image_url=example)
+        for image, expected in ((chosen, chosen), ("", example)):
+            self.sent.clear()
+            broadcast_id = bc.save_draft(self.settings, TENANT_TWO_ID, OWNER, self._form(
+                template_id=template_id, header_image_url=image))
+            audience = bc.preview(self.settings, TENANT_TWO_ID, broadcast_id)
+            self.assertEqual(audience["samples"][0]["image_url"], expected)   # the preview shows it
+            self._confirm(broadcast_id)
+            self.assertEqual(self._drain(broadcast_id)[-1], "completed")
+            header = self._mine()[0]["body"]["template"]["components"][0]
+            self.assertEqual(header, {"type": "header", "parameters": [
+                {"type": "image", "image": {"link": expected}}]})
+
+    def test_image_choice_must_be_https(self):
+        template_id = self._approved_media("img_bad_" + self.suffix, header_format="IMAGE",
+                                           header_image_url="https://img.example.com/e.jpg")
+        with self.assertRaises(ServiceError):
+            bc.save_draft(self.settings, TENANT_TWO_ID, OWNER, self._form(
+                template_id=template_id, header_image_url="http://img.example.com/p.png"))
+
+    def test_broadcast_of_a_carousel_template_sends_every_card(self):
+        pid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1"
+        cards = [{"image_url": f"https://img.example.com/c{i}.jpg", "body_text": f"Cake {i}", "product_id": pid,
+                  "buttons": [{"type": "QUICK_REPLY", "kind": "order", "text": "Order now"}]} for i in (1, 2)]
+        template_id = self._approved_media("carousel_" + self.suffix, template_type="carousel", cards=cards)
+        broadcast_id = bc.save_draft(self.settings, TENANT_TWO_ID, OWNER, self._form(template_id=template_id))
+        audience = bc.preview(self.settings, TENANT_TWO_ID, broadcast_id)
+        self.assertEqual(len(audience["samples"][0]["cards"]), 2)
+        self._confirm(broadcast_id)
+        self.assertEqual(self._drain(broadcast_id)[-1], "completed")
+        carousel = self._mine()[0]["body"]["template"]["components"][-1]
+        self.assertEqual([c["card_index"] for c in carousel["cards"]], [0, 1])
+        self.assertEqual(carousel["cards"][1]["components"][1]["parameters"],
+                         [{"type": "payload", "payload": f"p1.order.{pid}"}])
+
+    def test_plain_template_broadcast_is_unchanged_by_media(self):
+        broadcast_id = self._draft()
+        self._confirm(broadcast_id)
+        self._drain(broadcast_id)
+        components = self._mine()[0]["body"]["template"]["components"]
+        self.assertEqual([c["type"] for c in components], ["body"])
+
     def test_nothing_is_sent_at_night(self):
         broadcast_id = self._draft()
         self._confirm(broadcast_id)

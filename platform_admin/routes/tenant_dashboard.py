@@ -1353,8 +1353,11 @@ def whatsapp_sync_retry(tenant_id, channel_id):
 # -- WhatsApp message templates ----------------------------------------------------------
 def _template_form() -> dict:
     form = {key: request.form.get(key) for key in (
-        "channel_id", "name", "language", "category", "header_text", "body_text", "footer_text")}
-    for key in ("var_name", "var_example", "var_description"):
+        "channel_id", "name", "language", "category", "header_text", "body_text", "footer_text",
+        "header_format", "header_image_url", "template_type", "card_kind")}
+    for key in ("var_name", "var_example", "var_description", "card_image", "card_body",
+                "card_product", "card_button_kind", "card_button_text", "card_button_url",
+                "product_ids"):
         form[key] = request.form.getlist(key)
     return form
 
@@ -1435,6 +1438,7 @@ def templates_new(tenant_id):
         category_reason=category_reason, editing=False,
         validation=templates_service.validate(draft) if draft.get("body_text") else None,
         preview=templates_service.render_preview(draft),
+        media=templates_service.media_options(settings, g.tenant_id),
         ai_enabled=context().bot_provider is not None)
 
 
@@ -1477,7 +1481,8 @@ def templates_edit(tenant_id, template_id):
         channels=templates_service.channels(settings, g.tenant_id),
         languages=templates_service.LANGUAGES, starters={}, category_reason=why, editing=True,
         validation=templates_service.validate(template),
-        preview=templates_service.render_preview(template), ai_enabled=False)
+        preview=templates_service.render_preview(template),
+        media=templates_service.media_options(settings, g.tenant_id), ai_enabled=False)
 
 
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/templates/<uuid:template_id>/validate")

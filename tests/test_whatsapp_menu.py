@@ -13,6 +13,7 @@ import json
 import time
 import unittest
 from contextlib import ExitStack, nullcontext
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 try:
@@ -1003,6 +1004,85 @@ class WebhookMenuRouteTests(unittest.TestCase):
         self.send_list.assert_called_once()
         self.claim.assert_called_once()
         self.engine.assert_not_called()
+
+    # ---- T1054: promotion quick-reply buttons (template "button" messages) ----------------
+    @staticmethod
+    def _template_tap(payload, message_id="wamid.promo-1"):
+        return {
+            "object": "whatsapp_business_account",
+            "entry": [{"changes": [{"value": {
+                "metadata": {"phone_number_id": PHONE_ID},
+                "messages": [{"id": message_id, "from": "254700000001", "type": "button",
+                              "button": {"payload": payload, "text": "Order now"}}],
+            }}]}],
+        }
+
+    def test_promo_ask_tap_opens_the_product_in_the_menu(self):
+        response = self._post(self._template_tap(menu.make_promo_payload("ask", PRODUCT_ID)))
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json.get("menu"))
+        self.send_list.assert_called_once()          # the product's option list
+        self.assertEqual(self.send_list.call_args.kwargs["header"], "Chocolate Cake")
+        self.engine.assert_not_called()
+
+    def test_stale_promo_tap_gets_the_main_menu(self):
+        for payload in ("p1.ask.99999999-9999-4999-8999-999999999999", "p1.zzz.x", "p1.order.nonsense"):
+            self.send_list.reset_mock()
+            response = self._post(self._template_tap(payload, message_id="wamid." + payload[:12]))
+            self.assertEqual(response.status_code, 200, payload)
+            self.send_list.assert_called_once()
+            self.assertEqual(self.send_list.call_args.kwargs["header"], "Main menu")
+
+    def test_promo_tap_works_with_the_menu_off_and_stale_gets_a_note(self):
+        self.load.return_value = {"configuration": {}}
+        self._post(self._template_tap(menu.make_promo_payload("ask", PRODUCT_ID)))
+        self.send_list.assert_called_once()
+        self.send_list.reset_mock()
+        self._post(self._template_tap("p1.ask.99999999-9999-4999-8999-999999999999", "wamid.promo-2"))
+        self.send_list.assert_not_called()
+        self.send_text.assert_called_once()
+        self.assertIn("no longer available", self.send_text.call_args.kwargs["text"])
+
+    def test_promo_book_tap_starts_booking_or_falls_back_to_the_menu(self):
+        # Bookings off: the main menu, never silence.
+        self._post(self._template_tap("p1.book.-"))
+        self.send_list.assert_called_once()
+        # Bookings on: the booking flow answers.
+        self.send_list.reset_mock()
+        step = SimpleNamespace(kind="text", text="Which service?", message_key="booking_service",
+                               buttons=(), sections=(), body=None, fallback_text=None)
+        self.load.return_value = {"configuration": {"menu": {"enabled": True}, "bookings": {"enabled": True}}}
+        with patch("platform_admin.routes.booking_flow_service.enabled", return_value=True), \
+                patch("platform_admin.routes.booking_flow_service.handle_text", return_value=step) as flow, \
+                patch("platform_admin.routes._booking_context", return_value=object()), \
+                patch("platform_admin.routes._send_booking_step", return_value=({"ok": True}, 200)) as send:
+            self._post(self._template_tap("p1.book.-", "wamid.promo-3"))
+        flow.assert_called_once()
+        send.assert_called_once()
+        self.send_list.assert_not_called()
+
+    def test_ai_reply_carries_a_grounded_product_photo_only_when_enabled(self):
+        image = "https://img.example.com/cake.jpg"
+        product = {**_product(), "attributes": {"image_url": image}}
+        response = self.engine.return_value.respond.return_value
+        response.text = "The Chocolate Cake is KES 2,500."
+        response.output_blocked = None
+        response.quotation, response.quotation_failed, response.quotation_pdf = None, False, None
+        response.grounding = {"passed": True, "findings": []}
+        response.tool_results = [{"tool": "get_catalogue", "ok": True, "data": {"products": [product]}}]
+        for photos, expect_image in ((True, True), (False, False), (None, False)):
+            menu_cfg = {"enabled": True}
+            if photos is not None:
+                menu_cfg["product_photos"] = photos
+            response.context = SimpleNamespace(settings={"configuration": {"menu": menu_cfg}})
+            self.send_text.reset_mock()
+            with patch("platform_admin.routes.whatsapp_service.send_image", return_value="wamid.img") as img:
+                self._post(self._text_payload("tell me about the chocolate cake", f"wamid.ai-{photos}"))
+            self.assertEqual(img.called, expect_image, photos)
+            self.assertEqual(self.send_text.called, not expect_image, photos)
+            if expect_image:
+                self.assertEqual(img.call_args.kwargs["image_url"], image)
+                self.assertEqual(img.call_args.kwargs["caption"], "The Chocolate Cake is KES 2,500.")
 
     def test_unknown_tap_is_ignored_without_claiming(self):
         response = self._post(self._tap_payload("v1:something-else"))

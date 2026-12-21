@@ -182,6 +182,9 @@
           <label>Product name <input name="name" value="{{ product.name }}" required maxlength="200"></label>
           <label>Category <input name="category" value="{{ product.category or '' }}" maxlength="100" list="cw-categories"></label>
           <label class="full">Description <textarea name="description" rows="2" maxlength="2000">{{ product.description or '' }}</textarea></label>
+          <label class="full">Image <input name="image_url" type="url" maxlength="2000" inputmode="url" placeholder="https://…" value="{{ product.image_url or '' }}">
+            <span class="hint">A link to a photo (https only). Customers see it when the menu's “Show product photos” setting is on.</span></label>
+          {% if product.image_url %}<p class="full"><img src="{{ product.image_url }}" alt="{{ product.name }}" class="cw-thumb" width="96" height="96" loading="lazy" referrerpolicy="no-referrer" style="object-fit:cover;border-radius:8px"></p>{% endif %}
         </div>
         <div class="table-scroll">
         <table class="cw-options">

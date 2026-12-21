@@ -384,6 +384,12 @@ def _menu_patch(form: SubmittedForm) -> dict[str, Any]:
         else:
             raise v.ServiceError("Enable WhatsApp Menu must be true or false.")
 
+    if form.submitted("menu_product_photos"):
+        # "Show product photos": missing = off. Only a posted 1/true turns it on.
+        raw = form.value("menu_product_photos")
+        patch["product_photos"] = (
+            str(raw).strip().lower() in ("1", "true") if raw is not None else False)
+
     if form.submitted("menu_welcome_message"):
         welcome = v.text(
             form.value("menu_welcome_message"),
@@ -747,6 +753,7 @@ def field_values(stored: Mapping[str, Any]) -> dict[str, Any]:
         "auto_close_ticket_after": api.get("auto_close_ticket_after"),
         "menu_enabled": menu.enabled,
         "menu_welcome_message": menu.welcome_message,
+        "menu_product_photos": menu_service.photos_enabled(stored),
         "menu_language": menu.language,
         "menu_options": [
             {
