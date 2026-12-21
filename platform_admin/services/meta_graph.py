@@ -244,3 +244,70 @@ def find_templates(version: str, token: str, waba_id: str, name: str) -> list[di
     }), token=token)
     data = result.get("data")
     return [row for row in data if isinstance(row, dict)] if isinstance(data, list) else []
+
+
+# --------------------------------------------------------------------------- catalogue (T1055)
+# Endpoints as documented by Meta for the WhatsApp Business Platform commerce and Catalog Batch API
+# (developers.facebook.com/docs/whatsapp/cloud-api/guides/sell-products-and-services and
+# /docs/commerce-platform/catalog/batch-api). NOTE: written without network access to those pages
+# (the build sandbox could not reach developers.facebook.com); every path and field below must be
+# re-verified against the live docs before the owner links a real account. All calls use the
+# tenant's own channel token. Reading needs ``catalog_management`` (and ``business_management``)
+# permission on that token; writing commerce settings and items needs ``catalog_management``.
+CATALOGUE_BATCH_MAX = 5000  # Meta accepts up to 5,000 items per items_batch request.
+
+
+def waba_product_catalogs(version: str, token: str, waba_id: str) -> list[dict[str, Any]]:
+    """GET /<WABA_ID>/product_catalogs (read only): catalogues connected to the account."""
+    result = transport("GET", _url(version, f"{require_id(waba_id, 'Account')}/product_catalogs", {
+        "fields": "id,name",
+    }), token=token)
+    data = result.get("data")
+    return [row for row in data if isinstance(row, dict)] if isinstance(data, list) else []
+
+
+def commerce_settings(version: str, token: str, phone_number_id: str) -> dict[str, Any]:
+    """GET /<PHONE_NUMBER_ID>/whatsapp_commerce_settings (read only): cart and catalogue visibility."""
+    result = transport("GET", _url(
+        version, f"{require_id(phone_number_id, 'Phone number')}/whatsapp_commerce_settings"),
+        token=token)
+    data = result.get("data")
+    if isinstance(data, list) and data and isinstance(data[0], dict):
+        return data[0]
+    return result if isinstance(result, dict) else {}
+
+
+def set_commerce_settings(version: str, token: str, phone_number_id: str, *,
+                          cart_enabled: bool, catalog_visible: bool) -> None:
+    """POST /<PHONE_NUMBER_ID>/whatsapp_commerce_settings with is_cart_enabled / is_catalog_visible.
+    Only ever called from an explicit owner click."""
+    result = transport("POST", _url(
+        version, f"{require_id(phone_number_id, 'Phone number')}/whatsapp_commerce_settings", {
+            "is_cart_enabled": "true" if cart_enabled else "false",
+            "is_catalog_visible": "true" if catalog_visible else "false",
+        }), token=token)
+    if result.get("success") is False:
+        raise MetaGraphError("Meta did not confirm the catalogue visibility change.", 502)
+
+
+def items_batch(version: str, token: str, catalog_id: str,
+                requests: list[dict[str, Any]]) -> list[str]:
+    """POST /<CATALOG_ID>/items_batch (Catalog Batch API). Returns Meta's batch handles."""
+    if not requests or len(requests) > CATALOGUE_BATCH_MAX:
+        raise ServiceError("A catalogue batch must hold between 1 and 5,000 items.", 500)
+    result = transport("POST", _url(version, f"{require_id(catalog_id, 'Catalogue')}/items_batch"),
+                       token=token, json_body={"item_type": "PRODUCT_ITEM", "requests": requests})
+    handles = result.get("handles")
+    if not isinstance(handles, list) or not handles or not all(isinstance(h, str) for h in handles):
+        raise MetaGraphError("Meta did not accept the catalogue update.", 502, ambiguous=True)
+    return handles
+
+
+def check_batch_request_status(version: str, token: str, catalog_id: str,
+                               handle: str) -> dict[str, Any]:
+    """GET /<CATALOG_ID>/check_batch_request_status?handle=: per-item errors of one batch."""
+    result = transport("GET", _url(
+        version, f"{require_id(catalog_id, 'Catalogue')}/check_batch_request_status",
+        {"handle": handle[:200], "load_ids_of_invalid_requests": "true"}), token=token)
+    data = result.get("data")
+    return data[0] if isinstance(data, list) and data and isinstance(data[0], dict) else {}

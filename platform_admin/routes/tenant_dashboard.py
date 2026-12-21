@@ -83,6 +83,7 @@ from ..services import (
     response_times as response_times_service,
     tenants as tenants_service,
     whatsapp as whatsapp_service,
+    whatsapp_catalogue as wa_catalogue_service,
 )
 from ..services.validation import ServiceError
 
@@ -318,6 +319,110 @@ def catalogue(tenant_id):
     return render_template(
         "tenant/catalogue.html", products=products[:LIST_PAGE_SIZE], page=page,
         has_next=has_next, endpoint="tenant_dashboard.catalogue")
+
+
+# -- WhatsApp catalogue (Meta) link and sync (T1055): tenant OWNERS only -----------------------
+def _wa_catalogue_channel(channel_id=None):
+    """The tenant's active WhatsApp channel (the given one, else the default) or None."""
+    settings = context().settings
+    with tenant_transaction(g.tenant_id, settings.app_database_url) as cursor:
+        cursor.execute(
+            "select id, phone_number_id, waba_id, display_phone_number, credentials_ref "
+            "from public.tenant_channels where tenant_id = app.current_tenant_id() "
+            "and channel_type = 'whatsapp' and status = 'active' "
+            "and (%s::uuid is null or id = %s::uuid) order by is_default desc, created_at limit 1",
+            (channel_id, channel_id))
+        row = cursor.fetchone()
+        return dict(zip((c.name for c in cursor.description), row, strict=True)) if row else None
+
+
+def _wa_catalogue_back():
+    return redirect(url_for("tenant_dashboard.whatsapp_catalogue", tenant_id=g.tenant_id))
+
+
+@tenant_dashboard_bp.get("/t/<uuid:tenant_id>/catalogue/whatsapp")
+@owner_required
+def whatsapp_catalogue(tenant_id):
+    settings = context().settings
+    channel = _wa_catalogue_channel(request.args.get("channel"))
+    data, errors = None, {}
+    if channel is not None:
+        data = wa_catalogue_service.overview(settings, g.tenant_id, channel)
+        if data.get("link"):
+            errors = wa_catalogue_service.item_errors(settings, g.tenant_id, str(channel["id"]))
+    return render_template("tenant/whatsapp_catalogue.html", channel=channel, data=data,
+                           item_errors=errors)
+
+
+def _wa_catalogue_action(work, done: str):
+    """Run one owner click: ``work(channel)``; say what happened. Nothing changes in Meta unless
+    ``work`` is one of the explicit actions below."""
+    channel = _wa_catalogue_channel(request.form.get("channel"))
+    if channel is None:
+        flash("Connect a WhatsApp number first.", "error")
+        return _wa_catalogue_back()
+    try:
+        work(channel)
+        flash(done)
+    except ServiceError as error:
+        flash(error.message, "error")
+    except Exception:  # noqa: BLE001 - say so; the page shows the stored state
+        logging.getLogger("platform_admin.tenant_dashboard").warning("whatsapp catalogue action failed")
+        flash("That did not work. Nothing was changed. Please try again.", "error")
+    return _wa_catalogue_back()
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/catalogue/whatsapp/link")
+@owner_required
+def whatsapp_catalogue_link(tenant_id):
+    settings = context().settings
+    return _wa_catalogue_action(
+        lambda ch: wa_catalogue_service.link_catalogue(
+            settings, g.tenant_id, ch, request.form.get("catalog_id", ""), str(g.tenant_user_id)),
+        "Catalogue linked. Press Sync now to send your products to WhatsApp.")
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/catalogue/whatsapp/unlink")
+@owner_required
+def whatsapp_catalogue_unlink(tenant_id):
+    settings = context().settings
+    return _wa_catalogue_action(
+        lambda ch: wa_catalogue_service.unlink_catalogue(settings, g.tenant_id, str(ch["id"])),
+        "Catalogue unlinked. Your Meta catalogue was not changed.")
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/catalogue/whatsapp/sync")
+@owner_required
+def whatsapp_catalogue_sync(tenant_id):
+    settings = context().settings
+
+    def work(channel):
+        wa_catalogue_service.sync_catalogue(settings, g.tenant_id, channel, force=True)
+
+    return _wa_catalogue_action(work, "Sync finished. Items that need attention are listed below.")
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/catalogue/whatsapp/sending")
+@owner_required
+def whatsapp_catalogue_sending(tenant_id):
+    settings = context().settings
+    enabled = request.form.get("enabled") == "1"
+    return _wa_catalogue_action(
+        lambda ch: wa_catalogue_service.set_send_enabled(settings, g.tenant_id, str(ch["id"]), enabled),
+        "Customers now get product cards." if enabled else "Customers get the text lists again.")
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/catalogue/whatsapp/visibility")
+@owner_required
+def whatsapp_catalogue_visibility(tenant_id):
+    """"Show catalogue in WhatsApp": the ONLY place a Meta commerce setting is changed, and only
+    because the owner pressed this button."""
+    settings = context().settings
+    visible = request.form.get("visible") == "1"
+    return _wa_catalogue_action(
+        lambda ch: wa_catalogue_service.set_catalogue_visible(settings, g.tenant_id, ch, visible),
+        "The catalogue button and cart are now shown in WhatsApp." if visible
+        else "The catalogue button and cart are now hidden in WhatsApp.")
 
 
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/enquiries")
