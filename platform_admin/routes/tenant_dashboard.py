@@ -70,6 +70,7 @@ from ..services import (
     quotation_followups as followups_service,
     starter_templates as starter_service,
     restock as restock_service,
+    stockout as stockout_service,
     catalogue as catalogue_service,
     conversation_control,
     customers as customers_service,
@@ -331,7 +332,81 @@ def catalogue(tenant_id):
     has_next = len(products) > LIST_PAGE_SIZE
     return render_template(
         "tenant/catalogue.html", products=products[:LIST_PAGE_SIZE], page=page,
-        has_next=has_next, endpoint="tenant_dashboard.catalogue")
+        has_next=has_next, endpoint="tenant_dashboard.catalogue",
+        stockout=stockout_service.overview(context().settings, g.tenant_id))
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/catalogue/out-of-stock")
+@owner_required
+def catalogue_out_of_stock_settings(tenant_id):
+    """The one "When something is out of stock" switch and the evening summary's settings."""
+    try:
+        stockout_service.save_settings(context().settings, g.tenant_id, str(g.tenant_user_id),
+                                       request.form)
+    except ServiceError as error:
+        flash(error.message, "error")
+    except Exception as error:  # noqa: BLE001 - e.g. 0076 not applied yet
+        logging.getLogger("platform_admin.tenant_dashboard").error(
+            "Out-of-stock settings not saved error=%s", type(error).__name__)
+        flash("This could not be saved right now. Please try again shortly.", "error")
+    else:
+        flash("Saved.")
+    return redirect(url_for("tenant_dashboard.catalogue", tenant_id=g.tenant_id))
+
+
+# --------------------------------------------------------------------------- back in stock
+# T1060: the page linked from the team alert and the evening summary. An ordinary dashboard
+# page: sign-in and membership are required exactly as for every other page.
+def _back_in_stock_redirect():
+    return redirect(url_for("tenant_dashboard.back_in_stock", tenant_id=g.tenant_id))
+
+
+@tenant_dashboard_bp.get("/t/<uuid:tenant_id>/back-in-stock")
+@member_required
+def back_in_stock(tenant_id):
+    try:
+        data = stockout_service.window(context().settings, g.tenant_id)
+    except Exception as error:  # noqa: BLE001 - e.g. 0076 not applied yet
+        logging.getLogger("platform_admin.tenant_dashboard").error(
+            "Back in stock page failed error=%s", type(error).__name__)
+        data = None
+    return render_template("tenant/back_in_stock.html", data=data), (
+        200 if data is not None else 503)
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/back-in-stock/<uuid:product_id>")
+@member_required
+def back_in_stock_mark(tenant_id, product_id):
+    try:
+        name = stockout_service.mark_back_in_stock(
+            context().settings, g.tenant_id, str(g.tenant_user_id), str(product_id))
+    except ServiceError as error:
+        flash(error.message, "error")
+    else:
+        flash(f"{name} is back in stock.")
+    return _back_in_stock_redirect()
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/back-in-stock/send")
+@member_required
+def back_in_stock_send(tenant_id):
+    settings = context().settings
+    if not automation_pump.enabled(settings):
+        flash("Sending notices is not switched on for this service yet.", "error")
+        return _back_in_stock_redirect()
+    try:
+        counts = stockout_service.send_notices(
+            settings, g.tenant_id, send_text=whatsapp_service.send_text,
+            send_template=whatsapp_service.send_template,
+            dispatch=outbound_dispatch.dispatch_reply)
+    except Exception as error:  # noqa: BLE001
+        logging.getLogger("platform_admin.tenant_dashboard").error(
+            "Back in stock notices failed error=%s", type(error).__name__)
+        flash("The notices could not be sent right now. Nothing was sent twice; try again shortly.",
+              "error")
+    else:
+        flash(stockout_service.results_text(counts))
+    return _back_in_stock_redirect()
 
 
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/catalogue/products/<uuid:product_id>/image")

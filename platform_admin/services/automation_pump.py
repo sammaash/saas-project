@@ -19,7 +19,7 @@ from typing import Any, Callable
 
 from ..config import Settings
 from . import booking_reminders, booking_staff_alerts, outbound_dispatch
-from . import quotation_followups, restock
+from . import quotation_followups, restock, stockout
 from . import whatsapp as whatsapp_service
 
 logger = logging.getLogger(__name__)
@@ -51,6 +51,26 @@ def due_tenants(settings: Settings) -> list[str]:
         conn.close()
 
 
+def stockout_due_tenants(settings: Settings) -> list[str]:
+    """Tenant ids with an unsettled out-of-stock evening summary (0076); none before 0076."""
+    from saas.db import connect  # noqa: PLC0415
+
+    conn = connect(settings.app_database_url)
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute("select * from app.stockout_due_tenants()")
+            rows = [str(r[0]) for r in cursor.fetchall() if r[0] is not None]
+        conn.commit()
+        return rows
+    except Exception as error:  # noqa: BLE001 - 0076 not applied (or a hiccup): nothing due
+        conn.rollback()
+        if getattr(error, "sqlstate", None) not in ("42P01", "42883", "42703"):
+            logger.error("Out-of-stock due-tenant read failed error=%s", type(error).__name__)
+        return []
+    finally:
+        conn.close()
+
+
 @dataclass(frozen=True)
 class PassError:
     """A module's pass failed for one tenant (the pump's own result, not a module's)."""
@@ -70,8 +90,11 @@ def run_once(settings: Settings, *, send_text: Callable[..., str] | None = None,
               "dispatch": dispatch or outbound_dispatch.dispatch_reply}
     buttons = send_buttons or whatsapp_service.send_buttons
     results: list[Any] = []
-    for tenant_id in due_tenants(settings):
-        for module in (quotation_followups, restock, booking_reminders, booking_staff_alerts):
+    tenants = due_tenants(settings)
+    tenants += [t for t in stockout_due_tenants(settings) if t not in tenants]
+    for tenant_id in tenants:
+        for module in (quotation_followups, restock, stockout, booking_reminders,
+                       booking_staff_alerts):
             try:
                 if module is booking_reminders:
                     results.extend(booking_reminders.send_batch(settings, tenant_id,

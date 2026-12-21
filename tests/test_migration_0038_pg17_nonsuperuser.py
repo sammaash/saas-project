@@ -521,7 +521,9 @@ class Migration0038NonSuperuserPg17Tests(unittest.TestCase):
                        # S6-11 0052: worker liveness, no tenant_id
                        "worker_heartbeats",
                        # 0053 (AI Quality policy v1): the platform-wide owner daily cap, one row, no tenant_id
-                       "bot_quality_settings")
+                       "bot_quality_settings",
+                       # 0076 (T1060): the single platform rollout marker, no tenant_id
+                       "stockout_rollout")
 
     def _fresh_database(self, name: str) -> str:
         with self._connect(BOOTSTRAP, "postgres", autocommit=True) as conn:

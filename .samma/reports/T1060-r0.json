@@ -1,0 +1,43 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1060",
+  "revision": 0,
+  "status": "completed",
+  "summary": "Out-of-stock flow built on the 0057 restock tables and restock.py. A per-tenant switch 'When something is out of stock' on the Catalogue page is the existing restock automation row, plus the evening summary's on/off and time (default 18:00). It is ON by default for tenants created after the new migration 0076 is applied and OFF for every existing tenant until the owner switches it on (no backfill; a one-row stockout_rollout marker tells them apart). The whole flow is plan-gated with the Automations feature.\n\nCustomer side: asking for a product whose every active option is out of stock (menu option tap, a free-text/AI turn, or the quotation flow, via the existing maybe_offer hook) gets an honest reply with no restock date and buttons Notify me / See similar (same category, in stock, only if any) / Talk to staff. Without the menu the buttons are Notify me / No thanks. Notify me creates the existing restock subscription through the unchanged RS-CONSENT tap handler; opt-outs block and are told so.\n\nTeam alert: the first ask per product per tenant-local day sends the handover contact (handover.staff_target, handover._notify) one message 'Out of stock and asked for: <product> - <n> customer(s) waiting so far today. Update stock: <link>'. Later asks only raise the count. No customer number or message text. Evening summary: automation_pump runs stockout.send_next; it sends one message at the set time only when something was asked that day, claimed in stockout_notices before sending (once per tenant per day, up to 3 attempts after a failure). Back in stock page (/t/<tenant>/back-in-stock, normal sign-in, link never logs anyone in): lists out-of-stock items with waiting customers, 'Back in stock' sets the active out-of-stock options to IN_STOCK (same update as the catalogue editor, audited), and 'Send notices (n customers)' runs restock.send_next now and reports 'Sent to 4, 1 could not be reached'.\n\nDocs: new docs/OUT_OF_STOCK.md, PLAN_TIERS.md row, and the Catalogue business dashboard page.",
+  "changes": [
+    "db/migrations/0076_out_of_stock_flow.sql",
+    "platform_admin/services/stockout.py",
+    "platform_admin/services/restock.py",
+    "platform_admin/services/menu.py",
+    "platform_admin/services/automation_pump.py",
+    "platform_admin/routes/tenant_dashboard.py",
+    "platform_admin/plan_gate.py",
+    "platform_admin/templates/tenant/catalogue.html",
+    "platform_admin/templates/tenant/back_in_stock.html",
+    "docs/OUT_OF_STOCK.md",
+    "docs/PLAN_TIERS.md",
+    "tests/test_out_of_stock_t1060.py",
+    "tests/test_migration_0076_path.py",
+    "tests/test_automations.py",
+    "tests/test_plan_tiers.py",
+    "tests/saas_test_support.py",
+    "tests/test_migration_numbering.py"
+  ],
+  "tests": [
+    {
+      "command": "python -m pytest tests -q -k 'not Pg16 and not Pg17 and not Pg18 and not test_saas_migration_runner'  (local throwaway PostgreSQL 16 migrated with db/run_migrations.py --include-local --seed)",
+      "passed": true,
+      "summary": "4626 passed, 10 skipped, 2792 subtests passed (includes the 41 new tests in tests/test_out_of_stock_t1060.py)",
+      "output_tail": "............\n4626 passed, 10 skipped, 448 deselected, 2792 subtests passed in 697.49s (0:11:37)"
+    },
+    {
+      "command": "python -m pytest tests -q -k 'Pg16 or Pg17 or Pg18 or test_saas_migration_runner'  (run as a non-root user, because initdb refuses root; includes the new tests/test_migration_0076_path.py on PostgreSQL 16)",
+      "passed": true,
+      "summary": "130 passed, 318 skipped (PG17 and PG18 server binaries are not installed here, so those variants were skipped, not run)",
+      "output_tail": ".....ssssssssssss.......ssssssssssssssssssssssssss............................................\n130 passed, 318 skipped, 4636 deselected, 45 subtests passed in 28.58s"
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "MIGRATION 0076 is written, NOT applied to any real database (applied only to a throwaway local test database). Numbered after 0073-0075 as instructed. tests/test_migration_numbering.py now lists 73, 74, 75 in RESERVED_UNUSED so the contiguity guard passes while T1053-T1055 are unmerged; each of those PRs must remove its number from that set (the guard says so). The app runs with 0076 absent: the flow detects the missing tables and does nothing, and old behaviour is unchanged.\nDecisions to confirm: (1) The notice offer is per product, so the new flow applies only when EVERY active option is out of stock; a single out-of-stock option of a product that still has others in stock keeps today's menu reply. (2) WhatsApp reply buttons are limited to 20 characters, so the button reads 'Notify me' (the body text explains it). 'See similar' and 'Talk to staff' are menu steps, so they appear only when the tenant's menu is on. (3) restock.maybe_offer's old Yes/No offer wording is replaced by the new honest wording; the yes/no/cancel tap ids and handlers are unchanged. (4) The existing background sender already notifies subscribers shortly after an item is marked back in stock; 'Send notices' just does it immediately and reports counts. (5) Any signed-in member (not only the owner) can mark items back in stock, since the alert goes to the handover contact who may be staff; the switch itself is owner-only. (6) The optional 'unanswered quotations after the follow-up delay (I'll follow up myself, T1059)' section of the summary is NOT included: that setting does not exist in this code base. (7) Existing tenants who switch it on from the Catalogue page start receiving alerts at once; the link in alerts needs PLATFORM_PUBLIC_URL, otherwise the text says to open Back in stock in the dashboard. (8) Tests in tests/test_automations.py now set stockout_rollout.applied_at to 'infinity' during each test (restored afterwards) so seeded tenants behave like existing tenants.\nEnvironment note: the PG17 / PG18 migration-path variants could not run here (no binaries); they run in CI."
+}

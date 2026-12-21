@@ -1,0 +1,31 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1069",
+ "revision": 0,
+ "status": "completed",
+ "summary": "Started from claude/samma-t1060 (dcccecf, already merged with base 93c3d04); migration 0076 and the numbering test are untouched.\n\nThe out-of-stock flow now sets up the standard restock template behind the scenes with the existing starter_templates.ensure_kind(settings, tenant_id, user_id, 'restock') via a new best-effort stockout.ensure_template: (1) when the owner switches the flow from off to on, after the switch is saved; (2) when a new tenant's default turns it on (first read, in the customer-ask and restock-offer paths); (3) lazily in restock.send_next when an outside-window notice has no template (the notice is still held until WhatsApp approves it). Failures (no number, plan, Meta error) never break saving or the customer reply, and are logged with tenant id and error type only. ensure_kind already never assigns over a chosen template; auto_assign assigns on approval.\n\nThe Catalogue card shows an honest line (waiting for WhatsApp approval / ready / not approved / not set up yet). Menu-off buttons remain Notify me / No thanks (explicit test added). docs/OUT_OF_STOCK.md explains the setup and what the business sees.",
+ "changes": [
+  "platform_admin/services/stockout.py",
+  "platform_admin/services/restock.py",
+  "platform_admin/templates/tenant/catalogue.html",
+  "docs/OUT_OF_STOCK.md",
+  "tests/test_out_of_stock_t1060.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m pytest -q tests/test_out_of_stock_t1060.py",
+   "passed": true,
+   "summary": "53 passed (41 T1060 + 12 new)",
+   "output_tail": "53 passed in 24.68s"
+  },
+  {
+   "command": "python -m pytest -q -p no:cacheprovider tests (non-root user, local throwaway Postgres 16)",
+   "passed": true,
+   "summary": "5155 passed, 340 skipped (includes migration 0076 path test and migration numbering test)",
+   "output_tail": "5155 passed, 340 skipped, 2987 subtests passed in 1179.37s (0:19:39)"
+  }
+ ],
+ "findings_addressed": [],
+ "blocked_reason": "",
+ "notes": "No migration added; no new environment variables. Tests must run as a non-root user in this container (initdb refuses root; an earlier root run showed only those environmental failures, identical on the base commit). Skips are other-Postgres-version variants and similar. ruff reports pre-existing style findings repo-wide; not changed. ensure_kind returns 'exists' without calling Meta once a starter exists, so the lazy call on held notices is cheap."
+}

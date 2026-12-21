@@ -141,6 +141,11 @@ TENANT_SCOPED_TABLES: tuple[tuple[str, str], ...] = (
     ("quotation_followups", "tenant_id"),
     ("restock_subscriptions", "tenant_id"),
     ("automation_events", "tenant_id"),
+    # Migration 0076: out-of-stock flow (backend only; no DELETE grant; the provisioner reads due
+    # work only through app.stockout_due_tenants()). stockout_rollout is platform-owned (no tenant_id).
+    ("stockout_settings", "tenant_id"),
+    ("stockout_asks", "tenant_id"),
+    ("stockout_notices", "tenant_id"),
     # Migration 0058: bookings core (backend only; booking_events is append-only). Since 0059
     # app_backend holds DELETE on exactly booking_service_staff and booking_time_off; every
     # other bookings table still has none.
@@ -244,6 +249,10 @@ AUTHENTICATED_INACCESSIBLE_TABLES = frozenset(
         "quotation_followups",
         "restock_subscriptions",
         "automation_events",
+        # 0076: app_backend only.
+        "stockout_settings",
+        "stockout_asks",
+        "stockout_notices",
         # 0058: app_backend only.
         "booking_services",
         "booking_staff",

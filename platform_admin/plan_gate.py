@@ -37,6 +37,8 @@ ENDPOINT_FEATURES: dict[str, str] = {
     "tenant_dashboard.promotions_cancel": plans.BROADCASTS,
     "tenant_dashboard.quotation_follow_up_now": plans.QUOTATIONS,
     "tenant_dashboard.automations_cancel_subscription": plans.AUTOMATIONS,
+    **{f"tenant_dashboard.{name}": plans.AUTOMATIONS for name in (
+        "back_in_stock", "back_in_stock_mark", "back_in_stock_send")},
     "tenant_dashboard.bookings_insights": plans.BOOKING_ADVANCED,
     "tenant_dashboard.bookings_staff_verify": plans.BOOKING_ADVANCED,
     "tenant_dashboard.bookings_staff_alerts": plans.BOOKING_ADVANCED,

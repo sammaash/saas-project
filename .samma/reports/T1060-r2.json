@@ -1,0 +1,17 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1060",
+ "revision": 2,
+ "status": "completed",
+ "summary": "CI failure isolation-tests: the only failing test was tests.test_migration_numbering test_migration_numbers_are_contiguous_from_0001. CI runs the PR merged with its base (platform-admin-dashboard), which now contains migration 0073 (T1053, merged). The guard listed 73 as reserved-unused, so 0073 being present made it fail, even though 0076 is the correct next free number.\n\nI changed the guard so a reserved number (73, 74, 75) may be either absent or present, and removed the 'remove from RESERVED_UNUSED' stale assertion that would fail the same way as soon as any of them lands. Any other gap or reuse still fails. No application or migration code changed.",
+ "changes": ["tests/test_migration_numbering.py"],
+ "tests": [
+  {"command": "python -m unittest tests.test_migration_numbering.MigrationNumberingTests", "passed": true, "summary": "4 tests OK on this branch (no 0073)", "output_tail": "Ran 4 tests in 0.005s\nOK"},
+  {"command": "same, with the base branch's 0073_conversation_read_marks.sql temporarily copied in (then removed)", "passed": true, "summary": "4 tests OK, simulating the CI merge", "output_tail": "Ran 4 tests in 0.002s\nOK"}
+ ],
+ "findings_addressed": [
+  {"title": "CI isolation-tests: migration numbering guard fails because 0073 landed on the base", "action": "fixed", "reason": "Guard now tolerates reserved numbers being present or absent."}
+ ],
+ "blocked_reason": "",
+ "notes": "I did not rerun the full suite locally; only the numbering tests changed, and the CI log showed this as the single failure. The base branch has moved on (T1061 dashboard changes etc.), so the PR may need a merge/rebase by the owner. Migration 0076 was not applied anywhere."
+}

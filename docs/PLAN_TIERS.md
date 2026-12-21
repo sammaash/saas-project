@@ -21,7 +21,7 @@ before, plan limits are not shown, and usage is still counted (when migration 00
 | Quotations (+PDF, resend) | locked | yes | yes |
 | Message templates (create/submit) | locked | yes | yes |
 | Broadcasts | locked | yes | yes |
-| Automations (quotation follow-ups, restock) | locked | yes | yes |
+| Automations (quotation follow-ups, restock, out-of-stock alerts and evening summary, Back in stock page) | locked | yes | yes |
 | Booking advanced (staff alerts, daily schedule, follow-up/rebook, Insights, own-calendar) | locked | yes | yes |
 | Bot quality (evaluate, view) | locked | yes | yes |
 | Bot quality compare | locked | locked | yes |

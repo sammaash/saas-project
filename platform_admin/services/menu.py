@@ -72,6 +72,7 @@ STEPS = frozenset(
         "faq",
         "staff",
         "more",
+        "similar",
         "flow",
     }
 )
@@ -1205,6 +1206,8 @@ def _render_step(ctx: MenuContext, selection: Selection, *, now: float | None) -
         return _staff(ctx)
     if step == "more":
         return _more(ctx, selection.arg, now=now)
+    if step == "similar":
+        return _similar(ctx, selection.arg, now=now)
     return None
 
 
@@ -1644,6 +1647,92 @@ def _find_option(
     return None, None, gone
 
 
+def _out_of_stock_offer(
+    ctx: MenuContext, product: dict[str, Any], *, header: str, now: float | None = None
+) -> MenuReply | None:
+    """T1060: the customer tapped an option of a product that is out of stock altogether.
+
+    Counts the ask, alerts the team the first time that product is asked for today, and answers
+    honestly (no restock date) with "Notify me" / "See similar" / "Talk to staff". None (the
+    previous reply is used) when the owner's switch or plan is off, or this is only one option of a
+    product that still has others in stock (a notice is per product, so offering one would fire at
+    once).
+    """
+    from saas.tenant_context import tenant_transaction  # noqa: PLC0415
+
+    from . import stockout  # noqa: PLC0415 - stockout imports handover, as this module does
+
+    variants = _active_variants(product)
+    if not variants or any(
+        str(v.get("availability") or "").upper() != "OUT_OF_STOCK" for v in variants
+    ):
+        return None
+    if not (ctx.customer and ctx.conversation and ctx.channel and ctx.phone_number_id
+            and ctx.wa_id):
+        return None
+    if not (getattr(ctx.settings, "messaging_automations_enabled", False)
+            and getattr(ctx.settings, "whatsapp_send_enabled", False)):
+        return None  # never promise a notice this server cannot send
+    try:
+        ask = stockout.on_customer_ask(
+            ctx.settings, ctx.tenant_id, product=product, customer_id=str(ctx.customer["id"]),
+            channel=ctx.channel, phone_number_id=ctx.phone_number_id, document=ctx.document)
+        if ask is None:
+            return None
+        with tenant_transaction(ctx.tenant_id, ctx.settings.app_database_url) as cursor:
+            subscription_id, state = stockout.open_offer(
+                cursor, customer_id=str(ctx.customer["id"]),
+                conversation_id=str(ctx.conversation["id"]),
+                channel_id=str(ctx.channel.get("channel_id") or ctx.channel.get("id")),
+                product_id=str(product["id"]), respect_quiet=False)
+        products = _catalogue(ctx) or []
+        buttons = stockout.reply_buttons(
+            subscription_id, state, product_id=str(product["id"]), menu_on=True,
+            has_similar=bool(stockout.similar_products(products, product)))
+    except Exception:  # noqa: BLE001 - the customer still gets the plain out-of-stock answer
+        logger.exception("Out-of-stock offer failed for tenant %s", ctx.tenant_id)
+        return None
+    text = stockout.reply_text(str(product.get("name") or "That product"), state)
+    return _buttons(text, buttons, header=header)
+
+
+def _similar(ctx: MenuContext, arg: str | None, *, now: float | None = None) -> MenuReply:
+    """T1060 "See similar": other products in the same category that are in stock."""
+    from . import stockout  # noqa: PLC0415
+
+    products = _catalogue(ctx)
+    if products is None:
+        return _buttons(
+            "I can't load the catalogue right now. Please try again shortly.",
+            _bottom_buttons(),
+        )
+    base = next(
+        (p for p in _active_products(products) if str(p.get("id")) == str(arg or "")), None
+    )
+    similar = stockout.similar_products(products, base) if base else []
+    if not similar:
+        name = str((base or {}).get("name") or "that product")
+        return _buttons(
+            f"I don't have anything similar to {name} in stock right now. You can browse "
+            "everything, or talk to our team.",
+            [
+                {"id": make_action("browse", now=now), "title": "Browse Products"},
+                {"id": make_action("staff", now=now), "title": "Talk to staff"},
+            ],
+            header="Similar products",
+        )
+    rows = _product_rows(ctx, similar[:MAX_LIST_ROWS], now=now)
+    body = f"In stock now, similar to {base.get('name')}. Choose a product."
+    return _list(
+        f"Similar products\n{body}\n\n{_rows_text(rows)}",
+        [{"title": "In stock", "rows": rows}],
+        header="Similar products",
+        body=body,
+        footer="Reply MENU for the main menu",
+        button_text="Products",
+    )
+
+
 def _option(ctx: MenuContext, variant_id: str | None, *, now: float | None = None) -> MenuReply:
     """The customer tapped one exact option.
 
@@ -1664,6 +1753,9 @@ def _option(ctx: MenuContext, variant_id: str | None, *, now: float | None = Non
         {"id": make_action("main", now=now), "title": "Main menu"},
     ]
     if str(variant.get("availability") or "") == "OUT_OF_STOCK":
+        offered = _out_of_stock_offer(ctx, product, header=header)
+        if offered is not None:
+            return offered
         return _with_photo(ctx, product, _buttons(
             f"{chosen}\n\nSorry, this option is out of stock right now. Please choose "
             "another option, or talk to our team.",

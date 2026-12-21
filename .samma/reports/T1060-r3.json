@@ -1,0 +1,18 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1060",
+  "revision": 3,
+  "status": "completed",
+  "summary": "Fixed the one failing CI test (isolation-tests): test_the_send_button_sends_and_reports_plain_results. The /back-in-stock/send route uses the real clock, and the CI run happened inside the tenant's quiet hours, so restock.send_next correctly held the notice ('Sent to 0. 1 will go out automatically a little later.'). This was a time-of-day dependency in the test, not a product bug: holding notices in quiet hours is intended behaviour.\n\nThe test now patches restock's broadcasts.in_quiet_hours to False, so it passes at any hour. Production code is unchanged. Quiet-hours holding is still covered by the existing restock tests.",
+  "changes": ["tests/test_out_of_stock_t1060.py"],
+  "tests": [
+    {"command": "python db/run_migrations.py --include-local --seed (throwaway local PostgreSQL 16)", "passed": true, "summary": "migrations complete", "output_tail": "migrations complete"},
+    {"command": "python -m unittest tests.test_out_of_stock_t1060", "passed": true, "summary": "41 tests OK", "output_tail": "Ran 41 tests in 11.198s\n\nOK"},
+    {"command": "python -m unittest tests.test_automations tests.test_migration_numbering", "passed": true, "summary": "77 tests OK", "output_tail": "Ran 77 tests in 16.612s\n\nOK"}
+  ],
+  "findings_addressed": [
+    {"title": "CI isolation-tests: test_the_send_button_sends_and_reports_plain_results", "action": "fixed", "reason": "Test depended on the wall clock and failed inside tenant quiet hours; quiet hours are now pinned off in that test."}
+  ],
+  "blocked_reason": "",
+  "notes": "I did not re-run the full repository suite locally (CI takes about 16 minutes); CI log showed this was the only failure out of 5329 tests. No migration or production code changed in this revision."
+}
