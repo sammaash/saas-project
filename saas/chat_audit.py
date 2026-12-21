@@ -19,6 +19,10 @@ Definitions (shown on the report so a prospect can check them):
   message of the turn.
 * **Missed**: the turn got no business reply within 24 hours, or none before the data ends.
 * **Response times** are measured over answered turns (a reply within 24 hours).
+* **Hot / Warm leads** (T1058): every customer message is scored with the SAME rules Samma uses
+  live (``saas.lead_qualification.evaluate``, ``HOT_AT`` / ``WARM_AT``), reading the facts with
+  keyword rules instead of the AI. The **peak** score over the chat sets the temperature; the
+  outcome after the peak says what happened to the customer. See ``docs/CHAT_AUDIT.md``.
 """
 
 from __future__ import annotations
@@ -30,10 +34,11 @@ import re
 import statistics
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Any, Iterable, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
+from . import lead_qualification as lq
 from . import plans as plan_keys
 
 SENDERS = ("customer", "business", "system")
@@ -149,6 +154,7 @@ class AuditSettings:
     conversion_rate: float | None = None     # percent, 0-100
     source: str = "upload"                   # "upload" | "history"
     sample_label: str = ""                   # shown in the data note for demo data
+    areas: Sequence[str] = ()                # delivery / service areas; empty = rule skipped
 
     @property
     def is_sample_upload(self) -> bool:
@@ -263,6 +269,272 @@ def _turns(conv: str, msgs: Sequence[Message]) -> list[_Turn]:
     if current is not None:
         turns.append(current)
     return turns
+
+
+# --------------------------------------------------------------------------------------------
+# Lead pass (T1058)
+# --------------------------------------------------------------------------------------------
+FAST_REPLY = lq.QUICK_REPLY_WITHIN          # answered fast: within 1 hour
+SLOW_REPLY = REPLY_WINDOW                   # answered slow: 1-24 hours; later or none = never
+LEAD_EXAMPLE_LIMIT = 10
+#: Outcome rows of the report table, in precedence order (a lead falls in the FIRST that fits).
+LEAD_OUTCOMES: tuple[tuple[str, str], ...] = (
+    ("bought", "Bought (best-effort signal)"),
+    ("never_answered", "Never answered"),
+    ("went_quiet_after_price", "Went quiet after a price"),
+    ("answered_slow", "Answered slow (1-24 h)"),
+    ("answered_fast", "Answered fast (within 1 h)"),
+)
+# A business message that confirms an order or payment. Reuses the payment topic's "<M-Pesa code>
+# Confirmed ... Ksh" shape; the extra phrases are best-effort and the report says so.
+_PURCHASE_CONFIRM = re.compile(
+    TOPIC_EXTRA_REGEX["payment"][0] + r"|(?<!\w)(?:payment\s+(?:received|confirmed)|"
+    r"(?:received|confirm(?:ed)?)\s+(?:your\s+)?payment|order\s+(?:is\s+)?confirmed|"
+    r"your\s+order\s+(?:has\s+been\s+)?(?:placed|confirmed)|malipo\s+yamepokelewa)(?!\w)",
+    re.IGNORECASE)
+_NOT_A_PRICE = re.compile(r"\b(?:siku|saa|mara|wiki|miezi)\s+ngapi\b", re.IGNORECASE)
+# A customer-pasted M-Pesa SMS: code + "Confirmed" + a Ksh amount + "paid to" / "sent to".
+_CUSTOMER_PAYMENT = re.compile(
+    r"(?-i:\b(?=[A-Z0-9]*\d)[A-Z0-9]{8,12})\s+confirmed\b[\s\S]{0,200}?\bksh\.?\s?\d"
+    r"[\s\S]{0,200}?\b(?:paid|sent)\s+to\b", re.IGNORECASE)
+# A looser "I paid" message; only used to accept a short business acknowledgement right after it.
+_CUSTOMER_PAID_LOOSE = re.compile(
+    r"\bconfirmed\b[\s\S]{0,200}?\bksh\.?\s?\d|"
+    r"\b(?:paid|sent|nimetuma|nimelipa)\b[\s\S]{0,80}?\b(?:ksh|kes)\.?\s?\d", re.IGNORECASE)
+_PAYMENT_ACK = re.compile(
+    r"(?<!\w)(?:received,?\s+asante|payment\s+received|tumepokea)(?!\w)", re.IGNORECASE)
+
+
+@dataclass
+class _Lead:
+    conversation: str
+    peak_score: int = 0
+    peak_at: datetime | None = None
+    peak_text: str = ""
+    peak_flags: tuple[str, ...] = ()
+    needed_in_days: int | None = None
+    wait: timedelta | None = None           # from the start of the peak turn to the next business message
+    wait_class: str = "never"                # fast | slow | never
+    quiet_after_price: bool = False          # the business answered a price question, then 24 h of silence
+    unanswered_price: bool = False           # the customer's last run asked a price; no business reply
+    bought: bool = False
+    nothing_more: bool = False               # the customer wrote nothing after the peak turn
+    end_score: int = 0
+
+    @property
+    def temperature(self) -> str:
+        return lq.temperature_for(self.peak_score)
+
+    @property
+    def end_temperature(self) -> str:
+        return lq.temperature_for(self.end_score)
+
+    @property
+    def outcome(self) -> str:
+        if self.bought:
+            return "bought"
+        if self.wait_class == "never" or self.unanswered_price:
+            return "never_answered"
+        if self.quiet_after_price:
+            return "went_quiet_after_price"
+        return {"fast": "answered_fast", "slow": "answered_slow"}[self.wait_class]
+
+
+def _lead_for(key: str, msgs: Sequence[Message], *, tz: ZoneInfo, areas: Sequence[str],
+              data_end: datetime | None) -> _Lead | None:
+    """Score one conversation message by message. One pass over the messages (plus a reverse pass
+    for "next business message"), constant work per message."""
+    chat = [m for m in msgs if m.kind in ("text", "media")]
+    customer = [m for m in chat if m.sender == "customer"]
+    if not customer:
+        return None
+    stopped = any(m.kind == "text" and lq.is_opt_out(m.text) for m in customer)
+    lead = _Lead(key)
+    # next business message at or after each position (reverse pass)
+    next_business: list[datetime | None] = [None] * len(chat)
+    upcoming: datetime | None = None
+    for i in range(len(chat) - 1, -1, -1):
+        next_business[i] = upcoming
+        if chat[i].sender == "business":
+            upcoming = chat[i].sent_at
+
+    facts: dict[str, dict[str, str]] = {}
+    price = product = False
+    price_text = product_text = ""   # the first message that asked a price / named a product
+    seen = 0
+    last_evidence: lq.Evidence | None = None
+    last_out: datetime | None = None
+    reply: datetime | None = None
+    run_start: datetime | None = None
+    peak_run_start: datetime | None = None
+    peak_index = -1
+    last_in: datetime | None = None
+    run_price = False        # the customer's current run (since the last business message) asked a price
+    price_answered = False   # the business replied to the customer's last price run, nothing since
+    zone_name = tz.key
+    for i, m in enumerate(chat):
+        if m.sender == "business":
+            if run_start is not None and run_price:
+                price_answered = True
+            last_out, reply, run_start = m.sent_at, None, None
+            continue
+        if m.sender != "customer":
+            continue
+        text = m.text if m.kind == "text" else ""
+        if run_start is None:
+            run_start, run_price, price_answered = m.sent_at, False, False
+        if last_out is not None and reply is None:
+            reply = m.sent_at
+        seen += 1
+        last_in = m.sent_at
+        if text:
+            # "siku ngapi" / "saa ngapi" ask how many days / what time, not a price
+            priced = _NOT_A_PRICE.sub(" ", text)
+            msg_price = lq.asked_price(priced) or bool(_TOPIC_PATTERNS["price"].search(priced))
+            msg_product = bool(_TOPIC_PATTERNS["product"].search(text))
+            if msg_price and not price:
+                price_text = text
+            if msg_product and not product:
+                product_text = text
+            price, product = price or msg_price, product or msg_product
+            run_price = run_price or msg_price
+            facts.update(lq.fallback_facts(text, m.sent_at, zone=zone_name))
+            for area in areas:
+                if area and re.search(r"(?<!\w)" + re.escape(area.strip()) + r"(?!\w)", text,
+                                      re.IGNORECASE):
+                    facts["location"] = {"value": area.strip(), "quote": "", "message_id": ""}
+                    break
+        if product:
+            facts["need"] = {"value": "product", "quote": "", "message_id": ""}
+        evidence = lq.Evidence(
+            inbound_count=seen, last_inbound_at=m.sent_at, last_outbound_at=last_out,
+            reply_after_last_outbound_at=reply, price_asked=price, stopped=stopped)
+        last_evidence = evidence
+        result = lq.evaluate(evidence, facts, now=m.sent_at, zone=zone_name, areas=areas)
+        if result.score > lead.peak_score:
+            lead.peak_score, lead.peak_at, peak_index = result.score, m.sent_at, i
+            peak_run_start = run_start
+            # the quote is the message the label refers to: the price question, else the product
+            # message, else the peak message itself
+            lead.peak_text = (price_text if price else product_text if product else "") or text
+            flags = [("price" if price else "product")] if (price or product) else []
+            lead.peak_flags = tuple(flags)
+            due = facts.get("needed_by", {}).get("value")
+            lead.needed_in_days = None
+            if due:
+                days = (date.fromisoformat(due) - m.sent_at.astimezone(tz).date()).days
+                lead.needed_in_days = days if 0 <= days <= lq.NEEDED_WITHIN_DAYS else None
+            if facts.get("quantity_or_budget"):
+                lead.peak_flags += ("quantity",)
+    if peak_index < 0:
+        return None
+
+    # end state: the same rules evaluated when the data ends (adds "silent for 3 days")
+    end = data_end or last_in
+    # (the evidence as it stood at the customer's last message, so only the silence rule differs)
+    final = lq.evaluate(last_evidence, facts, now=end, zone=zone_name, areas=areas)
+    lead.end_score = final.score
+
+    # outcome after the peak
+    reply_at = next_business[peak_index]
+    if reply_at is not None and peak_run_start is not None:
+        lead.wait = reply_at - peak_run_start
+        lead.wait_class = ("fast" if lead.wait <= FAST_REPLY
+                           else "slow" if lead.wait <= SLOW_REPLY else "never")
+    after_peak = chat[peak_index + 1:]
+    lead.nothing_more = not any(m.sender == "customer" for m in after_peak)
+    lead.bought = any(
+        (m.sender == "business" and m.kind == "text" and _PURCHASE_CONFIRM.search(m.text or ""))
+        or (m.sender == "customer" and m.kind == "text" and _CUSTOMER_PAYMENT.search(m.text or ""))
+        for m in after_peak)
+    if not lead.bought:
+        # a short business acknowledgement counts only straight after a customer payment message
+        for j in range(peak_index + 2, len(chat)):
+            prev, cur = chat[j - 1], chat[j]
+            if (cur.sender == "business" and cur.kind == "text" and prev.sender == "customer"
+                    and prev.kind == "text" and _PAYMENT_ACK.search(cur.text or "")
+                    and _CUSTOMER_PAID_LOOSE.search(prev.text or "")):
+                lead.bought = True
+                break
+    lead.unanswered_price = bool(run_price and run_start is not None)
+    lead.quiet_after_price = bool(
+        price_answered and last_in is not None and data_end is not None
+        and data_end - last_in >= QUIET_AFTER)
+    return lead
+
+
+def _wait_phrase(lead: _Lead) -> str:
+    if lead.wait_class == "never" or lead.wait is None:
+        return "never answered" if lead.wait is None else (
+            f"waited {fmt_duration(lead.wait.total_seconds())}, answered too late")
+    return f"waited {fmt_duration(lead.wait.total_seconds())}"
+
+
+def _describe(lead: _Lead, name: str) -> str:
+    asked = ("asked the price" if "price" in lead.peak_flags else
+             "named a product" if "product" in lead.peak_flags else "wrote")
+    bits = [asked]
+    if lead.needed_in_days is not None:
+        bits.append("needed it " + lq._days_phrase(lead.needed_in_days))
+    if "quantity" in lead.peak_flags:
+        bits.append("gave a quantity or budget")
+    bits.append(_wait_phrase(lead))
+    if lead.unanswered_price and lead.wait_class != "never":
+        bits.append("the last price question was never answered")
+    if lead.bought:
+        bits.append("then a payment or order confirmation followed")
+    elif lead.nothing_more:
+        bits.append("no further message")
+    return f"{name} - " + ", ".join(bits)
+
+
+def _lead_report(leads: Sequence[_Lead], label: Mapping[str, str], settings: AuditSettings,
+                 period_days: int, start: str | None, end: str | None) -> dict[str, Any]:
+    """Aggregate the per-chat leads into the report block."""
+    hot = [l for l in leads if l.peak_score >= lq.HOT_AT]
+    warm = [l for l in leads if lq.WARM_AT <= l.peak_score < lq.HOT_AT]
+    def late(group: Sequence[_Lead]) -> int:
+        return sum(1 for l in group if l.wait_class in ("slow", "never") or l.unanswered_price)
+    def quiet(group: Sequence[_Lead]) -> int:
+        return sum(1 for l in group if l.outcome == "went_quiet_after_price")
+    outcomes = [{"key": k, "label": lab,
+                 "hot": sum(1 for l in hot if l.outcome == k),
+                 "warm": sum(1 for l in warm if l.outcome == k)} for k, lab in LEAD_OUTCOMES]
+    severity = {"never": 0, "slow": 1, "fast": 2}
+    ranked = sorted(hot + warm, key=lambda l: (
+        l.peak_score < lq.HOT_AT,
+        0 if l.outcome == "never_answered" else severity[l.wait_class], -l.peak_score, _cust_no(label[l.conversation])))
+    examples = [{"customer": label[l.conversation], "temperature": l.temperature,
+                 "score": l.peak_score,
+                 "peaked": l.peak_at.astimezone(ZoneInfo(settings.timezone)).date().isoformat(),
+                 "outcome": l.outcome,
+                 "text": _describe(l, label[l.conversation])
+                         + (f' - "{redact(l.peak_text)}"' if l.peak_text else "")}
+                for l in ranked[:LEAD_EXAMPLE_LIMIT]]
+    period = (f"the {period_days} days from {start} to {end}" if period_days else "this period")
+    n, w = len(hot), len(warm)
+    headline = (f"In {period}, {n} customer{' was a Hot lead' if n == 1 else 's were Hot leads'} "
+                f"and {w} {'was' if w == 1 else 'were'} Warm.")
+    return {
+        "hot": n, "warm": w, "headline": headline, "period": period,
+        "hot_waited_or_unanswered": late(hot), "warm_waited_or_unanswered": late(warm),
+        "hot_quiet_after_price": quiet(hot), "warm_quiet_after_price": quiet(warm),
+        "hot_bought": sum(1 for l in hot if l.bought),
+        "hot_cooled": sum(1 for l in hot if l.end_score < lq.HOT_AT),
+        "outcomes": outcomes, "examples": examples,
+        "thresholds": {"hot": lq.HOT_AT, "warm": lq.WARM_AT},
+        "rules": [
+            {"label": "Asked a price or named a product (once)", "points": lq.POINTS_PRICE_OR_PRODUCT},
+            {"label": "Needed within 7 days of the message's date", "points": lq.POINTS_NEEDED_SOON},
+            {"label": "Gave a quantity or a budget", "points": lq.POINTS_QUANTITY_OR_BUDGET},
+            {"label": "Replied within 1 hour of the business's message", "points": lq.POINTS_QUICK_REPLY},
+            {"label": "Inside the delivery area (only when areas are known)",
+             "points": lq.POINTS_IN_AREA},
+            {"label": "No customer message for 3 days (end state only)", "points": lq.POINTS_SILENT},
+        ],
+        "areas_known": bool(settings.areas),
+        "rules_version": lq.RULES_VERSION,
+    }
 
 
 # --------------------------------------------------------------------------------------------
@@ -435,7 +707,13 @@ def analyse(messages: Sequence[Message], settings: AuditSettings | None = None,
         "catalogue_share": _percent(union(["price", "product"]), total_turns),
         "quote_turns": quote_turns, "quote_share": _percent(quote_turns, total_turns),
     }
-    recommendation = _recommend(summary, metrics, volume, plans, settings, turns, turn_topics)
+    leads = _lead_report(
+        [l for l in (_lead_for(k, by_conv[k], tz=tz, areas=tuple(settings.areas),
+                               data_end=data_end) for k in order) if l is not None],
+        label, settings, period_days,
+        local(data_start).date().isoformat() if data_start else None,
+        local(data_end).date().isoformat() if data_end else None)
+    recommendation = _recommend(summary, metrics, volume, plans, settings, turns, turn_topics, leads)
 
     return {
         "data_note": {
@@ -449,7 +727,7 @@ def analyse(messages: Sequence[Message], settings: AuditSettings | None = None,
         "by_weekday": by_weekday, "heat": {"weekdays": list(WEEKDAYS), "grid": grid,
                                            "max": peak[0]},
         "busiest": busiest, "topics": topic_rows, "top_topics": top_topics,
-        "metrics": metrics, "volume": volume, "recommendation": recommendation,
+        "metrics": metrics, "volume": volume, "leads": leads, "recommendation": recommendation,
         "hours": _hours_label(hours),
     }
 
@@ -508,8 +786,12 @@ def _after_hours_sentence(came: int, waited: int, late: int, never: int) -> str:
 
 def _recommend(summary: Mapping[str, Any], metrics: Mapping[str, Any], volume: Mapping[str, Any],
                plan_rows: Sequence[Mapping[str, Any]], settings: AuditSettings,
-               turns: Sequence[_Turn], turn_topics: Sequence[set[str]]) -> dict[str, Any]:
+               turns: Sequence[_Turn], turn_topics: Sequence[set[str]],
+               leads: Mapping[str, Any] | None = None) -> dict[str, Any]:
     plans = _plan_views(plan_rows)
+    leads = leads or {}
+    hot_waiting = int(leads.get("hot_waited_or_unanswered", 0))
+    quiet_leads = int(leads.get("hot_quiet_after_price", 0))
     total = summary["turns"]
     features: list[dict[str, Any]] = []
 
@@ -524,8 +806,10 @@ def _recommend(summary: Mapping[str, Any], metrics: Mapping[str, Any], volume: M
                          "plan": needs.name if needs else ("Every plan" if plans else None)})
 
     waited, after_n = summary["after_hours_waited"], summary["after_hours_turns"]
+    hot_bit = (f"{hot_waiting} Hot lead{'' if hot_waiting == 1 else 's'} waited more than 1 hour "
+               "or got no reply")
     if total and (summary["after_hours_percent"] >= AFTER_HOURS_SHARE * 100
-                  or summary["missed_percent"] >= MISSED_SHARE * 100):
+                  or summary["missed_percent"] >= MISSED_SHARE * 100 or hot_waiting):
         bits = []
         if after_n:
             tz = ZoneInfo(settings.timezone)
@@ -535,9 +819,16 @@ def _recommend(summary: Mapping[str, Any], metrics: Mapping[str, Any], volume: M
                                               summary["after_hours_unanswered"]))
         bits.append(f"{summary['missed']} of {total} customer questions "
                     f"({summary['missed_percent']}%) were missed")
+        if hot_waiting:
+            bits.append(hot_bit)
         add("ai_24_7", "24/7 AI replies", "after_hours_percent / missed_percent",
             f"{summary['after_hours_percent']}% after hours, {summary['missed_percent']}% missed",
             "; ".join(bits) + ".")
+    if hot_waiting:
+        add("hot_lead_alerts", "Hot lead alert / Take over", "hot_waited_or_unanswered",
+            f"{hot_waiting}",
+            f"{hot_bit}. Lead qualification flags Hot leads as they happen so staff can Take over "
+            "the chat.", plan_keys.LEAD_QUALIFICATION)
     if total and metrics["booking_share"] >= BOOKING_SHARE * 100:
         add("bookings", "Bookings", "booking_share", f"{metrics['booking_share']}%",
             f"Booking questions are {metrics['booking_share']}% of customer questions "
@@ -556,9 +847,13 @@ def _recommend(summary: Mapping[str, Any], metrics: Mapping[str, Any], volume: M
                       f"(threshold {int(RETURNING_SHARE * 100)}%)")
     if summary["went_quiet"]:
         follow.append(f"{summary['went_quiet']} customers went quiet after an unanswered question")
+    if quiet_leads:
+        follow.append(f"{quiet_leads} Hot lead{'' if quiet_leads == 1 else 's'} went quiet "
+                      "after asking a price")
     if follow:
         add("follow_ups", "Follow-ups / broadcasts", "returning_percent / went_quiet",
-            f"{summary['returning_percent']}% returning, {summary['went_quiet']} went quiet",
+            f"{summary['returning_percent']}% returning, {summary['went_quiet']} went quiet"
+            + (f", {quiet_leads} leads quiet after a price" if quiet_leads else ""),
             "; ".join(follow) + ".", plan_keys.BROADCASTS)
 
     # Plan: cheapest plan whose reply limit covers the estimated volume, raised to the cheapest
@@ -574,8 +869,8 @@ def _recommend(summary: Mapping[str, Any], metrics: Mapping[str, Any], volume: M
         volume_plan = next((p for p in plans if p.replies is None or p.replies >= est), plans[-1])
         chosen, why = volume_plan, []
         for f in features:
-            gated = {"quotations": plan_keys.QUOTATIONS, "follow_ups": plan_keys.BROADCASTS}.get(
-                f["key"])
+            gated = {"quotations": plan_keys.QUOTATIONS, "follow_ups": plan_keys.BROADCASTS,
+                     "hot_lead_alerts": plan_keys.LEAD_QUALIFICATION}.get(f["key"])
             need = cheapest_with(gated) if gated else None
             if need and need.price > chosen.price:
                 chosen = need
@@ -636,6 +931,17 @@ def to_csv(report: Mapping[str, Any]) -> str:
         ("volume", "estimated_ai_replies_per_month",
          report["volume"]["estimated_ai_replies_per_month"]),
     ]
+    lead = report.get("leads") or {}
+    if lead:
+        rows += [("leads", "hot_leads", lead["hot"]), ("leads", "warm_leads", lead["warm"]),
+                 ("leads", "hot_waited_over_1h_or_unanswered", lead["hot_waited_or_unanswered"]),
+                 ("leads", "warm_waited_over_1h_or_unanswered", lead["warm_waited_or_unanswered"]),
+                 ("leads", "hot_went_quiet_after_price", lead["hot_quiet_after_price"]),
+                 ("leads", "warm_went_quiet_after_price", lead["warm_quiet_after_price"]),
+                 ("leads", "hot_cooled_by_end", lead["hot_cooled"])]
+        for o in lead["outcomes"]:
+            rows += [("lead_outcome_hot", o["key"], o["hot"]),
+                     ("lead_outcome_warm", o["key"], o["warm"])]
     rows += [("topic_percent", t["key"], t["percent"]) for t in report["topics"]]
     rows += [("missed_by_hour", f"{h['hour']:02d}", h["missed"]) for h in report["by_hour"]]
     rows += [("missed_by_weekday", d["weekday"], d["missed"]) for d in report["by_weekday"]]

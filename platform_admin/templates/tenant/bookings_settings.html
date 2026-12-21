@@ -67,12 +67,12 @@
             {% for t in data.staff_templates %}<option value="{{ t.id }}" {{ 'selected' if chosen == t.id }}>{{ t.name }} ({{ t.status }})</option>{% endfor %}
           </select></label>
         {% endfor %}
-        {% if not data.staff_templates %}<p class="muted">You have no UTILITY templates yet. Start from the
-        staff starters on the <a href="{{ url_for('tenant_dashboard.templates', tenant_id=g.tenant_id) }}">Templates</a> page.</p>{% endif %}
+        {% if not data.staff_templates %}<p class="muted">You have no staff message templates yet. Samma
+        sets these up for you: ask Samma if you need them.</p>{% endif %}
       </fieldset>
       <button type="submit">Save settings</button>
-      <p class="muted">Times use your business timezone: {{ data.timezone }}. Which messages are sent
-      is chosen on the <a href="{{ url_for('tenant_dashboard.automations', tenant_id=g.tenant_id) }}#booking-messages">Automations</a> page.</p>
+      <p class="muted">Times use your business timezone: {{ data.timezone }}. Samma chooses and
+      manages which messages are sent for you.</p>
     </form>
   </div>
 </div>

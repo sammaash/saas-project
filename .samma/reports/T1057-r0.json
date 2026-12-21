@@ -1,0 +1,45 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1057",
+  "revision": 0,
+  "status": "completed",
+  "summary": "Hot lead alert, off by default. New per-tenant setting configuration.lead_alerts.hot_enabled (missing = off), as a checkbox 'Alert my team when a lead turns Hot' in the tenant inbox lead panel and in Bot Studio (Behaviour & rules, under the escalation settings). It is gated like lead qualification (Growth and above, PLAN_ENFORCEMENT respected); Starter sees 'Available on Growth' and cannot switch it on. With no handover contact the dashboard shows 'Add a handover contact to receive alerts'.\n\nTrigger: when the leads worker stores temperature hot and the previously stored temperature was not hot, and the setting is on, saas/lead_qualification.py queues ONE alert as a marker under the key _hot_alert inside the existing lead_profiles.facts jsonb (no migration). The decision is made under the profile row lock against the stored temperature, so worker retries and restarts cannot queue a second alert; the lead is alerted again only after it was non-hot and turns Hot again. Lost/Won stage, STOP, imported-only history and conversations already handled by a person (ai_mode not ai_active, or an open handover) are recorded as skipped and never alerted. Levels and thresholds (Hot 60, Warm 30-59, Cold <30) and the scoring are unchanged.\n\nDelivery: new platform_admin/services/lead_alerts.py, a small pump started by railway_app (only when LEAD_QUALIFICATION_ENABLED=1 and WHATSAPP_SEND_ENABLED=1, because only the web process holds WhatsApp credentials). It claims one queued alert (committed before sending, so at most once), re-checks setting/plan/Hot/blockers, and sends to handover.staff_target over the tenant's active channel using the same handover._notify text path. Text: 'Hot lead: <name> - <up to 3 reasons in plain words> - interested in: <need>. Open: <inbox link>', with the number masked like the inbox and no message text. It is an interactive message with a 'Take over' button; a definite rejection falls back to the same text as plain text; an ambiguous failure is recorded unknown and never resent. The handover path has no 24-hour template fallback, so none was added.\n\nTake over: new platform_admin/services/hot_lead_takeover.py (no lead imports, so the reply path still does not import lead code) is called from the WhatsApp webhook for button id hotlead.takeover.<conversation id>. Only the tenant's own staff numbers (last nine digits) are honoured: the AI is paused (ai_mode human, same as the inbox Take over as human) with a human_takeover control event whose metadata says 'taken over from hot lead alert', and staff get 'Done: the AI is paused on <name>. Reply to the customer from the inbox or your WhatsApp app.' Any other sender is ignored, nothing is stored for it, and the staff number never becomes a customer. The inbox chat header shows the chip 'Hot lead alert sent <time>'. Docs updated: docs/LEAD_QUALIFICATION.md and docs/HUMAN_HANDOVER.md.",
+  "changes": [
+    "saas/lead_qualification.py",
+    "platform_admin/services/lead_alerts.py",
+    "platform_admin/services/hot_lead_takeover.py",
+    "platform_admin/services/conversation_control.py",
+    "platform_admin/services/bot_config.py",
+    "platform_admin/routes/__init__.py",
+    "platform_admin/routes/tenant_dashboard.py",
+    "platform_admin/routes/studio.py",
+    "platform_admin/plan_gate.py",
+    "platform_admin/railway_app.py",
+    "platform_admin/templates/tenant/inbox.html",
+    "platform_admin/templates/tenant/_inbox_regions.html",
+    "platform_admin/templates/tenant_studio.html",
+    "tests/test_hot_lead_alert.py",
+    "tests/test_lead_qualification.py",
+    "tests/test_tenant_inbox.py",
+    "tests/test_tenant_config_partial_updates.py",
+    "docs/LEAD_QUALIFICATION.md",
+    "docs/HUMAN_HANDOVER.md"
+  ],
+  "tests": [
+    {
+      "command": "python -m pytest -q tests/test_hot_lead_alert.py tests/test_lead_qualification.py tests/test_tenant_inbox.py tests/test_tenant_config_partial_updates.py (local PostgreSQL 16, migrations + local roles + seed applied)",
+      "passed": true,
+      "summary": "233 passed, 11 subtests passed",
+      "output_tail": "233 passed, 11 subtests passed in 38.06s"
+    },
+    {
+      "command": "python -m pytest -q tests --ignore-glob='tests/test_migration_*_path.py' --ignore=tests/test_migration_0038_pg17_nonsuperuser.py (full suite, run before the two expectation updates in test_tenant_inbox.py and test_tenant_config_partial_updates.py)",
+      "passed": false,
+      "summary": "4667 passed, 22 skipped, 6 failed. 2 failures were the intended new section/route and are fixed (re-run above: pass). 4 failures are tests/test_saas_migration_runner.py cases that start their own PostgreSQL cluster with initdb, which cannot run as root in this sandbox (CalledProcessError from initdb); not related to this change and expected to run in CI.",
+      "output_tail": "FAILED tests/test_saas_migration_runner.py::VariantAForwardMigrationTests::test_a_variant_a_database_applies_0037_and_records_its_checksum\nFAILED tests/test_saas_migration_runner.py::VariantAForwardMigrationTests::test_the_variant_a_plus_0037_database_reports_no_mismatch\nFAILED tests/test_saas_migration_runner.py::VariantBLedgerRejectionTests::test_variant_b_ledger_is_rejected_before_any_pending_migration_runs\nFAILED tests/test_saas_migration_runner.py::ZeroThirtySevenGuardTests::test_0037_refuses_a_preexisting_quotation_table\n6 failed, 4667 passed, 22 skipped, 2801 subtests passed in 720.02s"
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "No migration was written or applied. The 'already alerted' state is a marker in lead_profiles.facts['_hot_alert'] (not shown as a fact); it needs migration 0068 like all of lead qualification. Skipped alerts (human handling, Lost/Won, STOP) are not retried later by design: the next alert needs a non-hot to Hot transition. Not run here, to be checked in CI/staging: tests/test_migration_*_path.py and the pg17 test (they need initdb as non-root); no real WhatsApp send was made (send functions are mocked in tests). To go live: LEAD_QUALIFICATION_ENABLED=1 and WHATSAPP_SEND_ENABLED=1 on the web process (the pump starts in railway_app), and the tenant turns the checkbox on. There is no push/in-app notification channel for tenant users in this product, so none was built; the inbox chip is the in-app signal. Take over needs Meta to deliver reply-button taps from the staff number to the business number, which requires the staff to have an open 24h window (they get one when they message or tap). The 'already_present' tenant checkbox in the inbox writes configuration directly (like the existing lead_qualification kill switch), not via the Bot Studio draft workflow."
+}

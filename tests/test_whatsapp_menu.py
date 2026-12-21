@@ -1011,15 +1011,16 @@ class WebhookMenuRouteTests(unittest.TestCase):
         self.claim.assert_not_called()
         self.send_list.assert_not_called()
 
-    def test_expired_tap_gets_an_explanation(self):
+    def test_expired_tap_gets_a_fresh_menu_with_an_explanation(self):
         expired = menu.make_action(
             "main", now=time.time() - menu.MENU_TTL_SECONDS - 120
         )
         response = self._post(self._tap_payload(expired))
         self.assertEqual(response.status_code, 200)
-        self.send_text.assert_called_once()
-        self.assertIn("expired", self.send_text.call_args.kwargs["text"].lower())
-        self.send_list.assert_not_called()
+        self.send_list.assert_called_once()
+        sent = " ".join(str(v) for v in self.send_list.call_args.kwargs.values()).lower()
+        self.assertIn("expired", sent)
+        self.send_text.assert_not_called()
 
     def test_interactive_failure_falls_back_to_text(self):
         self.send_list.side_effect = whatsapp_service.WhatsAppSendError(

@@ -1,0 +1,41 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1058",
+  "revision": 0,
+  "status": "completed",
+  "summary": "Added a lead pass to the prospect chat audit. Each customer message is scored with the live rules (lead_qualification.evaluate, HOT_AT 60 / WARM_AT 30, PRICE_WORDS), so scores match live for the same facts. Because the audit has no AI, deterministic fallback extractors were added to lead_qualification.py (needed-soon relative to the message's own date, quantity/budget, STOP wording); the live path does not call them. Per conversation the audit computes the peak score and date and the outcome after it (bought best-effort, went quiet after a price, never answered, answered slow, answered fast). The end state adds the 3-day silence penalty.\n\nThe report has a new Hot leads section (headline, the waited/unanswered and went-quiet counts, outcome table with Hot/Warm columns, up to 10 redacted examples numbered as Customer N, definitions box). It is shared by the upload report and the tenant coexistence audit, since both use the same template. Recommendations: Hot leads waiting over 1 h or unanswered add a hot lead alert / Take over feature (cheapest plan with lead_qualification, from the plan rows passed in) and feed 24/7 AI; Hot leads that went quiet after a price feed follow-ups. New CSV rows were added. No migration; nothing is stored.",
+  "changes": [
+    "saas/chat_audit.py",
+    "saas/lead_qualification.py",
+    "platform_admin/templates/prospect_audit_report.html",
+    "tests/test_chat_audit_leads.py",
+    "tests/test_lead_qualification.py",
+    "tests/test_platform_admin_prospect_audit.py",
+    "docs/CHAT_AUDIT.md",
+    "docs/LEAD_QUALIFICATION.md",
+    "docs/WHATSAPP_COEXISTENCE.md"
+  ],
+  "tests": [
+    {
+      "command": "python -m pytest tests/test_chat_audit_leads.py tests/test_chat_audit.py tests/test_lead_qualification.py tests/test_chat_export.py -q",
+      "passed": true,
+      "summary": "172 passed, 25 skipped (skips need a database)",
+      "output_tail": "........................................................................ [ 36%]\n........................................................ssssssssssssssss [ 73%]\nsssssssss............................................                    [100%]\n172 passed, 25 skipped in 2.91s\n"
+    },
+    {
+      "command": "python -m pytest tests -q (before and after my change)",
+      "passed": true,
+      "summary": "The same 137 failures/errors occur with and without the change; they all need a PostgreSQL database that this environment lacks. No new failures.",
+      "output_tail": "39 failed, 2235 passed, 2701 skipped, 98 errors (identical failing set before and after)"
+    },
+    {
+      "command": "python -m pytest tests/test_platform_admin_prospect_audit.py -q",
+      "passed": true,
+      "summary": "29 skipped: these route tests need the database, so the two assertions added there for the Hot leads section were NOT executed here. The section is rendered by a database-free jinja test in tests/test_chat_audit_leads.py.",
+      "output_tail": "29 skipped"
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "1) tests/test_lead_qualification.py: the guard listing which modules may mention lead_qualification now also allows saas/chat_audit.py (an offline, pure consumer, never in the reply path). 2) 'Bought' reuses the payment topic's M-Pesa 'Confirmed' shape plus a few order/payment-confirmed phrases; it is best-effort and labelled so. 3) 'Went quiet after a price' needs the last customer turn to ask a price and 24 h of silence before the data ends. 4) Delivery-area points need AuditSettings.areas; no page passes areas yet, so the rule is skipped and the report says so. 5) Recommendations use Hot leads only, so the committed sample answers (Starter for the salon sample) stay unchanged. 6) Weekday and 'open on Sunday' style phrases count as needed soon, which is a keyword heuristic. 7) 20k-message synthetic export analysed in about 2 s (test limit 5 s). 8) DB-backed route tests could not be run here. No migration."
+}

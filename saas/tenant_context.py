@@ -158,6 +158,20 @@ def shared_tenant_scope(
 
 
 @contextlib.contextmanager
+def outside_shared_scope() -> Iterator[None]:
+    """Make ``tenant_transaction`` calls inside this block open their OWN connection and
+    transaction even when a read-only ``shared_tenant_scope`` is active.
+
+    For the rare write a read-only request must make (T1053: storing that a chat was opened).
+    The scope's own connection stays read-only and is not touched; nothing is shared with it."""
+    token = _SHARED.set(None)
+    try:
+        yield
+    finally:
+        _SHARED.reset(token)
+
+
+@contextlib.contextmanager
 def tenant_transaction(tenant_id: str | None, url: str | None = None) -> Iterator[Any]:
     """Yield a cursor scoped to exactly one tenant. Commits on success, rolls back on error.
 

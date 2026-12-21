@@ -122,6 +122,7 @@
           {%- else %} You&rsquo;re handling this{% endif -%}
           {%- if selected.status != 'open' %} &middot; {{ selected.status|capitalize }}{% endif %}
         </p>
+        {% if chat.hot_alert_sent_at %}<span class="booking-chip hot-alert-chip" data-hot-alert-chip>Hot lead alert sent {{ fmt_time(chat.hot_alert_sent_at) }}</span>{% endif %}
         {% if upcoming_booking %}<a class="booking-chip" href="{{ url_for('tenant_dashboard.bookings_detail', tenant_id=g.tenant_id, booking_id=upcoming_booking.id) }}">Upcoming booking: {{ when(upcoming_booking.start_at) }} &middot; {{ upcoming_booking.service_name }}</a>{% endif %}
       </div>
       <div class="conv-actions">
@@ -146,6 +147,12 @@
           {{ csrf_field() }}<input type="hidden" name="value" value="{{ '0' if selected.needs_attention else '1' }}">
           <button type="submit" class="icon-text-btn{{ ' on' if selected.needs_attention }}" aria-pressed="{{ 'true' if selected.needs_attention else 'false' }}" title="{{ 'Unmark' if selected.needs_attention else 'Mark' }} needs attention">{{ icon('flag') }}<span>{{ 'Unmark' if selected.needs_attention else 'Mark' }} needs attention</span></button>
         </form>
+        {% if read_marks %}
+        <form method="post" action="{{ url_for('tenant_dashboard.inbox_mark_unread', tenant_id=g.tenant_id, conversation_id=selected.id) }}" class="inline">
+          {{ csrf_field() }}
+          <button type="submit" class="icon-text-btn" title="Show this chat as unread again, so you can come back to it">{{ icon('inbox') }}<span>Mark as unread</span></button>
+        </form>
+        {% endif %}
         {% if mode == 'ai_active' %}
         <form method="post" action="{{ url_for('tenant_dashboard.inbox_set_mode', tenant_id=g.tenant_id, conversation_id=selected.id) }}" class="inline">
           {{ csrf_field() }}<input type="hidden" name="mode" value="paused">

@@ -167,6 +167,9 @@ TENANT_SCOPED_TABLES: tuple[tuple[str, str], ...] = (
     # Migration 0065: derived newest inbound/outbound message time per conversation (backend
     # only; no DELETE grant; written only by the deferred triggers on public.messages).
     ("conversation_message_marks", "tenant_id"),
+    # Migration 0073: shared read state per conversation (backend only: select, insert, update; no
+    # DELETE; removed with its conversation by the FK cascade).
+    ("conversation_read_marks", "tenant_id"),
     # Migration 0066: monthly usage events (backend only: select + insert, no UPDATE/DELETE).
     ("tenant_usage_events", "tenant_id"),
     # Migration 0071: extra AI replies granted by a Samma admin for one month (backend only: select +
@@ -266,6 +269,8 @@ AUTHENTICATED_INACCESSIBLE_TABLES = frozenset(
         "customer_identity_merges",
         # 0065: app_backend only.
         "conversation_message_marks",
+        # 0073: app_backend only.
+        "conversation_read_marks",
         # 0066: app_backend only.
         "tenant_usage_events",
         # 0071: app_backend only.

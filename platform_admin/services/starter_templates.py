@@ -273,6 +273,37 @@ def setup(settings: Settings, tenant_id: str, user_id: str, *, source: str = "bu
     return {"results": results, "skipped_kinds": skipped}
 
 
+def ensure_kind(settings: Settings, tenant_id: str, user_id: str, kind: str, *,
+                source: str = "dashboard") -> dict[str, Any]:
+    """Make sure ONE standard template exists, is submitted to Meta and, once approved, is the
+    template of its automation (T1061: the business never sees a template screen).
+
+    Idempotent. Returns ``{"outcome", "message", "assigned"}``: outcome is ``exists`` /
+    ``submitted`` / ``failed``. Nothing is assigned over a template someone already chose.
+    """
+    if kind not in STARTER_KINDS:
+        raise ServiceError("Unknown automation.", 404)
+    if kind not in eligible_kinds(settings, tenant_id):
+        raise ServiceError("Your plan does not include this automation.", 403)
+    channel = primary_channel(settings, tenant_id)
+    if channel is None:
+        raise ServiceError("Connect a WhatsApp number first: templates belong to your WhatsApp account.", 409)
+    result = _ensure(settings, tenant_id, user_id, channel, kind, source)
+    assigned = False
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        template = _find(cursor, str(channel["id"]), starter(kind)["name"])
+        is_ours = template is not None and _is_starter(cursor, template, kind)
+    if template is not None and is_ours and state_of(template) == "approved":
+        try:
+            automations.assign_template(settings, tenant_id, None, kind, str(template["id"]),
+                                        system_source="starter_templates", only_if_unassigned=True)
+            assigned = True
+        except ServiceError:
+            assigned = False      # the automation already has a template: leave it alone
+    return {"outcome": result["outcome"], "message": result.get("message"), "assigned": assigned,
+            "template_id": str(template["id"]) if template else result.get("template_id")}
+
+
 def summary_message(outcome: dict[str, Any]) -> tuple[str, str]:
     """(flash text, flash category) for the owner or admin."""
     results = outcome["results"]

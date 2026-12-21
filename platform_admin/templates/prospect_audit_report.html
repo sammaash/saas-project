@@ -145,6 +145,38 @@
   </table>
 </section>
 
+{% set ld = report.leads %}
+<section class="card" data-leads>
+  <h2>Hot leads</h2>
+  <p class="pa-plan" data-leads-headline><strong>{{ ld.headline }}</strong></p>
+  {% if ld.hot or ld.warm %}
+  <ul data-leads-points>
+    <li>{{ ld.hot_waited_or_unanswered }} of the Hot leads waited more than 1 hour or got no reply.</li>
+    <li>{{ ld.hot_quiet_after_price }} went quiet after asking a price.</li>
+  </ul>
+  <table data-leads-outcomes>
+    <tr><th>What happened after they peaked</th><th>Hot</th><th>Warm</th></tr>
+    {% for o in ld.outcomes %}<tr data-outcome="{{ o.key }}"><td>{{ o.label }}</td><td>{{ o.hot }}</td><td>{{ o.warm }}</td></tr>{% endfor %}
+    <tr><th>Total</th><th>{{ ld.hot }}</th><th>{{ ld.warm }}</th></tr>
+  </table>
+  <h3>Examples</h3>
+  <p class="muted">Hot leads first, those who waited longest first. Customers are numbered and message text is shortened, with phone numbers, e-mail addresses and M-Pesa codes removed.</p>
+  {% for e in ld.examples %}<div class="pa-ex" data-lead-example><strong>{{ e.temperature|capitalize }} ({{ e.score }}), {{ e.peaked }}:</strong> {{ e.text }}</div>{% endfor %}
+  {% else %}<p class="muted">No customer reached Warm (score {{ ld.thresholds.warm }}) in these chats.</p>{% endif %}
+  <div class="pa-defs" data-leads-defs>
+    <h3>How a lead is scored</h3>
+    <ul>
+      <li>This is the same scoring Samma uses live for lead qualification (rules version {{ ld.rules_version }}): <strong>Hot</strong> is {{ ld.thresholds.hot }} or more, <strong>Warm</strong> is {{ ld.thresholds.warm }} to {{ ld.thresholds.hot - 1 }}, <strong>Cold</strong> is below {{ ld.thresholds.warm }}. Live, the AI reads the facts; here keyword rules read them, so treat the numbers as a guide.</li>
+      <li>Points: {% for r in ld.rules %}{{ r.label }} ({{ '%+d' % r.points }}){{ '; ' if not loop.last }}{% endfor %}.</li>
+      <li>A customer's score is worked out at each of their messages, using the message's own date. Their <strong>peak</strong> is the highest score reached; the outcome is what happened after it. Silence is only counted at the end of the data.</li>
+      <li>Answered fast = a reply within 1 hour; slow = 1 to 24 hours; never = no reply within 24 hours or before the data ends. Waits count from the first message of that customer turn.</li>
+      <li>Bought is a best-effort signal: the business's own message shows an order or payment confirmation. Sales made another way cannot be seen.</li>
+      <li><strong>Quotations cannot be seen in chat exports</strong>, so the "quotation sent" points (+15) are never added here. {% if not ld.areas_known %}The delivery-area points are skipped because no areas are known.{% endif %}</li>
+      <li>A customer who wrote STOP or asked to unsubscribe scores 0 and is never a lead.</li>
+    </ul>
+  </div>
+</section>
+
 <section class="card pa-defs">
   <h2>How these numbers are worked out</h2>
   <ul>
