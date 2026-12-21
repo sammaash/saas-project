@@ -46,6 +46,7 @@ from ..services import identity as identity_service
 from ..services import conversation_control
 from ..services import quotation_followups
 from ..services import restock as restock_service
+from ..services import hot_lead_takeover
 from ..services import response_times as response_times_service
 from ..services import booking_reminders as booking_reminders_service
 from ..services import automations as automations_service
@@ -2438,6 +2439,39 @@ def _staff_verify_turn(settings, *, channel, tenant_id: str, event: dict, code: 
     return jsonify(ok=True, staff_verify=outcome)
 
 
+def _hot_lead_takeover_turn(settings, *, channel, tenant_id: str, event: dict, conversation_id: str):
+    """Answer a "Take over" tap on a Hot lead alert: only the tenant's own staff numbers may use it.
+
+    The AI is paused on that conversation (the inbox's Take over, audited as "taken over from hot lead
+    alert") and the staff member gets one confirmation. Nothing is sent to the customer."""
+    message_id = event["message_id"]
+    try:
+        document = menu_service.load_document(settings, tenant_id)
+        if not hot_lead_takeover.is_staff_sender(document, event["customer_key"]):
+            whatsapp_service.update_event(settings, tenant_id, message_id, "ignored", "not_staff")
+            return jsonify(ok=True, ignored=True, kind=event["kind"])
+        name = hot_lead_takeover.take_over(settings, tenant_id=tenant_id,
+                                           conversation_id=conversation_id)
+    except Exception as error:  # noqa: BLE001 - fail closed: nothing was paused that we know of
+        db_errors.note(error, "persistence")
+        logger.error("Hot lead takeover failed tenant=%s error=%s", tenant_id, type(error).__name__)
+        whatsapp_service.update_event(settings, tenant_id, message_id, "failed", "hot_lead_takeover_failed")
+        return jsonify(ok=True, hot_lead_takeover="error")
+    if name is None:
+        whatsapp_service.update_event(settings, tenant_id, message_id, "ignored", "unknown_conversation")
+        return jsonify(ok=True, ignored=True, kind=event["kind"])
+    try:
+        wamid = whatsapp_service.send_text(
+            settings, phone_number_id=event["phone_number_id"], tenant_id=tenant_id,
+            credentials_ref=channel.get("credentials_ref"), recipient=event["customer_key"],
+            text=hot_lead_takeover.DONE_TEXT.format(name=name))
+    except Exception as error:  # noqa: BLE001 - the AI is already paused; the confirmation is a courtesy
+        logger.error("Hot lead takeover reply failed tenant=%s error=%s", tenant_id, type(error).__name__)
+        wamid = None
+    whatsapp_service.update_event(settings, tenant_id, message_id, "processed", response_message_id=wamid)
+    return jsonify(ok=True, hot_lead_takeover=True)
+
+
 def _send_ai_text(settings, *, channel: dict, phone_number_id: str, tenant_id: str,
                   recipient: str, text: str, menu_button: bool) -> str:
     """Send one automated AI text reply; with the Menu button setting on, as a one-button
@@ -2716,8 +2750,9 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
         restock_tap = restock_service.parse_button(action_id)
         remind_tap = booking_reminders_service.parse_button(action_id)
         booking_tap = booking_flow_service.parse_action(action_id)
+        takeover_conversation = hot_lead_takeover.parse_button(action_id)
         if (consent_action is None and restock_tap is None and remind_tap is None
-                and booking_tap is None
+                and booking_tap is None and takeover_conversation is None
                 and not action_id.startswith(menu_service.ACTION_PREFIX + ".")):
             # Not one of our menu ids (or menus are off): acknowledge and ignore, exactly
             # as an unsupported interactive message behaved before menus existed.
@@ -2742,7 +2777,7 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
                         event["phone_number_id"], event["action_type"])
             return jsonify(ok=True, ignored=True, kind=event["kind"])
         if consent_action is None and restock_tap is None and remind_tap is None \
-                and booking_tap is None:
+                and booking_tap is None and takeover_conversation is None:
             document = menu_service.load_document(settings, tenant_id)
             parsed = menu_service.parse_action(action_id)
             if not menu_service.is_enabled(document) or (
@@ -2767,6 +2802,12 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
             "message_id": event["message_id"],
             "conversation": None,
         }
+
+        if takeover_conversation is not None:
+            # A "Take over" tap on a Hot lead alert (T1057). The staff number is never stored as a
+            # customer; a tap from any other number is ignored.
+            return _hot_lead_takeover_turn(settings, channel=channel, tenant_id=tenant_id,
+                                           event=event, conversation_id=takeover_conversation)
 
         customer = None
         conversation = None
@@ -4309,7 +4350,7 @@ def tenant_profile(tenant_id):
 #: area that shows that section.
 RULES_SECTION_AREA = {
     "identity": "instructions", "persona": "instructions",
-    "rules": "behaviour", "hours": "behaviour", "logic": "behaviour",
+    "rules": "behaviour", "hours": "behaviour", "logic": "behaviour", "lead_alerts": "behaviour",
     "knowledge": "knowledge", "faq": "knowledge", "document": "knowledge",
     "menu": "channel", "api": "channel", "quotations": "channel",
 }

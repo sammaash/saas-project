@@ -398,6 +398,24 @@
       {% endcall %}
     </section>
 
+    <section class="card config-section" id="config-lead-alerts">
+      <h3>Hot lead alerts</h3>
+      {% if errors.get('lead_alerts') %}<p class="flash error">{{ errors.lead_alerts }}</p>{% endif %}
+      {% if lead_alerts_lock %}
+      <p class="muted">Available on Growth. {{ lead_alerts_lock }}</p>
+      {% else %}
+      {% call section_form('lead_alerts', 'Save lead alert setting', tenant.id, version) %}
+        <input type="hidden" name="present_lead_alerts_hot_enabled" value="1">
+        <label class="check"><input type="checkbox" name="lead_alerts_hot_enabled" value="1" {{ 'checked' if fields.lead_alerts_hot_enabled else '' }}> Alert my team when a lead turns Hot</label>
+        <p class="muted">Off by default, saved as <code>configuration.lead_alerts.hot_enabled</code> =
+        <strong>{{ 'true' if fields.lead_alerts_hot_enabled else 'false' }}</strong>. When a lead turns Hot, the human handover
+        number (or the escalation WhatsApp number) gets one short WhatsApp alert with the reasons and a
+        <em>Take over</em> button. Nothing is ever sent to the lead. Needs lead qualification to be on.</p>
+        {% if not fields.lead_alerts_has_contact %}<p class="muted"><strong>Add a handover contact to receive alerts</strong> (the human handover number under Messaging settings, or the escalation WhatsApp number above).</p>{% endif %}
+      {% endcall %}
+      {% endif %}
+    </section>
+
     <section class="card config-section" id="config-hours">
       <h3>Human hours</h3>
       {% if errors.get('hours') %}<p class="flash error">{{ errors.hours }}</p>{% endif %}
