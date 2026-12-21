@@ -203,7 +203,12 @@ class StaleTapTests(unittest.TestCase):
         self.assertIsNone(menu.booking_request(document, action_id=old))
         for forged in ("m1.book.bad id.99999999999", "nonsense", None, "m1.option.nope.1"):
             self.assertIsNone(menu.booking_request(document, action_id=forged))
-        self.assertIn("expired", menu.handle_action(self._ctx(document), old).text)
+        reply = menu.handle_action(self._ctx(document), old)
+        self.assertIn("expired", reply.text)
+        # T1051: an expired booking row gives a fresh main menu (one tap to pick again).
+        self.assertEqual(reply.kind, "list")
+        self.assertTrue(reply.sections)
+        self.assertIn("Book an appointment", reply.text)
 
     def test_a_forged_direct_book_id_never_starts_booking(self):
         for step in ("book", "my_booking"):

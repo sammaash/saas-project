@@ -921,10 +921,11 @@ def is_menu_command(text: str, document: dict[str, Any] | None = None) -> bool:
 def handle_action(
     ctx: MenuContext, action_id: Any, *, now: float | None = None
 ) -> MenuReply | None:
-    """Route an interactive tap. Unknown ids return None; expired ids explain themselves."""
+    """Route an interactive tap. Unknown ids return None; an expired id gets a fresh main menu
+    with one line saying the old option expired (never the old step, never a booking)."""
     parsed = parse_action(action_id, now=now)
     if parsed.expired:
-        return _text("That menu option has expired. Reply MENU to start again.")
+        return _expired_menu(ctx, now=now)
     if parsed.selection is None:
         return None
     if parsed.selection.step in BOOKING_STEPS:
@@ -932,6 +933,21 @@ def handle_action(
         # ``m1.option.<saved id>`` is), so it gets a fresh menu, never booking text.
         return _render_step(ctx, Selection("main", None), now=now)
     return _render_step(ctx, parsed.selection, now=now)
+
+
+EXPIRED_MENU_LINE = "That option has expired, so here is the menu again."
+
+
+def _expired_menu(ctx: MenuContext, *, now: float | None) -> MenuReply:
+    """A fresh main menu for an expired tap: the customer can pick again in one tap."""
+    reply = _render_step(ctx, Selection("main", None), now=now)
+    if reply is None:
+        return _text(f"{EXPIRED_MENU_LINE} Reply MENU to see it.")
+    return dataclasses.replace(
+        reply,
+        text=f"{EXPIRED_MENU_LINE}\n\n{reply.text}",
+        body=f"{EXPIRED_MENU_LINE}\n\n{reply.body}"[:1024] if reply.body else reply.body,
+    )
 
 
 def _render_option(
