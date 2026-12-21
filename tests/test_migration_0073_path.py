@@ -1,12 +1,21 @@
-"""Migration 0073 (WhatsApp catalogue sync, T1055) on the production (Supabase) role model, through the REAL runner.
+"""Migration 0073 (conversation read marks) on the production (Supabase) role model, through the REAL
+runner.
 
-  C01 clean apply: both tables exist with forced RLS, one app_backend policy each, the documented grants
+A throwaway cluster (``tests/pg_role_emulation.py``) with a NON-superuser ``postgres`` operator is
+migrated 0001-0072 + local + seed by the real runner; every case works on a fresh copy and applies 0073.
+
+  C01 clean apply as the non-superuser: the table starts EMPTY (no backfill), has the documented
+      columns, is RLS enabled AND forced with the tenant policy, app_backend holds select/insert/update
+      only and no exposed role holds anything; the ledger records the checksum
   C02 re-application is a runner no-op
-  C03 additive: no existing table, column, policy or grant changes
-  C04 a failure injected after the tables are created rolls everything back
-  C05 tenant isolation: app_backend sees only its own tenant's rows and cannot write another tenant's
-  C06 a channel of another tenant cannot be linked (composite FK) and deleting a channel cascades
-  C07 without tenant_channels the migration fails closed
+  C03 additive: no existing message or conversation row, policy, grant or function changes, and no
+      trigger is added to any table
+  C04 a failure injected after the table is created rolls everything back
+  C05 behaviour as the application role under RLS: only for the tenant of the transaction, another
+      tenant neither sees, forges nor updates a row, the backend cannot delete, the upsert is
+      forward-only, and a row goes with its conversation
+  C06 the documented rollback removes the table and nothing else, and the application's own
+      statements keep working without it
 
 Runs on PostgreSQL 16, 17 and 18 (a missing server binary skips locally and fails when
 SAAS_REQUIRE_PG<major>_REGRESSION=1, as in CI).
@@ -28,12 +37,23 @@ from db import run_migrations as runner  # noqa: E402  (the real migration runne
 from pg_role_emulation import BOOTSTRAP, OPERATOR, SupabaseRoleCluster  # noqa: E402
 
 MIGRATIONS_DIR = REPO / "db" / "migrations"
-NAME = "0073_whatsapp_catalogue_sync.sql"
+NAME = "0073_conversation_read_marks.sql"
 TEXT = (MIGRATIONS_DIR / NAME).read_text(encoding="utf-8")
 TEMPLATE = "m73_pre"
 INJECTED = "do $inj$ begin raise exception 'INJECTED 0073 FAILURE'; end $inj$;"
-NEW_TABLES = ("whatsapp_catalogue_links", "whatsapp_catalogue_items")
-T1, T2 = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+TABLE = "public.conversation_read_marks"
+ROLLBACK = ("drop table public.conversation_read_marks",)
+OTHER_FUNCTIONS = ("select p.proname, md5(p.prosrc), p.prosecdef, p.proowner::regrole::text "
+                   "from pg_proc p where p.pronamespace = 'app'::regnamespace order by 1, 2")
+OTHER_TRIGGERS = ("select tgrelid::regclass::text, tgname from pg_trigger where not tgisinternal "
+                  "order by 1, 2")
+OTHER_POLICIES = ("select tablename, policyname, cmd, roles::text, qual, with_check from pg_policies "
+                  "where schemaname = 'public' and tablename <> 'conversation_read_marks' order by 1, 2")
+OTHER_GRANTS = ("select table_name, grantee, privilege_type from information_schema.role_table_grants "
+                "where table_schema = 'public' and table_name <> 'conversation_read_marks' order by 1, 2, 3")
+MINUTES = ("select conversation_id::text, "
+           "(extract(epoch from last_read_at - timestamptz '2026-01-01') / 60)::int "
+           f"from {TABLE} order by 1")
 
 
 def _inject(after: str) -> str:
@@ -68,10 +88,10 @@ class _Migration0073PathTests:
 
     # ------------------------------------------------------------------ helpers
     @classmethod
-    def _dir(cls, text: str | None, include: bool = True, skip: str | None = None) -> Path:
+    def _dir(cls, text: str | None, include: bool = True) -> Path:
         d = Path(tempfile.mkdtemp(dir=cls.workdir))
         for p in sorted(MIGRATIONS_DIR.glob("*.sql")):
-            if p.name < NAME and p.name != skip:
+            if p.name < NAME:
                 shutil.copyfile(p, d / p.name)
         if include:
             (d / NAME).write_text(text if text is not None else TEXT, encoding="utf-8", newline="")
@@ -90,12 +110,12 @@ class _Migration0073PathTests:
         with self.cluster.connect(BOOTSTRAP, "postgres", autocommit=True) as c:
             c.execute(f"drop database if exists {db} with (force)")
 
-    def _install(self, db: str, text: str | None = None, user: str = OPERATOR):
+    def _install(self, db: str, text: str | None = None):
         import psycopg  # noqa: PLC0415
 
         d = self._dir(text)
-        with self.cluster.connect(user, db) as c:
-            granted = runner.ensure_provisioner_access(c) if user == OPERATOR else False
+        with self.cluster.connect(OPERATOR, db) as c:
+            granted = runner.ensure_provisioner_access(c)
             try:
                 return None, None, runner.apply_migrations(c, d)
             except psycopg.Error as e:
@@ -109,118 +129,171 @@ class _Migration0073PathTests:
         with self.cluster.connect(BOOTSTRAP, db, autocommit=True) as c:
             return [tuple(r) for r in c.execute(sql, params or None).fetchall()]
 
-    def _snapshot(self, db: str) -> dict:
-        skip = list(NEW_TABLES)
-        return {
-            "policies": self._q(db, "select tablename, policyname, cmd, roles::text, qual, with_check from "
-                                    "pg_policies where tablename <> all(%s) order by 1, 2", (skip,)),
-            "columns": self._q(db, "select table_name, column_name, data_type from information_schema.columns "
-                                   "where table_schema = 'public' and table_name <> all(%s) order by 1, 2",
-                               (skip,)),
-            "grants": self._q(db, "select table_name, grantee, privilege_type from "
-                                  "information_schema.role_table_grants where table_schema = 'public' and "
-                                  "table_name <> all(%s) order by 1, 2, 3", (skip,)),
-        }
+    def _exists(self, db: str) -> bool:
+        return self._q(db, "select to_regclass(%s) is not null", (TABLE,)) == [(True,)]
+
+    def _tenants(self, db: str) -> list[tuple[str, str]]:
+        rows = self._q(db, "select t.id::text, (select c.id::text from public.tenant_channels c "
+                           "where c.tenant_id = t.id order by c.id limit 1) from public.tenants t "
+                           "order by t.id")
+        rows = [r for r in rows if r[1] is not None]
+        self.assertGreaterEqual(len(rows), 2)
+        return rows[:2]
+
+    def _conversation(self, db: str, tenant: str, channel: str, label: str) -> str:
+        with self.cluster.connect(BOOTSTRAP, db, autocommit=True) as c:
+            customer = c.execute(
+                "insert into public.customers (tenant_id, wa_id, name) values (%s, %s, 'Read Test') "
+                "returning id", (tenant, f"2547000730{label}")).fetchone()[0]
+            return str(c.execute(
+                "insert into public.conversations (tenant_id, customer_id, channel_id, status) "
+                "values (%s, %s, %s, 'open') returning id", (tenant, customer, channel)).fetchone()[0])
+
+    def _backend(self, db: str, tenant: str | None):
+        c = self.cluster.connect(BOOTSTRAP, db)
+        c.execute("set local role app_backend")
+        if tenant:
+            c.execute("select set_config('app.tenant_id', %s, true)", (tenant,))
+        return c
+
+    UPSERT = ("insert into public.conversation_read_marks as r "
+              "(tenant_id, conversation_id, last_read_at, last_read_by) "
+              "values (%s, %s, timestamptz '2026-01-01' + %s * interval '1 minute', %s) "
+              "on conflict (tenant_id, conversation_id) do update "
+              "set last_read_at = excluded.last_read_at, updated_at = now() "
+              "where excluded.last_read_at > r.last_read_at")
+
+    def _fixture(self, db: str):
+        (t1, ch1), (t2, ch2) = self._tenants(db)
+        a = self._conversation(db, t1, ch1, "01")
+        b = self._conversation(db, t2, ch2, "02")
+        return (t1, ch1), (t2, ch2), a, b
 
     # ------------------------------------------------------------------ cases
-    def _installed(self) -> str:
+    def test_c01_clean_apply_starts_empty_and_is_locked_down(self):
         db = self._fresh_db()
+        self._fixture(db)
+        self.assertFalse(self._exists(db))
         err, state, ran = self._install(db)
         self.assertIsNone(err, (err, state))
         self.assertEqual(ran, [NAME])
-        return db
-
-    def _channels(self, db: str) -> tuple[str, str]:
-        rows = dict(self._q(db, "select tenant_id::text, id::text from public.tenant_channels "
-                                "where tenant_id in (%s, %s)", (T1, T2)))
-        return rows[T1], rows[T2]
-
-    def test_c01_clean_apply(self):
-        db = self._installed()
-        for table in ("whatsapp_catalogue_links", "whatsapp_catalogue_items"):
-            self.assertEqual(self._q(db, "select relrowsecurity, relforcerowsecurity from pg_class "
-                                         "where oid = %s::regclass", (f"public.{table}",)), [(True, True)])
-            self.assertEqual(self._q(db, "select policyname, roles::text from pg_policies where tablename = %s",
-                                     (table,)), [(f"{table}_backend_all", "{app_backend}")])
-        grants = dict(((t, p) for t, p in self._q(
-            db, "select table_name, privilege_type from information_schema.role_table_grants "
-                "where grantee = 'app_backend' and table_name like 'whatsapp_catalogue_%'")))
-        self.assertEqual(sorted(self._q(db, "select table_name, privilege_type from information_schema.role_table_grants "
-                                            "where grantee = 'app_backend' and table_name like 'whatsapp_catalogue_%' order by 1, 2")),
-                         [("whatsapp_catalogue_items", "INSERT"), ("whatsapp_catalogue_items", "SELECT"),
-                          ("whatsapp_catalogue_items", "UPDATE"), ("whatsapp_catalogue_links", "DELETE"),
-                          ("whatsapp_catalogue_links", "INSERT"), ("whatsapp_catalogue_links", "SELECT"),
-                          ("whatsapp_catalogue_links", "UPDATE")])
-        self.assertEqual(self._q(db, "select count(*) from information_schema.role_table_grants where "
-                                     "table_name like 'whatsapp_catalogue_%' and grantee in "
-                                     "('anon', 'authenticated', 'public')"), [(0,)])
+        self.assertEqual(self._q(db, f"select count(*) from {TABLE}"), [(0,)])      # no backfill
+        self.assertEqual(
+            self._q(db, "select column_name, data_type, is_nullable from information_schema.columns "
+                        "where table_schema = 'public' and table_name = 'conversation_read_marks' "
+                        "order by ordinal_position"),
+            [("tenant_id", "uuid", "NO"), ("conversation_id", "uuid", "NO"),
+             ("last_read_at", "timestamp with time zone", "NO"), ("last_read_by", "uuid", "YES"),
+             ("updated_at", "timestamp with time zone", "NO")])
+        self.assertEqual(self._q(db, "select relrowsecurity, relforcerowsecurity from pg_class "
+                                     "where oid = %s::regclass", (TABLE,)), [(True, True)])
+        self.assertEqual(
+            self._q(db, "select policyname, cmd, roles::text, qual, with_check from pg_policies "
+                        "where schemaname = 'public' and tablename = 'conversation_read_marks'"),
+            [("conversation_read_marks_backend_all", "ALL", "{app_backend}",
+              "(tenant_id = app.current_tenant_id())", "(tenant_id = app.current_tenant_id())")])
+        grants = self._q(db, "select grantee, privilege_type from information_schema.role_table_grants "
+                             "where table_schema = 'public' and table_name = 'conversation_read_marks' "
+                             "and grantee <> %s order by 1, 2", (OPERATOR,))
+        self.assertEqual([g for g in grants if g[0] == "app_backend"],
+                         [("app_backend", "INSERT"), ("app_backend", "SELECT"), ("app_backend", "UPDATE")])
+        self.assertEqual([g for g in grants if g[0] in ("PUBLIC", "public", "anon", "authenticated",
+                                                        "service_role")], [])
+        self.assertEqual(
+            self._q(db, "select confdeltype from pg_constraint where conname = "
+                        "'conversation_read_marks_conversation_fkey'"), [("c",)])   # on delete cascade
         self.assertEqual(dict(self._q(db, "select version, checksum from public.saas_schema_migrations "
                                           "where version = %s", (NAME,))), {NAME: runner._checksum(TEXT)})
 
     def test_c02_reapplication_is_a_noop(self):
-        db = self._installed()
+        db = self._fresh_db()
+        self.assertIsNone(self._install(db)[0])
         err, _, ran = self._install(db)
         self.assertEqual((err, ran), (None, []))
 
-    def test_c03_nothing_existing_is_removed_or_changed(self):
+    def test_c03_additive_nothing_existing_changes(self):
         db = self._fresh_db()
-        before = self._snapshot(db)
+        self._fixture(db)
+        rows = ("select (select md5(string_agg(m::text, '|' order by id)) from public.messages m), "
+                "(select md5(string_agg(c::text, '|' order by id)) from public.conversations c), "
+                "(select count(*) from public.customers)")
+        snapshot = lambda: tuple(self._q(db, q) for q in (  # noqa: E731
+            rows, OTHER_POLICIES, OTHER_GRANTS, OTHER_FUNCTIONS, OTHER_TRIGGERS))
+        before = snapshot()
         self.assertIsNone(self._install(db)[0])
-        self.assertEqual(self._snapshot(db), before)
+        self.assertEqual(snapshot(), before)
 
     def test_c04_failure_rolls_everything_back(self):
         db = self._fresh_db()
-        err, _, ran = self._install(db, _inject("create trigger whatsapp_catalogue_links_set_updated_at\n"
-                                                 "  before update on public.whatsapp_catalogue_links\n"
-                                                 "  for each row execute function app.set_updated_at();"))
+        err, _, ran = self._install(db, _inject("alter table public.conversation_read_marks force row level security;"))
         self.assertIn("INJECTED", err)
         self.assertEqual(ran, [])
-        self.assertEqual(self._q(db, "select to_regclass('public.whatsapp_catalogue_links')"), [(None,)])
-        self.assertEqual(self._q(db, "select to_regclass('public.whatsapp_catalogue_items')"), [(None,)])
+        self.assertFalse(self._exists(db))
+        self.assertEqual(self._q(db, "select count(*) from public.saas_schema_migrations where version = %s",
+                                 (NAME,)), [(0,)])
 
-    def test_c05_tenant_isolation_and_cross_tenant_channel(self):
+    def test_c05_behaviour_as_the_application_role_under_rls(self):
         import psycopg  # noqa: PLC0415
 
-        db = self._installed()
-        ch1, ch2 = self._channels(db)
-        with self.cluster.connect(BOOTSTRAP, db, autocommit=True) as c:
-            c.execute("insert into public.whatsapp_catalogue_links (tenant_id, channel_id, catalog_id) values (%s, %s, '5550000000001')",
-                      (T1, ch1))
-            c.execute("insert into public.whatsapp_catalogue_links (tenant_id, channel_id, catalog_id) values (%s, %s, '5550000000002')",
-                      (T2, ch2))
-            # a foreign channel under this tenant is refused by the composite FK
-            with self.assertRaises(psycopg.errors.ForeignKeyViolation):
-                c.execute("insert into public.whatsapp_catalogue_links (tenant_id, channel_id, catalog_id) values (%s, %s, '5550000000003')",
-                          (T1, ch2))
-            with self.assertRaises(psycopg.errors.CheckViolation):
-                c.execute("update public.whatsapp_catalogue_links set catalog_id = 'abc' where tenant_id = %s", (T1,))
-        with self.cluster.connect(BOOTSTRAP, db) as c:
-            c.execute("set local role app_backend")
-            c.execute("select set_config('app.tenant_id', %s, true)", (T1,))
-            self.assertEqual(c.execute("select tenant_id::text from public.whatsapp_catalogue_links").fetchall(), [(T1,)])
-            self.assertEqual(c.execute("update public.whatsapp_catalogue_links set send_enabled = true "
-                                       "where tenant_id = %s", (T2,)).rowcount, 0)
+        db = self._fresh_db()
+        (t1, _ch1), (t2, _ch2), a, b = self._fixture(db)
+        self.assertIsNone(self._install(db)[0])
+        user = "aaaaaaaa-0000-4000-8000-0000000000aa"
+
+        with self._backend(db, t1) as conn:                                  # own tenant: written
+            conn.execute(self.UPSERT, (t1, a, 10, user))
+            conn.commit()
+        self.assertEqual(dict(self._q(db, MINUTES)), {a: 10})
+        with self._backend(db, t1) as conn:                                  # forward only
+            conn.execute(self.UPSERT, (t1, a, 4, user))
+            conn.commit()
+            conn.execute(self.UPSERT, (t1, a, 12, user))
+            conn.commit()
+            conn.execute(self.UPSERT, (t1, a, 12, user))                      # idempotent
+            conn.commit()
+        self.assertEqual(dict(self._q(db, MINUTES)), {a: 12})
+        with self._backend(db, t2) as conn:                                   # other tenant
+            self.assertEqual(conn.execute(f"select count(*) from {TABLE}").fetchone()[0], 0)
+            with self.assertRaises(psycopg.errors.InsufficientPrivilege):     # cannot forge ...
+                conn.execute(self.UPSERT, (t1, a, 99, user))
+            conn.rollback()
+        with self._backend(db, t2) as conn:                                   # ... nor change
+            self.assertEqual(conn.execute(
+                f"update {TABLE} set last_read_at = now() where conversation_id = %s", (a,)).rowcount, 0)
+            conn.rollback()
+        with self._backend(db, t1) as conn:                                   # another tenant's chat:
+            with self.assertRaises(psycopg.errors.ForeignKeyViolation):       # the composite FK refuses
+                conn.execute(self.UPSERT, (t1, b, 1, user))
+            conn.rollback()
+        with self._backend(db, None) as conn:                                 # no context: nothing
+            self.assertEqual(conn.execute(f"select count(*) from {TABLE}").fetchone()[0], 0)
+            conn.rollback()
+        with self._backend(db, t1) as conn:
+            self.assertEqual(conn.execute(
+                "select has_table_privilege(%s, 'delete'), has_table_privilege(%s, 'truncate')",
+                (TABLE, TABLE)).fetchone(), (False, False))
             with self.assertRaises(psycopg.errors.InsufficientPrivilege):
-                c.execute("delete from public.whatsapp_catalogue_items")
-            c.rollback()
-        with self.cluster.connect(BOOTSTRAP, db, autocommit=True) as c:
-            c.execute("delete from public.tenant_channels where id = %s", (ch1,))
-            self.assertEqual(c.execute("select count(*) from public.whatsapp_catalogue_links where tenant_id = %s",
-                                       (T1,)).fetchone(), (0,))
+                conn.execute(f"delete from {TABLE}")
+            conn.rollback()
+        with self.cluster.connect(BOOTSTRAP, db, autocommit=True) as c:       # goes with its chat
+            c.execute("delete from public.conversations where id = %s", (a,))
+        self.assertEqual(self._q(db, MINUTES), [])
 
-    def test_c06_application_runs_with_the_migration_absent(self):
-        """Before 0073 the sync code reads 'table missing' as 'not linked' (see the unit tests); the
-        migration itself is applied after everything else and nothing earlier depends on it."""
+    def test_c06_the_documented_rollback_removes_only_the_table(self):
         db = self._fresh_db()
-        self.assertEqual(self._q(db, "select to_regclass('public.whatsapp_catalogue_links')"), [(None,)])
-
-    def test_c07_without_tenant_channels_the_migration_fails_closed(self):
-        db = self._fresh_db()
-        with self.cluster.connect(BOOTSTRAP, db, autocommit=True) as c:
-            c.execute("drop table public.tenant_channels cascade")
-        err, state, ran = self._install(db)
-        self.assertIn("0073", err or "")
-        self.assertEqual(ran, [])
+        self._fixture(db)
+        self.assertIsNone(self._install(db)[0])
+        with self.cluster.connect(OPERATOR, db) as c:
+            for statement in ROLLBACK:
+                c.execute(statement)
+        self.assertFalse(self._exists(db))
+        self.assertEqual(self._q(db, "select count(*) from pg_policies where tablename = "
+                                     "'conversation_read_marks'"), [(0,)])
+        # the application's inbox statements still run (they use today's rule without the table)
+        from platform_admin.services import customers  # noqa: PLC0415
+        counts = customers._inbox_counts_sql("", use_marks=False, use_read=False)
+        self.assertNotIn("conversation_read_marks", counts)
+        self.assertEqual(len(self._q(db, "select count(*) from public.conversations")), 1)
 
 
 class Migration0073PathPg16Tests(_Migration0073PathTests, unittest.TestCase):

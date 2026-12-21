@@ -7,7 +7,7 @@ same order / quotation records the rest of Samma uses.
 
 Safety properties (each is tested):
 
-* Off by default. No row in ``whatsapp_catalogue_links`` (or migration 0073 absent) means every
+* Off by default. No row in ``whatsapp_catalogue_links`` (or migration 0075 absent) means every
   function here answers "not linked" and nothing about today's behaviour changes.
 * Tenant isolation: every query runs in ``tenant_transaction`` for one tenant; the link and item
   tables have forced RLS.
@@ -102,7 +102,7 @@ def _row(cursor: Any, row: tuple[Any, ...]) -> dict[str, Any]:
 
 # ----------------------------------------------------------------------------- link state
 def get_link(settings: Settings, tenant_id: str, channel_id: str | None) -> dict[str, Any] | None:
-    """The linked catalogue of one channel, or None (also when migration 0073 is not applied)."""
+    """The linked catalogue of one channel, or None (also when migration 0075 is not applied)."""
     if not channel_id:
         return None
     try:

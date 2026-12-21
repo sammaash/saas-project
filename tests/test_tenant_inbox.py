@@ -319,6 +319,8 @@ class PrototypeSafetyTests(_InboxTestCase):
             {
                 "/t/<uuid:tenant_id>/inbox/<uuid:conversation_id>/mode",
                 "/t/<uuid:tenant_id>/inbox/<uuid:conversation_id>/attention",
+                # T1053 (0073): "Mark as unread". Writes one tenant-scoped read mark; sends nothing.
+                "/t/<uuid:tenant_id>/inbox/<uuid:conversation_id>/unread",
                 "/t/<uuid:tenant_id>/inbox/<uuid:conversation_id>/reply",
                 # Message templates (0055): record consent; send an approved template
                 # (through the same dispatch boundary as a staff reply).

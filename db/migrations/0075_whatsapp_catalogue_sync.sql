@@ -1,10 +1,10 @@
 -- ============================================================================
--- 0073 -- WhatsApp (Meta) catalogue sync: link per channel, retailer id and sync result per variant (T1055)
+-- 0075 -- WhatsApp (Meta) catalogue sync: link per channel, retailer id and sync result per variant (T1055)
 -- ============================================================================
 -- NOT applied by the change that adds it: ships only after owner approval, with the backup-first
 -- apply package. The application runs with this migration ABSENT: every catalogue-sync code path
 -- treats "table missing" as "no catalogue linked", so tenants see exactly today's behaviour.
--- (T1054's expected 0075 was not free: the next free number on this base is 0073.)
+-- (Numbered 0075: 0073 went to T1053's read marks and 0074 to T1054's template media.)
 --
 -- Additive only. Two new tables, no change to an existing table, column, policy or grant:
 --   public.whatsapp_catalogue_links  one row per tenant channel that has chosen a Meta catalogue:
@@ -35,7 +35,7 @@ begin
   if pg_catalog.to_regclass('public.tenant_channels') is null
      or pg_catalog.to_regclass('public.product_variants') is null then
     raise exception using errcode = '55000',
-      message = '0073 pre-check: tenant_channels (0004) and product_variants (0017) must exist first';
+      message = '0075 pre-check: tenant_channels (0004) and product_variants (0017) must exist first';
   end if;
 end
 $$;

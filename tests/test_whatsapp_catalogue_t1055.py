@@ -379,7 +379,7 @@ class OffByDefaultTests(unittest.TestCase):
         self.assertNotIn("j10_catalogue_sync", worker_config.EXCLUSIVE_JOBS)
 
     def test_no_secret_columns_in_the_new_tables(self):
-        sql = (Path(__file__).resolve().parent.parent / "db/migrations/0073_whatsapp_catalogue_sync.sql").read_text()
+        sql = (Path(__file__).resolve().parent.parent / "db/migrations/0075_whatsapp_catalogue_sync.sql").read_text()
         body = "\n".join(line for line in sql.splitlines() if not line.lstrip().startswith("--"))
         self.assertNotRegex(body.lower(), r"(token|secret|password|ciphertext)\w*\s+(text|bytea)")
 

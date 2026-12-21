@@ -240,7 +240,7 @@ class WorkerLoop:
 
     def _run_catalogue_sync(self, tenant_id: str) -> None:
         """J10 (T1055): push this tenant's catalogue to its linked Meta catalogue. Debounced to one
-        look per minute per tenant; does nothing for a tenant with no link (or before migration 0073)."""
+        look per minute per tenant; does nothing for a tenant with no link (or before migration 0075)."""
         import os  # noqa: PLC0415
         from types import SimpleNamespace  # noqa: PLC0415
 

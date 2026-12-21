@@ -73,7 +73,7 @@ or out of stock, photo, link if the product has one, category. The **retailer id
 
 ## Technical notes
 
-* Migration `0073_whatsapp_catalogue_sync.sql` (written, not applied; the app works without it): tables
+* Migration `0075_whatsapp_catalogue_sync.sql` (written, not applied; the app works without it): tables
   `whatsapp_catalogue_links` and `whatsapp_catalogue_items`, forced RLS, no token columns (tokens stay in
   the channel credential vault).
 * Worker job `j10_catalogue_sync` (add it to the worker's job list; no new service).
