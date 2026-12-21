@@ -26,6 +26,7 @@
         {% for key, label in card.choices %}<option value="{{ key }}" {{ 'selected' if card.first == key }}>{{ label }}</option>{% endfor %}
       </select>
     </label>
+    <p class="muted">Choose 2 times and Samma sends the first follow-up as above, then a second one about 2 days later.</p>
     {% endif %}
     <button type="submit">Save</button>
   </form>

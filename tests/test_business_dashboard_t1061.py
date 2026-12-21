@@ -207,6 +207,14 @@ class AdminKeepsEverythingTests(_TenantAppTestCase):
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.headers["Location"], f"/tenants/{TENANT_A}/msg/automations")
 
+    def test_admin_post_mirrors_are_csrf_protected(self):
+        with patch("platform_admin.services.automations.save_settings") as save:
+            response = self.client.post(
+                f"/tenants/{TENANT_A}/msg/automations/quotation_followup/settings",
+                data={"enabled": "1", "first_delay_hours": "3"})
+        self.assertEqual(response.status_code, 400)
+        save.assert_not_called()
+
     def test_a_business_session_cannot_use_the_admin_copies(self):
         with self.client.session_transaction() as session:
             for key in ("user_id", "email", "exp"):

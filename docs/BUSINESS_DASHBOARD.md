@@ -34,6 +34,13 @@ few hours)*, *Sending*, *Sent to N*, *Not approved by WhatsApp: reason - edit an
 A promotion is a `broadcasts` row whose `audience` JSON carries a `promotion` marker (no migration).
 It stays a draft while WhatsApp reviews the template and is confirmed through `broadcasts.confirm`
 when the template is approved (the Meta template webhook, or the next time the owner opens the page).
+Operational note for support: there is no scheduled retry. If a template-approval webhook is missed
+and the owner never reopens the page, an approved promotion stays waiting until the page is opened
+or the template is re-synced.
+
+Admin mirrors under `/tenants/<id>/msg/...` run the original view functions behind `admin_required`
+only. The tenant-membership check is intentionally bypassed (the admin acts for the business);
+CSRF is enforced globally by `csrf.protect` and is covered by a test.
 
 ### Quotation follow-ups
 One card on the Quotations page, reading and writing the same `quotation_followup` automation row:
