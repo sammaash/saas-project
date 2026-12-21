@@ -69,6 +69,8 @@ from ..services import quotations as quotation_service
 from ..services import audit_export as audit_export_service
 from ..services import tenant_config
 from ..services import tenants as tenant_service
+from ..services import ai_photos
+from ..services import product_images
 from ..services import whatsapp as whatsapp_service
 from ..services.validation import ServiceError
 from saas import db_errors
@@ -84,6 +86,73 @@ whatsapp_bp = Blueprint("whatsapp", __name__)
 
 GENERIC_LOGIN_ERROR = "Invalid email or password."
 logger = logging.getLogger("platform_admin.playground")
+
+
+def _send_ai_reply(settings, *, channel: dict, phone_number_id: str, tenant_id: str,
+                   recipient: str, text: str, image_url: str | None = None,
+                   menu_button: bool = False, staff_button: bool = False) -> str:
+    """The AI's reply as text (with the T1052 Menu button when ``menu_button``), or as a picture
+    with the reply as its caption when a grounded product photo applies. A picture Meta definitely refuses falls back to the same text in the
+    same turn; an ambiguous outcome is raised, never resent. Logs name only the image's host."""
+    common = dict(phone_number_id=phone_number_id, tenant_id=tenant_id,
+                  credentials_ref=channel.get("credentials_ref"), recipient=recipient)
+    if image_url and not staff_button:  # a T1056 staff offer needs its button, so no photo
+        try:
+            return whatsapp_service.send_image(settings, image_url=image_url, caption=text, **common)
+        except whatsapp_service.WhatsAppSendError as error:
+            if error.ambiguous:
+                raise
+            logger.warning("AI product photo refused; sending text tenant=%s host=%s code=%s",
+                           tenant_id, product_images.url_host(image_url),
+                           error.provider_code or error.http_status)
+        except (ServiceError, ValueError) as error:
+            logger.warning("AI product photo unavailable; sending text tenant=%s host=%s error=%s",
+                           tenant_id, product_images.url_host(image_url), type(error).__name__)
+    return _send_ai_text(settings, channel=channel, phone_number_id=phone_number_id,
+                         tenant_id=tenant_id, recipient=recipient, text=text,
+                         menu_button=menu_button, staff_button=staff_button)
+
+
+def _send_menu_image(settings, channel: dict, phone_number_id: str, tenant_id: str,
+                     recipient: str, reply: "menu_service.MenuReply", body: str):
+    """Send a button reply with the product photo in its header.
+
+    Returns the send result, or ``None`` when the picture was definitely refused so the caller
+    falls back in the same turn. An ambiguous outcome (timeout, 5xx) is never retried: the
+    message may already be delivered. Logs name only the image's host, never the link.
+    """
+    host = product_images.url_host(reply.image_url)
+    try:
+        wamid = whatsapp_service.send_buttons(
+            settings,
+            phone_number_id=phone_number_id,
+            tenant_id=tenant_id,
+            credentials_ref=channel.get("credentials_ref"),
+            recipient=recipient,
+            body=body,
+            buttons=list(reply.buttons),
+            header=reply.header,
+            footer=reply.footer,
+            header_image_url=reply.image_url,
+        )
+        return menu_service.MenuSendResult("sent", wamid=wamid)
+    except whatsapp_service.WhatsAppSendError as error:
+        if error.ambiguous:
+            logger.warning("Ambiguous product-photo send; not resending tenant=%s code=%s",
+                           tenant_id, error.provider_code or error.http_status)
+            return menu_service.MenuSendResult(
+                "uncertain", error_code=error.provider_code or "ambiguous_send",
+                error_message=(error.provider_message or "WhatsApp outcome unknown")[:500])
+        logger.warning("Product photo refused; sending without it tenant=%s host=%s code=%s",
+                       tenant_id, host, error.provider_code or error.http_status)
+    except (ServiceError, ValueError) as error:
+        logger.warning("Product photo unavailable; sending without it tenant=%s host=%s error=%s",
+                       tenant_id, host, type(error).__name__)
+    except Exception as error:  # noqa: BLE001 - outcome unknown; never resend
+        logger.exception("Unexpected product-photo send failure tenant=%s host=%s", tenant_id, host)
+        return menu_service.MenuSendResult("uncertain", error_code="menu_send_exception",
+                                           error_message=type(error).__name__)
+    return None
 
 
 def _send_menu_reply(
@@ -110,6 +179,14 @@ def _send_menu_reply(
         if sent.outcome != "sent":
             return sent
     body = reply.body or reply.text
+    if reply.kind == "buttons" and reply.image_url and len(body) <= 1024:
+        with_image = _send_menu_image(settings, channel, phone_number_id, tenant_id, recipient,
+                                      reply, body)
+        if with_image is not None:
+            return with_image
+        # Meta (or our builder) refused the picture: carry on exactly as before photos
+        # existed, in the same turn (the same buttons without the image, then text).
+        reply = dataclasses.replace(reply, image_url=None)
     interactive = reply.kind in ("list", "buttons") and len(body) <= 1024
     if interactive:
         try:
@@ -2373,6 +2450,35 @@ def _booking_tap_turn(
         customer_key=customer_key, message_id=message_id, notice=mode != "ai_active")
 
 
+def _promo_book_turn(
+    settings, *, tenant_id: str, channel: dict, channel_id: str, phone_number_id: str,
+    conversation: dict | None, customer: dict | None, customer_key: str, message_id: str,
+    document: dict | None,
+):
+    """A promotion's "Book" button: start the booking flow, as if the customer asked to book.
+    Returns the response, or None when bookings are off or the flow does not start (the caller
+    then sends the main menu)."""
+    configuration = (document or {}).get("configuration")
+    if not conversation or not booking_flow_service.enabled(configuration):
+        return None
+    try:
+        ctx = _booking_context(settings, tenant_id=tenant_id, conversation=conversation,
+                               customer_key=customer_key, message_id=message_id,
+                               document=document or {})
+        step = booking_flow_service.handle_text(ctx, "I would like to book an appointment")
+    except Exception as error:  # noqa: BLE001 - the customer still gets the main menu
+        db_errors.note(error, "persistence")
+        logger.error("Promotion booking start failed tenant=%s error=%s", tenant_id,
+                     type(error).__name__)
+        return None
+    if step is None or step.kind == "staff":
+        return None
+    return _send_booking_step(
+        settings, step, tenant_id=tenant_id, channel=channel, channel_id=channel_id,
+        phone_number_id=phone_number_id, conversation=conversation, customer=customer,
+        customer_key=customer_key, message_id=message_id, notice=False)
+
+
 QUOTATION_OPEN_BOOKING_TEXT = (
     "We're still working on your quotation request. Please finish that first, or talk "
     "to staff."
@@ -2915,13 +3021,15 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
         restock_tap = restock_service.parse_button(action_id)
         remind_tap = booking_reminders_service.parse_button(action_id)
         booking_tap = booking_flow_service.parse_action(action_id)
+        promo_tap = menu_service.parse_promo(action_id)
         takeover_conversation = hot_lead_takeover.parse_button(action_id)
         # T1063: the completion of a WhatsApp Flow we sent (interactive type nfm_reply).
         flow_tap = event.get("action_type") == "nfm_reply"
         parsed = None
         document = None
         if (consent_action is None and restock_tap is None and remind_tap is None
-                and booking_tap is None and takeover_conversation is None and not flow_tap
+                and booking_tap is None and promo_tap is None and takeover_conversation is None
+                and not flow_tap
                 and not action_id.startswith(menu_service.ACTION_PREFIX + ".")):
             # Not one of our menu ids (or menus are off): acknowledge and ignore, exactly
             # as an unsupported interactive message behaved before menus existed.
@@ -2961,12 +3069,14 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
                 and booking_tap is None and takeover_conversation is None:
             document = menu_service.load_document(settings, tenant_id)
             parsed = menu_service.parse_action(action_id)
+            # A promotion's quick-reply button (p1.*) is the tenant's own message: it is answered
+            # whether or not the main menu is on (a stale one gets the menu, or a plain note).
             # T1056: the "Talk to staff" button on the honest handover offer works even when the
             # tenant's menu is switched off.
-            if (not menu_service.is_enabled(document)
+            if promo_tap is None and ((not menu_service.is_enabled(document)
                     and action_id != menu_service.PERMANENT_STAFF_ACTION) or (
                 parsed.selection is None and not parsed.expired
-            ):
+            )):
                 logger.info(
                     "Interactive menu ignored (disabled or unknown) tenant=%s", tenant_id
                 )
@@ -3127,7 +3237,16 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
             conversation=conversation,
             message_id=event["message_id"],
         )
-        if flow_tap:
+        if promo_tap is not None and promo_tap[0] == "book":
+            booked = _promo_book_turn(
+                settings, tenant_id=tenant_id, channel=channel, channel_id=channel_id,
+                phone_number_id=event["phone_number_id"], conversation=conversation,
+                customer=customer, customer_key=event["customer_key"],
+                message_id=event["message_id"], document=document)
+            if booked is not None:
+                return booked
+            reply = menu_service.promo_fallback(ctx)
+        elif flow_tap:
             reply = menu_service.handle_flow_reply(ctx, flow_response)
         else:
             reply = menu_service.handle_action(ctx, action_id)
@@ -3727,6 +3846,19 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
                     tenant_id,
                     type(error).__name__,
                 )
+        ai_photo = None
+        if not (handover_reply or isinstance(response.quotation, dict)
+                or response.quotation_failed is True or response.quotation_pdf):
+            # A product photo (opt-in): only the model's own reply, about one catalogue product
+            # that the catalogue tool returned in this turn (see services/ai_photos.py).
+            try:
+                # The settings already loaded for this turn: no extra read per reply.
+                ai_photo = ai_photos.photo_for_reply(
+                    getattr(getattr(response, "context", None), "settings", None), reply_text,
+                    response.tool_results, output_blocked=getattr(response, "output_blocked", None),
+                    grounding=getattr(response, "grounding", None))
+            except Exception:  # noqa: BLE001 - text only
+                ai_photo = None
         outcome = outbound_dispatch.dispatch_reply(
             settings,
             tenant_id=tenant_id,
@@ -3734,16 +3866,11 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
             message_row_id=str(outbox_row["id"]) if outbox_row else None,
             sender_type="assistant",
             notice=human_notice,
-            send=lambda: _send_ai_text(
-                settings,
-                channel=channel,
-                phone_number_id=event["phone_number_id"],
-                tenant_id=tenant_id,
-                recipient=customer_key,
-                text=reply_text,
-                menu_button=menu_button,
-                staff_button=getattr(response, "staff_offer", False) is True and not handover_reply,
-            ),
+            send=lambda: _send_ai_reply(
+                settings, channel=channel, phone_number_id=event["phone_number_id"],
+                tenant_id=tenant_id, recipient=customer_key, text=reply_text,
+                image_url=ai_photo, menu_button=menu_button,
+                staff_button=getattr(response, "staff_offer", False) is True and not handover_reply),
         )
         if outcome.kind == "suppressed":
             whatsapp_service.update_event(

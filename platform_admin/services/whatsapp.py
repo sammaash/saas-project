@@ -26,6 +26,7 @@ from saas.db import connect
 from saas.tenant_context import tenant_transaction
 
 from ..config import Settings
+from . import product_images
 from .validation import ServiceError
 
 # Messages the provider accepted during the current request (S1). The database-
@@ -758,9 +759,15 @@ def build_flow_payload(
     }
 
 
-def _interactive_header(header: str | None, footer: str | None) -> dict[str, Any]:
+def _interactive_header(header: str | None, footer: str | None,
+                        image_url: str | None = None) -> dict[str, Any]:
     envelope: dict[str, Any] = {}
-    if header:
+    if image_url:
+        # Interactive reply-button messages accept an image header ({"type": "image",
+        # "image": {"link": ...}}); it replaces a text header. Lists cannot carry one.
+        # https://developers.facebook.com/docs/whatsapp/cloud-api/messages/interactive-reply-buttons-messages
+        envelope["header"] = {"type": "image", "image": {"link": image_url}}
+    elif header:
         envelope["header"] = {"type": "text", "text": header[:60]}
     if footer:
         envelope["footer"] = {"text": footer[:60]}
@@ -775,8 +782,11 @@ def build_button_payload(
     header: str | None = None,
     footer: str | None = None,
     reply_to_row_id: str | None = None,
+    header_image_url: str | None = None,
 ) -> dict[str, Any]:
     """A native WhatsApp reply-button message with at most three buttons.
+
+    ``header_image_url`` (an https link) puts a picture in the header instead of the text one.
 
     Meta's limits are enforced here: three buttons, a 20-character title, a 1024-character
     body and a 256-character id. Titles are truncated (display text); ids are never
@@ -801,7 +811,9 @@ def build_button_payload(
         "body": {"text": body[:1024]},
         "action": {"buttons": actions},
     }
-    interactive.update(_interactive_header(header, footer))
+    if header_image_url is not None and not product_images.check_image_url(header_image_url):
+        raise ValueError("A header image must be an https link.")
+    interactive.update(_interactive_header(header, footer, header_image_url))
     payload: dict[str, Any] = {
         "messaging_product": "whatsapp",
         "to": recipient,
@@ -1051,11 +1063,51 @@ def send_text(
     )
 
 
+def send_image(
+    settings: Settings,
+    *,
+    phone_number_id: str,
+    tenant_id: str,
+    credentials_ref: str | None,
+    recipient: str,
+    image_url: str,
+    caption: str,
+) -> str:
+    """Send one image message (an https link Meta fetches) with a caption; returns the wamid.
+
+    https://developers.facebook.com/docs/whatsapp/cloud-api/messages/image-messages
+    """
+    if not product_images.check_image_url(image_url):
+        raise ValueError("An image must be an https link.")
+    return _post_message(
+        settings,
+        phone_number_id=phone_number_id,
+        tenant_id=tenant_id,
+        credentials_ref=credentials_ref,
+        payload={"messaging_product": "whatsapp", "to": recipient, "type": "image",
+                 "image": {"link": image_url, "caption": caption[:1024]}},
+    )
+
+
 def build_template_payload(
     *, recipient: str, name: str, language: str, header_text: str | None, body_text: str,
-    values: dict[str, str],
+    values: dict[str, str], header_image_url: str | None = None,
+    cards: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """A named-parameter template message (Cloud API ``type: template``)."""
+    """A named-parameter template message (Cloud API ``type: template``).
+
+    ``header_image_url`` adds an image header parameter ({"type": "image", "image": {"link"}});
+    ``cards`` (a carousel template's cards, each with ``image_url``, ``body_text`` and
+    ``buttons``) adds the ``carousel`` component with one entry per card.
+
+    Checked against Meta's "Media card carousel templates" send guide on 21 Dec 2026 (v27.0):
+    each card has an integer ``card_index``, a ``header`` image parameter, a ``body`` only when it
+    has variables, and one ``button`` component per quick reply (``sub_type`` quick_reply, string
+    ``index``, ``payload`` parameter). A URL button without a variable needs no parameter.
+    Difference: the guide shows the card image as ``image.id`` (a media id from the phone
+    number's media endpoint); the general Cloud API media object also accepts ``link``, which is
+    what is sent here.
+    """
     placeholder = re.compile(r"\{\{\s*([a-z][a-z0-9_]*)\s*\}\}")
     components: list[dict[str, Any]] = []
     for kind, text in (("header", header_text), ("body", body_text)):
@@ -1063,6 +1115,27 @@ def build_template_payload(
         if names:
             components.append({"type": kind, "parameters": [
                 {"type": "text", "parameter_name": n, "text": values[n]} for n in names]})
+    if header_image_url:
+        if not product_images.check_image_url(header_image_url):
+            raise ValueError("A header image must be an https link.")
+        components.insert(0, {"type": "header", "parameters": [
+            {"type": "image", "image": {"link": header_image_url}}]})
+    if cards:
+        entries = []
+        for index, card in enumerate(cards):
+            parts: list[dict[str, Any]] = [{"type": "header", "parameters": [
+                {"type": "image", "image": {"link": card["image_url"]}}]}]
+            card_names = list(dict.fromkeys(placeholder.findall(card.get("body_text") or "")))
+            if card_names:
+                parts.append({"type": "body", "parameters": [
+                    {"type": "text", "parameter_name": n, "text": values[n]} for n in card_names]})
+            for button_index, button in enumerate(card.get("buttons") or []):
+                if button.get("type") == "URL":
+                    continue  # a fixed link has no per-send parameter
+                parts.append({"type": "button", "sub_type": "quick_reply", "index": str(button_index),
+                              "parameters": [{"type": "payload", "payload": button["payload"]}]})
+            entries.append({"card_index": index, "components": parts})
+        components.append({"type": "carousel", "cards": entries})
     template: dict[str, Any] = {"name": name, "language": {"code": language}}
     if components:
         template["components"] = components
@@ -1079,8 +1152,29 @@ def send_template(
     recipient: str,
     template: dict[str, Any],
     values: dict[str, str],
+    header_image_url: str | None = None,
 ) -> str:
-    """Send one approved template message and return its wamid (same gate as all sends)."""
+    """Send one approved template message and return its wamid (same gate as all sends).
+
+    An image-header template sends ``header_image_url`` or, by default, its example image; a
+    carousel sends its cards (their quick-reply payloads are built here from each button's kind).
+    A plain template is sent exactly as before.
+    """
+    image = None
+    if str(template.get("header_format") or "").upper() == "IMAGE":
+        image = header_image_url or template.get("header_image_url")
+    cards = None
+    if template.get("template_type") == "carousel":
+        from . import message_templates  # noqa: PLC0415 - avoid an import cycle at module load
+
+        cards = []
+        for card in message_templates.cards_of(template):
+            buttons = []
+            for button in card.get("buttons") or []:
+                payload = (None if button.get("type") == "URL"
+                           else message_templates.card_button_payload(button, card))
+                buttons.append({**button, "payload": payload})
+            cards.append({**card, "buttons": buttons})
     return _post_message(
         settings,
         phone_number_id=phone_number_id,
@@ -1089,7 +1183,7 @@ def send_template(
         payload=build_template_payload(
             recipient=recipient, name=template["name"], language=template["language"],
             header_text=template.get("header_text"), body_text=template["body_text"],
-            values=values,
+            values=values, header_image_url=image, cards=cards,
         ),
     )
 
@@ -1105,6 +1199,7 @@ def send_buttons(
     buttons: list[dict[str, str]],
     header: str | None = None,
     footer: str | None = None,
+    header_image_url: str | None = None,
 ) -> str:
     """Send a native reply-button message (max 3 buttons) and return its wamid."""
     return _post_message(
@@ -1118,6 +1213,7 @@ def send_buttons(
             buttons=buttons,
             header=header,
             footer=footer,
+            header_image_url=header_image_url,
         ),
     )
 

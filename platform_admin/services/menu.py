@@ -45,6 +45,7 @@ from ..config import Settings
 from . import booking_flow
 from . import conversation_control
 from . import handover as handover_service
+from . import product_images
 
 logger = logging.getLogger("platform_admin.menu")
 
@@ -305,6 +306,10 @@ class MenuReply:
     #: Platform-owned acknowledgement of a request for a person: sent even though
     #: that request has just paused automation (``outbound_dispatch`` ``notice``).
     notice: bool = False
+    #: A product photo (https link) for the header of a ``buttons`` reply. Always ``None``
+    #: unless the tenant turned ``configuration.menu.product_photos`` on. Lists cannot carry
+    #: an image, so it is ignored for them; ``text`` stays the complete fallback.
+    image_url: str | None = None
     #: T1063: extra plain-text messages sent BEFORE this reply (every FAQ at once, or the FAQ
     #: answer followed by the question list). The reply itself is always the last message.
     parts: tuple[str, ...] = ()
@@ -359,6 +364,23 @@ def is_enabled(document: dict[str, Any] | None) -> bool:
         return False
     menu = configuration.get("menu")
     return isinstance(menu, dict) and menu.get("enabled") is True
+
+
+def photos_enabled(document: dict[str, Any] | None) -> bool:
+    """True only for the explicit ``configuration.menu.product_photos: true`` opt-in."""
+    if not isinstance(document, dict):
+        return False
+    configuration = document.get("configuration")
+    menu = configuration.get("menu") if isinstance(configuration, dict) else None
+    return isinstance(menu, dict) and menu.get("product_photos") is True
+
+
+def _with_photo(ctx: MenuContext, product: dict[str, Any] | None, reply: MenuReply) -> MenuReply:
+    """Put the product's photo in the header of a button reply (opt-in; otherwise unchanged)."""
+    if reply.kind != "buttons" or not photos_enabled(ctx.document):
+        return reply
+    url = product_images.product_image_url(product)
+    return dataclasses.replace(reply, image_url=url) if url else reply
 
 
 def first_contact_enabled(document: dict[str, Any] | None) -> bool:
@@ -1033,11 +1055,75 @@ def is_menu_command(text: str, document: dict[str, Any] | None = None) -> bool:
     )
 
 
+# ---------------------------------------------------------------------------
+# Promotion buttons (quick replies on a promotion or carousel template)
+# ---------------------------------------------------------------------------
+#: ``p1.<verb>.<product id>``: the payload a promotion's quick-reply button carries. Unlike a menu
+#: action id it has no expiry (a promotion can be tapped days later); staleness is judged by
+#: looking the product up again. ``order`` opens the product for ordering (a quotation request
+#: when the tenant has quotations on), ``ask`` opens the product, ``book`` starts the booking flow.
+PROMO_PREFIX = "p1"
+PROMO_VERBS = ("order", "ask", "book")
+
+
+def make_promo_payload(verb: str, product_id: str | None = None) -> str:
+    if verb not in PROMO_VERBS:
+        raise ValueError("Unknown promotion button.")
+    if verb != "book" and not (product_id and UUID_RE.fullmatch(str(product_id))):
+        raise ValueError("A product button needs a product id.")
+    return f"{PROMO_PREFIX}.{verb}.{product_id or '-'}"
+
+
+def parse_promo(value: Any) -> tuple[str, str | None] | None:
+    """``(verb, product id or None)`` for a promotion payload, else ``None``. Never raises.
+
+    A payload with the right prefix but an unknown verb or a malformed id still parses (verb
+    ``"stale"``) so the customer gets the main menu instead of silence.
+    """
+    if not isinstance(value, str) or not value.startswith(PROMO_PREFIX + "."):
+        return None
+    parts = value.split(".")
+    if len(parts) != 3:
+        return ("stale", None)
+    _, verb, ref = parts
+    if verb not in PROMO_VERBS:
+        return ("stale", None)
+    if verb == "book":
+        return ("book", None)
+    return (verb, ref) if UUID_RE.fullmatch(ref) else ("stale", None)
+
+
+def promo_fallback(ctx: MenuContext, *, now: float | None = None) -> MenuReply:
+    """A stale or unknown promotion button: the main menu (or a plain note when menus are off)."""
+    if is_enabled(ctx.document):
+        return main_menu(ctx.document, now=now, quotations_enabled=quotations_offered(ctx))
+    return _text("That offer is no longer available. Reply to this message and our team "
+                 "will help you.")
+
+
+def _promo(ctx: MenuContext, verb: str, ref: str | None, *, now: float | None) -> MenuReply:
+    if verb not in ("order", "ask") or not ref:
+        return promo_fallback(ctx, now=now)
+    product, refusal = _find_product(ctx, ref)
+    if product is None:
+        # Stale (the product was hidden or deleted) or the catalogue is unreadable: the main
+        # menu either way; never a guess about a different product.
+        return promo_fallback(ctx, now=now)
+    variants = [v for v in _active_variants(product)
+                if str(v.get("availability") or "") != "OUT_OF_STOCK"]
+    if verb == "order" and quotations_offered(ctx) and len(variants) == 1:
+        return _option(ctx, str(variants[0]["id"]), now=now)
+    return _product(ctx, str(product["id"]), now=now)
+
+
 def handle_action(
     ctx: MenuContext, action_id: Any, *, now: float | None = None
 ) -> MenuReply | None:
     """Route an interactive tap. Unknown ids return None; an expired id gets a fresh main menu
     with one line saying the old option expired (never the old step, never a booking)."""
+    promo = parse_promo(action_id)
+    if promo is not None:
+        return _promo(ctx, promo[0], promo[1], now=now)
     parsed = parse_action(action_id, now=now)
     if parsed.expired:
         return _expired_menu(ctx, now=now)
@@ -1478,11 +1564,11 @@ def _product(
         lines = [name] + ([description] if description else [])
         lines += ["No options are listed for this product right now.", "",
                   "Reply MENU for the main menu."]
-        return _buttons(
+        return _with_photo(ctx, product, _buttons(
             "\n".join(lines),
             _bottom_buttons(include_browse=True),
             header=name[:60],
-        )
+        ))
 
     offset = max(0, page) * OPTION_PAGE_SIZE
     remaining = variants[offset:]
@@ -1670,12 +1756,12 @@ def _option(ctx: MenuContext, variant_id: str | None, *, now: float | None = Non
         offered = _out_of_stock_offer(ctx, product, header=header)
         if offered is not None:
             return offered
-        return _buttons(
+        return _with_photo(ctx, product, _buttons(
             f"{chosen}\n\nSorry, this option is out of stock right now. Please choose "
             "another option, or talk to our team.",
             escape,
             header=header,
-        )
+        ))
     can_quote = (
         quotations_offered(ctx)
         and getattr(ctx.settings, "whatsapp_send_enabled", False)
@@ -1683,12 +1769,12 @@ def _option(ctx: MenuContext, variant_id: str | None, *, now: float | None = Non
         and bool(ctx.wa_id)
     )
     if not can_quote:
-        return _buttons(
+        return _with_photo(ctx, product, _buttons(
             f"{chosen}\n\nTo order this, reply with how many you need and when, or tap "
             "Talk to staff.",
             escape,
             header=header,
-        )
+        ))
     try:
         conversation_id = str(ctx.conversation["id"])  # type: ignore[index]
         quotation_service.start_brief(ctx.settings, ctx.tenant_id, conversation_id, ctx.wa_id)
@@ -1701,18 +1787,18 @@ def _option(ctx: MenuContext, variant_id: str | None, *, now: float | None = Non
     except Exception:  # noqa: BLE001 - a storage failure must not look like success
         logger.exception("Menu option could not be added to the request for tenant %s",
                          ctx.tenant_id)
-        return _buttons(
+        return _with_photo(ctx, product, _buttons(
             f"{chosen}\n\nI couldn't note your choice just now. Please reply with what "
             "you'd like, or tap Talk to staff.",
             escape,
             header=header,
-        )
-    return _buttons(
+        ))
+    return _with_photo(ctx, product, _buttons(
         f"You chose:\n{chosen}\n\nHow many would you like? Reply with a number, for "
         "example 1.",
         escape,
         header=header,
-    )
+    ))
 
 
 # ---------------------------------------------------------------------------
