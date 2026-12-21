@@ -116,6 +116,19 @@ def ensure_default(cursor: Any) -> None:
                                  detail={"enabled": True, "default_for_new_tenant": True})
 
 
+def effective_enabled(cursor: Any) -> bool:
+    """The switch as the owner sees it, without writing anything: the saved value, or - for a tenant
+    with no row yet - the new-tenant default (ON only if it was created after 0076 was applied)."""
+    cursor.execute("select enabled from public.messaging_automations "
+                   "where tenant_id = app.current_tenant_id() and kind = %s", (KIND,))
+    row = cursor.fetchone()
+    if row is not None:
+        return bool(row[0])
+    cursor.execute("select exists (select 1 from public.tenants t, public.stockout_rollout r "
+                   "where t.id = app.current_tenant_id() and t.created_at >= r.applied_at)")
+    return bool(cursor.fetchone()[0])
+
+
 def is_on(cursor: Any, *, what: str = "out-of-stock flow") -> bool:
     """The switch is on AND the plan includes automations."""
     ensure_default(cursor)
@@ -136,8 +149,7 @@ def overview(settings: Settings, tenant_id: str) -> dict[str, Any]:
     """What the Catalogue page's switch shows. ``schema`` is False until 0076 is applied."""
     try:
         with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
-            ensure_default(cursor)
-            enabled = bool(automations.load(cursor, KIND)["enabled"])
+            enabled = effective_enabled(cursor)      # read only: viewing the page writes nothing
             values = load_settings(cursor)
             allowed = plans.worker_allows_in(cursor, plans.AUTOMATIONS, what="out-of-stock page")
     except Exception as error:  # noqa: BLE001 - the Catalogue page must keep working
@@ -458,7 +470,7 @@ def window(settings: Settings, tenant_id: str, now: datetime | None = None) -> d
     """Out-of-stock items with waiting customers, and notices waiting to go out."""
     since = tenant_day(settings, tenant_id, now) - timedelta(days=ASK_WINDOW_DAYS)
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
-        enabled = bool(automations.load(cursor, KIND)["enabled"])
+        enabled = effective_enabled(cursor)
         cursor.execute(
             "select p.id, p.name, "
             "  (select count(*) from public.restock_subscriptions s "

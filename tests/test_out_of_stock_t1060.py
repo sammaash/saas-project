@@ -702,6 +702,19 @@ class BackInStockTests(OutOfStockCase):
         response = self.client.get(f"{self.base}/back-in-stock")
         self.assertIn('data-plan-upgrade="automations"', response.get_data(as_text=True))
 
+    def test_viewing_the_pages_writes_nothing_even_for_a_new_tenant(self):
+        self._tenant_created(datetime.now(UTC) - timedelta(days=1))
+        with as_superuser() as cursor:
+            cursor.execute("delete from public.messaging_automations where tenant_id = %s",
+                           (TENANT_TWO_ID,))
+        self._login()
+        catalogue = self.client.get(f"{self.base}/catalogue").get_data(as_text=True)
+        self.assertIn("checked", catalogue.split('name="enabled"')[1].split(">")[0])  # shown ON
+        self.assertEqual(self.client.get(f"{self.base}/back-in-stock").status_code, 200)
+        self.assertEqual(self._rows("select count(*) from public.messaging_automations "
+                                    "where tenant_id = %s", TENANT_TWO_ID), [(0,)])
+        self.assertEqual(self._events(), [])
+
     def test_the_catalogue_page_has_the_switch(self):
         self._login()
         html = self.client.get(f"{self.base}/catalogue").get_data(as_text=True)

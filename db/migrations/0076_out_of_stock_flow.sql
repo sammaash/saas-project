@@ -51,7 +51,18 @@ create table if not exists public.stockout_rollout (
   applied_at timestamptz not null default now(),
   constraint stockout_rollout_singleton_check check (singleton)
 );
+/* Data written by this migration - expected rows: 1 (the single stockout_rollout row). */
 insert into public.stockout_rollout (singleton) values (true) on conflict do nothing;
+do $$
+declare
+  v_rows integer;
+begin
+  select count(*) into v_rows from public.stockout_rollout;
+  if v_rows <> 1 then
+    raise exception '0076 rollout: expected rows: 1, found %', v_rows;
+  end if;
+end
+$$;
 alter table public.stockout_rollout enable row level security;
 -- Not forced: it holds no tenant data, and the owner must be able to read/seed it on any role model.
 drop policy if exists stockout_rollout_backend_select on public.stockout_rollout;
