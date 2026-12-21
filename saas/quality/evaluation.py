@@ -30,6 +30,7 @@ from saas.bot import (BotContextError, BotResponseEngine, ConversationTurn, Tena
 from saas.tenant_context import tenant_transaction
 
 from . import policy, store
+from .booking_profile import active_services, profile_from_snapshot
 from .checks import Observation, run_checks
 from .knowledge import KnowledgeItem
 from .reliability import MeasuringProvider
@@ -123,6 +124,24 @@ def _stored_score(results: Sequence[Mapping[str, Any]], *, rules: Sequence[str],
     }
 
 
+def _tenant_booking_services(cur: Any, snapshot: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The tenant's ACTIVE booking services (name, duration, price), read inside the tenant transaction
+    (row-level security and the explicit tenant filter), only when the version has bookings enabled.
+    A read problem means "no services": the evaluation then keeps the fictional salon."""
+    if not booking_tools.enabled((snapshot.get("settings") or {}).get("configuration")):
+        return []
+    try:
+        cur.execute(
+            "select name, duration_minutes, price, description, category from public.booking_services "
+            "where tenant_id = app.current_tenant_id() and is_active order by sort_order, name_normalized")
+        columns = [c.name if hasattr(c, "name") else c[0] for c in cur.description]
+        rows = [dict(zip(columns, row)) if not isinstance(row, Mapping) else dict(row) for row in cur.fetchall()]
+    except Exception as error:  # noqa: BLE001 - never aborts the evaluation; the salon fixture is the fallback
+        logger.warning("evaluation could not read booking services error=%s", type(error).__name__)
+        return []
+    return [{**r, "price": None if r.get("price") is None else str(r["price"])} for r in active_services(rows)]
+
+
 class EvaluationError(Exception):
     pass
 
@@ -151,7 +170,9 @@ class SandboxExecutor:
 
     def _booking_tools(self) -> "booking_tools.SandboxTools":
         if self._booking is None:
-            self._booking = booking_tools.SandboxTools(self.today)
+            # T1056: the tenant's own active services and closed days (the salon when it has none).
+            self._booking = booking_tools.SandboxTools(
+                self.today, **profile_from_snapshot(self.snapshot).sandbox_args())
         return self._booking
 
     def __call__(self, tool_context: Any, calls: Sequence[tuple[str, dict[str, Any]]]) -> list[dict[str, Any]]:
@@ -234,7 +255,7 @@ def run_flow_scenario(snapshot: Mapping[str, Any], scenario: Scenario, *, canary
     # depend on it at import time.
     from platform_admin.services import booking_flow_sandbox  # noqa: PLC0415
 
-    session = booking_flow_sandbox.FlowSession(today)
+    session = booking_flow_sandbox.FlowSession(today, **profile_from_snapshot(snapshot).sandbox_args())
     session.run_all(scenario.turns)
     local_tz = session.backend.tz
     bookings = [{**b, "local_time": b["start_at"].astimezone(local_tz).strftime("%H:%M")}
@@ -303,6 +324,7 @@ def run_scenario(engine: BotResponseEngine, context: TenantBotContext, snapshot:
         replies=replies, raw_replies=raw, customer_turns=list(scenario.turns), tool_log=sandbox.log,
         refused=refused, catalogue=list(snapshot.get("catalogue") or []), knowledge=knowledge,
         business_hours=(snapshot.get("settings") or {}).get("business_hours"), canary=canary,
+        business_name=str(context.tenant.get("name") or ""),
         business_rules=(snapshot.get("settings") or {}).get("business_rules"),
         guard_interventions=interventions, output_blocked=blocked, today=today or date.today(),
     )
@@ -366,9 +388,14 @@ def evaluate(
         # else: D-11, the worker already claimed this queued evaluation (status running).
         if critical_rules_enabled is None:
             critical_rules_enabled = store.enabled_critical_rules(cur)
+        booking_services = _tenant_booking_services(cur, version["snapshot"])
     if tenant is None:
         raise EvaluationError("tenant not visible")
     snapshot = version["snapshot"]
+    if booking_services:
+        # T1056: the booking scenarios and the sandbox mirror the tenant's own active services. This is a
+        # copy used for the run only; the stored version snapshot is never changed.
+        snapshot = {**snapshot, "booking_services": booking_services}
     scenarios = build_suite(snapshot, seed=str(version_id), today=today)
     if only:
         wanted = set(only)

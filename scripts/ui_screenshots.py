@@ -125,10 +125,12 @@ BUSINESS_PAGES: tuple[Page, ...] = (
     Page("biz_quotations", f"{OWNER_T}/quotations"),
     Page("biz_handovers", f"{OWNER_T}/handovers"),
     Page("biz_customers", f"{OWNER_T}/enquiries"),
-    Page("biz_broadcasts", f"{OWNER_T}/broadcasts"),
-    Page("biz_templates", f"{OWNER_T}/templates"),
-    Page("biz_automations", f"{OWNER_T}/automations"),
-    Page("biz_bot_studio", f"{OWNER_T}/bot-quality"),
+    # T1061: these four are admin-only; a business owner is sent to the page that replaces them.
+    Page("biz_broadcasts", f"{OWNER_T}/broadcasts", expect_path=f"{OWNER_T}/promotions"),
+    Page("biz_promotions", f"{OWNER_T}/promotions"),
+    Page("biz_templates", f"{OWNER_T}/templates", expect_path=f"{OWNER_T}/promotions"),
+    Page("biz_automations", f"{OWNER_T}/automations", expect_path=f"{OWNER_T}/quotations"),
+    Page("biz_bot_studio", f"{OWNER_T}/bot-quality", expect_path=f"{OWNER_T}/"),
     Page("biz_whatsapp", f"{OWNER_T}/whatsapp"),
     Page("biz_settings", f"{OWNER_T}/settings"),
     # Bookings setup screens (Phase 2a). The run enables bookings for the seeded Test Bakery through
@@ -169,9 +171,9 @@ BOOKINGS_OFF_PAGES = (
 
 PLAN_PAGES: tuple[Page, ...] = (
     Page("plan_upgrade_quotations", f"{OWNER_T}/quotations"),
-    Page("plan_upgrade_templates", f"{OWNER_T}/templates"),
-    Page("plan_upgrade_broadcasts", f"{OWNER_T}/broadcasts"),
-    Page("plan_upgrade_automations_nav_locks", f"{OWNER_T}/automations"),
+    Page("plan_upgrade_templates", f"{OWNER_T}/templates", expect_path=f"{OWNER_T}/promotions"),
+    Page("plan_upgrade_broadcasts", f"{OWNER_T}/broadcasts", expect_path=f"{OWNER_T}/promotions"),
+    Page("plan_upgrade_automations_nav_locks", f"{OWNER_T}/automations", expect_path=f"{OWNER_T}/quotations"),
     Page("plan_overview_usage_notice", f"{OWNER_T}/"),
     Page("plan_settings_usage_card", f"{OWNER_T}/settings"),
     Page("plan_more_menu_locks", f"{OWNER_T}/inbox", click="[data-nav-open]"),
@@ -1204,7 +1206,8 @@ def main() -> int:
                 # connection page after a signup that submitted them.
                 for starter_state in ("missing", "waiting", "ready"):
                     _seed_starter_state(starter_state)
-                    run(Page(f"biz_automations_templates_{starter_state}", f"{OWNER_T}/automations"))
+                    run(Page(f"biz_automations_templates_{starter_state}", f"{OWNER_T}/automations",
+                                 expect_path=f"{OWNER_T}/quotations"))
                 if viewport == "desktop":
                     _seed_starter_notice()
                 run(Page("biz_whatsapp_starter_notice", f"{OWNER_T}/whatsapp"))

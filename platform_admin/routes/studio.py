@@ -17,7 +17,7 @@ from ..services import bot_quality_leaderboard as leaderboard_service
 from ..services import bot_studio as studio_service
 from ..services import tenants as tenant_service
 from ..services.validation import ServiceError
-from . import _tenant, admin_bp
+from . import _tenant, admin_bp, health
 from flask import g
 
 def _uuid(value: str) -> str:
@@ -188,7 +188,13 @@ def studio_evaluation(tenant_id, evaluation_id):
         ev = studio_service.evaluation_detail(context().settings, tenant["id"], _uuid(evaluation_id))
     except ServiceError:
         abort(404)
-    return render_template("studio_evaluation.html", tenant=tenant, tab="studio", ev=ev)
+    # T1056: the "worker is not running" line only when there is no sign of a worker (see worker_warning).
+    try:
+        heartbeat_fresh = health.worker_is_healthy()
+    except Exception:  # noqa: BLE001 - unknown means no warning
+        heartbeat_fresh = True
+    warn = studio_service.worker_warning(context().settings, tenant["id"], ev, heartbeat_fresh=heartbeat_fresh)
+    return render_template("studio_evaluation.html", tenant=tenant, tab="studio", ev=ev, worker_warning=warn)
 
 
 @admin_bp.get("/tenants/<tenant_id>/studio/compare")

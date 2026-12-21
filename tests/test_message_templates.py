@@ -646,14 +646,20 @@ class TemplateRoleTests(unittest.TestCase):
                     patch.object(mt, "archive") as archive:
                 response = self.client.post(f"/t/{TENANT}/templates/{template_id}/{action}",
                                             data={"csrf_token": "test-csrf"})
-                self.assertEqual(response.status_code, 403, action)
+                # T1061: the template pages are admin-only; a business user is redirected and
+                # nothing is executed.
+                self.assertEqual(response.status_code, 303, action)
+                self.assertTrue(response.headers["Location"].endswith(f"/t/{TENANT}/promotions"))
                 approve.assert_not_called()
                 submit.assert_not_called()
                 archive.assert_not_called()
 
     def _editor(self, media):
+        # T1061 made the business template pages admin-only (business_scope.py); switch that policy
+        # off here, as the other page-behaviour tests do, to exercise the editor itself.
+        from platform_admin import business_scope  # noqa: PLC0415
         self.role = "owner"
-        with patch.object(mt, "channels", return_value=[{"id": "c1", "display_phone_number": "254700000001",
+        with patch.dict(business_scope.ADMIN_ONLY_STEMS, clear=True), patch.object(mt, "channels", return_value=[{"id": "c1", "display_phone_number": "254700000001",
                                                           "phone_number_id": "1"}]), \
                 patch.object(mt, "media_options", return_value=media):
             return self.client.get(f"/t/{TENANT}/templates/new")
@@ -690,8 +696,8 @@ class TemplateRoleTests(unittest.TestCase):
         self.assertIn("frame-ancestors 'none'", response.headers["Content-Security-Policy"])
         page = response.get_data(as_text=True)
         self.assertNotIn("EAA", page)
-        with patch.object(mt, "list_templates", return_value={"schema": True, "templates": []}):
-            other = self.client.get(f"/t/{TENANT}/templates")
+        with patch("platform_admin.services.promotions.plan_lock", return_value="Growth"):
+            other = self.client.get(f"/t/{TENANT}/promotions")
         self.assertEqual(other.status_code, 200)
         self.assertNotIn("facebook", other.headers["Content-Security-Policy"])
 

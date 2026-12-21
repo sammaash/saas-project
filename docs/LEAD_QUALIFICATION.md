@@ -221,3 +221,23 @@ The prospect chat audit (`docs/CHAT_AUDIT.md`) scores past chats with the **same
 missed. It has no AI call, so it reads facts with the deterministic fallbacks in this module
 (`fallback_facts`, `needed_by_from_text`, `has_quantity_or_budget`, `is_opt_out`). If a weight or a
 threshold changes here, the audit changes with it; the live path does not call the fallbacks.
+
+### Outcome definitions in the audit's Hot / Warm leads section (T1064)
+
+Each Hot or Warm lead falls in the first outcome that fits, in this order:
+
+1. **Bought (best-effort signal)**: after the lead's peak, either the business sent a purchase or
+   payment confirmation, or the **customer pasted an M-Pesa confirmation** (code + "Confirmed" + a Ksh
+   amount + "paid to" / "sent to"). A short business acknowledgement ("Received, asante", "payment
+   received", "tumepokea") counts only when it directly follows a customer payment message; on its own
+   it does not. It stays a best-effort signal, not proof of a sale.
+2. **Never answered**: the business did not reply to the peak turn within 24 hours, or the customer's
+   last price question never got a business reply. These leads count in the "waited more than 1 hour or
+   got no reply" figures and feed the Hot lead alert and follow-up recommendations.
+3. **Went quiet after a price**: the business replied to the customer's last price question and the
+   customer then wrote nothing for 24 hours or more before the export ended.
+4. **Answered slow** (1-24 h) and 5. **Answered fast** (within 1 hour).
+
+Example lines quote the message their label refers to: the price question for "asked the price", the
+product message for "named a product", otherwise the peak message. "siku ngapi" / "saa ngapi" (how many
+days / what time) is not counted as a price question in the audit. Quotes stay redacted.

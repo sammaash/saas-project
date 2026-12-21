@@ -330,9 +330,17 @@ class ProspectAuditPageTests(DashboardTestCase):
     def test_plan_prices_come_from_the_database(self):
         self.sign_in()
         html = self.upload().get_data(as_text=True)
-        from saas import plans as plan_defs
-        self.assertIn("KES {:,.0f}".format(plan_defs.PLAN_DEFINITIONS["growth"]["monthly_price"]),
-                      html)
+        # The page shows what public.plans holds (the owner changes list prices there), which
+        # need not equal the in-code defaults, so compare against the database row.
+        from saas_test_support import _connect
+        conn = _connect()
+        try:
+            with conn.cursor() as cursor:
+                cursor.execute("select monthly_price from public.plans where code = 'growth'")
+                growth_price = cursor.fetchone()[0]
+        finally:
+            conn.close()
+        self.assertIn("KES {:,.0f}".format(growth_price), html)
         with mock.patch("platform_admin.services.prospect_audit.load_plans", return_value=[]):
             html = self.upload().get_data(as_text=True)
         self.assertIn("unavailable", html)

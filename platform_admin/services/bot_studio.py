@@ -8,6 +8,7 @@ which is a separate action with a typed confirmation (D-05, review A finding 2).
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Mapping
 
 from saas.quality import evaluation as _evaluation
@@ -186,6 +187,34 @@ def evaluation_detail(settings: Settings, tenant_id: str, evaluation_id: str) ->
     detail["labels"] = {**_scoring.LABELS, **_policy.LABELS}
     _add_v1_view(detail, history)
     return detail
+
+
+#: An evaluation that waited less than this has simply not been picked up yet: no warning (T1056).
+QUEUE_GRACE_MINUTES = 5
+#: A worker that claimed or finished an evaluation within this window is alive.
+WORKER_SEEN_MINUTES = 10
+
+
+def worker_warning(settings: Settings, tenant_id: str, ev: Mapping[str, Any], *, heartbeat_fresh: bool,
+                   now: Any = None) -> bool:
+    """Whether the evaluation page should say the evaluation worker is not running (T1056).
+
+    Only for an evaluation that is still queued after ``QUEUE_GRACE_MINUTES`` AND with no sign of a worker:
+    no recent worker heartbeat, and no evaluation of this tenant claimed or finished by a worker lately (a
+    ``j8_evaluations`` worker writes no heartbeat row unless it also runs J7, so the evaluation rows are the
+    second source). Any doubt (a read that fails) means no warning, never a false alarm."""
+    if ev.get("status") != "queued" or heartbeat_fresh:
+        return False
+    created = ev.get("created_at")
+    if created is not None:
+        current = now or datetime.now(created.tzinfo)
+        if (current - created).total_seconds() < QUEUE_GRACE_MINUTES * 60:
+            return False
+    try:
+        with _tx(settings, tenant_id) as ta:
+            return not _store.evaluation_worker_seen(ta._cursor, WORKER_SEEN_MINUTES)
+    except Exception:  # noqa: BLE001 - cannot tell: do not alarm
+        return False
 
 
 def set_critical_rule(settings: Settings, admin_id: str, tenant_id: str, form: Mapping[str, Any]) -> bool:

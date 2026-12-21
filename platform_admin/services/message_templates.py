@@ -1157,6 +1157,11 @@ def handle_webhook(settings: Settings, payload: Any) -> int:
 
                 starter_templates.auto_assign(settings, tenant_id, template_id,
                                               confirmed_category=confirmed_category)
+                # T1061: a "Run a promotion" waiting on this template starts through the broadcast
+                # pipeline now that Meta approved it (never raises).
+                from . import promotions  # noqa: PLC0415
+
+                promotions.advance_for_template(settings, tenant_id, template_id)
     return changed
 
 

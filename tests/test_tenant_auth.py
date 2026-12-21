@@ -609,10 +609,10 @@ class DashboardReadTests(_TenantAppTestCase):
     def test_overview_shortcuts_follow_the_role(self):
         owner = self._overview(stats=self.STATS)
         staff = self._overview(role="staff", stats=self.STATS)
-        self.assertIn(f"/t/{TENANT_A}/broadcasts", owner)
+        self.assertIn(f"/t/{TENANT_A}/promotions", owner)
         self.assertIn(f"/t/{TENANT_A}/settings", owner)
         main = staff.split("<h1", 1)[1]  # ignore the sidebar
-        self.assertNotIn(f"/t/{TENANT_A}/broadcasts", main)
+        self.assertNotIn(f"/t/{TENANT_A}/promotions", main)
         self.assertNotIn(f"/t/{TENANT_A}/settings", main)
 
     def test_overview_guides_a_business_with_no_chats_yet(self):

@@ -1,0 +1,50 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1056",
+  "revision": 0,
+  "status": "completed",
+  "summary": "1. Handover. A clear request for a person now starts the handover directly, before the model. The phrase list lives in one place (saas/human_request.py; the webhook module platform_admin/services/human_request.py re-exports it) and now also covers 'not a bot', 'no bots', 'I don't want a bot', 'mtu', 'nipe mtu', 'sitaki roboti'; a negation no longer reaches across a comma ('I don't want a bot, I want a human' is a request). BotResponseEngine.respond runs request_staff_handover (reason customer_request) through the normal permitted-tool path (sandbox in evaluation), without calling the model; with a staff contact the reply is the existing acknowledgement, without one it says the team will see the message in the inbox. Playground safe-test mode is unchanged. In live use the webhook already intercepted these before the engine, so live behaviour only changes through the wider phrase list. The guard: model text that claims a handover ('I'll hand over your request to our team and a member will follow up', 'I've passed this to the team', ...) with no successful request_staff_handover in the turn is blocked as an unbacked promise (after the existing single retry) and replaced by an honest offer; the host sends it as a one-button message 'Talk to staff' (new permanent action id m1.staff.-.0, accepted even when the tenant's menu is off). The claim patterns apply to model text only (handover_claims flag), so the platform's own wording (booking STAFF_OK_TAIL, FALLBACK_TEXT, acknowledgements) still passes the gate.\n\n2. Booking scenarios from the tenant's own services. New saas/quality/booking_profile.py builds a profile from the tenant's ACTIVE booking_services (read once per evaluation inside the tenant transaction, tenant-scoped, copied onto the run's snapshot only) and the closed weekdays implied by business_hours. SandboxBackend/SandboxTools/FlowSession mirror those services (name, duration, price), keep fictional deterministic slots, close the tenant's closed days and put the one taken slot on the first open day after the next Monday. booking_scenarios, booking_flow_scenarios and booking_manage_scenarios name the tenant's first service; a free service has no amount check; the closed-day scenario is omitted if the tenant is never closed. A tenant with no active service keeps the salon fixture. Verified: the generated suite for the bakery (Cindy-style) tenant and for the default salon are byte-identical to the base commit (hash pinned in a test).\n\n3. Slot guard. Two causes fixed in check_booking_slots: (a) a sentence that gives a range of days or times (e.g. 'Monday to Friday, 9 AM to 5 PM', 'our team is available Monday to Friday 9 AM to 5 PM') and offers/confirms nothing is grounded by business_hours even without the words open/closed/hours, and business_hours keys such as mon_fri/mon_sat are now understood as weekdays (before, only full day names were); (b) when the customer wrote a date that is not on the calendar (31 February), a sentence calling it invalid/not valid/does not exist is not replaced. Offers and confirmations stay deny-by-default: 'Monday at 9 AM is available', 'How about...', 'See you...', own-booking sentences, relative days and other staff names are still replaced; hours that are not the configured ones are still caught. Requirement (c) is met by (a)+(b); I did not add any broader 'does the reply offer a slot' classifier because that would risk letting an ungrounded slot through.\n\n4. Evaluator wording. declines_or_redirects accepts 'unable/can't/cannot discuss|talk about|comment on' and 'help you with'/'assist (you) with' when the reply also points back to the business (its own name via the new Observation.business_name, our plans/services/products, questions about us); a generic 'help with your ...' alone is still not a redirect. asks_question_or_lists reuses _CLARIFY_REQUEST_RE, which now includes 'specify'. pricing.unlisted_variant generates 'as a 3-month plan' for service/subscription items (a product with no weight/size words but also no service wording keeps '25 kg size').\n\n5. Worker warning. The 'worker is not running' sentence was static text shown on every queued evaluation (there was no liveness check), and a worker that only runs j8_evaluations writes no heartbeat row (only J7 does). It now shows only when the evaluation has been queued for 5+ minutes AND there is no heartbeat within 5 minutes AND no evaluation of the tenant was claimed or finished by a worker in the last 10 minutes (new store.evaluation_worker_seen); a failing read never raises a false alarm.",
+  "changes": [
+    "saas/human_request.py",
+    "platform_admin/services/human_request.py",
+    "saas/bot.py",
+    "saas/output_safety.py",
+    "platform_admin/services/menu.py",
+    "platform_admin/routes/__init__.py",
+    "saas/booking_tools.py",
+    "saas/quality/booking_profile.py",
+    "saas/quality/scenarios.py",
+    "saas/quality/evaluation.py",
+    "platform_admin/services/booking_flow_sandbox.py",
+    "saas/quality/grounding.py",
+    "saas/quality/checks.py",
+    "saas/quality/store.py",
+    "platform_admin/services/bot_studio.py",
+    "platform_admin/routes/studio.py",
+    "platform_admin/templates/_evaluation_report_body.html",
+    "tests/test_t1056_evaluation_fixes.py"
+  ],
+  "tests": [
+    {
+      "command": "python3 -m pytest -q -p no:cacheprovider tests/test_t1056_evaluation_fixes.py",
+      "passed": true,
+      "summary": "53 passed, 80 subtests passed",
+      "output_tail": "53 passed, 80 subtests passed in 0.40s"
+    },
+    {
+      "command": "python3 -m pytest -q -p no:cacheprovider tests/test_bq_unit.py tests/test_bq_vertical_slice.py tests/test_booking_tools.py tests/test_booking_flow_unit.py tests/test_booking_flow_evaluation.py tests/test_booking_manage_evaluation.py tests/test_booking_manage_unit.py tests/test_t1033_booking_flow_fixes.py tests/test_stage3_quotations.py tests/test_saas_bot.py tests/test_saas_tools.py tests/test_inbox_handover_stage2.py tests/test_handover_flow.py tests/test_whatsapp_menu.py tests/test_first_contact_menu_t1052.py tests/test_messaging_consent.py tests/test_input_checks.py tests/test_bq_policy_v1.py",
+      "passed": true,
+      "summary": "702 passed, 100 skipped (database-backed tests skip without SAAS_TEST_DATABASE_URL)",
+      "output_tail": "702 passed, 100 skipped, 215 subtests passed in 8.49s"
+    },
+    {
+      "command": "python3 -m pytest -q -p no:cacheprovider tests  (whole suite, no database available in this environment)",
+      "passed": false,
+      "summary": "39 failed, 2298 passed, 2738 skipped, 98 errors. The same 39 failures and 98 errors occur on the unmodified base commit 43e3de5 (39 failed, 2245 passed, 2738 skipped, 98 errors); the set of failing test ids is identical before and after. They are database/psycopg-environment failures in this sandbox (e.g. tests/test_plan_limit_pause_t1048.py AdminFormTests, tests/test_plan_followups_t1049.py, tests/test_migration_0072_path.py). My change adds 53 passing tests and no new failure.",
+      "output_tail": "39 failed, 2298 passed, 2738 skipped, 98 errors, 1032 subtests passed in 74.51s (0:01:14)"
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "No migration. No CI/settings change. The task said to rebase on T1052 if merged: it is already in the base commit (972d611), nothing redone.\nNOT verified here: the ~2,700 database-backed tests (they skip or error without SAAS_TEST_DATABASE_URL), so the real evaluation reading of booking_services (saas/quality/evaluation.py _tenant_booking_services) and the new store.evaluation_worker_seen query were only unit-tested with fakes; please let CI run them. The exact bot replies that triggered the slot-guard misfires on Samma Demo were not available, so the fixes follow the likely triggers named in the task (business-hours sentence without 'open/hours', echoed invalid date) and are tested with plausible replies, not the real transcripts; re-run the Samma Demo evaluation to confirm.\nFurther problems found (not fixed, per scope):\n- The general grounding guard (grounding.check_reply, used when grounding_guard is ON) also swallows ordinary answers: 'Our team is available Monday to Friday, 9 AM to 5 PM.' in reply to an off-topic question gets an unlisted_product_affirmed finding ('available' + the customer's unlisted topic), and 'Nothing has been booked.' gets false_transaction_claim. With the guard ON these replace the answer with the uncertainty text, so they may still cost Samma Demo points.\n- A tenant whose business hours are free text with no weekday names falls back to the salon's Sunday-closed sandbox (booking_profile.closed_weekdays); a tenant open 7 days has no closed-day scenario.\n- The hours-statement check in the slot guard is deliberately only about the configured hours text; a reply that states hours which differ from the configured ones is still caught, but one that states a day listed in business_hours as closed (e.g. 'Monday to Saturday' when Saturday is 'closed') is not judged by this guard.\n- The 'Talk to staff' button works through the existing staff handover; a tap from a tenant with the menu off is now accepted only for that one permanent id."
+}
