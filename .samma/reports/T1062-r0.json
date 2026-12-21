@@ -1,0 +1,15 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1062",
+  "revision": 0,
+  "status": "completed",
+  "summary": "saas/plans.py: PLAN_DEFINITIONS prices are now 2900 / 9900 / 24000. Added LIST_PRICE_HISTORY (documented), founding_start_date, list_price_on and the pure founding_monthly_price(code, founding_start, discount_percent), which takes the list price in force on the founding start and applies the discount, rounding half-up to a whole shilling. Founding start is founding_until minus 12 months, else the subscription created_at; missing data falls back to the current in-code list price (and the standard 30% if the discount is missing).\n\nThe live plan query now also reads founding_discount_percent, founding_until and created_at; the pre-0066 fallback returns false/null for them and keeps working. PlanInfo gains founding_price (int or None), founding_until and founding_discount_percent, plus display-only founding_badge and founding_admin_note texts.\n\nTemplates: business usage card shows 'Founding customer: KES 5,250 a month until 21 Dec 2027' (no date if unknown); admin subscription page shows 'Founding tenant: KES 5,250 a month (30% off the list price when they joined), until <date>. Billing is manual.' Nothing charges anyone. No migration; migrations untouched.",
+  "changes": ["saas/plans.py", "platform_admin/templates/tenant/_usage_card.html", "platform_admin/templates/tenant_subscription.html", "tests/test_plan_tiers.py", "tests/test_chat_audit.py", "tests/test_founding_price_t1062.py"],
+  "tests": [
+    {"command": "python -m pytest tests/test_founding_price_t1062.py tests/test_plan_tiers.py tests/test_chat_audit.py -q", "passed": true, "summary": "85 passed, 54 skipped (skipped tests need a Postgres database, not available in this session)", "output_tail": "85 passed, 54 skipped"},
+    {"command": "python -m pytest tests -q (before vs after my change, failing set diffed)", "passed": true, "summary": "The same 143 failures/errors occur on the base commit and with my change (identical sets); all need a live Postgres. No new failures.", "output_tail": "diff of FAILED/ERROR lists before/after: identical"}
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "Database-backed tests (including the plan-tier DB tests and the migration-path tests, whose 0066 expectations I left at the old prices) were skipped or errored here because no Postgres is available; CI should run them. Template tests render the two templates directly with Jinja rather than through the Flask routes. Fallback price uses the in-code current price, not a read of public.plans."
+}

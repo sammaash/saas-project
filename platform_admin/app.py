@@ -207,6 +207,9 @@ def create_app(
     app.register_blueprint(tenant_auth_bp)
     app.register_blueprint(tenant_dashboard_bp)
     app.register_blueprint(plan_bp)
+    from .routes.admin_messaging import mirror_hidden_pages  # noqa: PLC0415
+
+    mirror_hidden_pages(app)
     app.register_blueprint(pwa_bp)
     from .routes.legal import legal_bp  # noqa: PLC0415
 

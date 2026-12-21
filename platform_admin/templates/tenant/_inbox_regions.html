@@ -147,6 +147,12 @@
           {{ csrf_field() }}<input type="hidden" name="value" value="{{ '0' if selected.needs_attention else '1' }}">
           <button type="submit" class="icon-text-btn{{ ' on' if selected.needs_attention }}" aria-pressed="{{ 'true' if selected.needs_attention else 'false' }}" title="{{ 'Unmark' if selected.needs_attention else 'Mark' }} needs attention">{{ icon('flag') }}<span>{{ 'Unmark' if selected.needs_attention else 'Mark' }} needs attention</span></button>
         </form>
+        {% if read_marks %}
+        <form method="post" action="{{ url_for('tenant_dashboard.inbox_mark_unread', tenant_id=g.tenant_id, conversation_id=selected.id) }}" class="inline">
+          {{ csrf_field() }}
+          <button type="submit" class="icon-text-btn" title="Show this chat as unread again, so you can come back to it">{{ icon('inbox') }}<span>Mark as unread</span></button>
+        </form>
+        {% endif %}
         {% if mode == 'ai_active' %}
         <form method="post" action="{{ url_for('tenant_dashboard.inbox_set_mode', tenant_id=g.tenant_id, conversation_id=selected.id) }}" class="inline">
           {{ csrf_field() }}<input type="hidden" name="mode" value="paused">

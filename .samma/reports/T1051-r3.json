@@ -1,0 +1,18 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1051",
+  "revision": 3,
+  "status": "completed",
+  "summary": "Fixed the major finding. handle_action() now returns the fresh main menu for any direct book / my_booking action id (the unvalidated, forgeable form), instead of passing it to _booking_not_here() and showing the simulator-only text. Real row taps (m1.option.<saved id>) are unaffected: the live webhook routes them to the booking flow, and the simulator still shows its own message for them.\n\nAdded a handle_action test: for menu.make_action('book') and menu.make_action('my_booking'), with no menu, bookings off, and bookings on with saved rows, the reply equals the normal main menu, with no simulator or unavailable text and no booking state.",
+  "changes": ["platform_admin/services/menu.py", "tests/test_t1051_menu_booking.py"],
+  "tests": [
+    {"command": "python3 -m pytest -q tests/test_t1051_menu_booking.py tests/test_whatsapp_menu.py", "passed": true, "summary": "117 passed, 11 subtests passed", "output_tail": "117 passed, 11 subtests passed in 2.62s"},
+    {"command": "python3 -m pytest -q tests", "passed": false, "summary": "2176 passed, 39 failed, 98 errors, 2686 skipped. Failures and errors are the same set as in r2, in test_migration_00NN_path.py, test_plan_followups_t1049.py and test_plan_limit_pause_t1048.py, which need a database not available in this sandbox. All menu, booking and WhatsApp tests pass.", "output_tail": "39 failed, 2176 passed, 2686 skipped, 98 errors, 952 subtests passed in 72.56s"}
+  ],
+  "findings_addressed": [
+    {"title": "Forged direct booking action IDs return simulator-only text instead of a fresh menu", "action": "fixed", "reason": "handle_action maps direct book / my_booking steps to the main menu; new test covers handle_action for both ids across no-menu, bookings-off and bookings-on."},
+    {"title": "Independent review did not pass", "action": "fixed", "reason": "Consequence of the major finding above; tests rerun."}
+  ],
+  "blocked_reason": "",
+  "notes": "No migration. The full-suite failures are DB-dependent files this task does not touch; I did not run them against the base commit, so CI should confirm."
+}

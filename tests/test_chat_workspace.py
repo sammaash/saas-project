@@ -173,12 +173,12 @@ class ShellTests(_Workspace):
     def test_rail_items_for_owner_and_staff(self):
         owner = self._rail(self._inbox("owner").get_data(as_text=True))
         labels = re.findall(r'class="rail-label">([^<]+)<', owner)
-        self.assertEqual(labels, ["Chats", "Customers", "Broadcasts", "More"])
+        self.assertEqual(labels, ["Chats", "Customers", "Promote", "More"])
         with self._member("staff"):
             staff_body = self.client.get(f"/t/{TENANT_A}/inbox").get_data(as_text=True)
         self.assertEqual(re.findall(r'class="rail-label">([^<]+)<', self._rail(staff_body)),
                          ["Chats", "Customers", "More"])
-        self.assertNotIn(f"/t/{TENANT_A}/broadcasts", self._rail(staff_body))
+        self.assertNotIn(f"/t/{TENANT_A}/promotions", self._rail(staff_body))
         self.assertIn("user-menu", self._rail(staff_body))  # business avatar + user menu at the bottom
 
     def test_more_panel_groups_everything_else_and_owner_items_stay_owner_only(self):
@@ -187,16 +187,16 @@ class ShellTests(_Workspace):
         labels = re.findall(r"<span>([^<]+)</span></a>", panel)
         # Exactly the requested order; Chats is on the rail/tab bar and not repeated here.
         labels = [label for label in labels if label != "Switch business"]
-        self.assertEqual(labels, ["Catalogue", "Quotations", "Handovers", "Customers", "Message templates",
-                                  "Automations", "Broadcasts", "Insights", "Bot Studio", "WhatsApp connection",
-                                  "Settings"])
+        self.assertEqual(labels, ["Catalogue", "Quotations", "Handovers", "Customers",
+                                  "Run a promotion", "Insights", "WhatsApp connection", "Settings"])
         with self._member("staff"):
             staff = self.client.get(f"/t/{TENANT_A}/inbox").get_data(as_text=True)
         staff_panel = staff[staff.index('<aside class="sidebar more-panel"'):staff.index("</aside>")]
-        for suffix in ("/broadcasts", "/bot-quality", "/whatsapp", "/settings"):
+        for suffix in ("/promotions", "/broadcasts", "/templates", "/automations", "/bot-quality",
+                       "/whatsapp", "/settings"):
             self.assertNotIn(f'/t/{TENANT_A}{suffix}"', staff_panel)
             self.assertNotIn(f'/t/{TENANT_A}{suffix}"', staff)
-        for suffix in ("/broadcasts", "/bot-quality", "/whatsapp", "/settings"):  # and the server still refuses
+        for suffix in ("/promotions", "/whatsapp", "/settings"):  # and the server still refuses
             with self._member("staff"):
                 self.assertEqual(self.client.get(f"/t/{TENANT_A}{suffix}").status_code, 403, suffix)
 

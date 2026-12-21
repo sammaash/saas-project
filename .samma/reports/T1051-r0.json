@@ -1,0 +1,33 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1051",
+  "revision": 0,
+  "status": "completed",
+  "summary": "Added two menu action types, book_appointment (\"Book an appointment\" / \"Pick a time that suits you\") and my_booking (\"My booking\" / \"See, move or cancel\"). They are in MENU_ACTIONS, ACTION_STEPS and OPTION_DESCRIPTIONS, so the Menu Builder dropdown lists them and the existing validation (ids, 24-char labels, positions 1-10, max 10 rows) applies. Unknown actions are still rejected.\n\nOffering: the rows are rendered in the main menu only when configuration.bookings.enabled is true (same switch as booking_flow.enabled / core.bookings_enabled), even if saved. The rendered menu never exceeds 10 rows: the auto-added quotation row is dropped when there is no room, never a configured row. A typed booking label is ordinary chat while bookings are off. A stale tap on a hidden or disabled row gets an honest message with Talk to staff and Main menu buttons, and no flow state is created.\n\nBehaviour: the webhook routes an offered booking row (tap or typed configured label) to new booking_flow.start_new / start_manage, which reuse the existing service list, _begin_with_service, manage list and booking_brief state. No slot, confirm or create logic was duplicated; only Confirm creates a booking. My booking with no upcoming booking says \"You have no upcoming bookings.\" with Book an appointment (only if offered) and Main menu. Only the customer's own bookings are listed. Paused conversations are stopped by the existing mode gate before this code runs; an open quotation request blocks starting a booking with a Talk to staff / Main menu message. Tenant comes from the webhook only.\n\nThe historical six default options are unchanged; the new rows appear only when an operator adds them. docs/WHATSAPP_MENU.md documents the actions, the bookings gate and the 10-row rule. No migration.",
+  "changes": [
+    "platform_admin/services/menu.py",
+    "platform_admin/services/booking_flow.py",
+    "platform_admin/routes/__init__.py",
+    "platform_admin/services/assistant_summary.py",
+    "platform_admin/templates/tenant_studio.html",
+    "docs/WHATSAPP_MENU.md",
+    "tests/test_t1051_menu_booking.py"
+  ],
+  "tests": [
+    {
+      "command": "python -m unittest tests.test_t1051_menu_booking",
+      "passed": true,
+      "summary": "41 tests OK",
+      "output_tail": "Ran 41 tests in 0.686s\n\nOK"
+    },
+    {
+      "command": "python -m unittest tests.test_t1051_menu_booking tests.test_whatsapp_menu tests.test_menu_simulator tests.test_booking_flow_unit tests.test_booking_flow_webhook tests.test_booking_flow_off tests.test_t1033_booking_flow_fixes tests.test_booking_flow_evaluation",
+      "passed": true,
+      "summary": "292 tests OK",
+      "output_tail": "Ran 292 tests in 4.429s\n\nOK"
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "1) No database was available in this environment, so SAAS_TEST_DATABASE_URL-dependent tests (isolation-tests) and scripts/ui_screenshots.py were NOT run. Full discovery (python -m unittest discover -s tests -p \"test_*.py\") gives 84 errors, all missing-database/initdb setup errors, identical in count to the base commit (84), with 41 more tests passing; CI must confirm isolation-tests and ui-screenshots.\n2) ui-screenshots: the dropdown options are rendered from MENU_ACTIONS, so Book Appointment and My Booking are in the Menu Builder select automatically. A closed select cannot show them in a screenshot, so a visible hint paragraph naming both actions was added under the builder table (tenant_studio.html), which appears in the existing studio_channel screenshot. scripts/ui_screenshots.py was not changed.\n3) Menu ids (m1.*) are unsigned by design, so a customer can craft a syntactically valid id; the gate re-checks the saved menu and the bookings switch, and nothing is created without the flow's Confirm button. An expired id gets the existing 'That menu option has expired' text and an unknown or malformed id is ignored as before.\n4) The dashboard menu simulator cannot run the booking flow; an offered booking row there answers that booking starts in live WhatsApp.\n5) My booking with several bookings shows a pick list; I added handling for a tap on that list (intent 'manage') in booking_flow, which previously only existed for reschedule/cancel briefs. Typed booking behaviour is unchanged."
+}

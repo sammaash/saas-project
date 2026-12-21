@@ -1,0 +1,18 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1062",
+  "revision": 1,
+  "status": "completed",
+  "summary": "Fixed the failing isolation-tests CI job. The only failure was tests/test_platform_admin_prospect_audit.py::test_plan_prices_come_from_the_database, which compared the page (it reads public.plans, still 7,500 after migrations) to the new in-code price 9,900. The test now reads the growth price from public.plans and compares the page to that, which is what the test name says. In addition, tests/test_plan_tiers.py::test_plan_rows_are_the_versioned_definitions, which would have failed the same way in the full-suite step, now compares the migrated rows to the list price in force before 21 Dec 2026 (LIST_PRICE_HISTORY at date.min), because migration 0066 is history and wrote the old prices. No production code changed in this revision.",
+  "changes": ["tests/test_platform_admin_prospect_audit.py", "tests/test_plan_tiers.py"],
+  "tests": [
+    {"command": "python db/run_migrations.py --include-local --seed (throwaway local PostgreSQL 16, database saas_platform)", "passed": true, "summary": "migrations complete", "output_tail": "migrations complete"},
+    {"command": "python -m unittest discover -s tests -p \"test_platform_admin_*.py\"", "passed": true, "summary": "Ran 228 tests, OK", "output_tail": "Ran 228 tests in 50.472s\n\nOK"},
+    {"command": "python -m pytest tests/test_plan_tiers.py tests/test_founding_price_t1062.py tests/test_chat_audit.py -q", "passed": true, "summary": "139 passed", "output_tail": "139 passed, 143 subtests passed in 21.15s"}
+  ],
+  "findings_addressed": [
+    {"title": "ci: isolation-tests failure", "action": "fixed", "reason": "test_plan_prices_come_from_the_database compared database-sourced page output to in-code prices; it now compares to the public.plans row."}
+  ],
+  "blocked_reason": "",
+  "notes": "Not run here: test_saas_* migration-runner tests and test_migration_0072_path.py need initdb, which refuses to run as root in this session (they errored for that reason only, unrelated to this change; CI runs them). The full unittest suite was not run end to end locally."
+}

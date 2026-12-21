@@ -9,7 +9,7 @@
 {% if data.usage %}
 <div class="card" data-admin-usage>
   <h3>Usage this month ({{ data.usage.period }})</h3>
-  <p class="muted">Plan limits are {{ 'ON' if data.usage.enforced else 'OFF (PLAN_ENFORCEMENT)' }}. Billing is manual: nothing here charges anyone.{% if data.usage.plan.founding %} Founding tenant (30% off for 12 months, display only).{% endif %}</p>
+  <p class="muted">Plan limits are {{ 'ON' if data.usage.enforced else 'OFF (PLAN_ENFORCEMENT)' }}. Billing is manual: nothing here charges anyone.{% if data.usage.plan.founding %} {% if data.usage.plan.founding_price is not none %}{{ data.usage.plan.founding_admin_note }}{% else %}Founding tenant (30% off for 12 months, display only).{% endif %}{% endif %}</p>
   <table>
     <thead><tr><th>Metric</th><th>Used</th><th>Limit</th><th>Overage</th></tr></thead>
     <tbody>

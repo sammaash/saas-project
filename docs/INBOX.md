@@ -136,7 +136,8 @@ marker only) is still served. Details and measurements: `docs/performance/11_F4_
 
 ## Not connected / unsupported by current data
 
-- Unread indicators (no read/seen state on `messages` or `conversations`).
+- Unread indicators (historical note: since T1053 / migration 0073 a stored, business-wide read
+  state exists; see `DASHBOARD_CHAT_WORKSPACE.md`, "Unread: what it means").
 - AI-active vs paused state (no column).
 - Lead scores, priorities, qualification states, signals (no scoring source).
 

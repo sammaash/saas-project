@@ -22,7 +22,7 @@ PROFILE = {
     "tenant": {"id": TENANT_A, "name": "Parts Co", "slug": "parts-co", "status": "active"},
     "settings": {"timezone": "Africa/Nairobi", "currency": "KES"},
 }
-OWNER_ONLY_LINKS = ("/broadcasts", "/bot-quality", "/whatsapp", "/settings")
+OWNER_ONLY_LINKS = ("/promotions", "/whatsapp", "/settings")
 
 
 class _Portal(_TenantAppTestCase):
@@ -257,33 +257,13 @@ class AssistantSummaryTests(_Portal):
         self.assertEqual(data["behaves"]["name"], "Ava")
         self.assertNotIn("254700000000", json.dumps(data))
 
-    def test_owner_bot_studio_page_shows_the_summary_and_keeps_evaluations(self):
-        overview = {"versions": [], "evaluations": [], "critical_rules": [], "ranking": [],
-                    "usage": {"used": 0, "cap": 3, "remaining": 3, "timezone": "UTC"},
-                    "can_request": True, "outcome_labels": {}, "band_labels": {}, "categories": {}}
-        summary = {"knows": {"products": 4, "variants": 9, "faqs": 2, "documents": 0, "website": False,
-                             "description": None},
-                   "does": {"menu_enabled": True, "menu_options": ["Browse products"], "quotations": True,
-                            "payment_methods": [], "delivery": None},
-                   "behaves": {"name": "Ava", "tone": None, "greeting": None},
-                   "handover": {"after_tries": None, "staff_contact": True, "offline_message": None}}
-        with patch("platform_admin.routes.tenant_dashboard.quality_service.overview", return_value=overview), \
-                patch("platform_admin.routes.tenant_dashboard.assistant_summary.summary", return_value=summary):
-            page = self._get(f"/t/{TENANT_A}/bot-quality").get_data(as_text=True)
-        for text in ("What it knows", "4 products", "Browse products", "Quotations on", "Ava",
-                     "Your team is notified on WhatsApp", "Request an evaluation", "Critical rules"):
-            self.assertIn(text, page)
-
-    def test_owner_bot_studio_still_renders_when_the_summary_fails(self):
-        overview = {"versions": [], "evaluations": [], "critical_rules": [], "ranking": [],
-                    "usage": {"used": 0, "cap": 3, "remaining": 3, "timezone": "UTC"},
-                    "can_request": True, "outcome_labels": {}, "band_labels": {}, "categories": {}}
-        with patch("platform_admin.routes.tenant_dashboard.quality_service.overview", return_value=overview), \
-                patch("platform_admin.routes.tenant_dashboard.assistant_summary.summary",
-                      side_effect=RuntimeError("db down")):
+    def test_bot_studio_is_admin_only_for_a_business_owner(self):
+        """T1061: the business owner is sent to Insights; the summary service is never run."""
+        with patch("platform_admin.routes.tenant_dashboard.assistant_summary.summary") as summary:
             response = self._get(f"/t/{TENANT_A}/bot-quality")
-        self.assertEqual(response.status_code, 200)
-        self.assertIn("Request an evaluation", response.get_data(as_text=True))
+        self.assertEqual(response.status_code, 303)
+        self.assertTrue(response.headers["Location"].endswith(f"/t/{TENANT_A}/"))
+        summary.assert_not_called()
 
 
 class _settings_stub:  # noqa: N801 - minimal Settings stand-in for service calls

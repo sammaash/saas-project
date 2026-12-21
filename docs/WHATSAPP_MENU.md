@@ -67,7 +67,9 @@ The Rules / AI page renders the stored options as editable rows. Each row has:
   numeric suffix if needed.
 - **label**: the WhatsApp row title, at most 24 characters.
 - **action**: one of the fixed action types `browse_products`, `place_order`, `my_order`,
-  `delivery_collection`, `faqs`, `handover`. Configuration is data, never executable code.
+  `delivery_collection`, `faqs`, `handover`, `book_appointment`, `my_booking`. Configuration
+  is data, never executable code. The two booking actions are described under
+  [Booking actions](#booking-actions).
 - **on**: whether the row is displayed and executable.
 - **position**: a unique positive number from 1 to 10; rows are rendered in this order.
 
@@ -313,6 +315,9 @@ Meta limits the reference respects: Flow JSON version 7.3; at most 10 navigate b
 | `faqs` action | Lists `configuration.knowledge_base.faqs` (paginated with **More questions**); a tap shows the stored answer and the list again. See *Faster FAQs*; opens the Flow's FAQ screen when a Flow is enabled |
 | `handover` action | Records and notifies through the existing handover store |
 
+| `book_appointment` action | Starts the existing deterministic booking flow for a new booking (see [Booking actions](#booking-actions)). Offered only when bookings are enabled |
+| `my_booking` action | Starts the existing manage path: the customer's own upcoming bookings, with reschedule / cancel. Offered only when bookings are enabled |
+
 Labels are tenant-defined. Exact labels are accepted as a text fallback (for example a
 configured `Browse Products`), and taps always use the stable option id. Legacy aliases
 such as `browse products` and `order <number>` still work for compatibility. Bare numbers
@@ -448,3 +453,38 @@ never fall back to `SAAS_DATABASE_URL`. Set `SAAS_TEST_APP_DATABASE_URL` (or use
 `db/local` loopback grants) for tests that exercise `app_backend`.
 `tests/test_test_database_guard.py` proves that unsafe or missing configuration is rejected
 before `psycopg.connect` or `apply_migrations` can run.
+
+## Booking actions
+
+Two optional action types connect the menu to the booking flow (`booking_flow`):
+
+| Action | Default label | Row description | Starts |
+|---|---|---|---|
+| `book_appointment` | Book an appointment | Pick a time that suits you | A new booking, exactly as if the customer had typed a booking request without naming a service: the service list, or the one service when only one is active |
+| `my_booking` | My booking | See, move or cancel | The manage path: the customer's own upcoming bookings, then reschedule or cancel |
+
+They are never added automatically. The six historical defaults are unchanged, and a tenant
+that never edits its menu sees exactly the same menu as before. An operator adds the rows in
+the Menu Builder (the action dropdown lists *Book Appointment* and *My Booking*); they pass
+the same validation as every other row (stable id, label of at most 24 characters,
+position 1-10, at most ten rows).
+
+**Bookings gate.** The rows are shown in the WhatsApp main menu only while bookings are
+enabled for the tenant (`configuration.bookings.enabled`, the same switch the booking flow
+uses), even if they are saved. While bookings are off, a typed label is ordinary chat. A
+stale tap on a hidden or disabled row gets an honest message ("Booking through chat isn't
+available right now...") with **Talk to staff** and **Main menu** buttons, and nothing else
+happens: no flow state is created.
+
+**Safety rules are unchanged.** Starting from the menu creates nothing. Only the flow's own
+**Confirm** button creates a booking (and only **Confirm move** / **Cancel booking** change
+one). The AI never claims a booking. A forged or expired menu id never starts a booking.
+Paused or human-handled conversations get no automated reply, an open quotation request
+keeps its precedence over starting a booking, and the tenant always comes from the webhook.
+With no upcoming booking, **My booking** answers "You have no upcoming bookings." with
+**Book an appointment** (only if that row is offered) and **Main menu** buttons.
+
+**The 10-row rule.** A WhatsApp list holds at most ten rows. The rendered main menu never
+exceeds ten rows in total, counting the auto-added **Request a Quotation** row. Configured
+rows always win: if the quotation row would be the eleventh, it is dropped, never a
+configured one. Booking rows that are hidden because bookings are off do not use up a row.

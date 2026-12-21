@@ -1153,6 +1153,63 @@ def _backend_failed(ctx: FlowContext, st: _State, brief: dict[str, Any] | None) 
     return _text_step("unavailable", UNAVAILABLE_TEXT)
 
 
+# --------------------------------------------------------------------------- menu starts (T1051)
+def start_new(ctx: FlowContext) -> FlowStep:
+    """The "Book an appointment" menu tap: a new booking started as if the customer had asked to
+    book without naming a service (the flow's normal first step: the service list, or the one
+    service when only one is active). Nothing is created here; only the Confirm button books."""
+    return _with_state(ctx, lambda st: _menu_turn(ctx, st, _start_new_inner))
+
+
+def start_manage(ctx: FlowContext) -> FlowStep:
+    """The "My booking" menu tap: the existing manage path (the customer's own upcoming bookings,
+    then reschedule or cancel). Nothing is changed here."""
+    return _with_state(ctx, lambda st: _menu_turn(ctx, st, _start_manage_inner))
+
+
+def _menu_turn(ctx: FlowContext, st: _State, inner) -> FlowStep:
+    brief = st.brief if is_open(st.brief, ctx.now) else None
+    try:
+        return inner(ctx, st, brief)
+    except _BackendDown:
+        return _backend_failed(ctx, st, brief)
+    except core.BookingsDisabled:
+        if st.brief is not None:
+            st.save(None)
+        return _text_step("unavailable", BOOKINGS_OFF_TEXT)
+
+
+def _start_new_inner(ctx: FlowContext, st: _State, brief: dict[str, Any] | None) -> FlowStep:
+    if brief is not None and brief.get("stage") == "confirming":
+        return _text_step("unavailable", BUSY_TEXT)  # a booking is being created: do not touch it
+    services = _read(ctx, ctx.backend.services, ctx.tenant_id)
+    if not services:
+        return _text_step("unavailable", UNAVAILABLE_TEXT)
+    fresh = _new_brief(ctx.now)
+    if len(services) == 1:
+        return _begin_with_service(ctx, st, fresh, services[0], "", services)
+    return _ask_service(ctx, st, fresh, services, "Which service would you like to book?")
+
+
+def _start_manage_inner(ctx: FlowContext, st: _State, brief: dict[str, Any] | None) -> FlowStep:
+    if brief is not None and brief.get("stage") == "confirming":
+        return _text_step("unavailable", BUSY_TEXT)
+    mine = _my_bookings(ctx)
+    if not mine:
+        if st.brief is not None:
+            st.save(None)
+        return FlowStep("none_upcoming", NO_UPCOMING_TEXT)
+    fresh = _new_manage_brief(ctx.now, "manage")
+    if len(mine) == 1:
+        row = mine[0]
+        fresh.update(booking_id=str(row["id"]), reference=_clean(row.get("reference"), 20),
+                     service_name=_clean(row.get("service_name"), 60), stage="action")
+        st.save(_touch(fresh, ctx.now))
+        return _text_step("ask", f"Here is your booking:\n{_booking_detail(ctx, row)}\n\n"
+                          + ACTION_ASK_TEXT)
+    return _manage_list(ctx, st, fresh, mine, "Which booking would you like to see or change?")
+
+
 # --------------------------------------------------------------------------- text turns
 def handle_text(ctx: FlowContext, text: str) -> FlowStep | None:
     """Advance the conversation's booking by one customer message, or None when the message is not
@@ -1512,6 +1569,7 @@ def _confirm(ctx: FlowContext, st: _State, brief: dict[str, Any], action: Action
 # says "rescheduled" or "cancelled" is written from the row the backend returned.
 NOT_FOUND_TEXT = ("I couldn't find a booking with that reference on your number. Please check the "
                   "reference, or choose one of your own bookings.")
+NO_UPCOMING_TEXT = "You have no upcoming bookings."
 NONE_TEXT = ("I can't see any upcoming bookings for you. If you think that's wrong, reply \"talk to "
              "a person\" and our team will help.")
 PICK_TEXT = "Which booking do you mean? Please choose one, or send its reference (it starts with BK-)."
@@ -1756,13 +1814,15 @@ def _manage_list(ctx: FlowContext, st: _State, brief: dict[str, Any], mine: Sequ
                      f"{local:%H:%M} ({_clean(row.get('reference'), 20)})")
     verb = "reschedule" if brief.get("intent") == "reschedule" else "cancel"
     lead = intro or f"Which booking would you like to {verb}?"
+    tail = ("\nReply with the reference of the booking." if brief.get("intent") == "manage"
+            else "\nReply with the number or the reference of the booking.")
     more = " These are your next bookings." if len(mine) > len(shown) else ""
     brief.update(stage="booking", mine=offered, booking_id=None, chosen_slot_token=None,
                  confirming=None)
     st.save(_touch(brief, ctx.now))
     body = f"{lead}{more} Tap View bookings to choose one."
     return FlowStep("ask", f"{lead}{more}\n" + "\n".join(lines)
-                    + "\nReply with the number or the reference of the booking.",
+                    + tail,
                     reply="list", body=body[:1024], button_text="View bookings",
                     sections=({"title": "Your bookings", "rows": rows},))
 
@@ -1939,6 +1999,22 @@ def _manage_pick(ctx: FlowContext, st: _State, brief: dict[str, Any], handle: st
     return _manage_locate(ctx, st, brief, "", EXPIRED_TEXT)
 
 
+def _manage_pick_one(ctx: FlowContext, st: _State, brief: dict[str, Any], handle: str) -> FlowStep:
+    """A tap on a row of the "My booking" list: show that booking (it must still be the customer's
+    own upcoming one) and ask whether to reschedule or cancel. Nothing is changed."""
+    for entry in brief.get("mine") or []:
+        if entry.get("h") == handle:
+            for row in _my_bookings(ctx):
+                if str(row["id"]) == entry.get("id"):
+                    brief.update(booking_id=str(row["id"]), reference=_clean(row.get("reference"), 20),
+                                 service_name=_clean(row.get("service_name"), 60), stage="action",
+                                 mine=[], clarify=0)
+                    st.save(_touch(brief, ctx.now))
+                    return _text_step("ask", f"Here is your booking:\n{_booking_detail(ctx, row)}"
+                                      "\n\n" + ACTION_ASK_TEXT)
+    return _start_manage_inner(ctx, st, None)
+
+
 def _manage_action(ctx: FlowContext, st: _State, brief: dict[str, Any] | None, action: Action
                    ) -> FlowStep:
     stored = st.brief if isinstance(st.brief, dict) else {}
@@ -1953,6 +2029,8 @@ def _manage_action(ctx: FlowContext, st: _State, brief: dict[str, Any] | None, a
         if brief is not None and brief.get("intent") in MANAGE:
             st.save(None)
         return _text_step("ask", KEEP_TEXT)
+    if brief is not None and brief.get("intent") == "manage" and action.kind == "pick":
+        return _manage_pick_one(ctx, st, brief, action.arg or "")  # T1051: "My booking" list
     if brief is None or brief.get("intent") not in MANAGE:
         wanted = action.kind if action.kind in MANAGE else stored.get("intent")
         if wanted in MANAGE:

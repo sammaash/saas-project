@@ -41,9 +41,9 @@ from markupsafe import Markup
 from saas import lead_qualification, paging, plans, usage
 from saas import quotations as saas_quotations
 from saas import tenant_membership
-from saas.tenant_context import shared_tenant_scope, tenant_transaction
+from saas.tenant_context import outside_shared_scope, shared_tenant_scope, tenant_transaction
 
-from .. import plan_gate
+from .. import business_scope, plan_gate
 from ..authz import (
     clear_tenant_session,
     context,
@@ -79,6 +79,8 @@ from ..services import (
     message_templates as templates_service,
     outbound_dispatch,
     quotations as quotations_service,
+    quotation_settings as quotation_settings_service,
+    promotions as promotions_service,
     tenant_overview,
     response_times as response_times_service,
     tenants as tenants_service,
@@ -87,6 +89,18 @@ from ..services import (
 from ..services.validation import ServiceError
 
 tenant_dashboard_bp = Blueprint("tenant_dashboard", __name__)
+
+
+@tenant_dashboard_bp.before_request
+def _admin_only_pages():
+    """T1061: Bot Studio, Message templates, Automations and the Broadcasts builder are for
+    platform admins. A business user (any role, GET or POST) who opens one directly is sent to the
+    simple page that replaces it. Nothing is rendered and nothing changes, so no membership or plan
+    information is revealed; the target page runs its own authorization."""
+    target = business_scope.replacement_for(request.endpoint)
+    if target is None:
+        return None
+    return redirect(url_for(target, tenant_id=(request.view_args or {}).get("tenant_id")), 303)
 
 #: Tenant shell profile (T1026 P1-4): the display-only fields every tenant page needs - the
 #: business name for the app bar and the timezone for formatting times - from ONE profile read,
@@ -383,15 +397,65 @@ def conversation_detail(tenant_id, customer_id, conversation_id):
 @member_required
 def quotations(tenant_id):
     page = _page_arg()
+    settings = context().settings
     rows = quotations_service.list_quotations(
-        context().settings, g.tenant_id,
+        settings, g.tenant_id,
         limit=LIST_PAGE_SIZE + 1, offset=(page - 1) * LIST_PAGE_SIZE)
     has_next = len(rows) > LIST_PAGE_SIZE
+    rows = rows[:LIST_PAGE_SIZE]
+    # T1061: the follow-up card and the Items column. Both are extras: a failure here
+    # shows the plain list, never an error page.
+    card = items = None
+    try:
+        card = quotation_settings_service.card(settings, g.tenant_id)
+        items = quotation_settings_service.items_summary(settings, g.tenant_id, [r["id"] for r in rows])
+    except Exception:  # noqa: BLE001
+        logging.getLogger("platform_admin.tenant_dashboard").warning("quotation follow-up card failed")
+    try:
+        card_lock = quotation_settings_service.plan_lock(settings, g.tenant_id)
+    except Exception:  # noqa: BLE001
+        card_lock = None
+    today = datetime.now(timezone.utc).date()
     return render_template(
-        "tenant/quotations.html", rows=rows[:LIST_PAGE_SIZE],
+        "tenant/quotations.html", rows=rows,
         labels=saas_quotations.LIFECYCLE_LABELS, page=page, has_next=has_next,
-        endpoint="tenant_dashboard.quotations",
+        endpoint="tenant_dashboard.quotations", card=card, card_lock=card_lock, items=items or {},
+        is_owner=g.get("tenant_role") == "owner", today=today,
+        sending_enabled=settings.whatsapp_send_enabled,
     )
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/quotations/followup-settings")
+@owner_required
+def quotation_followup_settings(tenant_id):
+    """The one follow-up choice (T1061): same settings the Automations page wrote."""
+    try:
+        message = quotation_settings_service.save_card(
+            context().settings, g.tenant_id, str(g.tenant_user_id), request.form)
+    except ServiceError as error:
+        flash(error.message, "error")
+    else:
+        flash(message)
+    return redirect(url_for("tenant_dashboard.quotations", tenant_id=g.tenant_id))
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/quotations/<uuid:quotation_id>/follow-up")
+@member_required
+def quotation_follow_up_now(tenant_id, quotation_id):
+    """"Follow up now" on one open quotation (manual mode)."""
+    try:
+        result = quotation_settings_service.follow_up_now(
+            context().settings, g.tenant_id, str(g.tenant_user_id), str(quotation_id))
+    except ServiceError as error:
+        flash(error.message, "error")
+    else:
+        if result["outcome"] == "sent":
+            flash("Follow-up sent.")
+        elif result["outcome"] == "failed":
+            flash("The follow-up could not be sent. Use Open chat to message the customer.", "error")
+        else:
+            flash("WhatsApp did not confirm the follow-up. Check the chat before sending again.", "error")
+    return redirect(url_for("tenant_dashboard.quotations", tenant_id=g.tenant_id))
 
 
 def _quotation_delivery(settings, quotation_id: str) -> tuple[dict, list[dict]]:
@@ -687,6 +751,15 @@ def _connection_state(settings) -> dict:
             "wa_link": f"https://wa.me/{digits}" if len(digits) >= 8 else ""}
 
 
+def _newest_live_time(messages: list):
+    """Received time of the newest message shown that is not imported history (None if none)."""
+    for message in reversed(messages):
+        if (message.get("payload") or {}).get("imported_from") == "history":
+            continue
+        return message.get("received_at")
+    return None
+
+
 def _waiting_in(messages: list) -> int:
     """Customer messages after our last outbound one among the loaded messages."""
     count = 0
@@ -827,6 +900,28 @@ def _parse_have(header: str | None) -> dict:
     return have
 
 
+def _mark_opened_chat_read(settings, page_context: dict) -> None:
+    """T1053: the business opened this chat, so store that it is read (shared by the whole team).
+
+    Called only for a chat a user opened (the full page, or the live refresh of the open chat), never
+    for list polling, search, a "load earlier" page or the platform admin pages. It is the write a
+    read-only request makes, so it runs on its own connection AFTER the page's data was read, and only
+    when the shared rule lists the chat as unread (an already-read chat costs nothing). The stored
+    time is the newest live message the page SHOWED, not now(): a message that arrives meanwhile
+    stays unread. A failure never breaks the page: the chat then stays unread until the next open."""
+    up_to = page_context.get("read_up_to")
+    selected = page_context.get("selected")
+    if selected is None or up_to is None or not page_context.get("selected_unread"):
+        return
+    try:
+        with outside_shared_scope():
+            customers_service.mark_conversation_read(
+                settings, g.tenant_id, str(selected["id"]), g.get("tenant_user_id"), up_to)
+        _UNREAD_CACHE.pop(str(g.tenant_id), None)   # the shell badge of the next page is fresh
+    except Exception:  # noqa: BLE001 - read state is a convenience, the chat must still open
+        logging.getLogger("platform_admin.tenant_dashboard").warning("storing the read mark failed")
+
+
 def _render_inbox(selected_id: str | None):
     """The chat workspace. Authorisation (membership) has already run in the route decorator.
 
@@ -838,6 +933,7 @@ def _render_inbox(selected_id: str | None):
     settings = context().settings
     with shared_tenant_scope(g.tenant_id, settings.app_database_url):
         page_context = _inbox_context(settings, selected_id)
+    _mark_opened_chat_read(settings, page_context)
     html, hashes, _ = _render_regions(page_context)
     page_context["regions"] = {name: Markup(html.get(name, "")) for name in INBOX_REGIONS}
     page_context["region_hashes"] = ",".join(f"{name}={value}" for name, value in hashes.items())
@@ -931,9 +1027,18 @@ def _inbox_context(settings, selected_id: str | None, *, fragment: bool = False,
     else:
         no_messages = total == 0 and not filtered
     chat = {}
+    read_up_to = None
+    selected_unread = False
     if selected is not None:
-        # Opening a chat marks it read on screen only: no read state is stored anywhere.
+        # Opening a chat clears its dot on screen at once; with migration 0073 the read mark is
+        # also stored (see _mark_opened_chat_read), without it this is the only effect.
         waiting = _waiting_in(messages)
+        if not before:     # a "load earlier" page is not the newest messages: it marks nothing
+            read_up_to = _newest_live_time(messages)
+            if read_up_to is not None and customers_service.read_marks_known():
+                selected_unread = bool(_safe(
+                    "unread state", lambda: customers_service.conversation_is_unread(
+                        settings, g.tenant_id, str(selected_id)), False))
         for thread in threads:
             if thread["id"] == selected["id"]:
                 thread["unread"] = 0
@@ -980,7 +1085,13 @@ def _inbox_context(settings, selected_id: str | None, *, fragment: bool = False,
                                         {"enabled": False, "has_contact": False})
         chat["initials"] = chat_view.initials(chat["name"])
         chat["masked_id"] = identity_service.mask_identifier(wa_id)
-    unread_total = max(0, counts["unread"] - (1 if chat.get("waiting") else 0)) if counts else 0
+    # The count was read before the mark is stored, so the open chat is taken out of it here, on
+    # screen: with 0073 only when the shared rule counted it, without 0073 when it is waiting.
+    if customers_service.read_marks_known():
+        on_screen = 1 if selected_unread else 0
+    else:
+        on_screen = 1 if chat.get("waiting") else 0
+    unread_total = max(0, counts["unread"] - on_screen) if counts else 0
     if counts is not None:
         # The badge in the shell is the same figure (same query, same tenant, same request):
         # reuse it for this request only instead of opening another connection for it.
@@ -1024,6 +1135,9 @@ def _inbox_context(settings, selected_id: str | None, *, fragment: bool = False,
         connection=connection,
         is_owner=_is_owner(),
         unread_total=unread_total,
+        read_marks=customers_service.read_marks_known(),
+        read_up_to=read_up_to,
+        selected_unread=selected_unread,
         empty_filter=chat_view.EMPTY_FILTER_TEXT.get(active),
         lead_state=lead_state,
         temp=temp,
@@ -1116,6 +1230,7 @@ def inbox_fragment(tenant_id):
         return response
     skip = ("log",) if request.args.get("before") else ()  # a paged-back view keeps its own log
     page_context = _inbox_context(settings, selected_id, fragment=True, signature=signature)
+    _mark_opened_chat_read(settings, page_context)  # the open chat shows a newer message: read too
     html, hashes, parts = _render_regions(page_context, skip=skip, redact=True)
     have = _parse_have(request.headers.get("X-Inbox-Have"))
     held = _parse_held(request.headers.get("X-Inbox-Keys"))
@@ -1229,6 +1344,19 @@ def inbox_set_attention(tenant_id, conversation_id):
     return redirect(
         url_for("tenant_dashboard.inbox_conversation", tenant_id=g.tenant_id, conversation_id=conversation_id)
     )
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/inbox/<uuid:conversation_id>/unread")
+@member_required
+def inbox_mark_unread(tenant_id, conversation_id):
+    """"Mark as unread" (T1053): flag a chat to come back to. CSRF-protected POST (the app-wide
+    guard), tenant-scoped, audited. Goes back to the list, NOT to the chat: opening the chat
+    again would read it straight away."""
+    result = customers_service.mark_conversation_unread(
+        context().settings, g.tenant_id, str(conversation_id), g.get("tenant_user_id"))
+    _UNREAD_CACHE.pop(str(g.tenant_id), None)
+    flash("Marked as unread." if result == "changed" else "There is no customer message to mark as unread.")
+    return redirect(url_for("tenant_dashboard.inbox", tenant_id=g.tenant_id))
 
 
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/inbox/<uuid:conversation_id>/reply")
@@ -1687,6 +1815,71 @@ def inbox_template_send(tenant_id, conversation_id):
         flash("Template message outcome unknown - pending reconciliation.", "error")
     return redirect(url_for("tenant_dashboard.inbox_conversation", tenant_id=g.tenant_id,
                             conversation_id=conversation_id))
+
+
+# --------------------------------------------------------------------------- run a promotion
+# T1061: the one simple screen that replaces Message templates and Broadcasts for a business.
+# See services/promotions.py. Owner only, as the Broadcasts builder it replaces was.
+@tenant_dashboard_bp.get("/t/<uuid:tenant_id>/promotions")
+@owner_required
+def promotions(tenant_id):
+    settings = context().settings
+    log = logging.getLogger("platform_admin.tenant_dashboard")
+    try:
+        lock = promotions_service.plan_lock(settings, g.tenant_id)
+    except Exception:  # noqa: BLE001 - fail closed: treat an unreadable plan as locked
+        log.warning("promotion plan lookup failed")
+        lock = "a higher plan"
+    products, audience, history, error = [], {"count": 0}, [], None
+    try:
+        products = [p for p in catalogue_service.list_catalogue(settings, g.tenant_id)
+                    if p.get("is_active", True)]
+        history = promotions_service.list_promotions(
+            settings, g.tenant_id, advance_first=not lock, user_id=str(g.tenant_user_id))
+        if not lock:
+            audience = promotions_service.audience(settings, g.tenant_id)
+    except Exception:  # noqa: BLE001 - the page still opens
+        log.warning("promotion page data failed")
+        error = "Some details could not be loaded. Please refresh in a moment."
+    draft = {}
+    source = request.args.get("edit")
+    if source:
+        draft = next((h for h in history if h["id"] == source and h["editable"]), {})
+    return render_template(
+        "tenant/promotions.html", lock=lock, products=products, audience=audience, history=history,
+        suggestions=promotions_service.SUGGESTIONS, max_products=promotions_service.MAX_PRODUCTS,
+        max_message=promotions_service.MAX_MESSAGE, footer=promotions_service.FOOTER,
+        draft=draft, load_error=error, send_enabled=settings.whatsapp_send_enabled)
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/promotions")
+@owner_required
+def promotions_create(tenant_id):
+    settings = context().settings
+    try:
+        result = promotions_service.create(
+            settings, g.tenant_id, str(g.tenant_user_id), message=request.form.get("message"),
+            product_ids=request.form.getlist("product"), when=request.form.get("when") or "now",
+            scheduled_at=request.form.get("scheduled_at"))
+    except ServiceError as error:
+        flash(error.message, "error")
+    else:
+        flash(promotions_service.status_text(result["state"], count=result.get("count"),
+                                             detail=result.get("detail")))
+    return redirect(url_for("tenant_dashboard.promotions", tenant_id=g.tenant_id))
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/promotions/<uuid:broadcast_id>/cancel")
+@owner_required
+def promotions_cancel(tenant_id, broadcast_id):
+    try:
+        promotions_service.cancel(context().settings, g.tenant_id, str(g.tenant_user_id),
+                                  str(broadcast_id))
+    except ServiceError as error:
+        flash(error.message, "error")
+    else:
+        flash("Promotion cancelled. Nothing was sent.")
+    return redirect(url_for("tenant_dashboard.promotions", tenant_id=g.tenant_id))
 
 
 # --------------------------------------------------------------------------- broadcasts

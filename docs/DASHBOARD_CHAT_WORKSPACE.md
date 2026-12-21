@@ -112,14 +112,40 @@ redirect to sign-in) or 401/403 stops the polling and shows the "session ended" 
 Optional extras included: `/` focuses search, `Esc` closes the info panel, `Alt+↑ / Alt+↓` moves
 between chats. Dark mode was not done (see follow-ups).
 
-## Unread: what it means (no migration)
+## Unread: what it means (T1053, migration 0073)
 
-There is no per-user read state in the schema. **Unread = customer messages newer than the latest
-outgoing message in that chat**, i.e. the customer is waiting for a reply. Opening a chat clears its
-badge **on screen only**; nothing is stored. The chat-list SQL adds one tenant-scoped, read-only
-count per row (`unread_count`); `inbox_counts()` gives the totals for the badges and the Archived
-row. True per-user "seen" state (so a message can stay unread for one teammate and read for another,
-or count messages the AI already answered) needs a new table: **left for task B**.
+**Unread = the customer wrote something we have not read and not answered**: the chat has an
+inbound, non-imported message newer than BOTH our newest outgoing message AND the chat's stored
+read mark. The same one predicate (`customers._unread_predicate`) drives the dot and the number on
+a list row, the **Unread** chip/filter, the Chats badge in the shell and `inbox_counts()`.
+
+* **Opening a chat marks it read.** Opening it in the inbox (the full page, or the live refresh of
+  the open chat) stores "read up to the newest message shown" in `conversation_read_marks`
+  (`last_read_at` is that message's time, never `now()`, so a message that arrives while the page
+  renders stays unread; the mark only ever moves forward). A new customer message after that makes
+  the chat unread again; a reply (ours) makes it not unread.
+* **Read state belongs to the business**, as in the WhatsApp Business app: when any team member
+  opens a chat it counts as read for everyone. There is no per-user "seen" state.
+* **Mark as unread** (chat header, next to *Mark needs attention*) puts the mark just before the
+  customer's newest message so the chat shows as unread again and you can come back to it. It is a
+  CSRF-protected POST, tenant-scoped, audited (`audit_log`, action `conversation.marked_unread`, ids
+  only) and returns to the chat list (opening the chat again would read it straight away). It does
+  nothing if the chat has no customer message.
+* **What does not mark a chat read:** list polling, the list's live refresh, search results,
+  previews, "load earlier" pages and every platform-admin page.
+* **Imported history never counts** (WhatsApp Business app history imported by coexistence), neither
+  as unread nor as the point a chat is read up to.
+* **"Waiting for a reply" is a different thing and did not change**: the *Needs you* / attention
+  logic, response-time statistics and follow-ups still look at "an inbound message newer than our
+  last outbound one", whether or not the chat was opened.
+* **Before 0073 is applied** the app behaves exactly as before: unread = waiting for a reply, opening
+  a chat clears its badge on screen only, and there is no *Mark as unread* button (the application
+  probes for the table once a minute and switches by itself; `INBOX_READ_MARKS=0` forces the old rule).
+  After 0073 there is **no backfill**: a chat nobody has opened since behaves as unread exactly as
+  today, so nothing changes until a chat is opened.
+* **Performance:** with 0065 (`conversation_message_marks`) and 0073 the badge and the filter read
+  both tables by primary key and never look into `messages`; the per-row number reads the page's
+  messages only, as before.
 
 ## Files
 
@@ -128,7 +154,7 @@ or count messages the AI already answered) needs a new table: **left for task B*
 | Shell | `templates/_layout.html`, `templates/_nav.html`, `templates/_icons.html`, `static/app.css` (rail, More panel, tab bar), `static/shell.js` |
 | Chats | `templates/tenant/inbox.html`, `static/inbox.css`, `static/inbox.js` |
 | View model | `services/chat_view.py` (labels, delivery states, day separators), `routes/tenant_dashboard.py` (`_render_inbox`) |
-| Reads | `services/customers.py`: `unread_count`, the `unread` and `needs_you` views, `exclude_archived`, `inbox_counts`, `conversation_events`, `recent_records` |
+| Reads | `services/customers.py`: `unread_count`, `_unread_predicate`, `mark_conversation_read` / `mark_conversation_unread`, the `unread` and `needs_you` views, `exclude_archived`, `inbox_counts`, `conversation_events`, `recent_records` |
 | Tests | `tests/test_chat_workspace.py` (plus updated `test_tenant_inbox.py`, `test_unified_redesign.py`, `test_tenant_auth.py`, `test_bookings_dashboard.py`) |
 | Screenshots | `screenshots/chats/` (desktop and phone), and the CI `ui-screenshots` job (`scripts/ui_screenshots.py`) |
 
