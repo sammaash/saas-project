@@ -152,11 +152,14 @@ def founding_start_date(founding_until: Any, created_at: Any) -> date | None:
     return _as_date(created_at)
 
 
-def list_price_on(code: str, on: date | None) -> int:
-    """The list price in force for plan ``code`` on ``on``; the current price when ``on`` is
-    unknown or the plan has no history."""
+def list_price_on(code: str, on: date | None, current_price: Any = None) -> int:
+    """The list price in force for plan ``code`` on ``on``. When ``on`` is unknown or the plan has
+    no history this is the current price: ``current_price`` (the ``public.plans`` row) when given,
+    else the in-code definition."""
     history = LIST_PRICE_HISTORY.get(code)
     if on is None or not history:
+        if current_price is not None:
+            return int(round(float(current_price)))
         return int((PLAN_DEFINITIONS.get(code) or PLAN_DEFINITIONS[DEFAULT_PLAN])["monthly_price"])
     price = history[0][1]
     for effective_from, amount in history:
@@ -166,13 +169,13 @@ def list_price_on(code: str, on: date | None) -> int:
 
 
 def founding_monthly_price(code: str, founding_start: date | None,
-                           discount_percent: int | None) -> int:
+                           discount_percent: int | None, current_price: Any = None) -> int:
     """KES a month a founding customer pays: the list price in force on ``founding_start`` less
     ``discount_percent``, rounded half-up to a whole shilling. Pure. Missing start -> the current
-    list price; missing discount -> the standard founding discount."""
+    list price (``current_price``, the ``public.plans`` price, when given); missing discount -> the standard founding discount."""
     percent = _FOUNDING["discount_percent"] if discount_percent is None else int(discount_percent)
     percent = min(max(percent, 0), 100)
-    return (list_price_on(code, _as_date(founding_start)) * (100 - percent) + 50) // 100
+    return (list_price_on(code, _as_date(founding_start), current_price) * (100 - percent) + 50) // 100
 
 
 #: Lowest plan that includes each gated feature (for the "Available on Growth" screen).
@@ -337,13 +340,13 @@ def _schema_missing(error: Exception) -> bool:
 
 
 _LIVE = ("select p.code, p.limits, s.status, coalesce(s.founding, false), "
-         "s.founding_discount_percent, s.founding_until, s.created_at "
+         "s.founding_discount_percent, s.founding_until, s.created_at, p.monthly_price "
          "from public.subscriptions s join public.plans p on p.id = s.plan_id "
          "where s.tenant_id = app.current_tenant_id() "
          "and s.status in ('trial','active','past_due','suspended') limit 1")
 _LIVE_PRE_0066 = _LIVE.replace(
-    "coalesce(s.founding, false), s.founding_discount_percent, s.founding_until, s.created_at",
-    "false, null, null, null")
+    "coalesce(s.founding, false), s.founding_discount_percent, s.founding_until, s.created_at, p.monthly_price",
+    "false, null, null, null, p.monthly_price")
 
 
 def read_plan(cursor: Any) -> PlanInfo:
@@ -363,11 +366,12 @@ def read_plan(cursor: Any) -> PlanInfo:
     cursor.execute("release savepoint plan_read")
     if row is None:
         return definition_for(DEFAULT_PLAN)
-    code, limits, status, founding, percent, until, created_at = row
+    code, limits, status, founding, percent, until, created_at, db_price = row
     info = definition_for(str(code), limits)
     price = None
     if founding:
-        price = founding_monthly_price(info.code, founding_start_date(until, created_at), percent)
+        price = founding_monthly_price(info.code, founding_start_date(until, created_at), percent,
+                                       db_price)
     return PlanInfo(code=info.code, name=info.name, features=info.features, limits=info.limits,
                     status=str(status), founding=bool(founding), from_subscription=True,
                     founding_price=price, founding_until=_as_date(until),

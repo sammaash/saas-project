@@ -37,8 +37,9 @@ class _Cursor:
 
 
 def _row(code="growth", founding=True, percent=30, until=date(2027, 12, 1),
-         created=datetime(2026, 12, 1, tzinfo=timezone.utc)):
-    return (code, None, "active", founding, percent, until, created)
+         created=datetime(2026, 12, 1, tzinfo=timezone.utc), db_price=None):
+    db_price = plans.PLAN_DEFINITIONS[code]["monthly_price"] if db_price is None else db_price
+    return (code, None, "active", founding, percent, until, created, db_price)
 
 
 class PlanDefinitionTests(unittest.TestCase):
@@ -105,6 +106,17 @@ class ReadPlanTests(unittest.TestCase):
         new = plans.read_plan(_Cursor(_row(until=None, created=datetime(2026, 12, 22))))
         self.assertEqual((old.founding_price, new.founding_price), (5250, 6930))
 
+    def test_missing_start_falls_back_to_the_database_price(self):
+        # public.plans differs from the in-code price: the DB row wins when the start is unknown.
+        info = plans.read_plan(_Cursor(_row(until=None, created=None, db_price=8000)))
+        self.assertEqual(info.founding_price, 5600)
+        self.assertEqual(plans.founding_monthly_price("growth", None, 30, 8000), 5600)
+        self.assertEqual(plans.founding_monthly_price("growth", None, 30, "8000.00"), 5600)
+
+    def test_known_start_uses_history_not_the_database_price(self):
+        info = plans.read_plan(_Cursor(_row(until=date(2027, 12, 1), db_price=8000)))
+        self.assertEqual(info.founding_price, 5250)
+
     def test_non_founding_has_no_founding_price(self):
         info = plans.read_plan(_Cursor(_row(founding=False, percent=None, until=None)))
         self.assertIsNone(info.founding_price)
@@ -124,7 +136,7 @@ class ReadPlanTests(unittest.TestCase):
                     self.failed = True
                     raise Missing("no such column")
                 if "false, null, null, null" in sql:
-                    self.row = ("growth", None, "active", False, None, None, None)
+                    self.row = ("growth", None, "active", False, None, None, None, 9900)
 
             def fetchone(self):
                 return self.row
