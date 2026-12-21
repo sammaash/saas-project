@@ -100,6 +100,138 @@ PRICE_WORDS = re.compile(
     r"bei|ngapi|gharama|how\s+much\s+is|kiasi\s+gani)\b", re.IGNORECASE)
 
 
+# --- deterministic fallback extractors (T1058) ----------------------------------------------------------
+# Used by the prospect chat audit (``saas/chat_audit.py``), which has no AI call, to read the same
+# facts the live rules score. Nothing on the live path calls these: live facts still come from the
+# AI and are checked by :func:`verify_facts`. Keeping them here keeps the audit and the live rules
+# in step (same keyword lists, same ``evaluate`` rules, same 7-day window).
+_WEEKDAY_NAMES = (
+    ("monday", "jumatatu"), ("tuesday", "jumanne"), ("wednesday", "jumatano"),
+    ("thursday", "alhamisi"), ("friday", "ijumaa"), ("saturday", "jumamosi"),
+    ("sunday", "jumapili"))
+_MONTHS = {"jan": 1, "january": 1, "feb": 2, "february": 2, "mar": 3, "march": 3, "apr": 4,
+           "april": 4, "may": 5, "jun": 6, "june": 6, "jul": 7, "july": 7, "aug": 8, "august": 8,
+           "sep": 9, "sept": 9, "september": 9, "oct": 10, "october": 10, "nov": 11,
+           "november": 11, "dec": 12, "december": 12}
+_MONTH_RE = "|".join(sorted(_MONTHS, key=len, reverse=True))
+_TODAY = re.compile(r"(?<!\w)(today|tonight|leo|leo\s+usiku|this\s+evening|this\s+morning|"
+                    r"this\s+afternoon)(?!\w)", re.IGNORECASE)
+_TOMORROW = re.compile(r"(?<!\w)(tomorrow|tomorow|kesho)(?!\w)", re.IGNORECASE)
+_THIS_WEEK = re.compile(r"(?<!\w)(this\s+week|wiki\s+hii)(?!\w)", re.IGNORECASE)
+_WEEKDAY_RES = tuple(
+    (index, re.compile(r"(?<!\w)(" + "|".join(names) + r")(?!\w)", re.IGNORECASE))
+    for index, names in enumerate(_WEEKDAY_NAMES))
+_DAY_MONTH = re.compile(rf"(?<![\w/])(\d{{1,2}})(?:st|nd|rd|th)?\s*(?:of\s+)?({_MONTH_RE})(?!\w)"
+                        rf"(?:\s*,?\s*(\d{{4}}))?", re.IGNORECASE)
+_MONTH_DAY = re.compile(rf"(?<!\w)({_MONTH_RE})\s+(\d{{1,2}})(?:st|nd|rd|th)?(?![\d:])"
+                        rf"(?:\s*,?\s*(\d{{4}}))?", re.IGNORECASE)
+_NUMERIC_DATE = re.compile(r"(?<![\w/.])(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?(?![\w/])")
+
+_MONEY = re.compile(
+    r"(?:(?<!\w)(?:ksh|kshs|kes|sh|shs|usd|tsh|ugx|\$)\.?\s?\d[\d,]*(?:\.\d+)?"
+    r"|(?<![\w.,])\d[\d,]*(?:\.\d+)?\s?(?:/=|ksh|kshs|kes|shillings?|bob|usd|\$)(?!\w)"
+    r"|(?<!\w)budget\b[^\d\n]{0,12}\d[\d,]*)", re.IGNORECASE)
+_QUANTITY_UNITS = (r"pcs|pc|pieces?|kgs?|kilos?|grams?|litres?|liters?|ltrs?|boxes|box|bottles?|"
+                   r"cartons?|packs?|packets?|dozens?|units?|items?|bags?|pairs?|sets?|crates?|"
+                   r"people|persons?|guests?|servings?|portions?|trays?|rolls?|sacks?|bunches")
+_QUANTITY = re.compile(
+    rf"(?<![\w.,/:])(\d{{1,4}})\s?(?:x\s)?(?:{_QUANTITY_UNITS})(?!\w)"
+    r"|(?<!\w)(?:order|want|need|buy|get|nataka|nahitaji|nunue|naomba)\s+(?:about\s+|around\s+|"
+    r"like\s+)?(\d{1,4})\s+[a-z]{3,}"
+    r"|(?<!\w)(?:a|one|half(?:\s+a)?)\s+dozen(?!\w)|(?<![\w.,/:])\d{1,4}\s?x(?!\w)",
+    re.IGNORECASE)
+#: A customer who opts out writes just the word (or a short opt-out sentence). Whole message only,
+#: so "please don't stop the order" is never an opt-out.
+OPT_OUT = re.compile(
+    r"^\W*(?:stop|stop\s+all|unsubscribe|opt[\s-]?out|cancel\s+(?:my\s+)?(?:messages?|subscription)|"
+    r"stop\s+(?:messaging|texting|sending|messages?|whatsapp)(?:\s+me)?|"
+    r"acha\s+kunitumia(?:\s+ujumbe)?)\W*$", re.IGNORECASE)
+
+
+def is_opt_out(text: Any) -> bool:
+    """Is this whole customer message a STOP / opt-out request? (Audit only; the live rules read the
+    recorded consent instead.)"""
+    return bool(OPT_OUT.match(str(text or "")[:200]))
+
+
+def asked_price(text: Any) -> bool:
+    return bool(PRICE_WORDS.search(str(text or "")))
+
+
+def has_quantity_or_budget(text: Any) -> str | None:
+    """A number with a unit or quantity word, or a money amount, in the customer's own words.
+    Returns the matched text (for a fact ``value``) or ``None``. Long digit runs (phone numbers,
+    codes) never count."""
+    body = str(text or "")[:MAX_MESSAGE_CHARS * 3]
+    for pattern in (_MONEY, _QUANTITY):
+        found = pattern.search(body)
+        if found:
+            return found.group(0).strip()[:_VALUE_LIMITS["quantity_or_budget"]]
+    return None
+
+
+def _safe_date(year: int, month: int, day: int) -> date | None:
+    try:
+        return date(year, month, day)
+    except ValueError:
+        return None
+
+
+def needed_by_from_text(text: Any, sent_on: date) -> date | None:
+    """The earliest date the customer says they need it, resolved against the day the MESSAGE was
+    sent (never today's date), or ``None``. Reads: today / tomorrow / kesho / leo, this week /
+    wiki hii (the coming Sunday), a weekday name (its next occurrence, today counts), a ``12 March``
+    / ``March 12`` / ``12/03`` date (day first; a past day rolls to next year). Whether it is soon
+    enough is decided by :func:`evaluate` (0 to :data:`NEEDED_WITHIN_DAYS` days)."""
+    body = str(text or "")[:MAX_MESSAGE_CHARS * 3]
+    found: list[date] = []
+    if _TODAY.search(body):
+        found.append(sent_on)
+    if _TOMORROW.search(body):
+        found.append(sent_on + timedelta(days=1))
+    if _THIS_WEEK.search(body):
+        found.append(sent_on + timedelta(days=6 - sent_on.weekday()))
+    for index, pattern in _WEEKDAY_RES:
+        if pattern.search(body):
+            found.append(sent_on + timedelta(days=(index - sent_on.weekday()) % 7))
+
+    def resolve(day: int, month: int, year_text: str | None) -> None:
+        if year_text:
+            year = int(year_text) + (2000 if len(year_text) == 2 else 0)
+            due = _safe_date(year, month, day)
+        else:
+            due = _safe_date(sent_on.year, month, day)
+            if due is not None and due < sent_on:
+                due = _safe_date(sent_on.year + 1, month, day)
+        if due is not None:
+            found.append(due)
+
+    for day, month, year in _DAY_MONTH.findall(body):
+        resolve(int(day), _MONTHS[month.lower()], year or None)
+    for month, day, year in _MONTH_DAY.findall(body):
+        resolve(int(day), _MONTHS[month.lower()], year or None)
+    for day, month, year in _NUMERIC_DATE.findall(body):
+        if 1 <= int(month) <= 12:
+            resolve(int(day), int(month), year or None)
+    future = [d for d in found if d >= sent_on]
+    return min(future) if future else None
+
+
+def fallback_facts(text: Any, sent_at: datetime, *, zone: Any = None) -> dict[str, dict[str, str]]:
+    """Facts the audit can read WITHOUT the AI: ``needed_by`` (relative to ``sent_at`` in ``zone``)
+    and ``quantity_or_budget``. Same keys and shape as :func:`verify_facts` output (``quote`` is the
+    matched words), so :func:`evaluate` scores them exactly like live facts."""
+    sent_on = (_aware(sent_at) or datetime.now(timezone.utc)).astimezone(_zone(zone)).date()
+    facts: dict[str, dict[str, str]] = {}
+    due = needed_by_from_text(text, sent_on)
+    if due is not None:
+        facts["needed_by"] = {"value": due.isoformat(), "quote": "", "message_id": ""}
+    quantity = has_quantity_or_budget(text)
+    if quantity:
+        facts["quantity_or_budget"] = {"value": quantity, "quote": quantity, "message_id": ""}
+    return facts
+
+
 # --- switches ---------------------------------------------------------------------------------------
 def globally_enabled(environ: Mapping[str, str] | None = None) -> bool:
     """``LEAD_QUALIFICATION_ENABLED`` (default OFF). Off means: no worker work, no OpenAI call and

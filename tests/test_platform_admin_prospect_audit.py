@@ -131,6 +131,8 @@ class ProspectAuditPageTests(DashboardTestCase):
         self.assertIn("8 min 30 sec", html)                # median 510 s
         self.assertIn("Print / Save as PDF", html)
         self.assertIn("data:text/csv", html)
+        self.assertIn("data-leads-headline", html)           # T1058: the Hot leads section
+        self.assertIn("Quotations cannot be seen in chat exports", html)
         self.assertIn('class="heat"', html)
         self.assertNotRegex(html, r"<script(?![^>]*\bsrc=)[^>]*>")
 

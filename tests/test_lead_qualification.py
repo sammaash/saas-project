@@ -348,6 +348,9 @@ class NotInTheReplyPathTests(unittest.TestCase):
         "platform_admin/worker/loop.py",
         "platform_admin/worker/__main__.py",
         "platform_admin/routes/tenant_dashboard.py",
+        # T1058: the offline prospect chat audit reuses the pure scoring rules (never the AI or the
+        # database). It is imported only by the admin audit pages, never by the reply path.
+        "saas/chat_audit.py",
     }
 
     def test_only_the_worker_and_the_dashboard_import_it(self):
