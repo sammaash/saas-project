@@ -680,7 +680,10 @@ class BackInStockTests(OutOfStockCase):
         self._subscribe()
         so.mark_back_in_stock(self.settings, TENANT_TWO_ID, OWNER_ID, self.product_id)
         self._login()
-        with patch.object(automation_pump, "enabled", return_value=True):
+        # The route uses the real clock; pin quiet hours off so the result does not depend on
+        # the time of day the suite runs at (CI hit the tenant's quiet hours and held the notice).
+        with patch.object(automation_pump, "enabled", return_value=True), \
+                patch.object(rs.broadcasts, "in_quiet_hours", return_value=False):
             response = self._post("/back-in-stock/send")
         self.assertEqual(response.status_code, 302)
         with self.client.session_transaction() as session:
