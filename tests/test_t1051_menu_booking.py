@@ -199,6 +199,18 @@ class StaleTapTests(unittest.TestCase):
                              doc(_options(BOOK, MINE))):
                 self.assertIsNone(menu.booking_request(document, action_id=direct))
 
+    def test_a_forged_direct_book_id_gets_a_fresh_menu_from_handle_action(self):
+        for step in ("book", "my_booking"):
+            direct = menu.make_action(step)
+            for document in (doc(None), doc(_options(BOOK, MINE), bookings=False),
+                             doc(_options(BOOK, MINE))):
+                reply = menu.handle_action(self._ctx(document), direct)
+                self.assertNotIn("simulator", (reply.text or "").lower())
+                self.assertNotIn("isn't available", (reply.text or ""))
+                self.assertEqual(
+                    reply.text, menu.handle_action(self._ctx(document), menu.make_action("main")).text
+                )
+
     def test_the_no_booking_button_is_a_saved_row_id_that_routes(self):
         document = doc(_options(BOOK, MINE))
         button = menu.no_booking_buttons(document)[0]

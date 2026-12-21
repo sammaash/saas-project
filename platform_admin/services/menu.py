@@ -828,6 +828,10 @@ def handle_action(
         return _text("That menu option has expired. Reply MENU to start again.")
     if parsed.selection is None:
         return None
+    if parsed.selection.step in BOOKING_STEPS:
+        # A direct ``book`` / ``my_booking`` id is never a real row tap (only
+        # ``m1.option.<saved id>`` is), so it gets a fresh menu, never booking text.
+        return _render_step(ctx, Selection("main", None), now=now)
     return _render_step(ctx, parsed.selection, now=now)
 
 
