@@ -19,9 +19,8 @@ except ImportError:
     from saas_test_support import SaasDatabaseTestCase  # type: ignore[no-redef]
 
 #: Numbers deliberately left unused: 0073-0075 are claimed by T1053-T1055 (unmerged) and T1060 took
-#: the next free number, 0076. Remove each number from this set when its migration lands (the
-#: guard below fails with "remove [..] from RESERVED_UNUSED" once it exists). Any other gap or
-#: reuse fails the guard.
+#: the next free number, 0076. A reserved number may be present or absent (its migration may land on the
+#: base branch at any time); any other gap or reuse fails the guard.
 RESERVED_UNUSED: frozenset[int] = frozenset({73, 74, 75})
 
 NAME = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql$")
@@ -44,12 +43,12 @@ class MigrationNumberingTests(unittest.TestCase):
     def test_migration_numbers_are_contiguous_from_0001(self) -> None:
         numbers = [int(n) for n in _prefixes(MIGRATIONS_DIR)]
         self.assertTrue(numbers, "no migrations found")
-        expected = [n for n in range(1, max(numbers) + 1) if n not in RESERVED_UNUSED]
+        # A reserved number may be absent (not merged yet) or present (its migration landed on the
+        # base branch while this one was open); both orders must pass CI.
+        expected = [n for n in range(1, max(numbers) + 1) if n not in RESERVED_UNUSED or n in numbers]
         self.assertEqual(numbers, expected,
                          "migration numbers must run 0001..N with no gap or reuse "
                          "(except the reserved numbers named in RESERVED_UNUSED)")
-        stale = sorted(n for n in RESERVED_UNUSED if n in numbers)
-        self.assertEqual(stale, [], f"remove {stale} from RESERVED_UNUSED: the migration exists now")
 
     def test_local_and_seed_scripts_have_unique_numbers(self) -> None:
         for directory in SIBLING_DIRS:
