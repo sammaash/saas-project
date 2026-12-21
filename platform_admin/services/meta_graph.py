@@ -282,10 +282,10 @@ def upload_header_image(version: str, token: str, app_id: str, data: bytes, mime
     """Resumable Upload API: create an upload session on the app, send the bytes, return the
     ``header_handle`` ("4::...") Meta wants in a template's ``example.header_handle``.
 
-    https://developers.facebook.com/docs/graph-api/guides/upload (UNVERIFIED here: the docs host
-    was unreachable from this session; steps as last known: POST /<APP_ID>/uploads?file_length&
-    file_type&file_name -> {"id": "upload:..."}, then POST /<upload id> with ``file_offset: 0``
-    and the bytes -> {"h": "<handle>"}).
+    Checked against Meta's Graph API Resumable Upload guide on 21 Dec 2026 (v27.0): POST
+    /<APP_ID>/uploads?file_name&file_length&file_type -> {"id": "upload:..."}, then POST /<upload
+    id> with header ``Authorization: OAuth <token>``, ``file_offset: 0`` and the raw bytes ->
+    {"h": "<handle>"}.
     """
     app_id = require_id(app_id, "App")
     if mime not in ("image/jpeg", "image/png") or not data:

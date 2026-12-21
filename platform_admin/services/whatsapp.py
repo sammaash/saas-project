@@ -1098,10 +1098,15 @@ def build_template_payload(
 
     ``header_image_url`` adds an image header parameter ({"type": "image", "image": {"link"}});
     ``cards`` (a carousel template's cards, each with ``image_url``, ``body_text`` and
-    ``buttons``) adds the ``carousel`` component with one entry per card. Shapes as last known from
-    https://developers.facebook.com/docs/whatsapp/cloud-api/guides/send-message-templates/media-card-carousel-templates
-    (NOT verified: docs host unreachable from the cloud session; check before first real use): header image parameter per
-    card, ``button`` components with ``sub_type`` quick_reply and a ``payload`` parameter.
+    ``buttons``) adds the ``carousel`` component with one entry per card.
+
+    Checked against Meta's "Media card carousel templates" send guide on 21 Dec 2026 (v27.0):
+    each card has an integer ``card_index``, a ``header`` image parameter, a ``body`` only when it
+    has variables, and one ``button`` component per quick reply (``sub_type`` quick_reply, string
+    ``index``, ``payload`` parameter). A URL button without a variable needs no parameter.
+    Difference: the guide shows the card image as ``image.id`` (a media id from the phone
+    number's media endpoint); the general Cloud API media object also accepts ``link``, which is
+    what is sent here.
     """
     placeholder = re.compile(r"\{\{\s*([a-z][a-z0-9_]*)\s*\}\}")
     components: list[dict[str, Any]] = []

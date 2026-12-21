@@ -341,16 +341,17 @@ def _handle(value: Any) -> str:
 def _card_payload(card: dict[str, Any], examples: dict[str, str]) -> dict[str, Any]:
     """One carousel card in a template-creation request.
 
-    UNVERIFIED against the live reference: this session could not reach developers.facebook.com.
-    Built from Meta's "Media card carousel templates" guide as last known:
-    https://developers.facebook.com/docs/whatsapp/business-management-api/message-templates/media-card-carousel-templates
-    (component CAROUSEL -> cards[].components: HEADER{format IMAGE, example.header_handle},
-    BODY, BUTTONS[QUICK_REPLY | URL]). An owner must re-check the field names against that page
-    before the first real submission.
+    Checked against Meta's guides on 21 Dec 2026 (Graph API v27.0): "Media card carousel
+    templates" (creation), the template components reference and the template overview. Inside
+    the carousel component the guide's lowercase spelling is used: a ``header`` with
+    ``format: image`` and ``example.header_handle``, a ``body`` and ``buttons`` of ``quick_reply``
+    or ``url`` (at most two per card, every card with the same layout). The templates outside the
+    carousel component keep their existing uppercase spelling, which is already approved in
+    production.
     """
-    parts: list[dict[str, Any]] = [{"type": "HEADER", "format": "IMAGE",
+    parts: list[dict[str, Any]] = [{"type": "header", "format": "image",
                                     "example": {"header_handle": [_handle(card.get("image_handle"))]}}]
-    body: dict[str, Any] = {"type": "BODY", "text": card["body_text"]}
+    body: dict[str, Any] = {"type": "body", "text": card["body_text"]}
     names = list(dict.fromkeys(placeholders(card["body_text"])))
     if names:
         body["example"] = {"body_text_named_params": [
@@ -359,11 +360,11 @@ def _card_payload(card: dict[str, Any], examples: dict[str, str]) -> dict[str, A
     buttons = []
     for button in card.get("buttons") or []:
         if button.get("type") == "URL":
-            buttons.append({"type": "URL", "text": button["text"], "url": button["url"]})
+            buttons.append({"type": "url", "text": button["text"], "url": button["url"]})
         else:
-            buttons.append({"type": "QUICK_REPLY", "text": button["text"]})
+            buttons.append({"type": "quick_reply", "text": button["text"]})
     if buttons:
-        parts.append({"type": "BUTTONS", "buttons": buttons})
+        parts.append({"type": "buttons", "buttons": buttons})
     return {"components": parts}
 
 
@@ -393,7 +394,7 @@ def meta_payload(t: dict[str, Any]) -> dict[str, Any]:
     if t.get("footer_text"):
         components.append({"type": "FOOTER", "text": t["footer_text"]})
     if is_carousel(t):
-        components.append({"type": "CAROUSEL", "cards": [_card_payload(c, examples)
+        components.append({"type": "carousel", "cards": [_card_payload(c, examples)
                                                          for c in cards_of(t)]})
     # Meta's API reference lists the enum as NAMED / POSITIONAL (its guide's examples use
     # lowercase); the reference schema's value is sent.

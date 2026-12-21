@@ -285,11 +285,11 @@ class TemplateShapeTests(unittest.TestCase):
         t = _template(template_type="carousel", cards=cards)
         self.assertTrue(mt.validate(t).ok, mt.validate(t).errors)
         carousel = mt.meta_payload(t)["components"][-1]
-        self.assertEqual(carousel["type"], "CAROUSEL")
+        self.assertEqual(carousel["type"], "carousel")
         self.assertEqual(carousel["cards"][0]["components"], [
-            {"type": "HEADER", "format": "IMAGE", "example": {"header_handle": ["4::h1"]}},
-            {"type": "BODY", "text": "Cake 1 - 2,500.00"},
-            {"type": "BUTTONS", "buttons": [{"type": "QUICK_REPLY", "text": "Order now"}]}])
+            {"type": "header", "format": "image", "example": {"header_handle": ["4::h1"]}},
+            {"type": "body", "text": "Cake 1 - 2,500.00"},
+            {"type": "buttons", "buttons": [{"type": "quick_reply", "text": "Order now"}]}])
 
     def test_carousel_rules(self):
         base = dict(template_type="carousel")
@@ -318,7 +318,7 @@ class TemplateShapeTests(unittest.TestCase):
         t = _template(template_type="carousel", cards=[{**c, "image_handle": "4::h"} for c in url_cards])
         self.assertTrue(mt.validate(t).ok)
         self.assertEqual(mt.meta_payload(t)["components"][-1]["cards"][0]["components"][-1]["buttons"],
-                         [{"type": "URL", "text": "View", "url": "https://shop.example.com/p"}])
+                         [{"type": "url", "text": "View", "url": "https://shop.example.com/p"}])
 
     def test_card_variables_need_examples_and_values(self):
         t = _template(template_type="carousel", variables=[{"name": "customer_name", "example": "Amina"}],
@@ -628,3 +628,172 @@ class RevisionTwoTests(unittest.TestCase):
         infos = [(0, 0, 0, "", ("93.184.216.34", 443)), (0, 0, 0, "", ("10.0.0.5", 443))]
         with patch.object(socket, "getaddrinfo", return_value=infos):
             self.assertIsNone(product_images._resolve_public("x.example.com"))  # noqa: SLF001
+
+
+class PortValidationTests(unittest.TestCase):
+    BAD = ("https://x.example.com:99999/a.jpg", "https://x.example.com:65536/a.jpg",
+           "https://x.example.com:0/a.jpg", "https://x.example.com:abc/a.jpg",
+           "https://x.example.com:-1/a.jpg")
+
+    def test_bad_ports_are_refused_and_never_raise(self):
+        for bad in self.BAD:
+            self.assertIsNone(product_images.check_image_url(bad), bad)
+
+    def test_valid_ports_pass(self):
+        for good in ("https://x.example.com:443/a.jpg", "https://x.example.com:8443/a.jpg",
+                     "https://x.example.com:65535/a.jpg"):
+            self.assertEqual(product_images.check_image_url(good), good)
+
+    def test_readable_error_for_forms(self):
+        for bad in self.BAD:
+            with self.assertRaises(ServiceError) as raised:
+                product_images.validate_image_url(bad)
+            self.assertIn("https link", str(raised.exception))
+
+    def test_admin_editor_refuses_bad_port(self):
+        from platform_admin.services import catalogue
+        for bad in self.BAD:
+            with self.assertRaises(ServiceError):
+                catalogue.save_product(_settings(), "a", TENANT, P1, {"name": "Cake", "image_url": bad})
+
+    def test_tenant_catalogue_refuses_bad_port(self):
+        from platform_admin.services import catalogue
+        for bad in self.BAD:
+            with self.assertRaises(ServiceError):
+                catalogue.set_product_image(_settings(), TENANT, P1, bad)
+
+    def test_carousel_card_with_bad_port_fails_validation(self):
+        for bad in self.BAD:
+            t = _template(template_type="carousel", cards=[{**_card(1), "image_url": bad}, _card(2)])
+            result = mt.validate(t)
+            self.assertFalse(result.ok)
+            self.assertIn("Card 1 needs an image link", " ".join(result.errors))
+
+    def test_broadcast_header_and_send_refuse_bad_port(self):
+        with self.assertRaises(ServiceError):
+            broadcasts.product_images.validate_image_url("https://x.example.com:99999/a.jpg", "The header image")
+        with self.assertRaises(ValueError):
+            wa.build_template_payload(recipient=RECIPIENT, name="n", language="en", header_text=None,
+                                      body_text="hi", values={},
+                                      header_image_url="https://x.example.com:99999/a.jpg")
+
+    def test_fetch_refuses_bad_port(self):
+        with self.assertRaises(ServiceError):
+            product_images._fetch("https://x.example.com:99999/a.jpg")  # noqa: SLF001
+
+
+class VerifiedMetaShapeTests(unittest.TestCase):
+    """Exact JSON, pinned to Meta's guides as checked on 21 Dec 2026 (Graph API v27.0)."""
+
+    def test_carousel_creation_json(self):
+        cards = [{**_card(1), "image_handle": "4::h1"},
+                 {**_card(2, "ask"), "image_handle": "4::h2"}]
+        t = _template(template_type="carousel", cards=cards)
+        self.assertEqual(mt.meta_payload(t), {
+            "name": "promo", "language": "en", "category": "MARKETING", "parameter_format": "NAMED",
+            "components": [
+                {"type": "BODY", "text": "Hello {{customer_name}}, new cakes this week.",
+                 "example": {"body_text_named_params": [
+                     {"param_name": "customer_name", "example": "Amina"}]}},
+                {"type": "carousel", "cards": [
+                    {"components": [
+                        {"type": "header", "format": "image", "example": {"header_handle": ["4::h1"]}},
+                        {"type": "body", "text": "Cake 1 - 2,500.00"},
+                        {"type": "buttons", "buttons": [{"type": "quick_reply", "text": "Order now"}]}]},
+                    {"components": [
+                        {"type": "header", "format": "image", "example": {"header_handle": ["4::h2"]}},
+                        {"type": "body", "text": "Cake 2 - 2,500.00"},
+                        {"type": "buttons", "buttons": [{"type": "quick_reply", "text": "Order now"}]}]},
+                ]}]})
+
+    def test_carousel_creation_url_button_json(self):
+        card = {**_card(1), "image_handle": "4::h1", "buttons": [
+            {"type": "QUICK_REPLY", "kind": "order", "text": "Order now"},
+            {"type": "URL", "text": "Site", "url": "https://shop.example.com/x"}]}
+        parts = mt._card_payload(card, {})["components"]  # noqa: SLF001
+        self.assertEqual(parts[2], {"type": "buttons", "buttons": [
+            {"type": "quick_reply", "text": "Order now"},
+            {"type": "url", "text": "Site", "url": "https://shop.example.com/x"}]})
+
+    def test_carousel_send_json(self):
+        tpl = _template(template_type="carousel", cards=[_card(1), _card(2, "ask")])
+        payload = SendPayloadTests._post(None, tpl, {"customer_name": "Amina"}) if False else None
+        cards = []
+        for index, kind in ((1, "order"), (2, "ask")):
+            card = _card(index, kind)
+            cards.append({**card, "buttons": [{**card["buttons"][0],
+                                               "payload": mt.card_button_payload(card["buttons"][0], card)}]})
+        payload = wa.build_template_payload(recipient=RECIPIENT, name="promo", language="en",
+                                            header_text=None, body_text="Hello {{customer_name}}.",
+                                            values={"customer_name": "Amina"}, cards=cards)
+        self.assertEqual(payload, {
+            "messaging_product": "whatsapp", "to": RECIPIENT, "type": "template",
+            "template": {"name": "promo", "language": {"code": "en"}, "components": [
+                {"type": "body", "parameters": [
+                    {"type": "text", "parameter_name": "customer_name", "text": "Amina"}]},
+                {"type": "carousel", "cards": [
+                    {"card_index": 0, "components": [
+                        {"type": "header", "parameters": [
+                            {"type": "image", "image": {"link": "https://img.example.com/c1.jpg"}}]},
+                        {"type": "button", "sub_type": "quick_reply", "index": "0",
+                         "parameters": [{"type": "payload", "payload": f"p1.order.{P1}"}]}]},
+                    {"card_index": 1, "components": [
+                        {"type": "header", "parameters": [
+                            {"type": "image", "image": {"link": "https://img.example.com/c2.jpg"}}]},
+                        {"type": "button", "sub_type": "quick_reply", "index": "0",
+                         "parameters": [{"type": "payload", "payload": f"p1.ask.{P1}"}]}]}]}]}})
+        self.assertIs(type(payload["template"]["components"][1]["cards"][0]["card_index"]), int)
+
+    def test_resumable_upload_requests(self):
+        from urllib.parse import parse_qs, urlsplit
+        seen = []
+
+        def transport(method, url, *, token=None, json_body=None):
+            seen.append((method, url, token, json_body))
+            return {"id": "upload:MTph_1"}
+
+        def binary(url, *, token, data, headers):
+            seen.append(("BIN", url, token, data, dict(headers)))
+            return {"h": "4::handle"}
+
+        data = b"\xff\xd8\xff raw"
+        with patch.object(meta_graph, "transport", transport), patch.object(meta_graph, "binary_transport", binary):
+            handle = meta_graph.upload_header_image("v27.0", "tok", "123456", data, "image/jpeg", "cake photo.jpg")
+        self.assertEqual(handle, "4::handle")
+        method, url, token, body = seen[0]
+        parts = urlsplit(url)
+        self.assertEqual((method, parts.path, token, body), ("POST", "/v27.0/123456/uploads", "tok", None))
+        self.assertEqual(parse_qs(parts.query), {"file_name": ["cake_photo.jpg"],
+                                                 "file_length": [str(len(data))],
+                                                 "file_type": ["image/jpeg"]})
+        self.assertEqual(seen[1][0], "BIN")
+        self.assertEqual(urlsplit(seen[1][1]).path, "/v27.0/upload:MTph_1")
+        self.assertEqual(seen[1][2], "tok")
+        self.assertEqual(seen[1][3], data)
+        self.assertEqual(seen[1][4], {"file_offset": "0", "Content-Type": "image/jpeg"})
+
+    def test_binary_transport_sends_oauth_header(self):
+        import io
+        captured = {}
+
+        class _Resp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def fake_urlopen(request, timeout=None):
+            captured["method"] = request.get_method()
+            captured["headers"] = {k.lower(): v for k, v in request.header_items()}
+            captured["data"] = request.data
+            return _Resp(b'{"h": "4::x"}')
+
+        with patch.object(meta_graph.urllib.request, "urlopen", fake_urlopen):
+            result = meta_graph.urllib_binary_transport("https://graph.facebook.com/v27.0/upload:A", token="tok",
+                                                        data=b"abc", headers={"file_offset": "0"})
+        self.assertEqual(result, {"h": "4::x"})
+        self.assertEqual(captured["method"], "POST")
+        self.assertEqual(captured["headers"]["authorization"], "OAuth tok")
+        self.assertEqual(captured["headers"]["file_offset"], "0")
+        self.assertEqual(captured["data"], b"abc")

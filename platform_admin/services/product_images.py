@@ -26,7 +26,10 @@ def check_image_url(value: Any) -> str | None:
     try:
         parsed = urlparse(text)
         host = parsed.hostname
+        port = parsed.port  # raises ValueError for a non-numeric or out-of-range port
     except ValueError:
+        return None
+    if port is not None and not 1 <= port <= 65535:
         return None
     if parsed.scheme != "https" or not host:
         return None

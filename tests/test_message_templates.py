@@ -315,7 +315,7 @@ class TemplateLifecycleTests(SaasDatabaseTestCase):
         mt.owner_approve(self.settings, TENANT_TWO_ID, OWNER, template_id)
         mt.submit(self.settings, TENANT_TWO_ID, OWNER, template_id)
         carousel = self.fake.created[0]["components"][-1]
-        self.assertEqual(carousel["type"], "CAROUSEL")
+        self.assertEqual(carousel["type"], "carousel")
         self.assertEqual(carousel["cards"][1]["components"][0]["example"], {"header_handle": ["4::card_2"]})
         self.assertEqual(self.uploads, ["card_1", "card_2"])
         self.assertEqual([c["image_handle"] for c in self.get(template_id)["cards"]], ["4::card_1", "4::card_2"])

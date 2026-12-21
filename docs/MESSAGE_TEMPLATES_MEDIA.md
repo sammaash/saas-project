@@ -44,14 +44,20 @@ editor; saving a media template then answers "not available yet". 0074 follows 0
   quality or text-heavy images; a rejected template is revised and resubmitted as before.
 * Carousel templates are Marketing: each recipient needs a recorded marketing opt-in, and broadcasts keep
   their consent, sender, quiet-hours and plan limits (Starter has 0 recipients).
-* **Still unverified (needs a human check).** The sessions that wrote this could not reach Meta's documentation (developers.facebook.com is outside the cloud session's allowed network domains). The
-  payload shapes in `meta_payload` / `_card_payload` (creation) and `whatsapp.build_template_payload`
-  (sending) follow the carousel template guides as last known (component `CAROUSEL` with `cards[]`;
-  send component `carousel` with `card_index`, per-card `header` image and `button` quick-reply payload
-  parameters; Resumable Upload API `/<APP_ID>/uploads` then `/<upload id>`). **Verify them against
-  https://developers.facebook.com/docs/whatsapp/business-management-api/message-templates/media-card-carousel-templates
-  and https://developers.facebook.com/docs/whatsapp/cloud-api/guides/send-message-templates/media-card-carousel-templates
-  before the first real submission.**
+* **Checked against Meta's guides on 21 Dec 2026 (v27.0).** Guides read: the media card carousel
+  template creation guide, the carousel send guide, the template components reference, the template
+  overview and the Graph API Resumable Upload guide. `meta_payload` / `_card_payload` (creation),
+  `whatsapp.build_template_payload` (sending) and `meta_graph.upload_header_image` (upload) match them.
+  Two documented differences:
+  * *Spelling.* The carousel guide writes types in lowercase (`carousel`, `header`, `format: image`,
+    `body`, `buttons`, `quick_reply`, `url`) while the components reference uses uppercase. Inside the
+    carousel component the lowercase spelling is used. Non-carousel templates keep their existing
+    spelling (already approved in production, including `parameter_format: NAMED`).
+  * *Card image.* The send guide shows the card image as `image.id` (a media id from the phone number's
+    media endpoint). The general Cloud API media object also accepts `link`, so a link is sent.
+  Exact JSON for a two-card carousel (creation and send) and for the upload calls is pinned in
+  `tests/test_t1054_photos_templates.py` (`VerifiedMetaShapeTests`).
+* **One launch check remains:** send one carousel to the Meta test number before the first customer send.
 
 ## Broadcasts
 
