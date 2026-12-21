@@ -36,11 +36,11 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from saas import bookings as booking_core
 from saas import quotations as quotation_service
 from saas.tenant_admin import tenant_admin
 
 from ..config import Settings
+from . import booking_flow
 from . import conversation_control
 from . import handover as handover_service
 
@@ -304,7 +304,7 @@ def bookings_offered(document: dict[str, Any] | None) -> bool:
     The booking menu rows are advertised only then, because the flow behind them would
     otherwise have to refuse the customer's tap.
     """
-    return booking_core.bookings_enabled((document or {}).get("configuration"))
+    return booking_flow.enabled((document or {}).get("configuration"))
 
 
 def booking_step_offered(document: dict[str, Any] | None, step: str) -> bool:
