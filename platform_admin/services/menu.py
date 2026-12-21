@@ -25,6 +25,7 @@ have to refuse the request.
 
 from __future__ import annotations
 
+import json
 import logging
 import hashlib
 import copy
@@ -36,6 +37,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from saas import plans as plan_service
 from saas import quotations as quotation_service
 from saas.tenant_admin import tenant_admin
 
@@ -70,6 +72,7 @@ STEPS = frozenset(
         "staff",
         "more",
         "similar",
+        "flow",
     }
 )
 
@@ -184,6 +187,10 @@ MAIN_MENU_HEADER = "Main menu"
 #: The "Menu" reply button id. Unlike list/option ids it never expires: it only opens the main
 #: menu, and a button on an old reply must still work ("expiry 0" is reserved for this id).
 PERMANENT_MAIN_ACTION = "m1.main.-.0"
+#: The "Talk to staff" reply button on the honest handover offer (T1056). Like the Menu button it never
+#: expires, and it works for a tenant whose menu is switched off: it only starts the staff handover.
+PERMANENT_STAFF_ACTION = "m1.staff.-.0"
+STAFF_BUTTON_TITLE = "Talk to staff"
 MENU_BUTTON_BODY_LIMIT = 1024
 #: Exact words (after trim, case and punctuation) that open the main menu. "help me with my
 #: order" is NOT one of them: only the whole message counts.
@@ -298,6 +305,19 @@ class MenuReply:
     #: Platform-owned acknowledgement of a request for a person: sent even though
     #: that request has just paused automation (``outbound_dispatch`` ``notice``).
     notice: bool = False
+    #: T1063: extra plain-text messages sent BEFORE this reply (every FAQ at once, or the FAQ
+    #: answer followed by the question list). The reply itself is always the last message.
+    parts: tuple[str, ...] = ()
+    #: T1063: for ``kind == "flow"``: ``{"flow_id": ..., "screen": ...}``. The send path adds an
+    #: opaque per-send token; ``button_text`` is the call-to-action and ``body`` the message text.
+    flow: dict[str, str] | None = None
+    #: T1063: what to send instead when a Flow message is definitely rejected.
+    fallback: "MenuReply | None" = None
+
+    @property
+    def full_text(self) -> str:
+        """Everything the customer receives as text, in order (for the stored conversation)."""
+        return "\n\n".join((*self.parts, self.text))
 
 
 @dataclass(frozen=True)
@@ -312,6 +332,9 @@ class MenuSendResult:
     wamid: str | None = None
     error_code: str | None = None
     error_message: str | None = None
+    #: T1063: set only when a Flow could not be sent and this text/list fallback went instead,
+    #: so conversation history records what the customer actually received.
+    fallback_reply: "MenuReply | None" = None
 
 
 @dataclass
@@ -348,6 +371,82 @@ def menu_button_enabled(document: dict[str, Any] | None) -> bool:
     """True when the menu is enabled, valid and the owner switched on the "Menu" reply button."""
     config = menu_config(document)
     return config.enabled and config.valid and config.menu_button
+
+
+FAQ_STYLES = ("one_by_one", "all_at_once")
+DEFAULT_FAQ_STYLE = "one_by_one"
+FLOW_ID_RE = re.compile(r"^[0-9]{5,32}$")
+FLOW_SCREEN_RE = re.compile(r"^[A-Za-z_]{1,40}$")
+DEFAULT_FLOW_CTA = "Open"
+MAX_FLOW_CTA = 20
+DEFAULT_FLOW_BODY = "Explore everything in one place. Tap the button below."
+MAX_FLOW_BODY = 1024
+DEFAULT_FLOW_LABEL = "Explore"
+DEFAULT_FLOW_FIRST_SCREEN = "HOME"
+DEFAULT_FLOW_FAQ_SCREEN = "FAQ"
+TEXT_LIMIT = 4096
+
+
+def _raw_menu(document: dict[str, Any] | None) -> dict[str, Any]:
+    configuration = document.get("configuration") if isinstance(document, dict) else None
+    raw = configuration.get("menu") if isinstance(configuration, dict) else None
+    return raw if isinstance(raw, dict) else {}
+
+
+def faq_style(document: dict[str, Any] | None) -> str:
+    """``configuration.menu.faq_style``: ``one_by_one`` (default) or ``all_at_once``.
+
+    Anything else, including a missing key, is the historical one-by-one behaviour.
+    """
+    value = _raw_menu(document).get("faq_style")
+    return value if value in FAQ_STYLES else DEFAULT_FAQ_STYLE
+
+
+@dataclass(frozen=True)
+class FlowConfig:
+    flow_id: str
+    cta: str
+    body: str
+    first_screen: str
+    faq_screen: str | None
+    label: str
+
+
+def _clean_str(value: Any, limit: int) -> str:
+    return value.strip()[:limit] if isinstance(value, str) else ""
+
+
+def flow_config(document: dict[str, Any] | None) -> FlowConfig | None:
+    """The tenant's WhatsApp Flow settings, or None unless it is switched on with a flow id.
+
+    ``configuration.menu.flow = {enabled, flow_id, cta, body, first_screen, faq_screen, label}``.
+    Only a stored JSON ``true`` enables it; a flow id must be digits. ``faq_screen`` defaults to
+    ``FAQ``; an explicitly blank (or invalid) value means the Flow has no FAQ screen.
+    """
+    raw = _raw_menu(document).get("flow")
+    if not isinstance(raw, dict) or raw.get("enabled") is not True:
+        return None
+    flow_id = raw.get("flow_id")
+    flow_id = flow_id.strip() if isinstance(flow_id, str) else (
+        str(flow_id) if isinstance(flow_id, int) and not isinstance(flow_id, bool) else "")
+    if not FLOW_ID_RE.fullmatch(flow_id):
+        return None
+    first = _clean_str(raw.get("first_screen"), 40)
+    if not FLOW_SCREEN_RE.fullmatch(first):
+        first = DEFAULT_FLOW_FIRST_SCREEN
+    if "faq_screen" in raw:
+        faq = _clean_str(raw.get("faq_screen"), 40)
+        faq_screen = faq if FLOW_SCREEN_RE.fullmatch(faq) else None
+    else:
+        faq_screen = DEFAULT_FLOW_FAQ_SCREEN
+    return FlowConfig(
+        flow_id=flow_id,
+        cta=_clean_str(raw.get("cta"), MAX_FLOW_CTA) or DEFAULT_FLOW_CTA,
+        body=_clean_str(raw.get("body"), MAX_FLOW_BODY) or DEFAULT_FLOW_BODY,
+        first_screen=first,
+        faq_screen=faq_screen,
+        label=_clean_str(raw.get("label"), MAX_MENU_LABEL) or DEFAULT_FLOW_LABEL,
+    )
 
 
 def quotations_offered(ctx: MenuContext) -> bool:
@@ -653,6 +752,8 @@ def parse_action(value: Any, *, now: float | None = None) -> ParsedAction:
         return ParsedAction(None)
     if value == PERMANENT_MAIN_ACTION:
         return ParsedAction(Selection("main", None))
+    if value == PERMANENT_STAFF_ACTION:
+        return ParsedAction(Selection("staff", None))
     current = int(time.time() if now is None else now)
     if expiry < current - CLOCK_SKEW_SECONDS:
         return ParsedAction(None, expired=True)
@@ -716,6 +817,7 @@ def main_menu(
     quotations_enabled: bool = False,
     bookings_enabled: bool = False,
     lead: str | None = None,
+    flow_row: bool = True,
 ) -> MenuReply:
     """Build the configured main menu, or the historical default when none is saved.
 
@@ -764,6 +866,18 @@ def main_menu(
             ),
             (make_action(step, None, now=now), label, description),
         )
+    flow = flow_config(document) if flow_row else None
+    if flow is not None:
+        # T1063: the opt-in "Explore" row always leads the list. A WhatsApp list holds ten rows,
+        # so when the menu is already full a slot is reserved: the quotation row goes first
+        # (customers can still ask for a quote by typing), else the last option. Bot Studio
+        # refuses to enable the Flow on a full menu, so this only covers stale saved data.
+        while len(entries) >= MAX_LIST_ROWS:
+            drop = next((i for i, e in enumerate(entries)
+                         if e[1] == QUOTATION_MENU_OPTION[1]), len(entries) - 1)
+            logger.warning("Menu full; dropping row %r to keep the Flow row", entries[drop][1])
+            del entries[drop]
+        entries.insert(0, (make_action("flow", None, now=now), flow.label, "Open it in WhatsApp"))
     rows = [
         {"id": action_id, "title": title, "description": description}
         for action_id, title, description in entries
@@ -996,8 +1110,10 @@ def _render_step(ctx: MenuContext, selection: Selection, *, now: float | None) -
         return _booking_not_here(ctx, step)
     if step == "delivery":
         return _delivery(ctx)
+    if step == "flow":
+        return _flow_home(ctx, now=now)
     if step == "faqs":
-        return _faqs(ctx, now=now)
+        return _faqs_entry(ctx, now=now)
     if step == "faq":
         return _faq_answer(ctx, selection.arg, now=now)
     if step == "staff":
@@ -1720,7 +1836,7 @@ def no_booking_buttons(document: dict[str, Any] | None) -> list[dict[str, str]]:
     return buttons
 
 
-def _request_quote(ctx: MenuContext) -> MenuReply:
+def _request_quote(ctx: MenuContext, prefill: dict[str, str] | None = None) -> MenuReply:
     """Start a customer quotation request, or explain why it is unavailable.
 
     The gate is re-read from the tenant's configured settings, and a request is
@@ -1762,7 +1878,14 @@ def _request_quote(ctx: MenuContext) -> MenuReply:
             "I couldn't start a quotation just now. Please reply STAFF and our team "
             "will help."
         )
-    if isinstance(started, dict) and started.get("resumed") is True:
+    prefilled = _prefill_quotation(ctx, prefill)
+    if prefilled:
+        text = (
+            f"Thanks, I've noted your request for {prefilled}. Tell me anything you'd like to "
+            "add or change (the size or option, how many), and I'll prepare your quotation. "
+            "The price comes from our saved catalogue."
+        )
+    elif isinstance(started, dict) and started.get("resumed") is True:
         # Audit fix D9: the open request is kept; say what we already have.
         items = [i for i in ((started.get("brief") or {}).get("items") or [])
                  if isinstance(i, dict) and i.get("product_name")]
@@ -1856,21 +1979,80 @@ def _faq_entries(document: dict[str, Any]) -> list[dict[str, str]]:
     return entries
 
 
-def _faqs(ctx: MenuContext, *, page: int = 0, now: float | None = None) -> MenuReply:
-    entries = _faq_entries(ctx.document)
-    if not entries:
-        return _buttons(
-            "No FAQs are set up here yet. Ask us a question and our team will help.",
-            _bottom_buttons(),
-            header="FAQs",
-        )
+def _flow_reply(config: FlowConfig, screen: str, fallback: MenuReply) -> MenuReply:
+    """A WhatsApp Flow message opening ``screen``; ``fallback`` is sent if Meta rejects it."""
+    return MenuReply(
+        text=config.body,
+        kind="flow",
+        body=config.body,
+        button_text=config.cta,
+        flow={"flow_id": config.flow_id, "screen": screen},
+        fallback=fallback,
+    )
+
+
+def _flow_home(ctx: MenuContext, *, now: float | None) -> MenuReply:
+    """The "Explore" row: the Flow on its first screen, or the plain main menu without a Flow."""
+    plain = main_menu(
+        ctx.document, now=now, quotations_enabled=quotations_offered(ctx), flow_row=False
+    )
+    config = flow_config(ctx.document)
+    if config is None:
+        return plain
+    return _flow_reply(config, config.first_screen, plain)
+
+
+def _faqs_entry(ctx: MenuContext, *, now: float | None) -> MenuReply:
+    """The FAQs row: the Flow's FAQ screen when the tenant has one, else the text FAQs."""
+    text_faqs = _faqs(ctx, now=now)
+    config = flow_config(ctx.document)
+    if config is None or not config.faq_screen:
+        return text_faqs
+    return _flow_reply(config, config.faq_screen, text_faqs)
+
+
+def _faq_bold(question: str) -> str:
+    return "*" + question.replace("*", "").strip() + "*"
+
+
+def faq_chunks(entries: list[dict[str, str]], *, limit: int = TEXT_LIMIT) -> list[str]:
+    """Every FAQ as bold question + answer, packed into as few messages as possible.
+
+    Messages are split on whole FAQs and never exceed ``limit`` characters. A single FAQ that is
+    longer than the limit on its own has its answer cut so it still fits.
+    """
+    blocks: list[str] = []
+    for entry in entries:
+        head = _faq_bold(entry["question"])
+        answer = entry["answer"] or "Please ask our team for this one."
+        block = f"{head}\n{answer}"
+        if len(block) > limit:
+            room = max(0, limit - len(head) - 2)
+            block = f"{head}\n{answer[:room]}"
+        blocks.append(block)
+    chunks: list[str] = []
+    current = ""
+    for block in blocks:
+        joined = f"{current}\n\n{block}" if current else block
+        if current and len(joined) > limit:
+            chunks.append(current)
+            current = block
+        else:
+            current = joined
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def _faq_list_reply(
+    entries: list[dict[str, str]],
+    page: int,
+    now: float | None,
+    body: str,
+    *,
+    with_escapes: bool = False,
+) -> MenuReply:
     visible, next_offset = _page(list(enumerate(entries)), page)
-    if not visible:
-        return _buttons(
-            "There are no more questions. Reply MENU for the main menu.",
-            _bottom_buttons(include_faqs=True),
-            header="FAQs",
-        )
     rows = [
         {
             "id": make_action("faq", index_token(index, entry["question"]), now=now),
@@ -1881,9 +2063,11 @@ def _faqs(ctx: MenuContext, *, page: int = 0, now: float | None = None) -> MenuR
     ]
     if next_offset is not None:
         rows.append(_more_row("faq", "-", next_offset, title="More questions", now=now))
-    body = "Choose a question to read its answer."
-    if page:
-        body = "More questions."
+    if with_escapes and len(rows) <= MAX_LIST_ROWS - 2:
+        rows.append({"id": make_action("staff", now=now), "title": "Talk to staff",
+                     "description": "Speak to our team"})
+        rows.append({"id": make_action("main", now=now), "title": "Main menu",
+                     "description": "Back to the options"})
     return _list(
         "FAQs\n" + body + "\n\n" + _rows_text(rows),
         [{"title": "Frequently asked", "rows": rows}],
@@ -1892,6 +2076,30 @@ def _faqs(ctx: MenuContext, *, page: int = 0, now: float | None = None) -> MenuR
         footer="Reply MENU for the main menu",
         button_text="Questions",
     )
+
+
+def _faqs(ctx: MenuContext, *, page: int = 0, now: float | None = None) -> MenuReply:
+    entries = _faq_entries(ctx.document)
+    if not entries:
+        return _buttons(
+            "No FAQs are set up here yet. Ask us a question and our team will help.",
+            _bottom_buttons(),
+            header="FAQs",
+        )
+    if page == 0 and faq_style(ctx.document) == "all_at_once":
+        # T1063: every FAQ at once, as few messages as possible, then the usual buttons.
+        closing = "Anything else? Reply MENU for the main menu."
+        reply = _buttons(closing, _bottom_buttons(), header="FAQs")
+        return dataclasses.replace(reply, parts=tuple(faq_chunks(entries)))
+    visible, _next = _page(list(enumerate(entries)), page)
+    if not visible:
+        return _buttons(
+            "There are no more questions. Reply MENU for the main menu.",
+            _bottom_buttons(include_faqs=True),
+            header="FAQs",
+        )
+    body = "More questions." if page else "Choose a question to read its answer."
+    return _faq_list_reply(entries, page, now, body)
 
 
 def _faq_answer(ctx: MenuContext, arg: str | None, *, now: float | None = None) -> MenuReply:
@@ -1916,6 +2124,11 @@ def _faq_answer(ctx: MenuContext, arg: str | None, *, now: float | None = None) 
             _bottom_buttons(include_faqs=True),
             header="FAQs",
         )
+    if faq_style(ctx.document) == "one_by_one":
+        # T1063: the answer, then the question list again, so the next question is one tap.
+        answer = f"{_faq_bold(entry['question'])}\n\n{entry['answer'][:3000]}"
+        again = _faq_list_reply(entries, 0, now, "Want to know something else?", with_escapes=True)
+        return dataclasses.replace(again, parts=(answer,))
     text = f"{entry['question']}\n\n{entry['answer'][:3000]}"
     return _buttons(
         text,
@@ -1989,7 +2202,13 @@ def _order_status(
     )
 
 
-def _staff(ctx: MenuContext) -> MenuReply:
+def _staff(
+    ctx: MenuContext,
+    *,
+    source: str = "whatsapp_menu",
+    requested_product: str | None = None,
+    details: dict[str, str] | None = None,
+) -> MenuReply:
     """Record and notify a staff-assistance request through the existing handover path."""
     if not (
         ctx.channel
@@ -2013,6 +2232,9 @@ def _staff(ctx: MenuContext) -> MenuReply:
             message_id=ctx.message_id,
             settings_document=ctx.document,
             business_name=str(ctx.document.get("business_name") or "our team"),
+            source=source,
+            requested_product=requested_product,
+            details=details,
         )
     except Exception:  # noqa: BLE001 - the customer still gets an honest answer
         logger.exception("Menu staff handover failed for tenant %s", ctx.tenant_id)
@@ -2026,7 +2248,7 @@ def _staff(ctx: MenuContext) -> MenuReply:
             ctx.settings,
             tenant_id=ctx.tenant_id,
             conversation_id=str(ctx.conversation["id"]),
-            source="whatsapp_menu",
+            source=source,
         )
     except Exception:  # noqa: BLE001 - the staff record exists; keep answering
         logger.exception("Menu human-request flag failed for tenant %s", ctx.tenant_id)
@@ -2040,3 +2262,178 @@ def _staff(ctx: MenuContext) -> MenuReply:
     return dataclasses.replace(_text(text), notice=True)
 
 
+
+
+# ---------------------------------------------------------------------------
+# WhatsApp Flow completion (T1063)
+# ---------------------------------------------------------------------------
+
+#: The only form fields read from a Flow's ``response_json`` and the longest value kept for each.
+#: Everything else in the reply is ignored.
+FLOW_FIELD_LIMITS = {
+    "name": 80,
+    "business": 120,
+    "email": 120,
+    "item": 120,
+    "size": 60,
+    "quantity": 9,
+    "details": 500,
+    "date": 40,
+    "time": 40,
+}
+FLOW_CHOICE_RE = re.compile(r"^[a-z0-9_]{1,40}$")
+FLOW_PLAN_PREFIX = "plan_"
+FLOW_CHOICES = ("quote_request", "demo_request", "audit_request", "talk_to_team")
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f\u2028\u2029]+")
+_EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,100}\.[^@\s]{2,20}$")
+
+
+@dataclass(frozen=True)
+class FlowResponse:
+    """A validated Flow completion: a choice plus the few form fields we understand."""
+
+    choice: str
+    fields: dict[str, str]
+    consent: bool | None = None
+
+    def summary(self) -> str:
+        """A short, safe label for the conversation record (no form values)."""
+        return f"Flow completed: {self.choice}"
+
+
+def parse_flow_response(raw: Any) -> FlowResponse | None:
+    """Validate a Flow's ``response_json`` (untrusted). None means "not usable".
+
+    Only a JSON object with a well-formed ``choice`` is accepted. Fields outside
+    ``FLOW_FIELD_LIMITS`` (and ``phone`` / ``consent``) are dropped, values are trimmed to their
+    limit with control characters removed, and nothing here can reach tenant settings.
+    """
+    if not isinstance(raw, str) or not raw or len(raw) > 4000:
+        return None
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    choice = data.get("choice")
+    if not isinstance(choice, str):
+        return None
+    choice = choice.strip().lower()
+    if not FLOW_CHOICE_RE.fullmatch(choice):
+        return None
+    fields: dict[str, str] = {}
+    for key, limit in FLOW_FIELD_LIMITS.items():
+        value = data.get(key)
+        if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+            continue
+        text = _CONTROL_RE.sub(" ", str(value)).strip()[:limit]
+        if key == "email" and not _EMAIL_RE.fullmatch(text):
+            continue
+        if text:
+            fields[key] = text
+    phone = data.get("phone")
+    if isinstance(phone, (str, int)) and not isinstance(phone, bool):
+        digits = re.sub(r"\D", "", str(phone))[:20]
+        if 7 <= len(digits) <= 15:
+            fields["phone"] = digits
+    consent = data.get("consent")
+    if consent is None:
+        consent = data.get("opt_in")
+    consent_flag: bool | None = None
+    if consent is True or (isinstance(consent, str) and consent.strip().lower() == "true"):
+        consent_flag = True
+    elif consent is False or (isinstance(consent, str) and consent.strip().lower() == "false"):
+        consent_flag = False
+    return FlowResponse(choice=choice, fields=fields, consent=consent_flag)
+
+
+def _prefill_quotation(ctx: MenuContext, prefill: dict[str, str] | None) -> str:
+    """Seed the open quotation request with what the Flow form gave; returns a short summary."""
+    item = (prefill or {}).get("item")
+    if not item or not ctx.conversation:
+        return ""
+    entry: dict[str, Any] = {"product_name": item}
+    if prefill.get("size"):
+        entry["variant"] = prefill["size"]
+    quantity = prefill.get("quantity") or ""
+    if quantity.isdigit():
+        entry["quantity"] = int(quantity)
+    patch: dict[str, Any] = {"items": [entry]}
+    if prefill.get("details"):
+        patch["notes"] = prefill["details"]
+    if prefill.get("name"):
+        patch["customer_name"] = prefill["name"]
+    try:
+        quotation_service.update_brief(
+            ctx.settings, ctx.tenant_id, str(ctx.conversation["id"]), ctx.wa_id, patch
+        )
+    except Exception:  # noqa: BLE001 - a bad form value just means the usual questions
+        logger.info("Flow quotation prefill skipped for tenant %s", ctx.tenant_id)
+        return ""
+    return f"{entry['quantity']} x {item}" if "quantity" in entry else item
+
+
+def _detail_lines(response: FlowResponse) -> dict[str, str]:
+    order = ("name", "business", "phone", "email", "item", "size", "quantity", "details",
+             "date", "time")
+    return {key: response.fields[key] for key in order if key in response.fields}
+
+
+def handle_flow_reply(
+    ctx: MenuContext, response: FlowResponse | None, *, now: float | None = None
+) -> MenuReply:
+    """Route a validated Flow completion to the right Samma flow, or to the team.
+
+    Never changes tenant settings; an unknown or missing choice is just the main menu.
+    """
+    menu_reply = main_menu(ctx.document, now=now, quotations_enabled=quotations_offered(ctx))
+    if response is None:
+        return menu_reply
+    choice = response.choice
+    if choice.startswith(FLOW_PLAN_PREFIX):
+        code = choice[len(FLOW_PLAN_PREFIX):]
+        if code not in plan_service.PLAN_ORDER:
+            return menu_reply
+        name = plan_service.definition_for(code).name
+        return _buttons(
+            f"Thanks for your interest in the {name} plan. Tap *Talk to staff* and our team "
+            "will walk you through it and get you started, or go back to the main menu.",
+            [
+                {"id": make_action("staff", now=now), "title": "Talk to staff"},
+                {"id": make_action("main", now=now), "title": "Main menu"},
+            ],
+            header=f"{name} plan",
+        )
+    details = _detail_lines(response)
+    if choice == "talk_to_team":
+        return _staff(ctx, source="whatsapp_flow")
+    if choice == "quote_request":
+        if quotations_offered(ctx):
+            return _request_quote(ctx, prefill=details)
+        return _staff(
+            ctx, source="whatsapp_flow", requested_product="Quotation request (from the Flow)",
+            details=details,
+        )
+    if choice == "demo_request":
+        return _staff(
+            ctx, source="whatsapp_flow", requested_product="Free demo request (from the Flow)",
+            details=details,
+        )
+    if choice == "audit_request":
+        if response.consent is not True:
+            return _buttons(
+                "To book your free chat audit we need your OK to review your chats. Open the "
+                "form again and tick the consent box, or talk to our team.",
+                [
+                    {"id": make_action("staff", now=now), "title": "Talk to staff"},
+                    {"id": make_action("main", now=now), "title": "Main menu"},
+                ],
+                header="Free chat audit",
+            )
+        return _staff(
+            ctx, source="whatsapp_flow",
+            requested_product="Free chat audit request (from the Flow)",
+            details={**details, "consent": "yes"},
+        )
+    return menu_reply

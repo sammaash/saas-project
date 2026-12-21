@@ -1,0 +1,43 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1063",
+  "revision": 0,
+  "status": "completed",
+  "summary": "FAQs: new per-tenant setting configuration.menu.faq_style. one_by_one (default, unchanged for existing tenants) now sends the answer and then the FAQ list again as an interactive list (with Talk to staff / Main menu rows when there is room under the ten-row limit), so the next question is one tap. all_at_once sends every FAQ as bold question + answer, packed into as few text messages as possible, split only on whole FAQs under 4,096 characters, followed by the usual Talk to staff / Main menu buttons. Extra messages are sent in order before the final interactive message (MenuReply.parts).\n\nFlow: opt-in configuration.menu.flow {enabled, flow_id (digits), cta (max 20, default Open), body, first_screen (HOME), faq_screen (FAQ; blank/none = no FAQ screen), label (Explore)}. When enabled with a valid flow_id the main menu gains an Explore row (first; not added if the menu already has ten rows) and the FAQs row opens the Flow on its FAQ screen, else the text FAQs. The Flow message is interactive type flow (flow_message_version 3, flow_action navigate, mode published, random per-send flow_token). A definite send failure logs and falls back to the text menu/FAQs; an ambiguous failure is not resent.\n\nCompletion: webhook interactive type nfm_reply is parsed (response_json kept only if under 4,000 chars), validated (JSON object, well-formed choice, whitelisted and length-trimmed fields, extras ignored, never touches settings) and routed: plan_<starter|growth|business> -> short plan reply + buttons; quote_request -> existing quotation flow (prefilled) when quotations are on, else staff handover with details; demo_request / audit_request (consent true only) -> staff handover with details; talk_to_team -> normal handover; unknown/unreadable/oversized -> main menu. The tenant always comes from the receiving channel; replies are ignored for tenants without the Flow enabled. The completion is recorded as an inbound conversation message (Flow completed: <choice>) whose payload holds only validated values, never the raw reply.\n\nBot Studio: the menu section has an FAQ-style select and an administrator-only Flow block (Bot Studio is behind admin_required, so business users never see or save it). docs/WHATSAPP_MENU.md documents both features, Meta's limits and that an admin must create/publish the Flow in the tenant's WABA (business verification); docs/flows/samma_site_flow_v1.json is the static reference Flow (version 7.3). Nothing is published to Meta by the code; no migration.",
+  "changes": [
+    "platform_admin/services/menu.py",
+    "platform_admin/services/whatsapp.py",
+    "platform_admin/routes/__init__.py",
+    "platform_admin/services/bot_config.py",
+    "platform_admin/services/menu_simulator.py",
+    "platform_admin/templates/tenant_studio.html",
+    "platform_admin/templates/menu_simulator.html",
+    "docs/WHATSAPP_MENU.md",
+    "docs/flows/samma_site_flow_v1.json",
+    "tests/test_whatsapp_flow_t1063.py",
+    "tests/test_whatsapp_menu.py"
+  ],
+  "tests": [
+    {
+      "command": "python -m unittest discover -s tests -p test_whatsapp_flow_t1063.py",
+      "passed": true,
+      "summary": "89 passed (includes the re-imported webhook harness tests and the DB-backed Bot Studio settings tests against a disposable local PostgreSQL 16)",
+      "output_tail": "Ran 89 tests in 5.139s\n\nOK"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p test_whatsapp_menu.py",
+      "passed": true,
+      "summary": "74 passed after updating the one FAQ-answer assertion for the new list-again behaviour",
+      "output_tail": "Ran 74 tests\n\nOK"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p test_*.py (full suite, local disposable PostgreSQL 16, migrations + seed applied)",
+      "passed": false,
+      "summary": "4800 run, 17 errors, 43 skipped. All 17 errors are environment-only: 13 test_migration_00xx_path setUpClass errors and 4 test_saas_migration_runner errors, where initdb/postgres refuse to run as root in this container. No test touching this change failed.",
+      "output_tail": "Ran 4800 tests in 1017.331s\n\nFAILED (errors=17, skipped=43)"
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "1) The full suite is not fully green here only because 17 migration-path tests need initdb as a non-root user; please rely on CI for those. 2) No migration. conversation_control_events has a CHECK on event_type, so a new event type would need one; the completion is recorded as a conversation message instead. 3) Existing behaviour change by design: one_by_one FAQ answers now arrive as text answer + interactive FAQ list instead of an answer with More FAQs buttons (test_faqs_are_listed_and_answered updated). 4) The reference Flow JSON was recreated from the described structure and checked only against the documented limits (version 7.3, <=10 navigate branches, <=20 list items, title 30, description 20); validate it in Meta's Flow builder before publishing, and edit the plan/FAQ placeholder text. 5) The Flow message and nfm_reply shapes follow Meta's documented format but were not exercised against the live API. 6) Branch was created from base_commit 43e3de5; main has since moved on, so a rebase may be needed. 7) If a tenant menu already has ten options the Explore row is not added (WhatsApp lists max out at ten rows)."
+}

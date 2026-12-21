@@ -12,9 +12,10 @@
      &middot; each scenario runs {{ ev.repeats }} times</p>
   <p>The evaluation runs in the background (it takes a few minutes). Refresh this page to see the result.
      There is no score yet: nothing about this version has been measured.</p>
-  {% if ev.status == 'queued' %}<p class="muted">{% if portal == 'owner' %}If it stays waiting for a long time,
-     contact the platform team.{% else %}If it stays waiting, the background evaluation worker is
-     not running: ask the platform team to start a worker with the j8_evaluations job.{% endif %}</p>{% endif %}
+  {% if ev.status == 'queued' %}{% if portal == 'owner' %}<p class="muted">If it stays waiting for a long time,
+     contact the platform team.</p>{% elif worker_warning %}<p class="muted">It has been waiting for a while and no
+     evaluation worker has been seen recently: ask the platform team to start a worker with the j8_evaluations
+     job.</p>{% endif %}{% endif %}
 </div>
 {% elif ev.status == 'failed' and ev.score is none %}
 <div class="verdict-banner failed">

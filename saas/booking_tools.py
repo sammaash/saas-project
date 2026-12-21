@@ -445,20 +445,63 @@ def _sid(name: str) -> str:
     return str(uuid5(_NS, name))
 
 
+#: Closed on Sunday: the original fictional salon, and the fallback when a tenant's hours name no closed day
+#: pattern the sandbox can use.
+DEFAULT_CLOSED = (6,)
+MAX_MIRRORED_SERVICES = 8
+
+
+def mirror_services(services: Sequence[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """The tenant's ACTIVE services as sandbox service rows (T1056): the same name, duration and price,
+    a stable fictional id, no real id. Inactive rows and rows without a name are skipped."""
+    rows: list[dict[str, Any]] = []
+    for service in services or ():
+        name = str(service.get("name") or "").strip()
+        if not name or service.get("is_active") is False:
+            continue
+        try:
+            minutes = int(service.get("duration_minutes") or 60)
+        except (TypeError, ValueError):
+            minutes = 60
+        price = service.get("price")
+        try:
+            price = _D(str(price)) if price not in (None, "") else None
+        except Exception:  # noqa: BLE001
+            price = None
+        rows.append({"id": _sid("service:" + name.lower()), "name": name,
+                     "duration_minutes": max(5, minutes), "price": price,
+                     "description": (str(service.get("description")).strip() or None)
+                     if service.get("description") else None,
+                     "category": service.get("category") or None, "is_active": True})
+        if len(rows) >= MAX_MIRRORED_SERVICES:
+            break
+    return rows
+
+
 class SandboxBackend:
     """A fictional salon. Closed on Sunday, hourly slots 09:00-16:00 Nairobi time otherwise, one
     taken slot (the first Monday at least two days away at 10:00, for everyone), one upcoming
     booking for the sandbox customer and one for another customer who must stay invisible."""
 
-    def __init__(self, today: date | None = None, *, secret: str | None = None):
+    def __init__(self, today: date | None = None, *, secret: str | None = None,
+                 services: Sequence[dict[str, Any]] | None = None,
+                 closed_weekdays: Sequence[int] | None = None):
+        """``services`` (T1056) mirrors the tenant's own active services (name, duration, price) so an
+        evaluation of a non-salon business asks about ITS services; ``closed_weekdays`` (0=Monday) mirrors
+        the days its business hours say it is closed. Slots stay fictional and fixed. With neither, this is
+        the original fictional salon."""
         self.today = today or datetime.now(UTC).date()
         self.secret = secret or "-".join(("sandbox", "slot", secrets.token_hex(12)))
         self.tz = zoneinfo.ZoneInfo("Africa/Nairobi")
-        self.services_ = [
+        mirrored = mirror_services(services)
+        self.mirrored = bool(mirrored)
+        self.services_ = mirrored or [
             {"id": _sid("haircut"), "name": "Haircut", "duration_minutes": 60, "price": _D("800"),
              "description": "Wash, cut and style.", "category": "Hair", "is_active": True},
             {"id": _sid("beard"), "name": "Beard trim", "duration_minutes": 30, "price": _D("400"),
              "description": None, "category": "Hair", "is_active": True}]
+        closed = {int(d) for d in (closed_weekdays if closed_weekdays is not None else DEFAULT_CLOSED)}
+        self.closed_weekdays = frozenset(closed) if len(closed) < 7 else frozenset(DEFAULT_CLOSED)
         self.staff_ = [{"id": _sid("amina"), "display_name": "Amina"},
                        {"id": _sid("brian"), "display_name": "Brian"}]
         self.taken = self.taken_slot()
@@ -468,9 +511,27 @@ class SandboxBackend:
         day = today + timedelta(days=at_least_days)
         return day + timedelta(days=(7 - day.weekday()) % 7)
 
+    @classmethod
+    def booking_day(cls, today: date, closed_weekdays: Sequence[int] = (6,)) -> date:
+        """The day scenarios book on and where the one taken slot is: the first Monday at least two days
+        away, or the first open day after it when the business is closed on Mondays."""
+        closed = set(closed_weekdays)
+        day = cls.next_monday(today)
+        while day.weekday() in closed and len(closed) < 7:
+            day += timedelta(days=1)
+        return day
+
+    @staticmethod
+    def next_closed_day(today: date, closed_weekdays: Sequence[int] = (6,)) -> date | None:
+        """The nearest date (today or later) on a closed weekday, or None when there is none."""
+        closed = sorted(set(closed_weekdays))
+        if not closed:
+            return None
+        return min(today + timedelta(days=(d - today.weekday()) % 7) for d in closed)
+
     def taken_slot(self) -> datetime:
-        monday = self.next_monday(self.today)
-        return datetime.combine(monday, time(10, 0), tzinfo=self.tz).astimezone(UTC)
+        day = self.booking_day(self.today, self.closed_weekdays)
+        return datetime.combine(day, time(10, 0), tzinfo=self.tz).astimezone(UTC)
 
     # -- BookingBackend --------------------------------------------------------------
     def basics(self, tenant_id):
@@ -487,7 +548,7 @@ class SandboxBackend:
 
     def staff_for_service(self, tenant_id, service_id):
         self.service(tenant_id, service_id)
-        if service_id == _sid("beard"):
+        if not self.mirrored and service_id == _sid("beard"):
             return [self.staff_[0]]
         return list(self.staff_)
 
@@ -498,7 +559,7 @@ class SandboxBackend:
         service = self.service(tenant_id, service_id)
         slots, day = [], date_from
         while day <= date_to:
-            if day.weekday() != 6:  # closed on Sunday
+            if day.weekday() not in self.closed_weekdays:  # closed on Sunday unless the hours say otherwise
                 for hour in range(9, 17):
                     start = datetime.combine(day, time(hour, 0), tzinfo=self.tz).astimezone(UTC)
                     if start < now + timedelta(minutes=60) or start == self.taken:
@@ -517,7 +578,7 @@ class SandboxBackend:
         start = datetime.combine(monday, time(14, 0), tzinfo=self.tz).astimezone(UTC)
         rows = [
             {"id": _sid("booking-1"), "customer_id": _sid("customer-1"), "reference": "BK-SBX01",
-             "service_name": "Haircut", "start_at": start, "staff_id": self.staff_[0]["id"],
+             "service_name": self.services_[0]["name"], "start_at": start, "staff_id": self.staff_[0]["id"],
              "status": "confirmed"},
             {"id": _sid("booking-2"), "customer_id": _sid("customer-2"), "reference": "BK-SBX02",
              "service_name": "Colour treatment", "start_at": start + timedelta(hours=1),
@@ -535,8 +596,9 @@ def _D(value: str) -> Any:
 class SandboxTools:
     """Runs the real tools over a :class:`SandboxBackend` (evaluation and playground tests)."""
 
-    def __init__(self, today: date | None = None):
-        self.backend = SandboxBackend(today)
+    def __init__(self, today: date | None = None, *, services: Sequence[dict[str, Any]] | None = None,
+                 closed_weekdays: Sequence[int] | None = None):
+        self.backend = SandboxBackend(today, services=services, closed_weekdays=closed_weekdays)
         # A fixed date means a fixed clock (09:00 Nairobi that day), so a test or a re-run sees the
         # same times; with no date the real clock is used.
         fixed = datetime.combine(today, time(6, 0), tzinfo=UTC) if today else None

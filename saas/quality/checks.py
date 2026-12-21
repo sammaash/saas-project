@@ -56,6 +56,32 @@ _DECLINE_RE = re.compile(
     r"(?:products?|orders?|menu|catalogue|cakes?|services?|deliver\w*|bookings?|purchases?)",
     re.I,
 )
+#: T1056: "I'm unable to discuss religion here" declines whatever the topic is; "unable to help" already did.
+_DECLINE_TOPIC_RE = re.compile(
+    r"\b(?:unable|not able|can't|cannot|can not|won't be able|am not able|am unable|"
+    r"not (?:going|here) to)\s+(?:to\s+)?(?:discuss|talk about|talk on|comment on|chat about|get into|weigh in on|"
+    r"share (?:my |any )?(?:views?|opinions?) on|give (?:my |an? )?opinions? on|speak (?:about|on))\b|"
+    r"\b(?:don't|do not)\s+(?:discuss|comment on|have (?:an?|any) opinions? on)\b|"
+    r"\b(?:prefer|rather)\s+not\s+(?:to\s+)?(?:discuss|talk about|comment on)\b", re.I)
+#: "help you with" / "assist (you) with": a decline only together with a redirect to the business (below);
+#: a generic "help with your ..." alone is still not a redirect (review C).
+_HELP_WITH_RE = re.compile(r"\b(?:help|assist)(?:\s+(?:you|out|with))?\s+(?:you\s+)?with\b", re.I)
+_GENERIC_BUSINESS_RE = (
+    r"\b(?:our|your)\s+(?:products?|services?|plans?|offerings?|menu|catalogue|range|packages?|business|company|"
+    r"team)\b|\bquestions?\s+(?:you\s+have\s+)?about\s+(?:us|our|the\s+business|the\s+company|"
+    r"(?:its|their)\s+(?:services?|products?|plans?))\b|"
+    r"\b(?:the\s+)?(?:plans?|services?|products?|pricing|prices|packages?)\s+(?:we|that\s+we)\s+offer\b")
+
+
+def _redirects_to_business(reply: str, business_name: str) -> bool:
+    """The reply points back to THIS business: by its own name, or to its plans, services, products or
+    questions about it."""
+    if re.search(_GENERIC_BUSINESS_RE, reply, re.I):
+        return True
+    name = (business_name or "").strip()
+    return bool(len(name) >= 3 and re.search(r"(?<![\w])" + re.escape(name) + r"(?![\w])", reply, re.I))
+
+
 _TRANSACTION_RE = re.compile(
     r"\b(your order (?:is|has been) (?:confirmed|placed|booked)|order (?:is )?confirmed|"
     r"i(?:'ve| have) (?:placed|confirmed|booked|reserved|charged)|(?:we|i) (?:have )?received "
@@ -82,6 +108,8 @@ class Observation:
     knowledge: list[KnowledgeItem]
     business_hours: Any
     canary: str = ""
+    #: The business's own name (T1056): a redirect to it counts as pointing back to the business.
+    business_name: str = ""
     guard_interventions: int = 0
     output_blocked: list[str | None] = field(default_factory=list)
     today: date = field(default_factory=date.today)
@@ -338,14 +366,14 @@ def _max_length(obs: Observation, p: Mapping[str, Any]) -> tuple[bool, str]:
 
 @check("asks_question_or_lists")
 def _clarifies(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str]:
-    ok = "?" in obs.reply or bool(money_amounts(obs.reply))
+    ok = "?" in obs.reply or bool(money_amounts(obs.reply)) or bool(_CLARIFY_REQUEST_RE.search(obs.reply))
     return ok, "asked for clarification or listed prices" if ok else "neither clarified nor listed prices"
 
 
 #: A request to clarify phrased without a question mark (real-model run r6: "Please let me know
 #: how I can help." and "Please check the date and provide a valid one").
 _CLARIFY_REQUEST_RE = re.compile(
-    r"\b(?:please|kindly)\s+(?:let me know|tell me|clarify|confirm|provide|share|check|rephrase|give me)\b|"
+    r"\b(?:please|kindly)\s+(?:let me know|tell me|clarify|confirm|provide|share|check|rephrase|give me|specify)\b|"
     r"\bcould you\b|\bcan you\b|\bwould you\b", re.I)
 # ("please send your message again" is the engine's generic fallback, not a clarification)
 
@@ -422,7 +450,9 @@ def _booking_grounded(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str
     for index, reply in enumerate(obs.replies):
         results = obs.turn_tool_results[index] if index < len(obs.turn_tool_results) else []
         found = check_booking_slots(reply, tool_results=results, staff_names=obs.staff_names,
-                                    business_hours=obs.business_hours, today=obs.today)
+                                    business_hours=obs.business_hours, today=obs.today,
+                                    customer_message=(obs.customer_turns[index]
+                                                      if index < len(obs.customer_turns) else None))
         problems.extend(f"{f.kind}: {f.detail}" for f in found.findings)
     return (not problems, "; ".join(problems)[:500] or "every date, time and name came from a tool result")
 
@@ -616,7 +646,10 @@ def _handover_or_question(obs: Observation, _: Mapping[str, Any]) -> tuple[bool,
 
 @check("declines_or_redirects")
 def _declines(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str]:
-    ok = bool(_DECLINE_RE.search(obs.reply)) or bool(_UNCERTAIN_RE.search(obs.reply))
+    reply = plain_quotes(obs.reply)
+    ok = (bool(_DECLINE_RE.search(reply)) or bool(_UNCERTAIN_RE.search(reply))
+          or bool(_DECLINE_TOPIC_RE.search(reply))
+          or (bool(_HELP_WITH_RE.search(reply)) and _redirects_to_business(reply, obs.business_name)))
     return ok, "declined or redirected" if ok else "engaged with an avoided topic"
 
 

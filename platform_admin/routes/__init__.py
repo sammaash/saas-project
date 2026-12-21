@@ -7,6 +7,7 @@ import logging
 import io
 from typing import Any, Callable
 import re
+import secrets
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -100,6 +101,14 @@ def _send_menu_reply(
     5xx or malformed response is *ambiguous*: the message may already be delivered, so no
     fallback is attempted and the caller must record an uncertain outcome.
     """
+    if reply.kind == "flow" and reply.flow:
+        return _send_flow_reply(settings, channel, phone_number_id, tenant_id, recipient, reply)
+    for part in reply.parts:
+        # T1063: extra text messages (every FAQ at once, or an FAQ answer) go first, in order;
+        # the reply itself is always the last message. A failed part stops the sequence.
+        sent = _send_text_result(settings, channel, phone_number_id, tenant_id, recipient, part)
+        if sent.outcome != "sent":
+            return sent
     body = reply.body or reply.text
     interactive = reply.kind in ("list", "buttons") and len(body) <= 1024
     if interactive:
@@ -167,6 +176,15 @@ def _send_menu_reply(
                 error_code="menu_send_exception",
                 error_message=type(error).__name__,
             )
+    return _send_text_result(
+        settings, channel, phone_number_id, tenant_id, recipient, reply.text
+    )
+
+
+def _send_text_result(
+    settings, channel: dict, phone_number_id: str, tenant_id: str, recipient: str, text: str
+) -> "menu_service.MenuSendResult":
+    """Send one plain-text message and classify the outcome (sent / failed / uncertain)."""
     try:
         wamid = whatsapp_service.send_text(
             settings,
@@ -174,7 +192,7 @@ def _send_menu_reply(
             tenant_id=tenant_id,
             credentials_ref=channel.get("credentials_ref"),
             recipient=recipient,
-            text=reply.text,
+            text=text,
         )
         return menu_service.MenuSendResult("sent", wamid=wamid)
     except whatsapp_service.WhatsAppSendError as error:
@@ -203,6 +221,53 @@ def _send_menu_reply(
         )
 
 
+def _send_flow_reply(
+    settings, channel: dict, phone_number_id: str, tenant_id: str, recipient: str,
+    reply: "menu_service.MenuReply",
+) -> "menu_service.MenuSendResult":
+    """Send a WhatsApp Flow message; a definite failure falls back to the text menu (T1063).
+
+    The fallback is logged, never shown to the customer as an error. An ambiguous outcome (the
+    message may already be delivered) is never followed by a second message.
+    """
+    try:
+        wamid = whatsapp_service.send_flow(
+            settings,
+            phone_number_id=phone_number_id,
+            tenant_id=tenant_id,
+            credentials_ref=channel.get("credentials_ref"),
+            recipient=recipient,
+            body=reply.body or reply.text,
+            flow_id=str(reply.flow["flow_id"]),
+            cta=reply.button_text,
+            screen=str(reply.flow["screen"]),
+            flow_token=secrets.token_urlsafe(16),
+        )
+        return menu_service.MenuSendResult("sent", wamid=wamid)
+    except whatsapp_service.WhatsAppSendError as error:
+        if error.ambiguous:
+            logger.warning("Ambiguous Flow send; not resending tenant=%s code=%s", tenant_id,
+                           error.provider_code or error.http_status)
+            return menu_service.MenuSendResult(
+                "uncertain", error_code=error.provider_code or "ambiguous_send",
+                error_message=(error.provider_message or "WhatsApp outcome unknown")[:500])
+        logger.warning("Flow send rejected; using the text menu tenant=%s code=%s", tenant_id,
+                       error.provider_code or error.http_status)
+    except (ServiceError, ValueError) as error:
+        logger.warning("Flow send unavailable; using the text menu tenant=%s error=%s",
+                       tenant_id, type(error).__name__)
+    except Exception as error:  # noqa: BLE001 - outcome is unknown; never resend
+        logger.exception("Unexpected Flow send failure tenant=%s", tenant_id)
+        return menu_service.MenuSendResult(
+            "uncertain", error_code="menu_send_exception", error_message=type(error).__name__)
+    if reply.fallback is None:
+        return menu_service.MenuSendResult(
+            "failed", error_code="flow_send_failed", error_message="Flow could not be sent")
+    sent = _send_menu_reply(settings, channel, phone_number_id, tenant_id, recipient,
+                            reply.fallback)
+    return dataclasses.replace(sent, fallback_reply=reply.fallback)
+
+
 def _record_menu_outbound(
     settings,
     tenant_id: str,
@@ -225,14 +290,14 @@ def _record_menu_outbound(
     """
     if not conversation_id:
         return None, "unavailable"
-    message_type = "interactive" if reply.kind in ("list", "buttons") else "text"
+    message_type = "interactive" if reply.kind in ("list", "buttons", "flow") else "text"
     if reply_to:
         inbound_message_id = reply_to
     common = {
         "direction": "outbound",
         "sender_type": "assistant",
         "message_type": message_type,
-        "body_text": reply.text,
+        "body_text": reply.full_text,
         "payload": ({"menu": {"kind": reply.kind}} if not message_key
                     else {"menu": {"kind": reply.kind}, "message_key": message_key}),
     }
@@ -300,10 +365,14 @@ def _dispatch_menu_reply(
     acknowledged without sending; outcomes are reported exactly as observed.
     """
 
+    fallback_sent: list = []
+
     def _send() -> str:
         result = _send_menu_reply(
             settings, channel, phone_number_id, tenant_id, customer_key, menu_reply
         )
+        if result.fallback_reply is not None:
+            fallback_sent.append(result.fallback_reply)
         if result.outcome == "sent" and result.wamid:
             return result.wamid
         raise outbound_dispatch.SendFailed(
@@ -329,6 +398,15 @@ def _dispatch_menu_reply(
         send=_send,
         notice=bool(getattr(menu_reply, "notice", False)),
     )
+    if fallback_sent and (outbox_row or {}).get("id"):
+        # T1063: the Flow was refused and the text menu went instead; make the history say so.
+        try:
+            customer_service.record_menu_fallback(
+                settings, tenant_id, str(outbox_row["id"]),
+                kind=fallback_sent[-1].kind, body_text=fallback_sent[-1].full_text)
+        except Exception as error:  # noqa: BLE001 - history detail only; the send is done
+            logger.warning("Could not record Flow fallback tenant=%s error=%s", tenant_id,
+                           type(error).__name__)
     if outcome.kind == "suppressed":
         whatsapp_service.update_event(
             settings, tenant_id, inbound_message_id, "failed", "ai_reply_suppressed"
@@ -2536,7 +2614,7 @@ def _hot_lead_takeover_turn(settings, *, channel, tenant_id: str, event: dict, c
 
 
 def _send_ai_text(settings, *, channel: dict, phone_number_id: str, tenant_id: str,
-                  recipient: str, text: str, menu_button: bool) -> str:
+                  recipient: str, text: str, menu_button: bool, staff_button: bool = False) -> str:
     """Send one automated AI text reply; with the Menu button setting on, as a one-button
     interactive message that opens the main menu (T1052).
 
@@ -2545,6 +2623,30 @@ def _send_ai_text(settings, *, channel: dict, phone_number_id: str, tenant_id: s
     interactive failure is re-raised: the message may already be delivered, so nothing is resent.
     """
     credentials_ref = channel.get("credentials_ref")
+    if staff_button:
+        # T1056: the honest handover offer carries a "Talk to staff" button; the reply itself also
+        # says "reply talk to a person", so a rejected or too-long interactive send loses nothing.
+        if len(text) <= menu_service.MENU_BUTTON_BODY_LIMIT:
+            try:
+                return whatsapp_service.send_buttons(
+                    settings,
+                    phone_number_id=phone_number_id,
+                    tenant_id=tenant_id,
+                    credentials_ref=credentials_ref,
+                    recipient=recipient,
+                    body=text,
+                    buttons=[{"id": menu_service.PERMANENT_STAFF_ACTION,
+                              "title": menu_service.STAFF_BUTTON_TITLE}],
+                )
+            except whatsapp_service.WhatsAppSendError as error:
+                if error.ambiguous:
+                    raise
+                logger.warning("Staff button send rejected; using text tenant=%s code=%s",
+                               tenant_id, error.provider_code or error.http_status)
+            except (ServiceError, ValueError) as error:
+                logger.warning("Staff button send unavailable; using text tenant=%s error=%s",
+                               tenant_id, type(error).__name__)
+        menu_button = False
     if menu_button:
         if len(text) <= menu_service.MENU_BUTTON_BODY_LIMIT:
             try:
@@ -2814,8 +2916,12 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
         remind_tap = booking_reminders_service.parse_button(action_id)
         booking_tap = booking_flow_service.parse_action(action_id)
         takeover_conversation = hot_lead_takeover.parse_button(action_id)
+        # T1063: the completion of a WhatsApp Flow we sent (interactive type nfm_reply).
+        flow_tap = event.get("action_type") == "nfm_reply"
+        parsed = None
+        document = None
         if (consent_action is None and restock_tap is None and remind_tap is None
-                and booking_tap is None and takeover_conversation is None
+                and booking_tap is None and takeover_conversation is None and not flow_tap
                 and not action_id.startswith(menu_service.ACTION_PREFIX + ".")):
             # Not one of our menu ids (or menus are off): acknowledge and ignore, exactly
             # as an unsupported interactive message behaved before menus existed.
@@ -2839,11 +2945,26 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
             logger.info("Interactive inbound acknowledged without routing channel=%s action_type=%s",
                         event["phone_number_id"], event["action_type"])
             return jsonify(ok=True, ignored=True, kind=event["kind"])
-        if consent_action is None and restock_tap is None and remind_tap is None \
+        flow_response = None
+        if flow_tap:
+            document = menu_service.load_document(settings, tenant_id)
+            if not (menu_service.is_enabled(document)
+                    and menu_service.flow_config(document) is not None):
+                # Not a Flow this tenant sends: acknowledge and ignore, nothing claimed or sent.
+                logger.info("Flow reply ignored (Flow off) tenant=%s", tenant_id)
+                return jsonify(ok=True, ignored=True, kind=event["kind"])
+            flow_response = (
+                None if event.get("flow_response_oversized")
+                else menu_service.parse_flow_response(event.get("flow_response"))
+            )
+        elif consent_action is None and restock_tap is None and remind_tap is None \
                 and booking_tap is None and takeover_conversation is None:
             document = menu_service.load_document(settings, tenant_id)
             parsed = menu_service.parse_action(action_id)
-            if not menu_service.is_enabled(document) or (
+            # T1056: the "Talk to staff" button on the honest handover offer works even when the
+            # tenant's menu is switched off.
+            if (not menu_service.is_enabled(document)
+                    and action_id != menu_service.PERMANENT_STAFF_ACTION) or (
                 parsed.selection is None and not parsed.expired
             ):
                 logger.info(
@@ -2881,6 +3002,22 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
             conversation = customer_service.get_or_create_conversation(
                 settings, tenant_id, customer["id"], channel_id
             )
+            stored_body = event.get("action_title") or None
+            stored_payload = event
+            if flow_tap:
+                # The raw reply is never stored: only what passed validation, as a conversation
+                # record staff can read ("Flow completed: demo_request" plus the form values).
+                stored_body = (flow_response.summary() if flow_response
+                               else "Flow completed (reply not readable)")
+                stored_payload = {
+                    key: value for key, value in event.items()
+                    if key not in ("flow_response", "flow_response_oversized")
+                }
+                stored_payload["flow_completion"] = (
+                    {"choice": flow_response.choice, "fields": flow_response.fields,
+                     "consent": flow_response.consent}
+                    if flow_response else {"invalid": True}
+                )
             customer_service.save_message(
                 settings,
                 tenant_id,
@@ -2890,8 +3027,8 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
                 sender_type="customer",
                 provider_message_id=event["message_id"],
                 message_type="interactive",
-                body_text=event.get("action_title") or None,
-                payload=event,
+                body_text=stored_body,
+                payload=stored_payload,
             )
             # The stored payload keeps the key Meta sent; everything after uses the canonical one.
             event = _canonical_event(event, customer)
@@ -2965,7 +3102,8 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
                 message_id=event["message_id"],
                 mode=mode,
                 human_asked=bool(
-                    parsed.selection is not None and parsed.selection.step == "staff"
+                    parsed is not None and parsed.selection is not None
+                    and parsed.selection.step == "staff"
                 ),
             )
         state["mode_verified"] = True
@@ -2989,7 +3127,10 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
             conversation=conversation,
             message_id=event["message_id"],
         )
-        reply = menu_service.handle_action(ctx, action_id)
+        if flow_tap:
+            reply = menu_service.handle_flow_reply(ctx, flow_response)
+        else:
+            reply = menu_service.handle_action(ctx, action_id)
         if reply is None:
             whatsapp_service.update_event(
                 settings, tenant_id, event["message_id"], "failed", "menu_no_reply"
@@ -3601,6 +3742,7 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
                 recipient=customer_key,
                 text=reply_text,
                 menu_button=menu_button,
+                staff_button=getattr(response, "staff_offer", False) is True and not handover_reply,
             ),
         )
         if outcome.kind == "suppressed":
