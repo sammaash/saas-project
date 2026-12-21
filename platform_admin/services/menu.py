@@ -169,6 +169,10 @@ MAIN_MENU_HEADER = "Main menu"
 #: The "Menu" reply button id. Unlike list/option ids it never expires: it only opens the main
 #: menu, and a button on an old reply must still work ("expiry 0" is reserved for this id).
 PERMANENT_MAIN_ACTION = "m1.main.-.0"
+#: The "Talk to staff" reply button on the honest handover offer (T1056). Like the Menu button it never
+#: expires, and it works for a tenant whose menu is switched off: it only starts the staff handover.
+PERMANENT_STAFF_ACTION = "m1.staff.-.0"
+STAFF_BUTTON_TITLE = "Talk to staff"
 MENU_BUTTON_BODY_LIMIT = 1024
 #: Exact words (after trim, case and punctuation) that open the main menu. "help me with my
 #: order" is NOT one of them: only the whole message counts.
@@ -620,6 +624,8 @@ def parse_action(value: Any, *, now: float | None = None) -> ParsedAction:
         return ParsedAction(None)
     if value == PERMANENT_MAIN_ACTION:
         return ParsedAction(Selection("main", None))
+    if value == PERMANENT_STAFF_ACTION:
+        return ParsedAction(Selection("staff", None))
     current = int(time.time() if now is None else now)
     if expiry < current - CLOCK_SKEW_SECONDS:
         return ParsedAction(None, expired=True)
