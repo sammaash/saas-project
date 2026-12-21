@@ -213,3 +213,11 @@ unchanged, and so is the scoring.
 
 Sending anything to a lead (follow-up targeting comes later) and any CRM export. (The Hot lead alert above goes
 to the business's own staff contact, never to the lead.)
+
+## Prospect chat audit
+
+The prospect chat audit (`docs/CHAT_AUDIT.md`) scores past chats with the **same rules and thresholds**
+(`evaluate`, `HOT_AT`, `WARM_AT`, `temperature_for`, `PRICE_WORDS`) to show a prospect the Hot leads they
+missed. It has no AI call, so it reads facts with the deterministic fallbacks in this module
+(`fallback_facts`, `needed_by_from_text`, `has_quantity_or_budget`, `is_opt_out`). If a weight or a
+threshold changes here, the audit changes with it; the live path does not call the fallbacks.
