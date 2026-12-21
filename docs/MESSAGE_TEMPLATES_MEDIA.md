@@ -10,9 +10,8 @@ submit and the Meta-confirmed status sync are unchanged.
 `header_image_url`, `header_image_handle`, `template_type`, `cards`) and check constraints. It is additive
 and reversible (drop the columns). The application probes for the columns (as it does for 0065) and, while
 they are absent, reads and writes exactly the old column list and **hides Image and Carousel** in the
-editor; saving a media template then answers "not available yet". 0074 follows 0073 (T1053): until that
-lands the numbering guard (`tests/test_migration_numbering.py`) lists 73 in `RESERVED_UNUSED`; remove it
-then.
+editor; saving a media template then answers "not available yet". 0074 follows 0073 (T1053, now merged), so
+`RESERVED_UNUSED` in `tests/test_migration_numbering.py` is empty.
 
 ## Image header
 
