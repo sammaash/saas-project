@@ -116,5 +116,5 @@ All of this is gated by `PLAN_ENFORCEMENT` (default off), fails open when a coun
   imported messages and failed ones. Warning at 2,000 or more. Nothing is blocked or sent.
 - **WhatsApp numbers**: Starter 1, Growth 1, Business 2 (`whatsapp_numbers`). Only adding is blocked
   (admin connect and Embedded Signup, before any Meta call); only active WhatsApp channels count;
-  pending, disabled or disconnected ones do not; reconnecting a number the tenant already has is never blocked.
+  pending, disabled or disconnected ones do not; reconnecting a number the tenant already has is never blocked. An Embedded Signup session that does not name the number is refused before any Meta call when the tenant is at its limit, unless the tenant has exactly one WhatsApp channel on that WABA with a stored phone number id; then Meta must return that same number or the session is refused before any registration or channel write.
 - **Activity log CSV export** (Business, Samma admin only, POST + CSRF, audit-logged).
