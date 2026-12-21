@@ -416,3 +416,21 @@ class HandoverRecordedEitherWayTests(DashboardCase):
         self.assertTrue(notified)
         (row,) = self.listed("254700000123")
         self.assertEqual((row["reason"], row["status"]), ("booking_request", "notified"))
+
+
+# T1061: Message templates, Automations, Broadcasts and Bot Studio are admin-only on the business
+# dashboard (business_scope.py; covered in tests/test_business_dashboard_t1061.py). These tests
+# exercise those pages' own behaviour (services, gating, rendering) through their original
+# routes, so the redirect is switched off for this module only.
+def setUpModule():  # noqa: N802
+    from platform_admin import business_scope  # noqa: PLC0415
+
+    global _SCOPE_SNAPSHOT
+    _SCOPE_SNAPSHOT = dict(business_scope.ADMIN_ONLY_STEMS)
+    business_scope.ADMIN_ONLY_STEMS.clear()
+
+
+def tearDownModule():  # noqa: N802
+    from platform_admin import business_scope  # noqa: PLC0415
+
+    business_scope.ADMIN_ONLY_STEMS.update(_SCOPE_SNAPSHOT)

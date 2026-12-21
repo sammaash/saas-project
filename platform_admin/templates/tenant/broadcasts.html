@@ -2,6 +2,9 @@
 {% block title %}Broadcasts{% endblock %}
 {% block content %}
 <h1>Broadcasts</h1>
+{% if admin_view %}
+<p class="muted">Platform admin &middot; <a href="{{ url_for('tenant_dashboard.templates', tenant_id=g.tenant_id) }}">Message templates</a> &middot; <a href="{{ url_for('tenant_dashboard.automations', tenant_id=g.tenant_id) }}">Automations</a> &middot; <a href="{{ url_for('tenant_dashboard.broadcasts', tenant_id=g.tenant_id) }}">Broadcasts</a> &middot; <a href="{{ url_for('admin.tenant_overview', tenant_id=g.tenant_id) }}">Back to the business</a></p>
+{% endif %}
 <p class="muted">Send one approved template to every customer who agreed to receive it. Customers
 opt in when your assistant asks them after an order or quotation, and can reply STOP at any
 time. Only customers who opted in are ever included.</p>

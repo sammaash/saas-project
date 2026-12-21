@@ -1,0 +1,93 @@
+{% extends "tenant/base.html" %}
+{% from "_macros.html" import csrf_field %}
+{% block title %}Run a promotion{% endblock %}
+{% block content %}
+<h1>Run a promotion</h1>
+<p class="muted">Tell the customers who agreed to receive offers about new stock, a discount or an event. Chat with your customers in the WhatsApp Business app as usual; this is for messaging many at once.</p>
+{% if load_error %}<p class="flash error" role="alert">{{ load_error }}</p>{% endif %}
+
+{% if lock %}
+<div class="card promo-locked" data-promo-locked>
+  <h2>Available on {{ lock }}</h2>
+  <p>Running a promotion to everyone who agreed to receive offers is part of the {{ lock }} plan. Ask Samma if you would like to upgrade.</p>
+</div>
+{% else %}
+<form method="post" action="{{ url_for('tenant_dashboard.promotions_create', tenant_id=g.tenant_id) }}" class="promo-form" data-promo-form data-max-products="{{ max_products }}" data-footer="{{ footer }}">
+  {{ csrf_field() }}
+  <div class="card">
+    <h2>1. What do you want to promote?</h2>
+    <label class="check"><input type="radio" name="promote" value="none" {{ 'checked' if not draft.products }} data-promo-none> No product, just a message</label>
+    {% if products %}
+    <p class="muted">Or choose up to {{ max_products }} from your catalogue:</p>
+    <div class="promo-products" data-promo-products>
+      {% for product in products %}
+      <label class="check"><input type="checkbox" name="product" value="{{ product.id }}" data-name="{{ product.name }}" {{ 'checked' if draft.products and product.id|string in (draft.products|map(attribute='id')|list) }}> {{ product.name }}</label>
+      {% endfor %}
+    </div>
+    <p class="muted" data-promo-limit hidden>You can choose up to {{ max_products }} products.</p>
+    {% else %}
+    <p class="muted">Your catalogue is empty, so this promotion will be a message only.</p>
+    {% endif %}
+  </div>
+
+  <div class="card">
+    <h2>2. Your message</h2>
+    <p class="muted">Pick a ready message to start from, then change it as you like:</p>
+    <p>
+      {% for s in suggestions %}<button type="button" class="secondary small" data-promo-suggestion="{{ s.text }}">{{ s.label }}</button> {% endfor %}
+    </p>
+    <label>Message
+      <textarea name="message" rows="4" maxlength="{{ max_message }}" required data-promo-message>{{ draft.message or '' }}</textarea>
+    </label>
+    <p class="muted"><span data-promo-count>0</span> / {{ max_message }}</p>
+    <h3>How it will look on WhatsApp</h3>
+    <div class="promo-preview" aria-live="polite">
+      <p data-promo-preview-body class="promo-bubble"></p>
+      <ul data-promo-preview-products class="promo-bubble-list"></ul>
+      <p class="muted promo-footer">{{ footer }}</p>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>3. Who gets it?</h2>
+    <p><strong>Everyone who agreed to receive offers</strong>: {{ audience.count }} {{ 'customer' if audience.count == 1 else 'customers' }}.</p>
+    <p class="muted">Customers who stopped offers, or never agreed, are left out automatically. Messages are not sent late at night.</p>
+    <h2>When?</h2>
+    <label class="check"><input type="radio" name="when" value="now" checked data-promo-when> Send now</label>
+    <label class="check"><input type="radio" name="when" value="later" data-promo-when> Send later</label>
+    <label hidden data-promo-schedule>Day and time
+      <input type="datetime-local" name="scheduled_at">
+    </label>
+    {% if not send_enabled %}<p class="muted">Sending is switched off in this environment, so nothing will go out yet.</p>{% endif %}
+    <p><button type="submit">Send promotion</button></p>
+    <p class="muted">WhatsApp reviews every promotion first (usually minutes to a few hours). Samma sends it as soon as it is approved.</p>
+  </div>
+</form>
+{% endif %}
+
+<div class="card">
+  <h2>Your promotions</h2>
+  {% if history %}
+  <table>
+    <thead><tr><th>Message</th><th>Status</th><th></th></tr></thead>
+    <tbody>
+    {% for item in history %}
+      <tr>
+        <td>{{ item.message[:80] }}{% if item.message|length > 80 %}&hellip;{% endif %}{% if item.products %}<br><span class="muted">{{ item.products|map(attribute='name')|join(', ') }}</span>{% endif %}</td>
+        <td data-promo-status="{{ item.state }}">{{ item.status }}</td>
+        <td>
+          {% if item.editable %}<a class="button secondary small" href="{{ url_for('tenant_dashboard.promotions', tenant_id=g.tenant_id, edit=item.id) }}">Edit and try again</a>{% endif %}
+          {% if item.cancellable %}
+          <form method="post" action="{{ url_for('tenant_dashboard.promotions_cancel', tenant_id=g.tenant_id, broadcast_id=item.id) }}">{{ csrf_field() }}<button type="submit" class="secondary small">Cancel</button></form>
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">No promotions yet.</p>
+  {% endif %}
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='promotions.js') }}" defer></script>{% endblock %}

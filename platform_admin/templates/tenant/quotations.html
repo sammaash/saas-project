@@ -2,14 +2,52 @@
 {% block title %}Quotations{% endblock %}
 {% block content %}
 <h1>Quotations</h1>
-<p class="muted"><a href="{{ url_for('tenant_dashboard.automations', tenant_id=g.tenant_id) }}">Automations</a>: follow up on quotations automatically.</p>
+{% from "_macros.html" import csrf_field %}
+{% if card %}
+<div class="card followup-card" data-followup-card>
+  <h2>Follow-ups</h2>
+  {% if is_owner %}
+  <form method="post" action="{{ url_for('tenant_dashboard.quotation_followup_settings', tenant_id=g.tenant_id) }}">
+    {{ csrf_field() }}
+    <fieldset>
+      <legend class="sr-only">Who follows up</legend>
+      <label class="check"><input type="radio" name="mode" value="samma" {{ 'checked' if card.mode == 'samma' }} {{ 'disabled' if card_lock }}> Samma follows up for me{% if card_lock %} <span class="muted">(Available on {{ card_lock }})</span>{% endif %}</label>
+      <label class="check"><input type="radio" name="mode" value="self" {{ 'checked' if card.mode == 'self' }}> I'll follow up myself</label>
+    </fieldset>
+    {% if not card_lock %}
+    <label>How many times?
+      <select name="count">
+        <option value="1" {{ 'selected' if card.count == 1 }}>1</option>
+        <option value="2" {{ 'selected' if card.count == 2 }}>2</option>
+      </select>
+    </label>
+    <label>First after
+      <select name="first">
+        {% for key, label in card.choices %}<option value="{{ key }}" {{ 'selected' if card.first == key }}>{{ label }}</option>{% endfor %}
+      </select>
+    </label>
+    <p class="muted">Choose 2 times and Samma sends the first follow-up as above, then a second one about 2 days later.</p>
+    {% endif %}
+    <button type="submit">Save</button>
+  </form>
+  {% else %}
+  <p>{{ 'Samma follows up for you.' if card.mode == 'samma' else "You follow up yourself." }}</p>
+  {% endif %}
+  {% if card.mode == 'samma' %}
+  <p class="muted">Samma sends {{ card.count }} follow-up{{ 's' if card.count == 2 }} on open quotations: the first about {{ card.first_hours|round|int }} hours after it is sent{% if card.count == 2 %}, then another after about {{ (card.second_hours / 24)|round|int }} days{% endif %}.
+  {% if card.count == 2 and not card.template_ready %}The second follow-up is waiting for WhatsApp approval (usually minutes to a few hours).{% endif %}</p>
+  {% else %}
+  <p class="muted">Samma sends nothing automatically. Use <strong>Follow up now</strong> on any open quotation below.</p>
+  {% endif %}
+</div>
+{% endif %}
 <p class="muted">Quotations requested on WhatsApp appear here automatically. Prices are copied from the catalogue when each quotation is issued and never change afterwards.</p>
 <div class="card">
   <table>
     <thead>
       <tr>
-        <th>Reference</th><th>Customer</th><th>WhatsApp</th><th>Issued</th>
-        <th>Total</th><th>Status</th><th>PDF</th>
+        <th>Number</th><th>Customer</th><th>Items</th><th>Date</th>
+        <th>Total</th><th>Status</th><th></th>
       </tr>
     </thead>
     <tbody>
@@ -17,7 +55,7 @@
       <tr>
         <td><a href="{{ url_for('tenant_dashboard.quotation_detail', tenant_id=g.tenant_id, quotation_id=row.id) }}">{{ row.quotation_number }}</a></td>
         <td>{{ row.customer_name }}</td>
-        <td>{{ row.customer_wa_id or row.customer_contact or '—' }}</td>
+        <td>{{ items.get(row.id) or '—' }}</td>
         <td>{{ row.issue_date }}</td>
         <td>{{ row.currency }} {{ '{:,.2f}'.format(row.total) }}</td>
         <td>
@@ -27,6 +65,9 @@
         <td>
           <a href="{{ url_for('tenant_dashboard.quotation_pdf', tenant_id=g.tenant_id, quotation_id=row.id) }}" target="_blank" rel="noopener">View</a>
           · <a href="{{ url_for('tenant_dashboard.quotation_pdf', tenant_id=g.tenant_id, quotation_id=row.id, download=1) }}">Download</a>
+          {% if card and card.mode == 'self' and row.status == 'issued' and row.expiry_date >= today and row.customer_wa_id %}
+          <form method="post" action="{{ url_for('tenant_dashboard.quotation_follow_up_now', tenant_id=g.tenant_id, quotation_id=row.id) }}">{{ csrf_field() }}<button type="submit" class="small" {{ 'disabled' if not sending_enabled }}>Follow up now</button> <a class="button secondary small" href="{{ url_for('tenant_dashboard.inbox', tenant_id=g.tenant_id) }}">Open chat</a></form>
+          {% endif %}
         </td>
       </tr>
       {% else %}
