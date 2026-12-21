@@ -282,6 +282,9 @@ def _carousel_errors(t: dict[str, Any]) -> list[str]:
             text = str(button.get("text") or "").strip() if isinstance(button, dict) else ""
             if not text or len(text) > MAX_BUTTON_TEXT:
                 errors.append(f"{label}: every button needs text of at most {MAX_BUTTON_TEXT} characters.")
+            if not isinstance(button, dict):
+                errors.append(f"{label}: every button must be an object.")
+                continue
             if button.get("type") == "URL":
                 if not product_images.check_image_url(button.get("url")):
                     errors.append(f"{label}: a link button needs a full https link.")

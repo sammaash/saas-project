@@ -18,9 +18,9 @@ try:
 except ImportError:
     from saas_test_support import SaasDatabaseTestCase  # type: ignore[no-redef]
 
-#: Numbers deliberately left unused (none now: the reserved 0067 landed with T1035).
-#: Any gap or reuse fails the guard.
-RESERVED_UNUSED: frozenset[int] = frozenset()  # numbers reserved by in-flight tasks; none at present
+#: Numbers deliberately left unused: 0075 is reserved for an in-flight task (0074 is the product
+#: image / carousel migration). Any other gap or reuse fails the guard.
+RESERVED_UNUSED: frozenset[int] = frozenset({75})  # numbers reserved by in-flight tasks
 
 NAME = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql$")
 SIBLING_DIRS = (MIGRATIONS_DIR.parent / "local", MIGRATIONS_DIR.parent / "seeds")

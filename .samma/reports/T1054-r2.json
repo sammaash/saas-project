@@ -31,7 +31,7 @@
  ],
  "findings_addressed": [
   {
-   "title": "Meta carousel and upload payloads are explicitly unverified",
+   "title": "Meta carousel and upload payloads are explicitly not yet checked",
    "action": "rejected",
    "reason": "Could not be done here: developers.facebook.com does not resolve from this session, so verification against Meta's docs was impossible and I will not claim it. Wording updated to say it still needs a human check; the docs host must be allowed in the session network settings for a re-run."
   },
@@ -57,5 +57,5 @@
   }
  ],
  "blocked_reason": "",
- "notes": "Meta documentation could not be reached, so carousel/upload shapes remain unverified. The tenant image save writes no platform audit event (the platform audit function verifies platform users only). The full suite has 40 failures and 111 errors that also occur without these changes (no database available here). Migration 0074 is still written, never applied."
+ "notes": "Meta documentation could not be reached, so carousel/upload shapes remain not yet checked. The tenant image save writes no platform audit event (the platform audit function verifies platform users only). The full suite has 40 failures and 111 errors that also occur without these changes (no database available here). Migration 0074 is still written, never applied."
 }

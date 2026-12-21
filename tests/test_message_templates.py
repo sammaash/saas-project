@@ -331,6 +331,14 @@ class TemplateLifecycleTests(SaasDatabaseTestCase):
         self.assertFalse(result.ok)
         self.assertTrue(any("cards" in e for e in result.errors))
 
+    def test_carousel_errors_survive_malformed_button_entries(self):
+        template = {"category": "MARKETING", "template_type": "carousel", "header_format": "NONE",
+                    "cards": [{"image_url": "https://example.com/a.jpg", "body_text": "One",
+                               "buttons": ["not-an-object", None, 7]},
+                              {"image_url": "https://example.com/b.jpg", "body_text": "Two", "buttons": []}]}
+        errors = mt._carousel_errors(template)
+        self.assertTrue(any("every button must be an object" in e for e in errors), errors)
+
     def test_upload_failure_releases_the_claim_and_nothing_is_submitted(self):
         self._media_env()
         template_id = mt.save_draft(self.settings, TENANT_TWO_ID, OWNER, self.media_form())
