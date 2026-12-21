@@ -335,9 +335,10 @@ class QuotationWorkflowTests(Stage3Base):
             html = listing.get_data(as_text=True)
             self.assertIn(number, html)
             self.assertIn("quote-sent", html)
-            self.assertIn(self.wa, html)
+            self.assertIn("Items", html)       # T1061: the simple list shows the items, not the number
             detail = client.get(f"/t/{TENANT}/quotations/{quotation_id}")
             self.assertEqual(detail.status_code, 200)
+            self.assertIn(self.wa, detail.get_data(as_text=True))
             self.assertIn("Download PDF", detail.get_data(as_text=True))
             view = client.get(f"/t/{TENANT}/quotations/{quotation_id}/pdf")
             self.assertEqual(view.status_code, 200)

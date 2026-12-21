@@ -364,6 +364,14 @@ def _audience(cursor: Any, broadcast: dict[str, Any]) -> dict[str, Any]:
             "digest": digest}
 
 
+def audience_for(settings: Settings, tenant_id: str, channel_id: str,
+                 category: str = "MARKETING") -> dict[str, Any]:
+    """Who a ``category`` broadcast from ``channel_id`` would reach right now (read-only): the
+    same rules and SQL as a real broadcast, for a screen that has no broadcast yet (T1061)."""
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        return _audience(cursor, {"channel_id": channel_id, "category": category, "audience": {}})
+
+
 def preview(settings: Settings, tenant_id: str, broadcast_id: str) -> dict[str, Any]:
     """Who would receive the broadcast now, who is left out and why, and sample messages.
 

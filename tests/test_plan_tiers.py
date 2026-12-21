@@ -357,6 +357,7 @@ OPEN_ENDPOINTS = [
         "enquiries", "handovers", "home", "inbox", "inbox_consent", "inbox_conversation", "inbox_fragment",
         "inbox_reply", "inbox_set_attention", "inbox_set_mode", "inbox_template",
         "inbox_template_send", "inbox_updates", "insights_feedback", "insights_feedback_prompt",
+        "promotions",
         "response_times", "settings", "tenant_home", "whatsapp_connect",
         "whatsapp_connect_complete", "whatsapp_connect_resume", "whatsapp_connect_start", "whatsapp_sync_retry")
 ]
@@ -410,9 +411,11 @@ class NavigationTests(GateCase):
         self.enforce()
         self.set_plan("starter")
         page = self.client.get(f"/t/{T1}/automations").get_data(as_text=True)
-        for label in ("Quotations", "Message templates", "Automations", "Broadcasts"):
+        for label in ("Quotations", "Run a promotion"):
             self.assertRegex(page, rf"<span>{label}</span>", label)       # not hidden
-        self.assertGreaterEqual(page.count('class="nav-lock"'), 4)
+        for label in ("Message templates", "Automations", "Broadcasts", "Bot Studio"):
+            self.assertNotIn(f"<span>{label}</span>", page, label)        # admin-only (T1061)
+        self.assertGreaterEqual(page.count('class="nav-lock"'), 2)
         self.assertIn("Available on Growth", page)
 
     def test_growth_has_no_locks_on_the_main_features(self):
@@ -914,6 +917,24 @@ class FollowupRebookWorkerGate(PlanFixtureMixin, tfr.PostVisitSenderCase):
         booking, rid = self.ready("followup")
         self.assertEqual(self.send().outcome, "sent")
         self.assertEqual(len(self.sent), 1)
+
+
+# T1061: Message templates, Automations, Broadcasts and Bot Studio are admin-only on the business
+# dashboard (business_scope.py; covered in tests/test_business_dashboard_t1061.py). These tests
+# exercise those pages' own behaviour (services, gating, rendering) through their original
+# routes, so the redirect is switched off for this module only.
+def setUpModule():  # noqa: N802
+    from platform_admin import business_scope  # noqa: PLC0415
+
+    global _SCOPE_SNAPSHOT
+    _SCOPE_SNAPSHOT = dict(business_scope.ADMIN_ONLY_STEMS)
+    business_scope.ADMIN_ONLY_STEMS.clear()
+
+
+def tearDownModule():  # noqa: N802
+    from platform_admin import business_scope  # noqa: PLC0415
+
+    business_scope.ADMIN_ONLY_STEMS.update(_SCOPE_SNAPSHOT)
 
 
 if __name__ == "__main__":

@@ -34,6 +34,7 @@
     ('bookings', 'Bookings', 'admin.tenant_bookings')] %}
     <a href="{{ url_for(endpoint, tenant_id=tenant.id) }}" class="{{ 'active' if tab == key or (key == 'studio' and tab in ('rules', 'playground')) else '' }}">{{ label }}</a>
   {% endfor %}
+  <a href="{{ url_for('admin_msg.templates', tenant_id=tenant.id) }}">Messaging</a>
   <a href="{{ url_for('admin.tenant_profile', tenant_id=tenant.id) }}" class="{{ 'active' if tab in settings_keys else '' }}">Settings</a>
 </nav>
 {% if tab in settings_keys %}

@@ -24,7 +24,8 @@ logger = logging.getLogger("platform_admin.plan_gate")
 #: route must be classified (here, or in OPEN_ENDPOINTS below) before the suite passes.
 ENDPOINT_FEATURES: dict[str, str] = {
     **{f"tenant_dashboard.{name}": plans.QUOTATIONS for name in (
-        "quotations", "quotation_detail", "quotation_pdf", "quotation_resend")},
+        "quotations", "quotation_detail", "quotation_pdf", "quotation_resend",
+        "quotation_followup_settings")},
     **{f"tenant_dashboard.{name}": plans.MESSAGE_TEMPLATES for name in (
         "templates", "templates_new", "templates_detail", "templates_edit", "templates_validate",
         "templates_approve", "templates_submit", "templates_refresh", "templates_revise",
@@ -32,6 +33,9 @@ ENDPOINT_FEATURES: dict[str, str] = {
     **{f"tenant_dashboard.{name}": plans.BROADCASTS for name in (
         "broadcasts", "broadcasts_new", "broadcasts_edit", "broadcasts_detail",
         "broadcasts_test", "broadcasts_confirm", "broadcasts_control")},
+    "tenant_dashboard.promotions_create": plans.BROADCASTS,
+    "tenant_dashboard.promotions_cancel": plans.BROADCASTS,
+    "tenant_dashboard.quotation_follow_up_now": plans.QUOTATIONS,
     "tenant_dashboard.automations_cancel_subscription": plans.AUTOMATIONS,
     "tenant_dashboard.bookings_insights": plans.BOOKING_ADVANCED,
     "tenant_dashboard.bookings_staff_verify": plans.BOOKING_ADVANCED,
