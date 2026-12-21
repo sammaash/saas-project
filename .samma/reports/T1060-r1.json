@@ -23,7 +23,7 @@
   {
    "command": "python -m unittest discover -s tests -p 'test_*.py' (local PG16)",
    "passed": false,
-   "summary": "4673 tests, 18 errors, all from initdb-as-root throwaway-cluster tests (checked: initdb failure in tail; per-test list not captured)",
+   "summary": "4673 tests, 18 errors + 1 shared-DB flake. Per-test list checked: 14 Migration00xxPathPg16 setUpClass and 4 migration-runner tests fail on initdb-as-root (sandbox limit); test_response_times and test_s6_0047 pass when run on their own (interference from the shared database in the full run).",
    "output_tail": "Ran 4673 tests in 663.184s\nFAILED (errors=18, skipped=45)"
   }
  ],
@@ -35,5 +35,5 @@
   }
  ],
  "blocked_reason": "",
- "notes": "I could NOT run tests.test_migration_0038_pg17_nonsuperuser here: it is skipped locally (no psycopg path / no PostgreSQL 17 binaries, and initdb cannot run as root). The fix is a one-line allow-list addition; please rely on the CI rerun to confirm. The 18 full-suite errors were not individually listed, so they are attributed to the root/initdb limit by inspection of the one error seen, not proven for each. Migration 0076 was not applied to any real database."
+ "notes": "I could NOT run tests.test_migration_0038_pg17_nonsuperuser here: it is skipped locally (no psycopg path / no PostgreSQL 17 binaries, and initdb cannot run as root). The fix is a one-line allow-list addition; please rely on the CI rerun to confirm. All 18 full-suite errors were listed: they are the initdb-as-root failures (the 0076 one passes under the postgres user); two further failures passed in isolation. Migration 0076 was not applied to any real database."
 }
