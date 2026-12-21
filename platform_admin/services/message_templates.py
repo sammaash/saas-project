@@ -599,13 +599,14 @@ def _form_fields(form: dict[str, Any]) -> dict[str, Any]:
 
 def _form_cards(form: dict[str, Any]) -> list[dict[str, Any]]:
     """Carousel cards from parallel form lists (card_image, card_body, card_product, card_button_kind,
-    card_button_text, card_button_url). A fully blank row is skipped."""
+    card_button_text, card_button_url and the card_button2_* second slot). A fully blank row is skipped."""
     def column(key: str) -> list[str]:
         raw = form.get(key) or []
         return [str(x or "").strip() for x in (raw if isinstance(raw, list) else [raw])]
 
     images, bodies, products = column("card_image"), column("card_body"), column("card_product")
-    kinds, texts, urls = column("card_button_kind"), column("card_button_text"), column("card_button_url")
+    slots = [(column("card_button_kind"), column("card_button_text"), column("card_button_url")),
+             (column("card_button2_kind"), column("card_button2_text"), column("card_button2_url"))]
 
     def at(items: list[str], i: int) -> str:
         return items[i] if i < len(items) else ""
@@ -617,14 +618,15 @@ def _form_cards(form: dict[str, Any]) -> list[dict[str, Any]]:
         card: dict[str, Any] = {"image_url": at(images, i)[:2000], "body_text": at(bodies, i)[:400]}
         if at(products, i):
             card["product_id"] = at(products, i)[:64]
-        kind, text_, url = at(kinds, i), at(texts, i), at(urls, i)
-        if kind == "url" and (text_ or url):
-            card["buttons"] = [{"type": "URL", "text": text_[:40], "url": url[:2000]}]
-        elif kind in CARD_BUTTON_KINDS:
-            card["buttons"] = [{"type": "QUICK_REPLY", "kind": kind,
-                                "text": (text_ or CARD_BUTTON_KINDS[kind])[:40]}]
-        else:
-            card["buttons"] = []
+        buttons: list[dict[str, Any]] = []
+        for kinds, texts, urls in slots:  # up to two buttons per card
+            kind, text_, url = at(kinds, i), at(texts, i), at(urls, i)
+            if kind == "url" and (text_ or url):
+                buttons.append({"type": "URL", "text": text_[:40], "url": url[:2000]})
+            elif kind in CARD_BUTTON_KINDS:
+                buttons.append({"type": "QUICK_REPLY", "kind": kind,
+                                "text": (text_ or CARD_BUTTON_KINDS[kind])[:40]})
+        card["buttons"] = buttons
         cards.append(card)
     return cards
 

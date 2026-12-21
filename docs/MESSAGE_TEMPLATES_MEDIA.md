@@ -28,7 +28,7 @@ editor; saving a media template then answers "not available yet". 0074 follows 0
 ## Carousel (Marketing only)
 
 * 2 to 10 cards; each card has an https image, text (named variables allowed, at most 160 characters) and
-  up to two buttons. Every card must have the same button layout. A carousel has a message body and
+  up to two buttons (two button slots per card in the editor). Every card must have the same button layout. A carousel has a message body and
   cards only (no header or footer).
 * Buttons are **quick replies** (Order now / Ask about this / Book) or a fixed **link** (https). A
   quick-reply button's payload is built at send time as `p1.<verb>.<product id>` and is routed by the
@@ -44,7 +44,7 @@ editor; saving a media template then answers "not available yet". 0074 follows 0
   quality or text-heavy images; a rejected template is revised and resubmitted as before.
 * Carousel templates are Marketing: each recipient needs a recorded marketing opt-in, and broadcasts keep
   their consent, sender, quiet-hours and plan limits (Starter has 0 recipients).
-* **Unverified field names.** The session that wrote this could not reach Meta's documentation. The
+* **Still unverified (needs a human check).** The sessions that wrote this could not reach Meta's documentation (developers.facebook.com is outside the cloud session's allowed network domains). The
   payload shapes in `meta_payload` / `_card_payload` (creation) and `whatsapp.build_template_payload`
   (sending) follow the carousel template guides as last known (component `CAROUSEL` with `cards[]`;
   send component `carousel` with `card_index`, per-card `header` image and `button` quick-reply payload
@@ -59,3 +59,11 @@ An approved image or carousel template is selectable like any other. The draft f
 **Header image** link for image templates (blank = the example image); the preview and the owner's
 "what they will see" samples show the picture and the cards. Per-send image links are stored under the
 reserved key `__header_image_url` of `variable_values`, so no schema change is needed.
+
+## Hardening and the tenant catalogue (revision 2)
+
+* The example-image download resolves the host once, requires every address to be public, then connects
+  to that validated address (TLS still verifies the original host name) and checks the connected peer,
+  so DNS rebinding cannot redirect it. Redirects are refused; the 5 MB cap and JPEG/PNG check remain.
+* The tenant dashboard Catalogue lets an **owner** set or clear each product's image link (same
+  validation as the admin editor); other members see the thumbnail only.

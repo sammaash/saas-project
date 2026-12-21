@@ -415,7 +415,7 @@ class HeaderHandleUploadTests(unittest.TestCase):
             meta_graph.upload_header_image("v21.0", "tok", "123", b"x", "image/png")
 
     def test_fetcher_refuses_private_hosts_and_non_images(self):
-        with patch.object(product_images, "_public_host", return_value=False), self.assertRaises(ServiceError):
+        with patch.object(product_images, "_resolve_public", return_value=None), self.assertRaises(ServiceError):
             product_images._fetch(IMG)  # noqa: SLF001
         with self.assertRaises(ServiceError):
             product_images._fetch("http://x.example.com/a.jpg")  # noqa: SLF001
@@ -595,3 +595,36 @@ class MenuBuilderSettingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RevisionTwoTests(unittest.TestCase):
+    def test_form_cards_two_buttons(self):
+        form = {"card_image": [IMG, IMG], "card_body": ["a", "b"], "card_product": ["", ""],
+                "card_button_kind": ["order", "order"], "card_button_text": ["", ""],
+                "card_button_url": ["", ""],
+                "card_button2_kind": ["url", "url"], "card_button2_text": ["Site", "Site"],
+                "card_button2_url": ["https://shop.example.com/x", "https://shop.example.com/y"]}
+        cards = mt._form_cards(form)  # noqa: SLF001
+        self.assertEqual(len(cards), 2)
+        for card in cards:
+            self.assertEqual([b["type"] for b in card["buttons"]], ["QUICK_REPLY", "URL"])
+
+    def test_fetch_pins_validated_address(self):
+        import socket
+        seen = {}
+
+        def fake_connect(addr, timeout=None):
+            seen["addr"] = addr
+            raise OSError("stop")
+
+        with patch.object(product_images, "_resolve_public", return_value="93.184.216.34"), \
+                patch.object(socket, "create_connection", fake_connect), \
+                self.assertRaises(ServiceError):
+            product_images._fetch(IMG)  # noqa: SLF001
+        self.assertEqual(seen["addr"][0], "93.184.216.34")
+
+    def test_resolve_public_rejects_mixed_private(self):
+        import socket
+        infos = [(0, 0, 0, "", ("93.184.216.34", 443)), (0, 0, 0, "", ("10.0.0.5", 443))]
+        with patch.object(socket, "getaddrinfo", return_value=infos):
+            self.assertIsNone(product_images._resolve_public("x.example.com"))  # noqa: SLF001

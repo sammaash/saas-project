@@ -1100,7 +1100,7 @@ def build_template_payload(
     ``cards`` (a carousel template's cards, each with ``image_url``, ``body_text`` and
     ``buttons``) adds the ``carousel`` component with one entry per card. Shapes as last known from
     https://developers.facebook.com/docs/whatsapp/cloud-api/guides/send-message-templates/media-card-carousel-templates
-    (UNVERIFIED here: the docs host was unreachable from this session): header image parameter per
+    (NOT verified: docs host unreachable from the cloud session; check before first real use): header image parameter per
     card, ``button`` components with ``sub_type`` quick_reply and a ``payload`` parameter.
     """
     placeholder = re.compile(r"\{\{\s*([a-z][a-z0-9_]*)\s*\}\}")
