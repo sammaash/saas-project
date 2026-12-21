@@ -11,7 +11,7 @@ import os
 import re
 import unittest
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import patch
 
 from platform_admin import plan_gate
@@ -119,7 +119,7 @@ class DefinitionTests(unittest.TestCase):
         self.assertEqual([d[c][plans.BROADCAST_RECIPIENTS] for c in plans.PLAN_ORDER],
                          [0, 2000, 10000])
         self.assertEqual([plans.PLAN_DEFINITIONS[c]["monthly_price"] for c in plans.PLAN_ORDER],
-                         [2900, 7500, 18000])
+                         [2900, 9900, 24000])
         self.assertEqual(plans.EXTRA_REPLIES_KES_PER_1000, {"starter": 1200, "growth": 500,
                                                              "business": 400})
 
@@ -729,8 +729,10 @@ class ExistingTenantTests(PlanFixtureMixin, DashboardCase):
                             "where code = %s", (code,))
             self.assertEqual(len(row), 1, code)
             price, currency, limits = row[0]
-            self.assertEqual((int(price), currency), (plans.PLAN_DEFINITIONS[code]["monthly_price"],
-                                                      "KES"))
+            # Migration 0066 wrote the prices that were list prices then (history); the owner
+            # changes public.plans by hand afterwards, so the code's current prices are not
+            # what a freshly migrated database holds.
+            self.assertEqual((int(price), currency), (plans.list_price_on(code, date.min), "KES"))
             self.assertEqual(plans.validate_limits(limits),
                              plans.validate_limits(plans.stored_limits(code)))
 
