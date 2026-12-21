@@ -20,7 +20,7 @@ except ImportError:
 
 #: Numbers deliberately left unused (none now: the reserved 0067 landed with T1035).
 #: Any gap or reuse fails the guard.
-RESERVED_UNUSED: frozenset[int] = frozenset({73})  # 0073 is reserved for T1053; remove this entry when it lands
+RESERVED_UNUSED: frozenset[int] = frozenset()
 
 NAME = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql$")
 SIBLING_DIRS = (MIGRATIONS_DIR.parent / "local", MIGRATIONS_DIR.parent / "seeds")
