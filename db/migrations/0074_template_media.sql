@@ -51,7 +51,8 @@ alter table public.whatsapp_templates
   add constraint whatsapp_templates_media_header_check
     check ((header_format is distinct from 'IMAGE' or header_text is null)
            and (header_image_url is null
-                or (header_image_url ~ '^https://[^[:space:]@]+$' and char_length(header_image_url) <= 2000))
+                or (header_image_url ~ '^https://.' and header_image_url !~ '[[:space:]@]'
+                    and char_length(header_image_url) <= 2000))
            and (header_image_handle is null or char_length(header_image_handle) <= 2000)),
   add constraint whatsapp_templates_carousel_shape_check
     check (template_type = 'standard'
