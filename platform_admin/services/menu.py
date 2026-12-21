@@ -174,6 +174,50 @@ OPTION_DESCRIPTIONS: dict[str, str] = {
 #: Default labels of the booking actions (the builder pre-fills these; never auto-added).
 BOOKING_LABELS = {"book_appointment": "Book an appointment", "my_booking": "My booking"}
 DEFAULT_WELCOME_MESSAGE = "Main menu:"
+#: Lead line of the first-contact menu sent AFTER the reply to a customer's first real message.
+FIRST_CONTACT_LEAD = "Here's what else I can help with:"
+#: Appended to a long or non-interactive AI reply when the "Menu button" setting is on.
+MENU_HINT_LINE = "Reply *Menu* anytime to see options."
+MENU_BUTTON_TITLE = "Menu"
+MAIN_MENU_HEADER = "Main menu"
+#: The "Menu" reply button id. Unlike list/option ids it never expires: it only opens the main
+#: menu, and a button on an old reply must still work ("expiry 0" is reserved for this id).
+PERMANENT_MAIN_ACTION = "m1.main.-.0"
+MENU_BUTTON_BODY_LIMIT = 1024
+#: Exact words (after trim, case and punctuation) that open the main menu. "help me with my
+#: order" is NOT one of them: only the whole message counts.
+MENU_WORDS: frozenset[str] = frozenset(
+    {"menu", "main menu", "options", "start", "help", "msaada", "orodha"}
+)
+#: Greeting-only messages (first-contact menu without an AI call). Keep this list short and exact.
+GREETINGS: frozenset[str] = frozenset(
+    {
+        "hi", "hello", "hey", "good morning", "good afternoon", "good evening",
+        "habari", "niaje", "sasa", "mambo", "hujambo", "jambo",
+    }
+)
+_NON_WORD_RE = re.compile(r"[\W_]+", re.UNICODE)
+_REPEAT_RE = re.compile(r"(.)\1{2,}")
+MAX_COMMAND_LENGTH = 40
+
+
+def command_key(text: Any) -> str:
+    """Lower-case the text and drop punctuation/emoji and repeated spaces ("Menu!" -> "menu")."""
+    value = text if isinstance(text, str) else ""
+    if not value or len(value) > MAX_COMMAND_LENGTH * 3:
+        return ""
+    return _NON_WORD_RE.sub(" ", value.casefold()).strip()
+
+
+def is_menu_word(text: Any) -> bool:
+    """True for the exact menu words (menu, main menu, options, start, help, msaada, orodha)."""
+    return command_key(text) in MENU_WORDS
+
+
+def is_greeting(text: Any) -> bool:
+    """True when the whole message is only a greeting ("Hi!", "Good morning", "Habari 👋")."""
+    key = command_key(text)
+    return bool(key) and _REPEAT_RE.sub(r"\1", key) in GREETINGS
 DEFAULT_LANGUAGE = "en"
 MAX_MENU_OPTIONS = 10
 MAX_MENU_LABEL = 24
@@ -215,6 +259,10 @@ class MenuConfig:
     language: str
     options: tuple[MenuOption, ...]
     valid: bool = True
+    #: T1052: show the main menu on a customer's first message ever (default off).
+    first_contact: bool = False
+    #: T1052: add a "Menu" reply button to automated AI text replies (default off).
+    menu_button: bool = False
 
 
 @dataclass(frozen=True)
@@ -287,6 +335,18 @@ def is_enabled(document: dict[str, Any] | None) -> bool:
         return False
     menu = configuration.get("menu")
     return isinstance(menu, dict) and menu.get("enabled") is True
+
+
+def first_contact_enabled(document: dict[str, Any] | None) -> bool:
+    """True when the menu is enabled, valid and the owner switched on the first-contact menu."""
+    config = menu_config(document)
+    return config.enabled and config.valid and config.first_contact
+
+
+def menu_button_enabled(document: dict[str, Any] | None) -> bool:
+    """True when the menu is enabled, valid and the owner switched on the "Menu" reply button."""
+    config = menu_config(document)
+    return config.enabled and config.valid and config.menu_button
 
 
 def quotations_offered(ctx: MenuContext) -> bool:
@@ -457,6 +517,8 @@ def menu_config(document: dict[str, Any] | None) -> MenuConfig:
     raw_menu = configuration.get("menu")
     raw_menu = raw_menu if isinstance(raw_menu, dict) else {}
     enabled = raw_menu.get("enabled") is True
+    first_contact = raw_menu.get("first_contact") is True
+    menu_button = raw_menu.get("menu_button") is True
 
     welcome = raw_menu.get("welcome_message", raw_menu.get("welcome"))
     welcome = (
@@ -472,11 +534,13 @@ def menu_config(document: dict[str, Any] | None) -> MenuConfig:
     )[:16]
 
     if not isinstance(raw_menu, dict) or "options" not in raw_menu:
-        return MenuConfig(enabled, welcome, language, default_menu_options())
+        return MenuConfig(enabled, welcome, language, default_menu_options(),
+                          first_contact=first_contact, menu_button=menu_button)
 
     raw_options = raw_menu.get("options")
     if not isinstance(raw_options, list):
-        return MenuConfig(enabled, welcome, language, (), valid=False)
+        return MenuConfig(enabled, welcome, language, (), valid=False,
+                          first_contact=first_contact, menu_button=menu_button)
 
     options: list[MenuOption] = []
     seen_ids: set[str] = set()
@@ -491,7 +555,8 @@ def menu_config(document: dict[str, Any] | None) -> MenuConfig:
         seen_positions.add(option.position)
         options.append(option)
     options.sort(key=lambda option: option.position)
-    return MenuConfig(enabled, welcome, language, tuple(options), valid=valid)
+    return MenuConfig(enabled, welcome, language, tuple(options), valid=valid,
+                      first_contact=first_contact, menu_button=menu_button)
 
 
 def action_enabled(config: MenuConfig, step: str) -> bool:
@@ -585,6 +650,8 @@ def parse_action(value: Any, *, now: float | None = None) -> ParsedAction:
         expiry = int(expiry_text)
     except ValueError:
         return ParsedAction(None)
+    if value == PERMANENT_MAIN_ACTION:
+        return ParsedAction(Selection("main", None))
     current = int(time.time() if now is None else now)
     if expiry < current - CLOCK_SKEW_SECONDS:
         return ParsedAction(None, expired=True)
@@ -647,6 +714,7 @@ def main_menu(
     now: float | None = None,
     quotations_enabled: bool = False,
     bookings_enabled: bool = False,
+    lead: str | None = None,
 ) -> MenuReply:
     """Build the configured main menu, or the historical default when none is saved.
 
@@ -699,7 +767,8 @@ def main_menu(
         {"id": action_id, "title": title, "description": description}
         for action_id, title, description in entries
     ]
-    lines = [config.welcome_message]
+    first_line = lead if lead else config.welcome_message
+    lines = [first_line]
     for position, (_, title, _) in enumerate(entries, start=1):
         lines.append(f"{position}. {title}")
     lines.extend(
@@ -712,10 +781,39 @@ def main_menu(
     return _list(
         "\n".join(lines),
         [{"title": "Menu", "rows": rows}],
-        header="Main menu",
-        body="Choose an option below.",
+        header=MAIN_MENU_HEADER,
+        body=(lead[:MAX_MENU_WELCOME] if lead else "Choose an option below."),
         footer="Reply MENU for this menu",
         button_text="Choose",
+    )
+
+
+def is_main_menu_reply(reply: MenuReply | None) -> bool:
+    """True when ``reply`` is the main menu list (not a sub-menu or a text reply)."""
+    return (
+        reply is not None
+        and reply.kind == "list"
+        and reply.header == MAIN_MENU_HEADER
+    )
+
+
+def first_contact_menu(
+    document: dict[str, Any] | None, *, greeting_only: bool, quotations_enabled: bool = False
+) -> MenuReply:
+    """The main menu for a customer's first message ever.
+
+    A greeting-only message gets the menu with its configured welcome text; a message that was
+    answered first gets the menu as a second message with a short lead line (or the configured
+    welcome text when the owner set one).
+    """
+    config = menu_config(document)
+    configured = config.welcome_message != DEFAULT_WELCOME_MESSAGE
+    lead = config.welcome_message if (greeting_only or configured) else FIRST_CONTACT_LEAD
+    return main_menu(
+        document,
+        quotations_enabled=quotations_enabled,
+        bookings_enabled=bookings_offered(document),
+        lead=lead,
     )
 
 
@@ -756,7 +854,7 @@ def handle_text(
     value = (text or "").strip()
     lowered = value.casefold()
     config = menu_config(ctx.document)
-    if lowered == "menu":
+    if lowered == "menu" or is_menu_word(value):
         return main_menu(
             ctx.document,
             now=now,
@@ -814,6 +912,7 @@ def is_menu_command(text: str, document: dict[str, Any] | None = None) -> bool:
             return True
     return (
         lowered == "menu"
+        or is_menu_word(value)
         or bool(ORDER_COMMAND_RE.fullmatch(value))
         or lowered in OPTION_ALIASES
     )

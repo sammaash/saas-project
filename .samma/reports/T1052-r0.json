@@ -1,0 +1,38 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1052",
+ "revision": 0,
+ "status": "completed",
+ "summary": "Part A: new menu setting configuration.menu.first_contact (missing = off). When the menu is enabled and valid and the customer's inbound message is their first ever (no earlier inbound message on their customer record, which already covers phone/BSUID aliases and merges; outbound-only contacts are new; imported coexistence history with an inbound message counts as not new), a greeting-only message gets the main menu with the configured welcome text and no AI call. Any other first message is handled exactly as before and the main menu follows as a second message (lead 'Here's what else I can help with:' or the configured welcome text); it is skipped if the first handling already sent the main menu. Nothing is sent when the conversation is not ai_active (re-read after the first handling), the plan has paused the AI, sending is off, no reply was actually delivered for the first message, or the menu is disabled/invalid. Menu failures are logged and never affect the reply. The menu is recorded in the outbox; the second one under reply key '<inbound id>:first_menu' (the one-reply-per-inbound unique index would otherwise refuse it), which also makes it idempotent with the existing event claim.\n\nPart B: configuration.menu.menu_button (missing = off). With it on, automated AI text replies go as an interactive message with one 'Menu' reply button using a new never-expiring id (m1.main.-.0, handled in parse_action); replies over 1024 chars or definitely-rejected interactive sends fall back to text ending 'Reply *Menu* anytime to see options.'; ambiguous failures are not resent. The setting is read from the context the bot turn already loaded (no extra settings read for ordinary chat). Menu words menu, main menu, options, start, help, msaada, orodha are exact matches after trim/case/punctuation. The playground (same code path for the admin Bot playground, full playground and Studio test) shows the first-contact menu, the Menu button/hint, and Reset counts as a new customer; menu bubbles never reach the model.\n\nPart C: grounding _BARE_HOUR_RE now excludes months/years/yrs/mo/plans/replies/messages/products/users/seats/specialists/numbers/percent (word-bounded) after the number; pricing sentences are no longer read as times. The UNSET leak was fixed at the source in config_merge.deep_merge: a nested patch object is now merged over {} when nothing is stored, so UNSET is dropped instead of reaching JSON serialisation (closed day stores is_open false with no times; blank website link / max pages / blank rules fields on a fresh tenant save). Checkboxes 'Show the menu on a customer's first message' and 'Add a Menu button to assistant replies' were added to the shared Menu Builder (tenant_studio.html; the Rules page uses the same template/section) with help text; docs/WHATSAPP_MENU.md updated.",
+ "changes": [
+  "platform_admin/services/menu.py",
+  "platform_admin/services/customers.py",
+  "platform_admin/services/bot_config.py",
+  "platform_admin/services/config_merge.py",
+  "platform_admin/routes/__init__.py",
+  "platform_admin/templates/tenant_studio.html",
+  "platform_admin/templates/_bot_playground_messages.html",
+  "platform_admin/static/app.css",
+  "saas/quality/grounding.py",
+  "docs/WHATSAPP_MENU.md",
+  "tests/test_first_contact_menu_t1052.py",
+  "tests/test_bot_playground_routes.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m pytest -q tests (against a local disposable PostgreSQL 16 with all migrations + seed; migration *_path.py tests and test_migration_0038_pg17_nonsuperuser ignored: they start their own clusters)",
+   "passed": false,
+   "summary": "4624 passed, 22 skipped, 5 failed: 4 in tests/test_saas_migration_runner.py fail because initdb refuses to run as root in this sandbox (environmental, unrelated); 1 was test_plan_limit_pause_t1048 (a guard allowing exactly one usage.ai_paused( call in routes), caused by this change and fixed afterwards (see next entry)",
+   "output_tail": "FAILED tests/test_plan_limit_pause_t1048.py::PausedBehaviourTests::test_staff_sends_never_consult_the_pause\nFAILED tests/test_saas_migration_runner.py::VariantAForwardMigrationTests::test_a_variant_a_database_applies_0037_and_records_its_checksum\nFAILED tests/test_saas_migration_runner.py::VariantAForwardMigrationTests::test_the_variant_a_plus_0037_database_reports_no_mismatch\nFAILED tests/test_saas_migration_runner.py::VariantBLedgerRejectionTests::test_variant_b_ledger_is_rejected_before_any_pending_migration_runs\nFAILED tests/test_saas_migration_runner.py::ZeroThirtySevenGuardTests::test_0037_refuses_a_preexisting_quotation_table\n5 failed, 4624 passed, 22 skipped, 2801 subtests passed in 753.06s (0:12:33)"
+  },
+  {
+   "command": "python -m pytest -q tests/test_plan_limit_pause_t1048.py tests/test_first_contact_menu_t1052.py tests/test_whatsapp_menu.py tests/test_bot_playground_routes.py tests/test_whatsapp_webhook.py (after the fix, same DB)",
+   "passed": true,
+   "summary": "236 passed",
+   "output_tail": "236 passed, 34 subtests passed in 26.31s"
+  }
+ ],
+ "findings_addressed": [],
+ "blocked_reason": "",
+ "notes": "No migration. The full suite was not re-run end to end after the final one-line refactor (single _plan_pause_state helper so routes keeps exactly one usage.ai_paused( call); the affected and new suites were re-run and pass. The 4 test_saas_migration_runner failures are initdb-as-root in this sandbox and were not checked against a non-root run; CI should confirm. Tests marked passed:false above reflect that first full run honestly; the second entry is the re-run after the fix.\nBehaviour notes: (1) 'start' is also the consent opt-in-again word; that rule still runs first, so START re-subscribes a customer who sent STOP and otherwise opens the menu. (2) The first-contact check costs one indexed messages query per inbound text and only reads tenant settings when the customer is new. (3) A first-contact menu is not sent if the first handling delivered nothing as a reply row (for example only a quotation PDF document). (4) Menu button is not added to handover acknowledgements or booking/quotation flow steps. (5) Onboarding problems found: none beyond Part C. Possible follow-up: the menu-word 'help' now never reaches the AI for tenants with the menu enabled, which is intended by the task but worth telling owners."
+}

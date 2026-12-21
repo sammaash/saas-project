@@ -107,6 +107,19 @@ class MainMenuTests(unittest.TestCase):
         self.assertIn("Pick a time that suits you", descriptions)
         self.assertIn("See, move or cancel", descriptions)
 
+    def test_first_contact_menu_shows_booking_rows_only_when_bookings_are_enabled(self):
+        # Merge of T1052 (first-contact menu) with T1051: the first menu a customer ever sees
+        # must follow the same bookings gate as the ordinary main menu.
+        for greeting_only in (True, False):
+            on = menu.first_contact_menu(doc(_options(BOOK, MINE)), greeting_only=greeting_only)
+            self.assertIn("Book an appointment", row_titles(on))
+            self.assertIn("My booking", row_titles(on))
+            off = menu.first_contact_menu(
+                doc(_options(BOOK, MINE), bookings=False), greeting_only=greeting_only
+            )
+            self.assertNotIn("Book an appointment", row_titles(off))
+            self.assertNotIn("My booking", row_titles(off))
+
     def test_rows_are_hidden_when_bookings_are_disabled_even_if_saved(self):
         document = doc(_options(BOOK, MINE), bookings=False)
         self.assertFalse(menu.bookings_offered(document))

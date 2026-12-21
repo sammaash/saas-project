@@ -597,6 +597,79 @@ class BotPlaygroundRouteTests(unittest.TestCase):
         for mutator in self.channel_mutators:
             mutator.assert_not_called()
 
+    # --- T1052: the simulator shows the first-contact menu and the Menu button ---------------
+    def _menu_settings(self, **flags):
+        self.contexts[TENANT_A]["settings"]["configuration"] = {
+            "menu": {"enabled": True, **flags}}
+
+    def _chat(self, message, reset=False):
+        data = {"tenant_id": TENANT_A, "customer_message": message}
+        if reset:
+            data = {"tenant_id": TENANT_A, "start_new": "1"}
+        response = self.api_post(data)
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        return response.get_json()
+
+    def test_first_message_gets_the_menu_after_the_reply_and_reset_starts_a_new_customer(self):
+        self.login_session()
+        self._menu_settings(first_contact=True)
+        first = self._chat("how much is a cake?")
+        self.assertEqual([m["role"] for m in first["messages"]], ["user", "assistant", "assistant"])
+        self.assertEqual(first["messages"][1]["text"], "AI:how much is a cake?")
+        self.assertTrue(first["messages"][2]["menu"])
+        self.assertTrue(first["messages"][2]["text"].startswith("Here's what else I can help with:"))
+        self.assertIn("Here&#39;s what else I can help with:", first["chat_html"])
+        second = self._chat("and a pie?")
+        self.assertEqual(len(second["messages"]), 2)  # no automatic menu on the second message
+        self.assertNotIn("menu", second["messages"][1])
+        reset = self._chat("", reset=True)
+        self.assertTrue(reset["reset"])
+        again = self._chat("hello")
+        self.assertEqual(len(again["messages"]), 2)  # a greeting after a reset: the menu alone
+        self.assertEqual(self.respond.call_count, 2)  # the greeting made no AI call
+        self.assertTrue(again["messages"][1]["menu"])
+
+    def test_greeting_only_first_message_gets_just_the_menu(self):
+        self.login_session()
+        self._menu_settings(first_contact=True, welcome_message="Karibu!")
+        payload = self._chat("Habari!")
+        self.respond.assert_not_called()
+        self.assertEqual([m["role"] for m in payload["messages"]], ["user", "assistant"])
+        self.assertTrue(payload["messages"][1]["text"].startswith("Karibu!"))
+
+    def test_first_contact_is_off_by_default(self):
+        self.login_session()
+        self._menu_settings()
+        payload = self._chat("hi")
+        self.assertEqual(self.respond.call_count, 1)
+        self.assertEqual(len(payload["messages"]), 2)
+        self.assertNotIn("menu", payload["messages"][1])
+
+    def test_menu_button_and_the_long_reply_hint(self):
+        self.login_session()
+        self._menu_settings(menu_button=True)
+        payload = self._chat("short question")
+        self.assertEqual(payload["messages"][1]["button"], "Menu")
+        self.assertIn("reply-button", payload["chat_html"])
+        self._chat("", reset=True)
+        long_reply = "y" * 1100
+        self.respond.side_effect = lambda *a, **k: {
+            "mode": "safe-test", "tenant": self.tenants[0], "response": long_reply,
+            "customer_message": "long"}
+        payload = self._chat("long")
+        self.assertNotIn("button", payload["messages"][1])
+        self.assertTrue(payload["messages"][1]["text"].endswith(
+            "Reply *Menu* anytime to see options."))
+
+    def test_menu_bubbles_never_reach_the_model(self):
+        self.login_session()
+        self._menu_settings(first_contact=True)
+        self._chat("price?")
+        self._chat("and delivery?")
+        history = self.respond.call_args.args[4]
+        self.assertTrue(history)
+        self.assertFalse(any(item.get("menu") for item in history))
+
 
 if __name__ == "__main__":
     unittest.main()
