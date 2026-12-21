@@ -687,6 +687,48 @@ def plan_limit_pause_sent(settings: Settings, tenant_id: str, conversation_id: s
         return cursor.fetchone() is not None
 
 
+def is_first_inbound(
+    settings: Settings, tenant_id: str, customer_id: str, inbound_provider_message_id: str
+) -> bool:
+    """T1052: is this inbound message the customer's first INBOUND message ever in this tenant?
+
+    Decided from the messages store, scoped to the tenant by RLS and to the customer record (a
+    customer's BSUID / phone aliases resolve to the same customer row, and a merge moves every
+    conversation to it). Outbound-only history (broadcasts, staff messages) does not count;
+    imported coexistence history does when it holds an inbound message from the customer. The
+    message itself is excluded and anything stored before it (created_at, then id) makes it
+    "not first", so a redelivery of the same message id still gets the same answer, and two
+    near-simultaneous first messages cannot both conclude that the other came earlier.
+    """
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        cursor.execute(
+            """
+            select cur.id
+            from public.messages cur
+            join public.conversations cc
+              on cc.id = cur.conversation_id and cc.tenant_id = cur.tenant_id
+            where cur.tenant_id = app.current_tenant_id()
+              and cur.direction = 'inbound'
+              and cur.provider_message_id = %s
+              and cc.customer_id = %s
+              and not exists (
+                select 1
+                from public.messages m
+                join public.conversations c
+                  on c.id = m.conversation_id and c.tenant_id = m.tenant_id
+                where m.tenant_id = cur.tenant_id
+                  and c.customer_id = cc.customer_id
+                  and m.direction = 'inbound'
+                  and m.id <> cur.id
+                  and (m.created_at, m.id) < (cur.created_at, cur.id)
+              )
+            limit 1
+            """,
+            (inbound_provider_message_id, customer_id),
+        )
+        return cursor.fetchone() is not None
+
+
 def find_outbound_reply(
     settings: Settings,
     tenant_id: str,

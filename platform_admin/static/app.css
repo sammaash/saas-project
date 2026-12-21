@@ -908,3 +908,7 @@ progress.usage-bar.over::-moz-progress-bar { background: #b91c1c; }
 .es-mode-option { display: flex; align-items: flex-start; gap: .6rem; margin: .4rem 0; cursor: pointer; }
 .es-mode-option input { margin-top: .25rem; flex: none; }
 .es-notes[hidden] { display: none; }
+
+/* T1052: simulated WhatsApp reply button under a playground reply */
+.reply-buttons { margin-top: .4rem; }
+.reply-button { display: block; text-align: center; padding: .35rem .75rem; border-top: 1px solid rgba(0,0,0,.12); font-weight: 600; color: #027eb5; }

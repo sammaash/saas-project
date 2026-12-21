@@ -69,8 +69,11 @@ def deep_merge(stored: Any, patch: Any) -> Any:
             merged[key] = _apply_item_update(merged.get(key), value, key)
         elif isinstance(value, ItemRemoval):
             merged[key] = _apply_item_removal(merged.get(key), value, key)
-        elif isinstance(value, dict) and isinstance(merged.get(key), dict):
-            merged[key] = deep_merge(merged[key], value)
+        elif isinstance(value, dict):
+            # Also when nothing is stored under this key yet: merging over {} resolves any
+            # UNSET inside the patch ("leave as is" / "no value") instead of letting the
+            # sentinel reach JSON serialisation (T1052: a closed day on a fresh tenant).
+            merged[key] = deep_merge(merged[key] if isinstance(merged.get(key), dict) else {}, value)
         else:
             merged[key] = copy.deepcopy(value)
     return merged

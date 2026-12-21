@@ -384,6 +384,15 @@ def _menu_patch(form: SubmittedForm) -> dict[str, Any]:
         else:
             raise v.ServiceError("Enable WhatsApp Menu must be true or false.")
 
+    # T1052: both switches default to off (a missing key is off). Checkboxes post a presence marker,
+    # so an unchecked box is an explicit "off" and a form that does not carry them leaves them alone.
+    if form.submitted("menu_first_contact"):
+        patch["first_contact"] = _flag(
+            form.value("menu_first_contact"), "Show the menu on a customer's first message")
+    if form.submitted("menu_menu_button"):
+        patch["menu_button"] = _flag(
+            form.value("menu_menu_button"), "Add a Menu button to assistant replies")
+
     if form.submitted("menu_welcome_message"):
         welcome = v.text(
             form.value("menu_welcome_message"),
@@ -593,7 +602,8 @@ SECTIONS: tuple[SectionSpec, ...] = (
         "WhatsApp customer menu",
         ("configuration",),
         _menu_patch,
-        markers=("menu_enabled", "present_menu_options"),
+        markers=("menu_enabled", "menu_first_contact", "menu_menu_button",
+                 "present_menu_options"),
     ),
     SectionSpec(
         "knowledge",
@@ -746,6 +756,8 @@ def field_values(stored: Mapping[str, Any]) -> dict[str, Any]:
         "human_handover_number": api.get("human_handover_number"),
         "auto_close_ticket_after": api.get("auto_close_ticket_after"),
         "menu_enabled": menu.enabled,
+        "menu_first_contact": menu.first_contact,
+        "menu_menu_button": menu.menu_button,
         "menu_welcome_message": menu.welcome_message,
         "menu_language": menu.language,
         "menu_options": [

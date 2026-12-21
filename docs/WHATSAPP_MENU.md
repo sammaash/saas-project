@@ -152,6 +152,66 @@ refuse the tap.
 No environment variable or Railway variable turns quotations on, and the toggle is
 tenant-scoped: enabling it for one tenant says nothing about any other tenant.
 
+## Guided first contact and the Menu button (T1052)
+
+Two further switches live next to `enabled` in `configuration.menu`. Both are booleans, a
+**missing key means off**, and neither does anything unless the menu itself is enabled and
+valid, so existing tenants behave exactly as before until an operator turns them on. They are
+checkboxes in the Menu Builder (Bot Studio > WhatsApp channel > Menu), saved with the menu. No
+migration is needed.
+
+```json
+{"menu": {"enabled": true, "first_contact": true, "menu_button": true}}
+```
+
+### `first_contact`: the menu on a customer's first message ever
+
+"First message ever" means this tenant holds no earlier **inbound** message from the customer:
+the customer record (which already covers its phone and BSUID aliases) has no inbound row with an
+earlier `created_at`/`id`. Outbound-only contacts (for example broadcast recipients who never
+wrote) are still new; an imported coexistence chat that contains an inbound message from the
+customer is not. The decision is made from the messages store, from the tenant resolved by the
+webhook, right after the inbound message is stored. A redelivered webhook is dropped by the event
+claim, and the follow-up menu row is keyed `<inbound message id>:first_menu`, so the same unique
+index that guarantees one reply per inbound message also guarantees at most one first-contact
+menu.
+
+* **Greeting only** (hi, hello, hey, good morning/afternoon/evening, habari, niaje, sasa, mambo,
+  hujambo, jambo; any case, with punctuation or emoji; the list is `GREETINGS` in `menu.py`): the
+  main menu is sent with the configured welcome text and nothing else. No AI call is made.
+* **Anything else**: handled exactly as today (menu command, booking flow, quotation, AI) and then
+  the main menu follows as a **second** message, led by "Here's what else I can help with:" (or the
+  configured welcome text when the owner set one). If the first handling already sent the main menu
+  (the customer typed "menu"), it is not sent again.
+* **Never sent** when the conversation is paused or human-handled, when the plan has paused the AI,
+  when sending is switched off, when the first handling delivered no reply to the customer, or when
+  the tenant's menu is disabled or invalid. A failure sending the menu is logged and never breaks or
+  repeats the reply that was already sent.
+* The menu is recorded in the outbox like every menu reply, so it appears in the inbox and the
+  Bot playground. It is not an AI reply and is not metered.
+
+### `menu_button`: the menu is always one tap away
+
+Every automated AI text reply carries one reply button, **Menu**, that opens the main menu. The
+button id never expires (a stale button on an old reply still works). A reply longer than 1024
+characters (the interactive body limit), or an interactive send that Meta definitely rejects, goes
+as plain text ending with `Reply *Menu* anytime to see options.`. An ambiguous interactive failure
+is not retried. Menu replies and booking / quotation flow steps keep their own buttons and never
+get a second Menu button; handover acknowledgements are not decorated.
+
+### Menu words
+
+With the menu enabled, these exact messages (after trimming, case and punctuation) open the main
+menu: `menu`, `main menu`, `options`, `start`, `help`, `msaada`, `orodha`. "help me with my order"
+stays on the AI path. `START` still re-subscribes a customer who had sent `STOP` (that consent
+rule is applied first); for everyone else it opens the menu.
+
+### Playground
+
+The admin Bot playground (and the Studio test chat) shows both behaviours: a first message gets
+the menu after the reply (a greeting alone gets only the menu), the Menu button is drawn under
+replies, and **Reset conversation** counts as a new customer for the playground only.
+
 ## Commands and flows
 
 | Entry | Behaviour |
