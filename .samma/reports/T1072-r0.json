@@ -1,0 +1,20 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1072",
+  "revision": 0,
+  "status": "completed",
+  "summary": "Cause confirmed: meta_graph.upload_header_image required the step-1 id to match ^upload:[A-Za-z0-9_=:.\\-]{1,300}$, which rejects the '?sig=' query and '+', '/', '%' of real Meta session ids. The pattern is now upload: plus up to 1000 URL-safe characters (including + / = % : .) with an optional single ?query part, via a pure valid_upload_id() check that also refuses whitespace, control characters, '#', '//' (so no scheme or host), '..' and percent-encoded forms of those. Step 2 posts to the id exactly as returned; _url does not encode the path, and now refuses a second query string so a '?' can never be doubled.\n\nWhen step 1 gives no usable id, an UploadSessionError is raised and a warning is logged with tenant/template ids, the response keys and the id's length and character classes only (no id, token or body). The owner-facing message now says the upload step failed inside Samma, nothing was sent to Meta, and to try again or contact support. Other id parsers were checked: the only upload/media id pattern is _UPLOAD_ID_RE; header handles and carousel card handles are only checked for presence and length (no character pattern), and product images carry no Meta id. No validation rules, database, or other Meta call changed.",
+  "changes": [
+    "platform_admin/services/meta_graph.py",
+    "platform_admin/services/message_templates.py",
+    "tests/test_t1072_upload_session_ids.py",
+    "docs/MESSAGE_TEMPLATES_MEDIA.md"
+  ],
+  "tests": [
+    {"command": "python -m pytest -q tests/test_t1054_photos_templates.py tests/test_t1072_upload_session_ids.py", "passed": true, "summary": "82 passed, 44 subtests passed", "output_tail": "..................\n82 passed, 44 subtests passed in 0.44s"},
+    {"command": "python -m pytest -q (full suite)", "passed": false, "summary": "2625 passed, 39 failed, 111 errors; the identical 150 failures/errors occur on the base commit without this change (verified by stashing). They are database-dependent tests (e.g. tests/test_migration_0058_path.py, tests/test_plan_followups_t1049.py) and this sandbox has no Postgres.", "output_tail": "39 failed, 2625 passed, 2804 skipped, 111 errors, 1097 subtests passed in 110.82s"}
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "No migration. The full suite could not be run green in this environment because of missing Postgres; the failing set is byte-identical before and after the change, so CI with a database is the real check. The ?sig= id shape is taken from the task description, not verified against live Meta; do one real carousel submit on Samma Demo to confirm. The new tests use scripted fake transports with real-shaped ids."
+}
