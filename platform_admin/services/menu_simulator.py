@@ -147,6 +147,8 @@ def reply_view(reply: menu.MenuReply | None) -> dict[str, Any] | None:
         "body": reply.body,
         "footer": reply.footer,
         "button_text": reply.button_text,
+        # T1063: extra text messages sent before the reply, shortened (the session is a cookie).
+        "parts": [part[:240] + ("…" if len(part) > 240 else "") for part in reply.parts[:3]],
         "buttons": [dict(button) for button in reply.buttons],
         "sections": [
             {

@@ -781,6 +781,26 @@ def mark_message_sent(
         )
 
 
+def record_menu_fallback(
+    settings: Settings, tenant_id: str, message_id: str, *, kind: str, body_text: str
+) -> None:
+    """T1063: a Flow was refused and a text/list menu went instead: correct the outbound row."""
+    message_type = "interactive" if kind in ("list", "buttons") else "text"
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        cursor.execute(
+            """
+            update public.messages
+            set message_type = %s,
+                body_text = %s,
+                payload = coalesce(payload, '{}'::jsonb)
+                          || jsonb_build_object(
+                              'menu', jsonb_build_object('kind', %s::text, 'fallback_from', 'flow'))
+            where id = %s and tenant_id = app.current_tenant_id()
+            """,
+            (message_type, body_text, kind, message_id),
+        )
+
+
 def mark_message_failed(
     settings: Settings,
     tenant_id: str,
