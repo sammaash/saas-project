@@ -3,6 +3,24 @@
 {% block content %}
 <h1>Catalogue</h1>
 {% if g.get('tenant_role') == 'owner' %}<p class="muted"><a href="{{ url_for('tenant_dashboard.whatsapp_catalogue', tenant_id=g.tenant_id) }}">WhatsApp catalogue</a>: show these products as photo cards in WhatsApp.</p>{% endif %}
+{% if stockout and stockout.schema %}
+<div class="card" id="out-of-stock">
+  <h2>When something is out of stock</h2>
+  <p class="muted">If a customer asks for something that is out of stock, we tell them honestly, offer to message them when it is back, and let your team know. You get one reminder in the evening with an easy way to mark items back in stock.</p>
+  {% if not stockout.plan_allows %}
+  <p class="muted">This is part of Automations, which your current plan does not include.</p>
+  {% endif %}
+  {% if stockout.template_note %}<p class="muted" id="out-of-stock-template">{{ stockout.template_note }}</p>{% endif %}
+  <form method="post" action="{{ url_for('tenant_dashboard.catalogue_out_of_stock_settings', tenant_id=g.tenant_id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <p><label><input type="checkbox" name="enabled" value="1" {% if stockout.enabled %}checked{% endif %}> Offer a notice and alert my team when something is out of stock</label></p>
+    <p><label><input type="checkbox" name="summary_enabled" value="1" {% if stockout.summary_enabled %}checked{% endif %}> Send me a summary in the evening</label>
+       <label>at <input type="time" name="summary_time" value="{{ stockout.summary_time }}" required></label></p>
+    <button type="submit">Save</button>
+    {% if stockout.enabled %}<a href="{{ url_for('tenant_dashboard.back_in_stock', tenant_id=g.tenant_id) }}">Back in stock</a>{% endif %}
+  </form>
+</div>
+{% endif %}
 {% if not products %}
 <p class="muted">No products yet.</p>
 {% endif %}

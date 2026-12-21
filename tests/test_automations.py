@@ -180,6 +180,14 @@ class AutomationDatabaseCase(SaasDatabaseTestCase):
                 (TENANT_TWO_ID, self.phone_number_id))
             self.channel_id = str(cursor.fetchone()[0])
         self.addCleanup(self._cleanup)
+        # T1060: a tenant created after migration 0076 starts with the out-of-stock switch ON.
+        # These tests model an existing tenant (OFF until its owner switches it on); the T1060
+        # tests move this marker themselves.
+        with as_superuser() as cursor:
+            cursor.execute("select applied_at from public.stockout_rollout")
+            rollout_before = cursor.fetchone()[0]
+            cursor.execute("update public.stockout_rollout set applied_at = 'infinity'")
+        self.addCleanup(self._restore_rollout, rollout_before)
         self.customer = customer_service.get_or_create_customer(
             self.settings, TENANT_TWO_ID, self.channel_id, self.wa_id)
         with as_superuser() as cursor:
@@ -201,6 +209,11 @@ class AutomationDatabaseCase(SaasDatabaseTestCase):
             self.addCleanup(patcher.stop)
 
     # ---- fixtures
+    @staticmethod
+    def _restore_rollout(value):
+        with as_superuser() as cursor:
+            cursor.execute("update public.stockout_rollout set applied_at = %s", (value,))
+
     @staticmethod
     def _reset_tenant(cursor):
         for sql in ("delete from public.automation_events where tenant_id = %s",

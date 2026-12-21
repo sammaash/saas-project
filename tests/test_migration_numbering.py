@@ -18,9 +18,10 @@ try:
 except ImportError:
     from saas_test_support import SaasDatabaseTestCase  # type: ignore[no-redef]
 
-#: Numbers deliberately left unused: none below the newest migration (0075 is T1055's WhatsApp
-#: catalogue sync; 0076 is reserved for the in-flight out-of-stock task). Any gap or reuse fails.
-RESERVED_UNUSED: frozenset[int] = frozenset({76})  # numbers reserved by in-flight tasks
+#: Numbers deliberately left unused: none below the newest migration (0074 is the product image /
+#: carousel migration, 0075 is T1055's WhatsApp catalogue sync, 0076 is the out-of-stock flow).
+#: Any gap or reuse fails the guard.
+RESERVED_UNUSED: frozenset[int] = frozenset()  # numbers reserved by in-flight tasks
 
 NAME = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql$")
 SIBLING_DIRS = (MIGRATIONS_DIR.parent / "local", MIGRATIONS_DIR.parent / "seeds")
@@ -42,12 +43,12 @@ class MigrationNumberingTests(unittest.TestCase):
     def test_migration_numbers_are_contiguous_from_0001(self) -> None:
         numbers = [int(n) for n in _prefixes(MIGRATIONS_DIR)]
         self.assertTrue(numbers, "no migrations found")
-        expected = [n for n in range(1, max(numbers) + 1) if n not in RESERVED_UNUSED]
+        # A reserved number may be absent (not merged yet) or present (its migration landed on the
+        # base branch while this one was open); both orders must pass CI.
+        expected = [n for n in range(1, max(numbers) + 1) if n not in RESERVED_UNUSED or n in numbers]
         self.assertEqual(numbers, expected,
                          "migration numbers must run 0001..N with no gap or reuse "
                          "(except the reserved numbers named in RESERVED_UNUSED)")
-        stale = sorted(n for n in RESERVED_UNUSED if n in numbers)
-        self.assertEqual(stale, [], f"remove {stale} from RESERVED_UNUSED: the migration exists now")
 
     def test_local_and_seed_scripts_have_unique_numbers(self) -> None:
         for directory in SIBLING_DIRS:

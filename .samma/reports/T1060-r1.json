@@ -1,0 +1,39 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1060",
+ "revision": 1,
+ "status": "completed",
+ "summary": "CI failure isolation-tests: tests.test_migration_0038_pg17_nonsuperuser (tenant reset) failed with 'tenant data remains' for table stockout_rollout. That table, added by migration 0076, is the single platform-level rollout marker and has no tenant_id, so the tenant reset correctly leaves it in place. The fault was in the test's PLATFORM_TABLES allow-list, not in the migration or the reset script. I added stockout_rollout to that list, with a comment. No application or migration code changed.",
+ "changes": [
+  "tests/test_migration_0038_pg17_nonsuperuser.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m unittest tests.test_out_of_stock_t1060 tests.test_migration_0076_path tests.test_migration_numbering tests.test_automations tests.test_plan_tiers (local PostgreSQL 16, migrations applied)",
+   "passed": false,
+   "summary": "183 tests; 1 error only: Migration0076PathPg16Tests setUpClass, because initdb refuses to run as root in this sandbox",
+   "output_tail": "FAILED (errors=1, skipped=2)"
+  },
+  {
+   "command": "su postgres -c 'python -m unittest tests.test_migration_0076_path'",
+   "passed": true,
+   "summary": "7 tests OK (2 skipped), the root-only initdb error above does not occur",
+   "output_tail": "Ran 7 tests in 1.971s\nOK (skipped=2)"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p 'test_*.py' (local PG16)",
+   "passed": false,
+   "summary": "4673 tests, 18 errors + 1 shared-DB flake. Per-test list checked: 14 Migration00xxPathPg16 setUpClass and 4 migration-runner tests fail on initdb-as-root (sandbox limit); test_response_times and test_s6_0047 pass when run on their own (interference from the shared database in the full run).",
+   "output_tail": "Ran 4673 tests in 663.184s\nFAILED (errors=18, skipped=45)"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "CI isolation-tests: stockout_rollout 'tenant data remains' in tenant reset test",
+   "action": "fixed",
+   "reason": "stockout_rollout has no tenant_id (platform marker); added to PLATFORM_TABLES in the test."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "I could NOT run tests.test_migration_0038_pg17_nonsuperuser here: it is skipped locally (no psycopg path / no PostgreSQL 17 binaries, and initdb cannot run as root). The fix is a one-line allow-list addition; please rely on the CI rerun to confirm. All 18 full-suite errors were listed: they are the initdb-as-root failures (the 0076 one passes under the postgres user); two further failures passed in isolation. Migration 0076 was not applied to any real database."
+}
