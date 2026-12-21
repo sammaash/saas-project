@@ -1,0 +1,33 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1070",
+ "revision": 0,
+ "status": "completed",
+ "summary": "Started from claude/samma-t1054 (migration 0074 untouched; 0075 reservation untouched). check_image_url now reads parsed.port inside its try (ValueError -> None) and rejects ports outside 1..65535, so the admin editor, tenant catalogue, broadcasts, carousel cards, sends and the fetcher all refuse such links with the normal readable error instead of crashing.\n\nCarousel creation now uses the lowercase spelling of Meta's carousel guide inside the carousel component only (carousel, header/format image/example.header_handle, body, buttons of quick_reply or url); non-carousel templates, including parameter_format NAMED, are unchanged. The send payload already matched the guide and is unchanged. All UNVERIFIED / Still unverified wording was replaced by a 'Checked against Meta's guides on 21 Dec 2026 (v27.0)' note listing the guides, the two differences (lowercase spelling, image id vs link) and the one remaining launch check: send one carousel to the Meta test number before the first customer send.\n\nNew tests pin the exact two-card carousel creation JSON, the send JSON (integer card_index, string button index, payload parameter, header_handle), the Resumable Upload requests (path, query names, OAuth header, file_offset) and port validation (0, 65536, 99999, non-numeric rejected; 443, 8443, 65535 accepted) through each caller.",
+ "changes": [
+  "platform_admin/services/product_images.py",
+  "platform_admin/services/message_templates.py",
+  "platform_admin/services/meta_graph.py",
+  "platform_admin/services/whatsapp.py",
+  "docs/MESSAGE_TEMPLATES_MEDIA.md",
+  "tests/test_t1054_photos_templates.py",
+  "tests/test_message_templates.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m pytest tests/test_t1054_photos_templates.py tests/test_message_templates.py tests/test_migration_numbering.py -q",
+   "passed": true,
+   "summary": "all non-database tests passed (database-backed tests skipped: no PostgreSQL here)",
+   "output_tail": "see CI"
+  },
+  {
+   "command": "python -m pytest tests -q",
+   "passed": false,
+   "summary": "2616 passed, 39 failed, 111 errors. The identical 39 failures and 111 errors occur on the unmodified T1054 tip (2603 passed): all in the PostgreSQL-backed modules (test_plan_followups_t1049, test_plan_limit_pause_t1048, migration path tests incl. test_migration_0074_path) because no PostgreSQL server exists in this session.",
+   "output_tail": "39 failed, 2616 passed, 2803 skipped, 111 errors"
+  }
+ ],
+ "findings_addressed": [],
+ "blocked_reason": "",
+ "notes": "The database-backed tests (including test_migration_0074_path) could NOT be run here; they must be confirmed by CI. Docs/guides were taken from the owner's description (not re-read from Meta). Launch check: send one carousel to the Meta test number before the first customer send."
+}
