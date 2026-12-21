@@ -212,6 +212,90 @@ The admin Bot playground (and the Studio test chat) shows both behaviours: a fir
 the menu after the reply (a greeting alone gets only the menu), the Menu button is drawn under
 replies, and **Reset conversation** counts as a new customer for the playground only.
 
+## Faster FAQs (T1063)
+
+`configuration.menu.faq_style` chooses how the FAQs row behaves. Missing or unknown means
+`one_by_one`, so existing tenants are unchanged until an administrator changes it (Bot Studio >
+WhatsApp channel > Menu > **How FAQs are sent**). No migration is needed.
+
+| `faq_style` | Behaviour |
+|---|---|
+| `one_by_one` (default) | The FAQs row shows the question list. A tap sends the answer (bold question, then answer) **and then the question list again** as an interactive list, so the next question is one tap and there is no "More FAQs" step. The list also carries **Talk to staff** and **Main menu** rows when there is room (ten-row limit); longer lists end with a **More questions** row. |
+| `all_at_once` | Every FAQ is sent as a bold question followed by its answer, packed into as few text messages as possible. Messages are split on whole FAQs and each stays under WhatsApp's 4,096-character text limit (a single FAQ longer than that has its answer cut). The usual **Talk to staff** / **Main menu** buttons follow. |
+
+The extra messages go out in order before the final interactive message. The conversation record
+shows all of them, and a failed message stops the sequence (the event is marked failed or uncertain
+exactly like any other menu send).
+
+## WhatsApp Flow "mini website" in the menu (T1063)
+
+A WhatsApp Flow is a full-screen, website-like experience inside WhatsApp (a back arrow on every
+screen). It is **opt-in per tenant** and read-only configuration: `configuration.menu.flow`.
+
+```json
+{"menu": {"enabled": true, "flow": {
+  "enabled": true, "flow_id": "1234567890", "cta": "Open",
+  "body": "Explore everything in one place.", "first_screen": "HOME",
+  "faq_screen": "FAQ", "label": "Explore"}}}
+```
+
+* `enabled`: only a stored `true` counts. `flow_id`: digits only (the id Meta shows for the
+  **published** Flow). Without a valid id the Flow is off.
+* `cta`: the button text, at most 20 characters (default `Open`). `body`: the message text (default
+  a short invitation). `first_screen`: default `HOME`. `label`: the menu row title, at most 24
+  characters (default `Explore`).
+* `faq_screen`: default `FAQ`. When set, the FAQs row opens the Flow on that screen; set it to an
+  empty value (type `none` in Bot Studio) if the Flow has no FAQ screen, and the FAQs row sends the
+  text FAQs from the section above.
+
+Settings are **administrator-only**: they live in the Bot Studio menu section, which is behind the
+platform administrator login. Business users never see or change them.
+
+**What the customer sees.** With the Flow enabled, the main menu gains one **Explore** row (first in
+the list; if the menu already has ten rows the Flow row is not added). Tapping it sends an
+interactive message of type `flow` (`flow_message_version` `3`, `flow_action` `navigate`,
+`flow_action_payload.screen` = `first_screen`, `mode` `published`, an opaque random per-send
+`flow_token`). If Meta definitely rejects the Flow message, the customer silently gets the text menu
+(or text FAQs) instead and the failure is logged; an ambiguous outcome is not resent.
+
+**Completion.** When the customer finishes a Flow, Meta posts an `interactive` message of type
+`nfm_reply` with `response_json`. The reply is untrusted: it must be a JSON object under 4,000
+characters with a `choice` of lowercase letters, digits and underscores; only these form fields are
+read and each is trimmed (control characters removed): `name`, `business`, `email`, `item`, `size`,
+`quantity`, `details`, `date`, `time`, `phone` (digits, 7 to 15) and `consent`. Everything else is
+ignored, and a reply can never change tenant settings. The tenant always comes from the WhatsApp
+number the message arrived on.
+
+| `choice` | Result |
+|---|---|
+| `plan_<code>` (`starter`, `growth`, `business`) | A short reply about that plan with **Talk to staff** / **Main menu** buttons |
+| `quote_request` | Tenant has quotations on: starts the existing quotation request, pre-filled with item, size and quantity. Otherwise a staff handover with the details |
+| `demo_request` | Staff handover with the details |
+| `audit_request` | Staff handover with the details, only when `consent` is true; otherwise the customer is asked to tick the consent box |
+| `talk_to_team` | The normal "Talk to Staff" handover |
+| anything else, or an unreadable / oversized reply | The main menu |
+
+Each completion is recorded in the conversation as an inbound message ("Flow completed:
+`<choice>`") whose stored payload holds only the validated choice and fields, never the raw reply.
+(A dedicated `conversation_control_events` type would need a migration, so the conversation message
+is used.) A Flow reply for a tenant whose Flow is off is acknowledged and ignored.
+
+### Creating the Flow (not done by this code)
+
+Nothing is published to Meta by Samma. An administrator must create and **publish** the Flow in the
+tenant's own WhatsApp Business Account (Meta Business Suite or WhatsApp Manager). Business
+verification is required, and the Flow ID is then pasted into Bot Studio. A reference Flow,
+[`docs/flows/samma_site_flow_v1.json`](flows/samma_site_flow_v1.json), is a static Flow (no
+endpoint): a Home list leading to Plans (one shared `PLAN` screen fed by a payload), How it works,
+FAQs (one shared `ANSWER` screen fed by a payload, with a "Back to questions" footer), a quotation
+form, a free demo form, a free chat audit form (with an `OptIn` consent box) and Talk to our team.
+Its completion payloads use the `choice` values above. Validate it in Meta's Flow builder before
+publishing, and edit the plan and FAQ text to suit the business.
+
+Meta limits the reference respects: Flow JSON version 7.3; at most 10 navigate branches per screen
+(so the plan and FAQ lists all navigate to one shared screen with a payload); at most 20
+`NavigationList` items; item title 30 characters; item description 20 characters.
+
 ## Commands and flows
 
 | Entry | Behaviour |
@@ -222,7 +306,7 @@ replies, and **Reset conversation** counts as a new customer for the playground 
 | `my_order` action | Asks for `order <number>`; looks the order up by tenant **and** sender `wa_id` |
 | `quote` (not configurable) | Opens a quotation request for this conversation (item, size/option, quantity); priced only from the tenant catalogue. Offered only when the quotation opt-in above is on |
 | `delivery_collection` action | Shows configured `business_rules.delivery_fee` and `business_hours`; otherwise offers staff |
-| `faqs` action | Lists `configuration.knowledge_base.faqs` (paginated with **More questions**); a tap shows the stored answer |
+| `faqs` action | Lists `configuration.knowledge_base.faqs` (paginated with **More questions**); a tap shows the stored answer and the list again. See *Faster FAQs*; opens the Flow's FAQ screen when a Flow is enabled |
 | `handover` action | Records and notifies through the existing handover store |
 
 Labels are tenant-defined. Exact labels are accepted as a text fallback (for example a
@@ -315,7 +399,8 @@ the 0034 baseline; do not apply 0035 as part of enabling the menu.
 - Quotations do need `0036` **and** `0037`; the opt-in checkbox saves fine without them, but
   the request would then fail at the first write. Apply both migrations before enabling
   quotations.
-- No order creation, payment processing or WhatsApp Flows are added.
+- No order creation or payment processing is added. WhatsApp Flows are opt-in per tenant (see
+  the Flow section) and are never created or published by this code.
 - `language` is stored metadata only; menu copy is not translated automatically. Operators
   must write the welcome message and labels in the desired language.
 - The webhook uses a deliberately cheap upper-case hint before loading settings for a custom

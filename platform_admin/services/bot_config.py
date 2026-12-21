@@ -366,6 +366,50 @@ def _api_patch(form: SubmittedForm) -> dict[str, Any]:
     return _column("configuration", _nested("config", patch))
 
 
+def _flow_screen(value: Any, field: str, *, allow_none: bool = False) -> Any:
+    """A Flow screen id (letters and underscores). Blank is "use the default"; for the FAQ
+    screen, ``none`` stores an empty value meaning "this Flow has no FAQ screen"."""
+    cleaned = v.text(value, field, max_length=40, required=False)
+    if cleaned is None:
+        return UNSET
+    if allow_none and cleaned.lower() == "none":
+        return ""
+    if not menu_service.FLOW_SCREEN_RE.fullmatch(cleaned):
+        raise v.ServiceError(f"{field} may only contain letters and underscores.")
+    return cleaned
+
+
+def _flow_patch(form: SubmittedForm) -> dict[str, Any]:
+    """``configuration.menu.flow``: validated fields of the opt-in WhatsApp Flow (T1063)."""
+    flow: dict[str, Any] = {}
+    if form.submitted("menu_flow_enabled"):
+        flow["enabled"] = _flag(form.value("menu_flow_enabled"), "Enable the WhatsApp Flow")
+    if form.submitted("menu_flow_id"):
+        flow_id = v.text(form.value("menu_flow_id"), "Flow ID", max_length=32, required=False)
+        if flow_id is None:
+            flow["flow_id"] = UNSET
+        elif not menu_service.FLOW_ID_RE.fullmatch(flow_id):
+            raise v.ServiceError("Flow ID must be the digits Meta shows for the published Flow.")
+        else:
+            flow["flow_id"] = flow_id
+    if form.submitted("menu_flow_cta"):
+        flow["cta"] = _text_or_unset(
+            form.value("menu_flow_cta"), "Flow button text", max_length=menu_service.MAX_FLOW_CTA)
+    if form.submitted("menu_flow_body"):
+        flow["body"] = _text_or_unset(
+            form.value("menu_flow_body"), "Flow message text", max_length=menu_service.MAX_FLOW_BODY)
+    if form.submitted("menu_flow_label"):
+        flow["label"] = _text_or_unset(
+            form.value("menu_flow_label"), "Flow menu row label",
+            max_length=menu_service.MAX_MENU_LABEL)
+    if form.submitted("menu_flow_first_screen"):
+        flow["first_screen"] = _flow_screen(form.value("menu_flow_first_screen"), "First screen")
+    if form.submitted("menu_flow_faq_screen"):
+        flow["faq_screen"] = _flow_screen(
+            form.value("menu_flow_faq_screen"), "FAQ screen", allow_none=True)
+    return flow
+
+
 def _menu_patch(form: SubmittedForm) -> dict[str, Any]:
     """H. WhatsApp customer menu -> validated ``configuration.menu`` fields.
 
@@ -393,6 +437,15 @@ def _menu_patch(form: SubmittedForm) -> dict[str, Any]:
     if form.submitted("menu_menu_button"):
         patch["menu_button"] = _flag(
             form.value("menu_menu_button"), "Add a Menu button to assistant replies")
+
+    # T1063: how FAQs are sent (default one_by_one) and the opt-in WhatsApp Flow. Platform
+    # administrators only: this whole editor sits behind ``admin_required``.
+    if form.submitted("menu_faq_style"):
+        patch["faq_style"] = _choice_or_unset(
+            form.value("menu_faq_style"), "FAQ style", menu_service.FAQ_STYLES)
+    flow = _flow_patch(form)
+    if flow:
+        patch["flow"] = flow
 
     if form.submitted("menu_welcome_message"):
         welcome = v.text(
@@ -623,7 +676,7 @@ SECTIONS: tuple[SectionSpec, ...] = (
         "WhatsApp customer menu",
         ("configuration",),
         _menu_patch,
-        markers=("menu_enabled", "menu_first_contact", "menu_menu_button",
+        markers=("menu_enabled", "menu_first_contact", "menu_menu_button", "menu_flow_enabled",
                  "present_menu_options"),
     ),
     SectionSpec(
@@ -740,6 +793,24 @@ def apply_section(
     return editor_configuration(settings, tenant_id)
 
 
+def _flow_field_values(configuration: Mapping[str, Any]) -> dict[str, Any]:
+    """The Flow settings as the form shows them (as stored, so a half-filled form re-renders)."""
+    menu = configuration.get("menu")
+    raw = menu.get("flow") if isinstance(menu, Mapping) else None
+    raw = raw if isinstance(raw, Mapping) else {}
+    return {
+        "menu_flow_enabled": raw.get("enabled") is True,
+        "menu_flow_id": raw.get("flow_id") or "",
+        "menu_flow_cta": raw.get("cta") or "",
+        "menu_flow_body": raw.get("body") or "",
+        "menu_flow_label": raw.get("label") or "",
+        "menu_flow_first_screen": raw.get("first_screen") or "",
+        "menu_flow_faq_screen": (
+            "none" if raw.get("faq_screen") == "" else (raw.get("faq_screen") or "")
+        ),
+    }
+
+
 def field_values(stored: Mapping[str, Any]) -> dict[str, Any]:
     """Project the stored documents onto the flat field names the section forms use.
 
@@ -792,6 +863,8 @@ def field_values(stored: Mapping[str, Any]) -> dict[str, Any]:
         "menu_enabled": menu.enabled,
         "menu_first_contact": menu.first_contact,
         "menu_menu_button": menu.menu_button,
+        "menu_faq_style": menu_service.faq_style(stored),
+        **_flow_field_values(configuration),
         "menu_welcome_message": menu.welcome_message,
         "menu_language": menu.language,
         "menu_options": [

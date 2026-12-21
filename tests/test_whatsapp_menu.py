@@ -639,7 +639,9 @@ class DeliveryAndFaqTests(unittest.TestCase):
             answer = menu._faq_answer(_ctx(admin), "0", now=1000)
         self.assertEqual(listing.kind, "list")
         self.assertEqual(len(listing.sections[0]["rows"]), 2)
-        self.assertIn("Yes, within the estate.", answer.text)
+        # T1063: the answer goes first as text, then the question list again.
+        self.assertEqual(answer.parts, ("*Do you deliver?*\n\nYes, within the estate.",))
+        self.assertEqual(answer.kind, "list")
 
     def test_missing_or_stale_faq_is_handled(self):
         admin = FakeAdmin(document={"configuration": {"menu": {"enabled": True}}})
