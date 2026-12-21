@@ -1,0 +1,73 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1061",
+  "revision": 0,
+  "status": "completed",
+  "summary": "Hidden from business users (owner and staff, navigation and direct URL): Bot Studio / bot-quality, Message templates, Messaging > Automations and the Broadcasts builder, and only those (platform_admin/business_scope.py). A direct request redirects (303) to the page that replaces it: templates and broadcasts to Run a promotion, automations to Quotations, bot-quality to Insights. Insights, WhatsApp connection, Settings, Chats, Customers, Catalogue, Bookings and Quotations are unchanged; only dead links to hidden pages were removed from Settings, Catalogue, Overview, Bookings settings and the WhatsApp connection page.\n\nAdmin access is intact: templates, automations and broadcasts are mirrored for platform admins under /tenants/<id>/msg/..., generated from the same view functions and services (routes/admin_messaging.py); Bot Studio keeps /tenants/<id>/studio. A Messaging tab links to them.\n\nRun a promotion (/t/<id>/promotions, owner, under Messaging): three steps on one screen (up to 10 products or none; message with 3 suggestions and a WhatsApp preview; audience = everyone who agreed to receive offers, with the count; send now or schedule). services/promotions.py reuses message_templates (find or create the MARKETING template, validate, approve, submit) and the broadcast pipeline (broadcasts.confirm and the sender), so consent, opt-out, sender, quiet hours and plan limits are unchanged. Plain statuses only. Plan lock via the broadcast feature ('Available on Growth').\n\nQuotations: simple list with an Items column, a Follow-ups card reading/writing the same quotation_followup automation (Samma follows up: 1 or 2 times, first after 3 hours or tomorrow; the second step and its standard template are set up automatically; or I'll follow up myself: nothing automatic, Follow up now and Open chat on each open quotation). Docs: docs/BUSINESS_DASHBOARD.md.",
+  "changes": [
+    "platform_admin/business_scope.py",
+    "platform_admin/routes/admin_messaging.py",
+    "platform_admin/app.py",
+    "platform_admin/routes/tenant_dashboard.py",
+    "platform_admin/plan_gate.py",
+    "platform_admin/services/promotions.py",
+    "platform_admin/services/quotation_settings.py",
+    "platform_admin/services/starter_templates.py",
+    "platform_admin/services/broadcasts.py",
+    "platform_admin/services/message_templates.py",
+    "platform_admin/templates/_nav.html",
+    "platform_admin/templates/_macros.html",
+    "platform_admin/templates/tenant/promotions.html",
+    "platform_admin/templates/tenant/quotations.html",
+    "platform_admin/templates/tenant/templates.html",
+    "platform_admin/templates/tenant/automations.html",
+    "platform_admin/templates/tenant/broadcasts.html",
+    "platform_admin/templates/tenant/settings.html",
+    "platform_admin/templates/tenant/catalogue.html",
+    "platform_admin/templates/tenant/overview.html",
+    "platform_admin/templates/tenant/bookings_settings.html",
+    "platform_admin/templates/tenant/whatsapp_connect.html",
+    "platform_admin/static/promotions.js",
+    "platform_admin/static/app.css",
+    "docs/BUSINESS_DASHBOARD.md",
+    "tests/test_business_dashboard_t1061.py",
+    "tests/test_chat_workspace.py",
+    "tests/test_message_templates.py",
+    "tests/test_tenant_auth.py",
+    "tests/test_unified_redesign.py",
+    "tests/test_bq_owner_routes.py",
+    "tests/test_stage3_quotations.py",
+    "tests/test_plan_tiers.py",
+    "tests/test_automations.py",
+    "tests/test_broadcasts.py",
+    "tests/test_booking_followup_rebook.py",
+    "tests/test_booking_reminders.py",
+    "tests/test_bookings_dashboard.py",
+    "tests/test_plan_followups_t1049.py",
+    "tests/test_starter_templates.py",
+    "tests/test_t1033_setup_while_off.py"
+  ],
+  "tests": [
+    {
+      "command": "python -m pytest -p no:cacheprovider -q tests/test_business_dashboard_t1061.py",
+      "passed": true,
+      "summary": "53 passed (new: hidden pages for owner and staff by nav and direct URL, admin access, Run a promotion end to end with mocked Meta/pipeline, quotation card both modes, Follow up now inside/outside the window)",
+      "output_tail": "53 passed in 2.81s"
+    },
+    {
+      "command": "SAAS_TEST_DATABASE_URL=<throwaway local PostgreSQL 16, all migrations + seed applied> python -m pytest -p no:cacheprovider -q --ignore-glob='tests/test_migration_00*_path.py'",
+      "passed": false,
+      "summary": "4746 passed, 4 failed, 34 skipped. The 4 failures are tests/test_saas_migration_runner.py (VariantA/VariantB/0037 guard); they fail identically on the base commit 43e3de5 in this sandbox (checked), so they are unrelated to this change. Everything else passes, including all DB-backed tests of the touched pages.",
+      "output_tail": "4 failed, 4746 passed, 34 skipped, 2801 subtests passed in 782.20s (0:13:02)"
+    },
+    {
+      "command": "python -m pytest -p no:cacheprovider -q (no database)",
+      "passed": false,
+      "summary": "39 failed, 2287 passed, 2738 skipped, 98 errors: the same 137 failing/erroring ids as the base commit, all needing PostgreSQL. tests/test_migration_00*_path.py (needs non-root postgres clusters) were not run in the DB run; they error identically on the base commit.",
+      "output_tail": "39 failed, 2287 passed, 2738 skipped, 98 errors, 952 subtests passed"
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "No migration was written or applied (a promotion is a broadcasts row whose audience JSON carries a 'promotion' marker). Local test database was a throwaway cluster in this sandbox only.\nPlease review: (1) 'First after: 2 days' cannot be offered as written: the automation's first follow-up is bounded to 1-20 hours (automations.FIRST_DELAY_HOURS) and the task says to keep bounds. The card offers 3 hours or Tomorrow (20 h); choosing two follow-ups gives the second after 2 days (48 h, step 2's own bound 25-336 h). Widening the first bound would be a sending-rule change for the owner to decide. (2) Product photos / promo image / carousel: T1054 is not in this base, so promotions are text with product names only. (3) Customer groups/tags do not exist in this codebase, so the audience is marketing consent only. (4) 'Follow up now' goes through the staff reply path (like the existing staff template send), so it records the actor and takes over that conversation from the AI, as any staff message does. Open chat links to the Chats list, not the exact conversation. (5) A waiting promotion starts when the Meta template webhook reports approval, or the next time the owner opens the page; no new background job or migration was added. (6) The daily-summary line for unanswered quotations in manual mode was skipped (no summary task in this base, as instructed). (7) Existing DB-backed tests that exercise the admin-only pages through their original business routes switch the redirect off for their own module (setUpModule); visibility is covered by the new test file. (8) The quotations list drops the WhatsApp number column in favour of Items (the number is still on the quotation view)."
+}
