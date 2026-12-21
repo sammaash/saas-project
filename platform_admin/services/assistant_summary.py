@@ -23,6 +23,8 @@ ACTION_LABELS = {
     "delivery_collection": "Delivery or collection",
     "faqs": "Common questions",
     "handover": "Talk to a person",
+    "book_appointment": "Book an appointment",
+    "my_booking": "See or change my booking",
 }
 
 

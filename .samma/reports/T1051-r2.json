@@ -1,0 +1,18 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1051",
+  "revision": 2,
+  "status": "completed",
+  "summary": "Fixed the major review finding. booking_request() now routes a booking start only from a tap on a configured option row (m1.option.<saved id>) whose option is enabled, with bookings on for the tenant. A direct book / my_booking action id (forged or otherwise unvalidated) returns None, so the normal menu / fresh-menu / expired handling applies and the booking flow never starts.\n\nBecause the 'no upcoming bookings' reply used a direct book id for its 'Book an appointment' button, no_booking_buttons() now builds that button from the tenant's saved, enabled book row id (make_option_action), so it still routes and is still only offered when that row exists and bookings are enabled.\n\nTests: the forged-direct-id test now asserts book and my_booking direct ids never route (no menu, bookings off, and bookings on with saved rows). A new test asserts the no-bookings button id is a saved row id that routes to book.",
+  "changes": ["platform_admin/services/menu.py", "tests/test_t1051_menu_booking.py"],
+  "tests": [
+    {"command": "python3 -m pytest -q tests/test_t1051_menu_booking.py tests/test_whatsapp_menu.py", "passed": true, "summary": "116 passed, 11 subtests passed", "output_tail": "116 passed, 11 subtests passed in 2.35s"},
+    {"command": "python3 -m pytest -q tests", "passed": false, "summary": "2175 passed, 39 failed, 98 errors, 2686 skipped. Failures/errors only in test_migration_00NN_path.py, test_plan_followups_t1049.py and test_plan_limit_pause_t1048.py (files this task does not touch; they need a database or environment not available in this sandbox). All menu, booking, WhatsApp webhook and quotation tests pass.", "output_tail": "39 failed, 2175 passed, 2686 skipped, 98 errors, 952 subtests passed in 79.22s"}
+  ],
+  "findings_addressed": [
+    {"title": "Forged direct booking action IDs are accepted and start the booking flow", "action": "fixed", "reason": "booking_request() returns None for any non-option action id; only enabled saved option rows start booking. Test updated and a new test added."},
+    {"title": "Independent review did not pass", "action": "fixed", "reason": "Consequence of the major finding above, now fixed; tests rerun."}
+  ],
+  "blocked_reason": "",
+  "notes": "No migration. The full-suite failures listed above are in unrelated files and were not rerun against the base commit, so I cannot say for certain they predate this branch; CI (isolation-tests, ui-screenshots) should confirm."
+}

@@ -40,6 +40,7 @@ from saas import quotations as quotation_service
 from saas.tenant_admin import tenant_admin
 
 from ..config import Settings
+from . import booking_flow
 from . import conversation_control
 from . import handover as handover_service
 
@@ -61,6 +62,8 @@ STEPS = frozenset(
         "order",
         "my_order",
         "quote",
+        "book",
+        "my_booking",
         "delivery",
         "faqs",
         "faq",
@@ -135,6 +138,8 @@ MENU_ACTIONS: tuple[str, ...] = (
     "delivery_collection",
     "faqs",
     "handover",
+    "book_appointment",
+    "my_booking",
 )
 ACTION_STEPS: dict[str, str] = {
     "browse_products": "browse",
@@ -143,7 +148,12 @@ ACTION_STEPS: dict[str, str] = {
     "delivery_collection": "delivery",
     "faqs": "faqs",
     "handover": "staff",
+    "book_appointment": "book",
+    "my_booking": "my_booking",
 }
+#: Steps that start the booking flow. They are offered only to tenants that enabled bookings.
+BOOKING_STEPS = frozenset({"book", "my_booking"})
+BOOKING_ACTIONS = frozenset({"book_appointment", "my_booking"})
 #: Older/provisioning documents may use the internal step name as the action.
 ACTION_ALIASES: dict[str, str] = {
     "browse": "browse_products",
@@ -158,7 +168,11 @@ OPTION_DESCRIPTIONS: dict[str, str] = {
     "delivery_collection": "Fees and hours",
     "faqs": "Common questions",
     "handover": "Reach a person",
+    "book_appointment": "Pick a time that suits you",
+    "my_booking": "See, move or cancel",
 }
+#: Default labels of the booking actions (the builder pre-fills these; never auto-added).
+BOOKING_LABELS = {"book_appointment": "Book an appointment", "my_booking": "My booking"}
 DEFAULT_WELCOME_MESSAGE = "Main menu:"
 #: Lead line of the first-contact menu sent AFTER the reply to a customer's first real message.
 FIRST_CONTACT_LEAD = "Here's what else I can help with:"
@@ -342,6 +356,24 @@ def quotations_offered(ctx: MenuContext) -> bool:
     advertised when the handler behind it could actually issue a quotation.
     """
     return quotation_service.quotations_enabled((ctx.document or {}).get("configuration"))
+
+
+def bookings_offered(document: dict[str, Any] | None) -> bool:
+    """True when this tenant has enabled bookings (``configuration.bookings.enabled``).
+
+    The booking menu rows are advertised only then, because the flow behind them would
+    otherwise have to refuse the customer's tap.
+    """
+    return booking_flow.enabled((document or {}).get("configuration"))
+
+
+def booking_step_offered(document: dict[str, Any] | None, step: str) -> bool:
+    """True when ``step`` (``book`` / ``my_booking``) is a saved, enabled option of a tenant
+    that has bookings on. Anything else is a stale or hidden row."""
+    if step not in BOOKING_STEPS or not bookings_offered(document):
+        return False
+    config = menu_config(document)
+    return config.valid and action_enabled(config, step)
 
 
 def with_menu_enabled(
@@ -681,6 +713,7 @@ def main_menu(
     *,
     now: float | None = None,
     quotations_enabled: bool = False,
+    bookings_enabled: bool = False,
     lead: str | None = None,
 ) -> MenuReply:
     """Build the configured main menu, or the historical default when none is saved.
@@ -697,7 +730,12 @@ def main_menu(
         return _text(
             "The saved menu configuration is invalid. Please ask the team to update it."
         )
-    options = [option for option in config.options if option.enabled]
+    options = [
+        option
+        for option in config.options
+        if option.enabled
+        and (bookings_enabled or option.action not in BOOKING_ACTIONS)
+    ]
     if not options:
         return _text(
             f"{config.welcome_message}\n\nNo menu options are currently available."
@@ -710,7 +748,9 @@ def main_menu(
         )
         for option in options
     ]
-    if quotations_enabled:
+    # WhatsApp lists hold 10 rows. Configured rows always win: the auto-added quotation row
+    # is the one dropped when there is no room for it.
+    if quotations_enabled and len(entries) < MAX_MENU_OPTIONS:
         step, label, description = QUOTATION_MENU_OPTION
         entries.insert(
             next(
@@ -769,7 +809,12 @@ def first_contact_menu(
     config = menu_config(document)
     configured = config.welcome_message != DEFAULT_WELCOME_MESSAGE
     lead = config.welcome_message if (greeting_only or configured) else FIRST_CONTACT_LEAD
-    return main_menu(document, quotations_enabled=quotations_enabled, lead=lead)
+    return main_menu(
+        document,
+        quotations_enabled=quotations_enabled,
+        bookings_enabled=bookings_offered(document),
+        lead=lead,
+    )
 
 
 def _bottom_buttons(*, include_browse: bool = False, include_faqs: bool = False) -> list[dict[str, str]]:
@@ -784,13 +829,19 @@ def _bottom_buttons(*, include_browse: bool = False, include_faqs: bool = False)
     return buttons[:3]
 
 
-def _configured_option(config: MenuConfig, text: str) -> MenuOption | None:
+def _configured_option(
+    config: MenuConfig, text: str, *, bookings: bool = True
+) -> MenuOption | None:
+    """The enabled option whose label was typed. Booking rows are not typeable while the
+    tenant has bookings off (they are hidden then, so ordinary chat is left alone)."""
     normalized = text.strip().casefold()
     return next(
         (
             option
             for option in config.options
-            if option.enabled and option.label.casefold() == normalized
+            if option.enabled
+            and option.label.casefold() == normalized
+            and (bookings or option.action not in BOOKING_ACTIONS)
         ),
         None,
     )
@@ -805,11 +856,14 @@ def handle_text(
     config = menu_config(ctx.document)
     if lowered == "menu" or is_menu_word(value):
         return main_menu(
-            ctx.document, now=now, quotations_enabled=quotations_offered(ctx)
+            ctx.document,
+            now=now,
+            quotations_enabled=quotations_offered(ctx),
+            bookings_enabled=bookings_offered(ctx.document),
         )
     if not config.valid:
         return _text("The saved menu configuration is invalid. Please ask us for help.")
-    configured = _configured_option(config, value)
+    configured = _configured_option(config, value, bookings=bookings_offered(ctx.document))
     if configured is not None:
         return _render_step(ctx, Selection(ACTION_STEPS[configured.action], None), now=now)
     match = ORDER_COMMAND_RE.fullmatch(value)
@@ -852,7 +906,9 @@ def is_menu_command(text: str, document: dict[str, Any] | None = None) -> bool:
     lowered = value.casefold()
     if document is not None:
         config = menu_config(document)
-        if config.valid and _configured_option(config, value) is not None:
+        if config.valid and _configured_option(
+            config, value, bookings=bookings_offered(document)
+        ) is not None:
             return True
     return (
         lowered == "menu"
@@ -865,13 +921,33 @@ def is_menu_command(text: str, document: dict[str, Any] | None = None) -> bool:
 def handle_action(
     ctx: MenuContext, action_id: Any, *, now: float | None = None
 ) -> MenuReply | None:
-    """Route an interactive tap. Unknown ids return None; expired ids explain themselves."""
+    """Route an interactive tap. Unknown ids return None; an expired id gets a fresh main menu
+    with one line saying the old option expired (never the old step, never a booking)."""
     parsed = parse_action(action_id, now=now)
     if parsed.expired:
-        return _text("That menu option has expired. Reply MENU to start again.")
+        return _expired_menu(ctx, now=now)
     if parsed.selection is None:
         return None
+    if parsed.selection.step in BOOKING_STEPS:
+        # A direct ``book`` / ``my_booking`` id is never a real row tap (only
+        # ``m1.option.<saved id>`` is), so it gets a fresh menu, never booking text.
+        return _render_step(ctx, Selection("main", None), now=now)
     return _render_step(ctx, parsed.selection, now=now)
+
+
+EXPIRED_MENU_LINE = "That option has expired, so here is the menu again."
+
+
+def _expired_menu(ctx: MenuContext, *, now: float | None) -> MenuReply:
+    """A fresh main menu for an expired tap: the customer can pick again in one tap."""
+    reply = _render_step(ctx, Selection("main", None), now=now)
+    if reply is None:
+        return _text(f"{EXPIRED_MENU_LINE} Reply MENU to see it.")
+    return dataclasses.replace(
+        reply,
+        text=f"{EXPIRED_MENU_LINE}\n\n{reply.text}",
+        body=f"{EXPIRED_MENU_LINE}\n\n{reply.body}"[:1024] if reply.body else reply.body,
+    )
 
 
 def _render_option(
@@ -894,7 +970,10 @@ def _render_step(ctx: MenuContext, selection: Selection, *, now: float | None) -
     step = selection.step
     if step == "main":
         return main_menu(
-            ctx.document, now=now, quotations_enabled=quotations_offered(ctx)
+            ctx.document,
+            now=now,
+            quotations_enabled=quotations_offered(ctx),
+            bookings_enabled=bookings_offered(ctx.document),
         )
     if step == "option":
         return _render_option(ctx, selection.arg, now=now)
@@ -912,6 +991,8 @@ def _render_step(ctx: MenuContext, selection: Selection, *, now: float | None) -
         return _my_order(now=now)
     if step == "quote":
         return _request_quote(ctx)
+    if step in BOOKING_STEPS:
+        return _booking_not_here(ctx, step)
     if step == "delivery":
         return _delivery(ctx)
     if step == "faqs":
@@ -1466,6 +1547,85 @@ def _my_order(*, now: float | None = None) -> MenuReply:
         ],
         header="My Order",
     )
+
+
+BOOKING_UNAVAILABLE_TEXT = (
+    "Booking through chat isn't available right now. Our team can help you instead."
+)
+
+
+def _booking_not_here(ctx: MenuContext, step: str) -> MenuReply:
+    """A booking row reached the plain menu handler.
+
+    The webhook routes an *offered* booking row to the booking flow before it gets here, so
+    this is the stale / hidden / disabled case (an honest message, nothing started) or a
+    caller that cannot run the flow (the dashboard simulator).
+    """
+    if not booking_step_offered(ctx.document, step):
+        return _buttons(BOOKING_UNAVAILABLE_TEXT, _bottom_buttons())
+    return _text("Booking starts in the live WhatsApp chat; the simulator does not run it.")
+
+
+def booking_request(
+    document: dict[str, Any] | None,
+    *,
+    action_id: Any = None,
+    text: str | None = None,
+    now: float | None = None,
+) -> str | None:
+    """``book`` / ``my_booking`` when the tap or typed label is an OFFERED booking row.
+
+    Everything else (including a stale or hidden booking row) returns None and takes the
+    normal menu path, which answers it honestly. Pure: no database access.
+    """
+    config = menu_config(document)
+    if not config.valid:
+        return None
+    if text is not None:
+        option = _configured_option(config, text, bookings=True)
+        step = ACTION_STEPS.get(option.action) if option else None
+    else:
+        parsed = parse_action(action_id, now=now)
+        if parsed.selection is None:
+            return None
+        # Only a tap on a configured option row (``m1.option.<saved id>``) can start booking.
+        # A direct ``book`` / ``my_booking`` id is unvalidated, so it takes the normal menu path.
+        if parsed.selection.step != "option":
+            return None
+        option = next(
+            (entry for entry in config.options if entry.id == parsed.selection.arg),
+            None,
+        )
+        step = ACTION_STEPS.get(option.action) if option and option.enabled else None
+    if step in BOOKING_STEPS and booking_step_offered(document, step):
+        return step
+    return None
+
+
+def escape_buttons() -> list[dict[str, str]]:
+    """"Talk to staff" and "Main menu", for a message that has nothing else to offer."""
+    return _bottom_buttons()
+
+
+def no_booking_buttons(document: dict[str, Any] | None) -> list[dict[str, str]]:
+    """Buttons for "You have no upcoming bookings.": book again (only if offered) and menu."""
+    buttons: list[dict[str, str]] = []
+    book_row = None
+    if booking_step_offered(document, "book"):
+        book_row = next(
+            (
+                option
+                for option in menu_config(document).options
+                if option.enabled and ACTION_STEPS.get(option.action) == "book"
+            ),
+            None,
+        )
+    if book_row is not None:
+        buttons.append(
+            {"id": make_option_action(book_row.id), "title": BOOKING_LABELS["book_appointment"]}
+        )
+    buttons.append({"id": make_action("main"), "title": "Main menu"})
+    return buttons
 
 
 def _request_quote(ctx: MenuContext) -> MenuReply:
