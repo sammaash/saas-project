@@ -1,0 +1,66 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1054",
+ "revision": 1,
+ "status": "completed",
+ "summary": "Revision 1 fixes the one CI failure. The isolation-tests job failed only in the full-suite step, on tests/test_migration_numbering.py::test_migration_numbers_are_contiguous_from_0001. Migration 0073 (T1053) is now on the branch, so the RESERVED_UNUSED entry for 73 was stale: the guard saw 73 present and also reserved. I emptied RESERVED_UNUSED and updated docs/MESSAGE_TEMPLATES_MEDIA.md. No application code changed since revision 0.\n\nPart A: products can carry a photo. The catalogue editor (admin) has an Image field (https only, no credentials, max 2000 chars) stored in attributes.image_url with a thumbnail; the tenant dashboard Catalogue shows the thumbnail read-only (that page has no editor). With configuration.menu.product_photos on (Menu Builder checkbox 'Show product photos', missing = off) the single-option menu view and a product with no options are sent as a button message with an IMAGE header; lists stay text. If Meta definitely refuses the picture the same turn re-sends the same buttons without it (then text) and logs only the image host; ambiguous outcomes are never resent. The AI sends the picture with its reply as the caption only when the setting is on, the reply is the model's own plain answer, the grounding guard did not object, and exactly one product named in the reply was returned by get_catalogue in this turn and has a sendable image. The simulator shows the image header.\n\nPart B: migration 0074 (written, NOT applied) adds header_format, header_image_url, header_image_handle, template_type, cards to whatsapp_templates. Templates now support Header None/Text/Image and a MARKETING-only Carousel (2-10 cards, image + text <=160 + up to 2 quick-reply/URL buttons; cards can be built from catalogue products). On submit the example images are fetched (SSRF-guarded), uploaded with the Resumable Upload API using the channel token, and the header_handle is sent; sending takes an image link per send (default = example image). Quick-reply buttons carry p1.<order|ask|book>.<product id>; taps open the product (or start a quotation request when quotations are on and the product has one orderable option), start the booking flow, and unknown/stale payloads get the main menu. Broadcasts accept approved image/carousel templates with a per-broadcast header image; the preview shows image and cards. Consent, sender and plan limits are untouched.\n\nThe app detects 0074 like 0065 (cached probe): while absent every query keeps the old column list, the editor hides Image/Carousel and saving media says 'not available yet'. Existing template content hashes are unchanged.",
+ "changes": [
+  "db/migrations/0074_template_media.sql",
+  "docs/MESSAGE_TEMPLATES_MEDIA.md",
+  "docs/WHATSAPP_MENU.md",
+  "platform_admin/routes/__init__.py",
+  "platform_admin/routes/tenant_dashboard.py",
+  "platform_admin/services/ai_photos.py",
+  "platform_admin/services/automations.py",
+  "platform_admin/services/booking_staff_alerts.py",
+  "platform_admin/services/bot_config.py",
+  "platform_admin/services/broadcasts.py",
+  "platform_admin/services/catalogue.py",
+  "platform_admin/services/menu.py",
+  "platform_admin/services/menu_simulator.py",
+  "platform_admin/services/message_templates.py",
+  "platform_admin/services/meta_graph.py",
+  "platform_admin/services/product_images.py",
+  "platform_admin/services/starter_templates.py",
+  "platform_admin/services/whatsapp.py",
+  "platform_admin/templates/menu_simulator.html",
+  "platform_admin/templates/tenant/_template_preview.html",
+  "platform_admin/templates/tenant/broadcast_detail.html",
+  "platform_admin/templates/tenant/broadcast_edit.html",
+  "platform_admin/templates/tenant/catalogue.html",
+  "platform_admin/templates/tenant/template_detail.html",
+  "platform_admin/templates/tenant/template_edit.html",
+  "platform_admin/templates/tenant_catalogue.html",
+  "platform_admin/templates/tenant_studio.html",
+  "tests/test_broadcasts.py",
+  "tests/test_message_templates.py",
+  "tests/test_migration_0074_path.py",
+  "tests/test_migration_numbering.py",
+  "tests/test_t1054_catalogue_image.py",
+  "tests/test_t1054_photos_templates.py",
+  "tests/test_whatsapp_menu.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m pytest tests/test_message_templates.py tests/test_broadcasts.py tests/test_whatsapp_menu.py tests/test_t1054_photos_templates.py tests/test_t1054_catalogue_image.py tests/test_migration_numbering.py -q",
+   "passed": true,
+   "summary": "178 passed, 72 skipped (database-backed tests skip: no PostgreSQL in this session)",
+   "output_tail": "178 passed, 72 skipped, 21 subtests passed in 3.34s"
+  },
+  {
+   "command": "python -m pytest tests/test_migration_numbering.py -q",
+   "passed": true,
+   "summary": "4 passed, 1 skipped (contiguity test now passes with 0001..0074)",
+   "output_tail": "4 passed, 1 skipped, 2 subtests passed"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "CI isolation-tests: test_migration_numbers_are_contiguous_from_0001",
+   "action": "fixed",
+   "reason": "Removed stale reserved number 73 now that 0073 exists; the test's own message asked for this."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "Only the numbering test was failing in CI (run 50848118155); I could not re-run the full suite or DB-backed tests here (no PostgreSQL), so CI must confirm. The earlier caveats still apply: Meta carousel/Resumable Upload shapes are marked not yet checked in code and docs/MESSAGE_TEMPLATES_MEDIA.md and need an owner check against Meta's docs; migration 0074 was never applied to a real database; no file storage exists, so no Upload image.\n\nPrevious notes: 1) NOT VERIFIED AGAINST META: developers.facebook.com is not reachable from this session, so the carousel template creation shape, the carousel send components and the Resumable Upload API steps were written from knowledge of the docs and are marked not yet checked in code comments and docs/MESSAGE_TEMPLATES_MEDIA.md. An owner must check them against Meta's media-card-carousel-templates pages before the first real submission. The product-photo image header on interactive button messages is the established Cloud API shape.\n2) Migration 0074 is written, never applied to any real database (only to a disposable local test database). It follows 0073 (T1053): tests/test_migration_numbering.py now lists 73 in RESERVED_UNUSED so CI passes meanwhile; remove that entry when 0073 lands (the test will tell you).\n3) No file storage exists in the repo, so there is no 'Upload image': tenants paste an https link. The tenant dashboard Catalogue is read-only today, so the Image field is in the admin catalogue editor; the tenant page shows thumbnails.\n4) A product with several options is still a list message (WhatsApp lists cannot carry images); the photo appears on the single-option / no-option button views, as specified. 'Fall back to today's text message' is implemented as: same buttons without the picture, then text if those fail.\n5) Image download for Meta's upload is SSRF-guarded (https, public addresses only, no redirects, 5 MB, JPEG/PNG signature) but resolves DNS separately from the connection (small rebinding window). META_APP_ID must be set for image templates to submit.\n6) Playground catalogue cards already showed product images; no playground change was needed. The 'Book' payload starts the booking flow with a synthetic text turn.\n7) The AI photo reads the settings already loaded for the turn (no extra settings read per reply)."
+}

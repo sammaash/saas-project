@@ -476,6 +476,9 @@
       {% call section_form('menu', 'Save WhatsApp menu', tenant.id, version) %}
         <input type="hidden" name="present_menu_enabled" value="1">
         <label class="check"><input type="checkbox" name="menu_enabled" value="1" {{ 'checked' if fields.menu_enabled else '' }}> Enable WhatsApp Menu</label>
+        <input type="hidden" name="present_menu_product_photos" value="1">
+        <label class="check"><input type="checkbox" name="menu_product_photos" value="1" {{ 'checked' if fields.menu_product_photos else '' }}> Show product photos</label>
+        <p class="muted">When on, a product that has an image link shows its photo when a customer opens it in the menu, and the assistant may attach it when it answers about that product. Off by default.</p>
         <p class="muted">When enabled, only the options below are shown, in position order. Disabled options remain
         saved but are neither displayed nor executable.</p>
         <input type="hidden" name="present_menu_first_contact" value="1">

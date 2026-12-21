@@ -218,7 +218,7 @@ def _template(cursor: Any, configuration: Any, kind: str) -> tuple[dict[str, Any
     template_id = template_id_for(configuration, kind)
     if not template_id:
         return None, "template_unavailable"
-    cursor.execute(templates._SELECT + " where id = %s and tenant_id = app.current_tenant_id()",  # noqa: SLF001
+    cursor.execute(templates._select(cursor) + " where id = %s and tenant_id = app.current_tenant_id()",  # noqa: SLF001
                    (template_id,))
     template = templates._row(cursor.fetchone())  # noqa: SLF001
     if template is None or (template.get("meta_category") or template.get("category")) != "UTILITY":

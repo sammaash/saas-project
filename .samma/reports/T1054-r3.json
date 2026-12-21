@@ -1,0 +1,18 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1054",
+ "revision": 3,
+ "status": "completed",
+ "summary": "Fixed the one CI failure. The isolation-tests job failed only on test_plan_tiers.RouteMatrixTests.test_every_tenant_endpoint_is_classified: the route tenant_dashboard.catalogue_product_image (the owner Image field added in revision 2) was not classified in the plan-gate route matrix. The Catalogue page itself is open to every plan, so the new POST route is listed as open in OPEN_ENDPOINTS, next to 'catalogue'. No application code changed.\n\nI confirmed the matrix by building the app and comparing its tenant_dashboard endpoints (minus plan_gate ones) with OPEN_ENDPOINTS: they are equal. The DB-backed test itself is skipped in this session (no database).",
+ "changes": ["tests/test_plan_tiers.py"],
+ "tests": [
+  {"command": "python -m pytest -q tests/test_plan_tiers.py tests/test_t1054_photos_templates.py tests/test_migration_numbering.py", "passed": true, "summary": "75 passed, 55 skipped (DB-backed tests skip without a database)", "output_tail": "75 passed, 55 skipped, 10 subtests passed"},
+  {"command": "app url_map vs plan_gate/OPEN_ENDPOINTS comparison script (same logic as the CI test)", "passed": true, "summary": "open endpoints equal OPEN_ENDPOINTS", "output_tail": "True"},
+  {"command": "python -m pytest -q tests", "passed": false, "summary": "2603 passed, 39 failed, 111 errors: all failures/errors need a database, which this session lacks; same files as the base branch (revision 2 reported 40 failed)", "output_tail": "39 failed, 2603 passed, 2803 skipped, 111 errors, 1061 subtests passed"}
+ ],
+ "findings_addressed": [
+  {"title": "CI isolation-tests: test_every_tenant_endpoint_is_classified", "action": "fixed", "reason": "Added tenant_dashboard.catalogue_product_image to OPEN_ENDPOINTS; the catalogue is not plan-gated."}
+ ],
+ "blocked_reason": "",
+ "notes": "The full-suite run here cannot reach PostgreSQL, so DB-backed tests did not run locally; CI must confirm. Meta carousel/Resumable Upload payload verification is still a human check (see revision 2 notes)."
+}

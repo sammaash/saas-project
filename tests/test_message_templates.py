@@ -261,6 +261,110 @@ class TemplateLifecycleTests(SaasDatabaseTestCase):
             "value": {"event": event, "message_template_id": int(meta_id),
                       "message_template_name": "order_ready", "message_template_language": "en", **extra}}]}]}
 
+    # -- image header and carousel (T1054, migration 0074) -----------------------------------
+    def _media_env(self):
+        from platform_admin.services import product_images  # noqa: PLC0415
+
+        self.uploads = []
+        stacks = [
+            patch.object(product_images, "fetcher", lambda url: (b"\xff\xd8\xff" + url.encode(), "image/jpeg")),
+            patch.object(meta_graph, "config", return_value=meta_graph.MetaConfig("123456", "s", "c")),
+            patch.object(meta_graph, "upload_header_image",
+                         side_effect=lambda v, tok, app, data, mime, name="x": self.uploads.append(name)
+                         or f"4::{name}"),
+        ]
+        for patcher in stacks:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def media_form(self, **overrides):
+        form = self.form(name="promo_image", category="MARKETING", header_text=None,
+                         body_text="Hello {{customer_name}}, fresh cakes are in this week.",
+                         variables=[{"name": "customer_name", "example": "Amina"}])
+        form.update({"header_format": "IMAGE", "header_image_url": "https://img.example.com/e.jpg"})
+        form.update(overrides)
+        return form
+
+    def test_image_header_lifecycle_uploads_the_example_and_sends_the_handle(self):
+        self._media_env()
+        template_id = mt.save_draft(self.settings, TENANT_TWO_ID, OWNER, self.media_form())
+        t = self.get(template_id)
+        self.assertEqual((t["header_format"], t["header_image_url"], t["header_text"]),
+                         ("IMAGE", "https://img.example.com/e.jpg", None))
+        self.assertTrue(mt.validate_template(self.settings, TENANT_TWO_ID, OWNER, template_id).ok)
+        mt.owner_approve(self.settings, TENANT_TWO_ID, OWNER, template_id)
+        self.assertEqual(mt.submit(self.settings, TENANT_TWO_ID, OWNER, template_id)["status"], "pending")
+        header = self.fake.created[0]["components"][0]
+        self.assertEqual(header, {"type": "HEADER", "format": "IMAGE", "example": {"header_handle": ["4::header"]}})
+        t = self.get(template_id)
+        self.assertEqual(t["header_image_handle"], "4::header")
+        self.assertEqual(t["status"], "pending")
+
+    def test_carousel_lifecycle(self):
+        self._media_env()
+        pid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1"
+        form = self.media_form(name="promo_carousel", header_format="NONE", header_image_url="",
+                               template_type="carousel",
+                               card_image=["https://img.example.com/a.jpg", "https://img.example.com/b.jpg"],
+                               card_body=["Cake A - 2,500.00", "Cake B - 1,800.00"],
+                               card_product=[pid, pid], card_button_kind=["order", "order"],
+                               card_button_text=["", ""], card_button_url=["", ""])
+        template_id = mt.save_draft(self.settings, TENANT_TWO_ID, OWNER, form)
+        self.assertEqual(len(self.get(template_id)["cards"]), 2)
+        self.assertTrue(mt.validate_template(self.settings, TENANT_TWO_ID, OWNER, template_id).ok)
+        mt.owner_approve(self.settings, TENANT_TWO_ID, OWNER, template_id)
+        mt.submit(self.settings, TENANT_TWO_ID, OWNER, template_id)
+        carousel = self.fake.created[0]["components"][-1]
+        self.assertEqual(carousel["type"], "carousel")
+        self.assertEqual(carousel["cards"][1]["components"][0]["example"], {"header_handle": ["4::card_2"]})
+        self.assertEqual(self.uploads, ["card_1", "card_2"])
+        self.assertEqual([c["image_handle"] for c in self.get(template_id)["cards"]], ["4::card_1", "4::card_2"])
+
+    def test_carousel_must_be_marketing_and_has_enough_cards(self):
+        with self.assertRaises(ServiceError) as raised:
+            mt.save_draft(self.settings, TENANT_TWO_ID, OWNER,
+                          self.media_form(template_type="carousel", header_format="NONE", category="UTILITY"))
+        self.assertIn("Marketing", raised.exception.message)
+        template_id = mt.save_draft(self.settings, TENANT_TWO_ID, OWNER,
+                                    self.media_form(template_type="carousel", header_format="NONE"))
+        result = mt.validate_template(self.settings, TENANT_TWO_ID, OWNER, template_id)
+        self.assertFalse(result.ok)
+        self.assertTrue(any("cards" in e for e in result.errors))
+
+    def test_carousel_errors_survive_malformed_button_entries(self):
+        template = {"category": "MARKETING", "template_type": "carousel", "header_format": "NONE",
+                    "cards": [{"image_url": "https://example.com/a.jpg", "body_text": "One",
+                               "buttons": ["not-an-object", None, 7]},
+                              {"image_url": "https://example.com/b.jpg", "body_text": "Two", "buttons": []}]}
+        errors = mt._carousel_errors(template)
+        self.assertTrue(any("every button must be an object" in e for e in errors), errors)
+
+    def test_upload_failure_releases_the_claim_and_nothing_is_submitted(self):
+        self._media_env()
+        template_id = mt.save_draft(self.settings, TENANT_TWO_ID, OWNER, self.media_form())
+        mt.validate_template(self.settings, TENANT_TWO_ID, OWNER, template_id)
+        mt.owner_approve(self.settings, TENANT_TWO_ID, OWNER, template_id)
+        with patch.object(meta_graph, "upload_header_image",
+                          side_effect=meta_graph.MetaGraphError("refused", 400)):
+            result = mt.submit(self.settings, TENANT_TWO_ID, OWNER, template_id)
+        self.assertEqual(result["status"], "owner_approved")
+        self.assertEqual(self.fake.created, [])
+        self.assertEqual(self.get(template_id)["status"], "owner_approved")
+
+    def test_media_templates_are_tenant_scoped(self):
+        template_id = mt.save_draft(self.settings, TENANT_TWO_ID, OWNER, self.media_form())
+        with self.assertRaises(ServiceError):
+            mt.get_template(self.settings, TENANT_ONE_ID, template_id)
+
+    def test_editing_after_approval_changes_the_hash_only_for_media_changes(self):
+        template_id = mt.save_draft(self.settings, TENANT_TWO_ID, OWNER, self.media_form())
+        first = self.get(template_id)["content_hash"]
+        mt.save_draft(self.settings, TENANT_TWO_ID, OWNER, self.media_form(), template_id)
+        self.assertEqual(self.get(template_id)["content_hash"], first)
+        mt.save_draft(self.settings, TENANT_TWO_ID, OWNER,
+                      self.media_form(header_image_url="https://img.example.com/other.jpg"), template_id)
+        self.assertNotEqual(self.get(template_id)["content_hash"], first)
+
     # -- lifecycle --------------------------------------------------------------------------
     def test_full_lifecycle_is_confirmed_by_meta(self):
         template_id = self.approved_template()
@@ -557,6 +661,33 @@ class TemplateRoleTests(unittest.TestCase):
                 approve.assert_not_called()
                 submit.assert_not_called()
                 archive.assert_not_called()
+
+    def _editor(self, media):
+        # T1061 made the business template pages admin-only (business_scope.py); switch that policy
+        # off here, as the other page-behaviour tests do, to exercise the editor itself.
+        from platform_admin import business_scope  # noqa: PLC0415
+        self.role = "owner"
+        with patch.dict(business_scope.ADMIN_ONLY_STEMS, clear=True), patch.object(mt, "channels", return_value=[{"id": "c1", "display_phone_number": "254700000001",
+                                                          "phone_number_id": "1"}]), \
+                patch.object(mt, "media_options", return_value=media):
+            return self.client.get(f"/t/{TENANT}/templates/new")
+
+    def test_editor_hides_image_and_carousel_without_migration_0074(self):
+        page = self._editor({"available": False, "products": []}).get_data(as_text=True)
+        self.assertNotIn('name="header_format"', page)
+        self.assertNotIn('name="template_type"', page)
+        self.assertNotIn("Carousel cards", page)
+        self.assertIn('name="header_text"', page)
+
+    def test_editor_offers_image_and_carousel_with_migration_0074(self):
+        media = {"available": True, "products": [{"id": "p1", "name": "Carrot Cake",
+                                                  "image_url": "https://img.example.com/a.jpg"}]}
+        response = self._editor(media)
+        self.assertEqual(response.status_code, 200)
+        page = response.get_data(as_text=True)
+        for needle in ('name="header_format"', 'name="template_type"', 'name="header_image_url"',
+                       "Carousel cards", 'name="product_ids"', "Carrot Cake", 'name="card_image"'):
+            self.assertIn(needle, page)
 
     def test_staff_cannot_open_whatsapp_connect(self):
         response = self.client.get(f"/t/{TENANT}/whatsapp")

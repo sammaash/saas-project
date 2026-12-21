@@ -19,7 +19,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
+import time
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Any
 
 from psycopg.types.json import Jsonb
@@ -27,7 +30,7 @@ from psycopg.types.json import Jsonb
 from saas.tenant_context import tenant_transaction
 
 from ..config import Settings
-from . import meta_graph
+from . import meta_graph, product_images
 from .validation import ServiceError
 
 NAME_RE = re.compile(r"^[a-z0-9_]{1,512}$")
@@ -99,6 +102,57 @@ def _local_status(meta_status: str, previous: str) -> str:
     return "pending" if previous in ("submitting", "submit_unknown") else previous
 
 
+# --------------------------------------------------------------------------- media (T1054)
+HEADER_FORMATS = ("NONE", "TEXT", "IMAGE")
+TEMPLATE_TYPES = ("standard", "carousel")
+MIN_CARDS, MAX_CARDS = 2, 10
+MAX_CARD_BODY = 160          # Meta: a carousel card's body is at most 160 characters
+MAX_CARD_BUTTONS = 2
+MAX_BUTTON_TEXT = 25
+#: Quick-reply button kinds on a card. Each one maps to a menu action (menu.parse_promo).
+CARD_BUTTON_KINDS = {"order": "Order now", "ask": "Ask about this", "book": "Book"}
+#: Extension columns added by migration 0074, in table order after the base columns.
+MEDIA_COLUMNS = ("header_format", "header_image_url", "header_image_handle", "template_type", "cards")
+
+
+def header_format(t: dict[str, Any]) -> str:
+    """NONE / TEXT / IMAGE. A row without the 0074 column keeps its old meaning."""
+    fmt = str(t.get("header_format") or "").upper()
+    if fmt in HEADER_FORMATS:
+        return fmt
+    return "TEXT" if t.get("header_text") else "NONE"
+
+
+def is_carousel(t: dict[str, Any]) -> bool:
+    return t.get("template_type") == "carousel"
+
+
+def cards_of(t: dict[str, Any]) -> list[dict[str, Any]]:
+    cards = t.get("cards")
+    return [c for c in cards if isinstance(c, dict)] if isinstance(cards, list) else []
+
+
+def all_placeholders(t: dict[str, Any]) -> list[str]:
+    """Variable names of the header, body and every card body, in first-seen order."""
+    names = placeholders(t.get("header_text")) + placeholders(t.get("body_text"))
+    for card in cards_of(t):
+        names += placeholders(card.get("body_text"))
+    return list(dict.fromkeys(names))
+
+
+def card_button_payload(button: dict[str, Any], card: dict[str, Any]) -> str | None:
+    """The payload a card's quick-reply button carries (see menu.make_promo_payload)."""
+    from . import menu  # noqa: PLC0415 - avoid an import cycle at module load
+
+    kind = str(button.get("kind") or "")
+    if kind not in CARD_BUTTON_KINDS:
+        return None
+    try:
+        return menu.make_promo_payload(kind, str(card.get("product_id") or "") or None)
+    except ValueError:
+        return None
+
+
 # --------------------------------------------------------------------------- validation
 @dataclass
 class Validation:
@@ -145,7 +199,17 @@ def validate(t: dict[str, Any]) -> Validation:
     if len(placeholders(header)) > 1:
         v.errors.append("The header may contain at most one variable.")
 
+    fmt = header_format(t)
+    if fmt == "IMAGE":
+        if header.strip():
+            v.errors.append("An image header cannot also have header text.")
+        if not product_images.check_image_url(t.get("header_image_url")):
+            v.errors.append("An image header needs an example image link (https) for Meta's review.")
+    if is_carousel(t):
+        v.errors.extend(_carousel_errors(t))
     used = placeholders(header) + placeholders(body)
+    for card in cards_of(t):
+        used += placeholders(card.get("body_text"))
     for raw in used:
         if not VAR_NAME_RE.match(raw):
             v.errors.append(f"Variable {{{{{raw}}}}} must be lowercase letters, numbers and "
@@ -175,6 +239,8 @@ def validate(t: dict[str, Any]) -> Validation:
     for extra in set(declared) - set(used):
         v.risks.append(f"Variable {extra} is defined but not used in the text.")
 
+    if t.get("template_type") not in (None, *TEMPLATE_TYPES):
+        v.errors.append("Choose a template type: standard or carousel.")
     if t.get("category") == "UTILITY":
         promo = PROMO_RE.search(" ".join((header, body, footer)))
         if promo:
@@ -184,6 +250,51 @@ def validate(t: dict[str, Any]) -> Validation:
             v.risks.append("Utility messages must relate to a specific customer request or "
                            "transaction (an order, quotation, booking or payment). Mention it.")
     return v
+
+
+def _carousel_errors(t: dict[str, Any]) -> list[str]:
+    """Meta's carousel rules: Marketing only, 2-10 cards, each with an image, a body of at most 160
+    characters and up to two buttons, the same button layout on every card."""
+    errors: list[str] = []
+    if t.get("category") != "MARKETING":
+        errors.append("A carousel can only be a Marketing template.")
+    if header_format(t) != "NONE" or (t.get("footer_text") or "").strip():
+        errors.append("A carousel template has a message body and cards only: no header or footer.")
+    cards = cards_of(t)
+    if not MIN_CARDS <= len(cards) <= MAX_CARDS:
+        errors.append(f"A carousel needs {MIN_CARDS} to {MAX_CARDS} cards; this one has {len(cards)}.")
+    layouts = set()
+    for number, card in enumerate(cards, start=1):
+        label = f"Card {number}"
+        if not product_images.check_image_url(card.get("image_url")):
+            errors.append(f"{label} needs an image link (https).")
+        body = str(card.get("body_text") or "")
+        if not body.strip():
+            errors.append(f"{label} needs text.")
+        elif len(body) > MAX_CARD_BODY:
+            errors.append(f"{label} text is {len(body)} characters; Meta allows {MAX_CARD_BODY}.")
+        if "\n" in body:
+            errors.append(f"{label} text must be a single line.")
+        buttons = card.get("buttons") if isinstance(card.get("buttons"), list) else []
+        if len(buttons) > MAX_CARD_BUTTONS:
+            errors.append(f"{label} has {len(buttons)} buttons; Meta allows {MAX_CARD_BUTTONS}.")
+        for button in buttons:
+            text = str(button.get("text") or "").strip() if isinstance(button, dict) else ""
+            if not text or len(text) > MAX_BUTTON_TEXT:
+                errors.append(f"{label}: every button needs text of at most {MAX_BUTTON_TEXT} characters.")
+            if not isinstance(button, dict):
+                errors.append(f"{label}: every button must be an object.")
+                continue
+            if button.get("type") == "URL":
+                if not product_images.check_image_url(button.get("url")):
+                    errors.append(f"{label}: a link button needs a full https link.")
+            elif card_button_payload(button, card) is None:
+                errors.append(f"{label}: a quick-reply button must open a product (order or ask) "
+                              "or start a booking (book); product buttons need a product.")
+        layouts.add(tuple(str(b.get("type")) for b in buttons if isinstance(b, dict)))
+    if len(layouts) > 1:
+        errors.append("Every card must have the same buttons (same number and type).")
+    return errors
 
 
 def recommend_category(header: str | None, body: str | None, footer: str | None = None) -> tuple[str, str]:
@@ -201,7 +312,18 @@ def recommend_category(header: str | None, body: str | None, footer: str | None 
 
 
 def content_hash(t: dict[str, Any]) -> str:
+    media: dict[str, Any] = {}
+    # Only media templates add keys, so every existing template keeps its approved hash.
+    if header_format(t) == "IMAGE":
+        media["header_image_url"] = t.get("header_image_url")
+    if is_carousel(t):
+        media["carousel"] = [{"image_url": c.get("image_url"), "body": c.get("body_text"),
+                              "product_id": c.get("product_id"),
+                              "buttons": [{k: b.get(k) for k in ("type", "text", "kind", "url")}
+                                          for b in c.get("buttons") or [] if isinstance(b, dict)]}
+                             for c in cards_of(t)]
     canonical = json.dumps({
+        **media,
         "name": t.get("name"), "language": t.get("language"), "category": t.get("category"),
         "header": t.get("header_text") or None, "body": t.get("body_text"),
         "footer": t.get("footer_text") or None,
@@ -212,12 +334,54 @@ def content_hash(t: dict[str, Any]) -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
+def _handle(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text:
+        raise ServiceError("The example image has not been uploaded to Meta yet.", 409)
+    return text
+
+
+def _card_payload(card: dict[str, Any], examples: dict[str, str]) -> dict[str, Any]:
+    """One carousel card in a template-creation request.
+
+    Checked against Meta's guides on 21 Dec 2026 (Graph API v27.0): "Media card carousel
+    templates" (creation), the template components reference and the template overview. Inside
+    the carousel component the guide's lowercase spelling is used: a ``header`` with
+    ``format: image`` and ``example.header_handle``, a ``body`` and ``buttons`` of ``quick_reply``
+    or ``url`` (at most two per card, every card with the same layout). The templates outside the
+    carousel component keep their existing uppercase spelling, which is already approved in
+    production.
+    """
+    parts: list[dict[str, Any]] = [{"type": "header", "format": "image",
+                                    "example": {"header_handle": [_handle(card.get("image_handle"))]}}]
+    body: dict[str, Any] = {"type": "body", "text": card["body_text"]}
+    names = list(dict.fromkeys(placeholders(card["body_text"])))
+    if names:
+        body["example"] = {"body_text_named_params": [
+            {"param_name": n, "example": examples.get(n, "")} for n in names]}
+    parts.append(body)
+    buttons = []
+    for button in card.get("buttons") or []:
+        if button.get("type") == "URL":
+            buttons.append({"type": "url", "text": button["text"], "url": button["url"]})
+        else:
+            buttons.append({"type": "quick_reply", "text": button["text"]})
+    if buttons:
+        parts.append({"type": "buttons", "buttons": buttons})
+    return {"components": parts}
+
+
 def meta_payload(t: dict[str, Any]) -> dict[str, Any]:
     """The POST /<WABA>/message_templates body (named parameters)."""
     examples = {str(i["name"]): str(i.get("example") or "")
                 for i in (t.get("variables") or []) if isinstance(i, dict) and i.get("name")}
     components: list[dict[str, Any]] = []
-    if t.get("header_text"):
+    if header_format(t) == "IMAGE":
+        # https://developers.facebook.com/docs/whatsapp/business-management-api/message-templates/components
+        # (media header: format IMAGE, example.header_handle from the Resumable Upload API).
+        components.append({"type": "HEADER", "format": "IMAGE",
+                           "example": {"header_handle": [_handle(t.get("header_image_handle"))]}})
+    elif t.get("header_text"):
         header: dict[str, Any] = {"type": "HEADER", "format": "TEXT", "text": t["header_text"]}
         names = placeholders(t["header_text"])
         if names:
@@ -232,6 +396,9 @@ def meta_payload(t: dict[str, Any]) -> dict[str, Any]:
     components.append(body)
     if t.get("footer_text"):
         components.append({"type": "FOOTER", "text": t["footer_text"]})
+    if is_carousel(t):
+        components.append({"type": "carousel", "cards": [_card_payload(c, examples)
+                                                         for c in cards_of(t)]})
     # Meta's API reference lists the enum as NAMED / POSITIONAL (its guide's examples use
     # lowercase); the reference schema's value is sent.
     return {"name": t["name"], "language": t["language"], "category": t["category"],
@@ -248,7 +415,18 @@ def render_preview(t: dict[str, Any], values: dict[str, str] | None = None) -> d
         return PLACEHOLDER_RE.sub(lambda m: filled.get(m.group(1), m.group(0)), text or "")
 
     return {"header": sub(t.get("header_text")), "body": sub(t.get("body_text")),
-            "footer": t.get("footer_text") or ""}
+            "footer": t.get("footer_text") or "",
+            "header_image_url": (t.get("header_image_url") or "") if header_format(t) == "IMAGE" else "",
+            "cards": [{"image_url": c.get("image_url") or "", "body": sub(c.get("body_text")),
+                       "buttons": [str(b.get("text") or "") for b in c.get("buttons") or []
+                                   if isinstance(b, dict)]} for c in cards_of(t)]}
+
+
+def plain_text(preview: dict[str, Any]) -> str:
+    """The text kept in the conversation for a sent template (header, body, footer, card texts)."""
+    lines = [preview.get("header"), preview.get("body"), preview.get("footer")]
+    lines += [f"[{i}] {c['body']}" for i, c in enumerate(preview.get("cards") or [], start=1)]
+    return "\n".join(x for x in lines if x)
 
 
 # --------------------------------------------------------------------------- storage
@@ -257,11 +435,45 @@ _COLUMNS = ("id", "channel_id", "name", "language", "category", "meta_category",
             "rejected_reason", "quality_score", "version", "content_hash", "approved_hash",
             "approved_by", "approved_at", "submitted_at", "last_synced_at", "created_at",
             "updated_at")
-_SELECT = "select " + ", ".join(_COLUMNS) + " from public.whatsapp_templates"
+_ALL_COLUMNS = _COLUMNS + MEDIA_COLUMNS
+_BASE_SELECT = "select " + ", ".join(_COLUMNS) + " from public.whatsapp_templates"
+_MEDIA_SELECT = "select " + ", ".join(_ALL_COLUMNS) + " from public.whatsapp_templates"
+_MEDIA_PROBE_SQL = ("select count(*) from information_schema.columns where table_schema = 'public' "
+                    "and table_name = 'whatsapp_templates' and column_name = any(%s)")
+_MEDIA_RECHECK_SECONDS = 60
+_media_seen: dict[str, Any] = {"present": False, "checked_at": None}
+_media_lock = threading.Lock()
+
+
+def media_available(cursor: Any) -> bool:
+    """Is migration 0074 applied? Probed at most once a minute per process (as 0065's marks
+    table is), so the app works before and after the migration without a restart. While it is
+    absent nothing here reads or writes a media column and the editor hides Image and Carousel."""
+    now = time.monotonic()
+    with _media_lock:
+        checked = _media_seen["checked_at"]
+        if checked is not None and now - checked < _MEDIA_RECHECK_SECONDS:
+            return bool(_media_seen["present"])
+    cursor.execute(_MEDIA_PROBE_SQL, (list(MEDIA_COLUMNS),))
+    present = cursor.fetchone()[0] == len(MEDIA_COLUMNS)
+    with _media_lock:
+        _media_seen.update(present=present, checked_at=now)
+    return present
+
+
+def reset_media_probe() -> None:
+    """Forget the cached probe (tests, and an operator who just applied 0074)."""
+    with _media_lock:
+        _media_seen.update(present=False, checked_at=None)
+
+
+def _select(cursor: Any) -> str:
+    return _MEDIA_SELECT if media_available(cursor) else _BASE_SELECT
 
 
 def _row(values: Any) -> dict[str, Any] | None:
-    return dict(zip(_COLUMNS, values, strict=True)) if values else None
+    # The row is as wide as the SELECT that produced it (base, or base + media columns).
+    return dict(zip(_ALL_COLUMNS, values, strict=False)) if values else None
 
 
 def _schema_missing(error: Exception) -> bool:
@@ -292,10 +504,34 @@ def channels(settings: Settings, tenant_id: str) -> list[dict[str, Any]]:
                           "credentials_ref"), r, strict=True)) for r in cursor.fetchall()]
 
 
+def media_options(settings: Settings, tenant_id: str) -> dict[str, Any]:
+    """What the template editor may offer: whether migration 0074 is applied (else Image and
+    Carousel stay hidden) and the catalogue products that have a photo (for carousel cards)."""
+    try:
+        with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+            available = media_available(cursor)
+    except Exception:  # noqa: BLE001 - the editor simply behaves as before
+        return {"available": False, "products": []}
+    products: list[dict[str, str]] = []
+    if available:
+        from saas.tenant_admin import tenant_admin  # noqa: PLC0415
+
+        try:
+            with tenant_admin(tenant_id, settings.app_database_url) as admin:
+                for p in admin.list_catalogue() or []:
+                    image = product_images.product_image_url(p)
+                    if image and p.get("is_active") is not False:
+                        products.append({"id": str(p["id"]), "name": str(p.get("name") or ""),
+                                         "image_url": image})
+        except Exception:  # noqa: BLE001
+            products = []
+    return {"available": available, "products": products}
+
+
 def list_templates(settings: Settings, tenant_id: str) -> dict[str, Any]:
     try:
         with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
-            cursor.execute(_SELECT + " where tenant_id = app.current_tenant_id() "
+            cursor.execute(_select(cursor) + " where tenant_id = app.current_tenant_id() "
                            "and status <> 'archived_local' order by updated_at desc")
             rows = [_row(r) for r in cursor.fetchall()]
     except Exception as error:  # noqa: BLE001
@@ -307,7 +543,7 @@ def list_templates(settings: Settings, tenant_id: str) -> dict[str, Any]:
 
 def get_template(settings: Settings, tenant_id: str, template_id: str) -> dict[str, Any]:
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
-        cursor.execute(_SELECT + " where id = %s and tenant_id = app.current_tenant_id()",
+        cursor.execute(_select(cursor) + " where id = %s and tenant_id = app.current_tenant_id()",
                        (template_id,))
         row = _row(cursor.fetchone())
         if row is None:
@@ -340,15 +576,96 @@ def _form_fields(form: dict[str, Any]) -> dict[str, Any]:
             "example": str(examples[index] if index < len(examples) else "").strip()[:200],
             "description": str(descriptions[index] if index < len(descriptions) else "").strip()[:200],
         })
+    header_fmt = (text("header_format", 10) or "").upper()
+    if header_fmt not in HEADER_FORMATS:
+        header_fmt = ""
+    template_type = (text("template_type", 20) or "standard").lower()
+    media = {
+        "header_format": header_fmt or None,
+        "header_image_url": text("header_image_url", 2000),
+        "template_type": template_type if template_type in TEMPLATE_TYPES else "standard",
+        "cards": _form_cards(form) if template_type == "carousel" else [],
+    }
+    if header_fmt != "IMAGE":
+        media["header_image_url"] = None
     return {
+        **media,
         "name": (text("name", 512) or "").lower(),
         "language": text("language", 8) or "en",
         "category": (text("category", 20) or "").upper(),
-        "header_text": text("header_text", 200),
+        "header_text": (None if header_fmt in ("NONE", "IMAGE") or template_type == "carousel"
+                        else text("header_text", 200)),
         "body_text": text("body_text", 2000) or "",
         "footer_text": text("footer_text", 200),
         "variables": variables,
     }
+
+
+def _form_cards(form: dict[str, Any]) -> list[dict[str, Any]]:
+    """Carousel cards from parallel form lists (card_image, card_body, card_product, card_button_kind,
+    card_button_text, card_button_url and the card_button2_* second slot). A fully blank row is skipped."""
+    def column(key: str) -> list[str]:
+        raw = form.get(key) or []
+        return [str(x or "").strip() for x in (raw if isinstance(raw, list) else [raw])]
+
+    images, bodies, products = column("card_image"), column("card_body"), column("card_product")
+    slots = [(column("card_button_kind"), column("card_button_text"), column("card_button_url")),
+             (column("card_button2_kind"), column("card_button2_text"), column("card_button2_url"))]
+
+    def at(items: list[str], i: int) -> str:
+        return items[i] if i < len(items) else ""
+
+    cards: list[dict[str, Any]] = []
+    for i in range(max(len(images), len(bodies), len(products))):
+        if not (at(images, i) or at(bodies, i) or at(products, i)):
+            continue
+        card: dict[str, Any] = {"image_url": at(images, i)[:2000], "body_text": at(bodies, i)[:400]}
+        if at(products, i):
+            card["product_id"] = at(products, i)[:64]
+        buttons: list[dict[str, Any]] = []
+        for kinds, texts, urls in slots:  # up to two buttons per card
+            kind, text_, url = at(kinds, i), at(texts, i), at(urls, i)
+            if kind == "url" and (text_ or url):
+                buttons.append({"type": "URL", "text": text_[:40], "url": url[:2000]})
+            elif kind in CARD_BUTTON_KINDS:
+                buttons.append({"type": "QUICK_REPLY", "kind": kind,
+                                "text": (text_ or CARD_BUTTON_KINDS[kind])[:40]})
+        card["buttons"] = buttons
+        cards.append(card)
+    return cards
+
+
+def cards_from_products(settings: Settings, tenant_id: str, product_ids: list[str],
+                        kind: str = "order") -> list[dict[str, Any]]:
+    """Carousel cards prefilled from catalogue products: the photo, the name and price, and a
+    quick-reply "Order now" / "Ask about this" button that opens that product. Products without
+    a sendable photo are refused (a card needs an image). Tenant-scoped through the catalogue."""
+    from saas.tenant_admin import tenant_admin  # noqa: PLC0415
+
+    if kind not in ("order", "ask"):
+        raise ServiceError("Choose Order now or Ask about this.", 400)
+    wanted = [str(p) for p in dict.fromkeys(product_ids)]
+    with tenant_admin(tenant_id, settings.app_database_url) as admin:
+        catalogue = {str(p["id"]): p for p in admin.list_catalogue() or []
+                     if p.get("is_active") is not False}
+    cards = []
+    for pid in wanted:
+        product = catalogue.get(pid)
+        if product is None:
+            raise ServiceError("One of the chosen products is not in your catalogue.", 400)
+        image = product_images.product_image_url(product)
+        if image is None:
+            raise ServiceError(f"{product.get('name')} has no photo yet. Add an image link to it "
+                               "in the catalogue first.", 400)
+        prices = [Decimal(str(x["price"])) for x in product.get("variants") or []
+                  if x.get("is_active") is not False and x.get("price") is not None]
+        line = str(product.get("name") or "")[:100]
+        if prices:
+            line += f" - from {min(prices):,.2f}" if len(set(prices)) > 1 else f" - {prices[0]:,.2f}"
+        cards.append({"image_url": image, "body_text": line[:MAX_CARD_BODY], "product_id": pid,
+                      "buttons": [{"type": "QUICK_REPLY", "kind": kind,
+                                   "text": CARD_BUTTON_KINDS[kind]}]})
+    return cards
 
 
 def _check_shape(fields: dict[str, Any]) -> None:
@@ -357,18 +674,31 @@ def _check_shape(fields: dict[str, Any]) -> None:
     hard = [e for e in v.errors if "example value" not in e]  # drafts may lack examples
     length_or_name = [e for e in hard if "characters" in e or "Name" in e or "category" in e
                       or "language" in e.lower() or "body is required" in e]
+    if fields.get("template_type") == "carousel" and fields.get("category") != "MARKETING":
+        length_or_name.append("A carousel can only be a Marketing template.")
     if length_or_name:
         raise ServiceError(" ".join(length_or_name), 400)
+
+
+def _uses_media(fields: dict[str, Any]) -> bool:
+    return (fields.get("header_format") == "IMAGE" or fields.get("template_type") == "carousel")
 
 
 def save_draft(settings: Settings, tenant_id: str, user_id: str, form: dict[str, Any],
                template_id: str | None = None) -> str:
     fields = _form_fields(form)
+    if form.get("product_ids") and fields["template_type"] == "carousel" and not fields["cards"]:
+        fields["cards"] = cards_from_products(settings, tenant_id, list(form["product_ids"]),
+                                              str(form.get("card_kind") or "order"))
     channel_id = str(form.get("channel_id") or "")
     own = {str(c["id"]): c for c in channels(settings, tenant_id)}
     if template_id is None and channel_id not in own:
         raise ServiceError("Choose one of your WhatsApp numbers.", 400)
     _check_shape(fields)
+    if _uses_media(fields):
+        with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+            if not media_available(cursor):
+                raise ServiceError("Image and carousel templates are not available yet.", 409)
     try:
         return _save_draft(settings, tenant_id, user_id, fields, channel_id, template_id)
     except Exception as error:
@@ -392,9 +722,11 @@ def _save_draft(settings: Settings, tenant_id: str, user_id: str, fields: dict[s
                  Jsonb(fields["variables"]), content_hash(fields), user_id),
             )
             new_id = str(cursor.fetchone()[0])
+            if media_available(cursor):
+                _write_media(cursor, new_id, fields, reset_handles=True)
             _event(cursor, new_id, "created", to_status="draft", actor=user_id)
             return new_id
-        cursor.execute(_SELECT + " where id = %s and tenant_id = app.current_tenant_id() for update",
+        cursor.execute(_select(cursor) + " where id = %s and tenant_id = app.current_tenant_id() for update",
                        (template_id,))
         current = _row(cursor.fetchone())
         if current is None:
@@ -416,9 +748,29 @@ def _save_draft(settings: Settings, tenant_id: str, user_id: str, fields: dict[s
              fields["body_text"], fields["footer_text"], Jsonb(fields["variables"]),
              content_hash(fields), template_id),
         )
+        if media_available(cursor):
+            _write_media(cursor, template_id, fields, reset_handles=_media_changed(current, fields))
         _event(cursor, template_id, "edited", from_status=current["status"], to_status="draft",
                actor=user_id)
         return template_id
+
+
+def _media_changed(current: dict[str, Any], fields: dict[str, Any]) -> bool:
+    """Did the pictures change? Then the handles Meta gave for the old ones are void."""
+    return (current.get("header_image_url") != fields.get("header_image_url")
+            or [c.get("image_url") for c in cards_of(current)]
+            != [c.get("image_url") for c in cards_of(fields)])
+
+
+def _write_media(cursor: Any, template_id: str, fields: dict[str, Any], *, reset_handles: bool) -> None:
+    cards = fields.get("cards") or []
+    cursor.execute(
+        "update public.whatsapp_templates set header_format = %s, header_image_url = %s, "
+        "template_type = %s, cards = %s"
+        + (", header_image_handle = null" if reset_handles else "")
+        + " where id = %s and tenant_id = app.current_tenant_id()",
+        (fields.get("header_format"), fields.get("header_image_url"),
+         fields.get("template_type") or "standard", Jsonb(cards), template_id))
 
 
 def _unique_violation(error: Exception) -> bool:
@@ -427,7 +779,7 @@ def _unique_violation(error: Exception) -> bool:
 
 def validate_template(settings: Settings, tenant_id: str, user_id: str, template_id: str) -> Validation:
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
-        cursor.execute(_SELECT + " where id = %s and tenant_id = app.current_tenant_id() for update",
+        cursor.execute(_select(cursor) + " where id = %s and tenant_id = app.current_tenant_id() for update",
                        (template_id,))
         t = _row(cursor.fetchone())
         if t is None:
@@ -444,7 +796,7 @@ def validate_template(settings: Settings, tenant_id: str, user_id: str, template
 def owner_approve(settings: Settings, tenant_id: str, user_id: str, template_id: str) -> None:
     """OWNER only (route-enforced). Pins the exact content that was approved."""
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
-        cursor.execute(_SELECT + " where id = %s and tenant_id = app.current_tenant_id() for update",
+        cursor.execute(_select(cursor) + " where id = %s and tenant_id = app.current_tenant_id() for update",
                        (template_id,))
         t = _row(cursor.fetchone())
         if t is None:
@@ -477,7 +829,7 @@ def _channel(settings: Settings, tenant_id: str, channel_id: str) -> dict[str, A
 def submit(settings: Settings, tenant_id: str, user_id: str, template_id: str) -> dict[str, Any]:
     """Submit an owner-approved template to Meta under the tenant's own account."""
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
-        cursor.execute(_SELECT + " where id = %s and tenant_id = app.current_tenant_id() for update",
+        cursor.execute(_select(cursor) + " where id = %s and tenant_id = app.current_tenant_id() for update",
                        (template_id,))
         t = _row(cursor.fetchone())
         if t is None:
@@ -503,6 +855,15 @@ def submit(settings: Settings, tenant_id: str, user_id: str, template_id: str) -
         _rollback_claim(settings, tenant_id, user_id, template_id, reason)
         raise
     try:
+        if _uses_media(t):
+            t = _upload_media(settings, tenant_id, template_id, t, token)
+    except meta_graph.MetaGraphError as error:
+        return _submission_failed(settings, tenant_id, user_id, template_id, error)
+    except ServiceError as error:
+        # Nothing was submitted (the picture could not be fetched or is not valid).
+        _rollback_claim(settings, tenant_id, user_id, template_id, error.message)
+        raise
+    try:
         if t["meta_template_id"]:  # revision of a rejected/paused/approved template
             result = meta_graph.edit_template(version, token, t["meta_template_id"], {
                 k: v for k, v in meta_payload(t).items() if k in ("category", "components")})
@@ -516,6 +877,34 @@ def submit(settings: Settings, tenant_id: str, user_id: str, template_id: str) -
         unknown = meta_graph.MetaGraphError(f"Unexpected {type(error).__name__}", 502, ambiguous=True)
         return _submission_failed(settings, tenant_id, user_id, template_id, unknown)
     return _submission_succeeded(settings, tenant_id, user_id, template_id, result)
+
+
+def _upload_media(settings: Settings, tenant_id: str, template_id: str, t: dict[str, Any],
+                  token: str) -> dict[str, Any]:
+    """Upload the header / card example images to Meta (Resumable Upload API) and keep the
+    handles. The images are the owner-approved links (their hash is pinned); the handles are
+    Meta's receipt for them and are not part of the content hash."""
+    cfg = meta_graph.config()
+    if not cfg.app_id:
+        raise ServiceError("Image templates are not configured on this server (no Meta app id).", 503)
+    version = settings.whatsapp_graph_api_version
+
+    def handle_for(url: Any, label: str) -> str:
+        data, mime = product_images.fetch_image(str(url or ""))
+        return meta_graph.upload_header_image(version, token, cfg.app_id, data, mime, label)
+
+    t = dict(t)
+    if header_format(t) == "IMAGE":
+        t["header_image_handle"] = handle_for(t.get("header_image_url"), "header")
+    if is_carousel(t):
+        t["cards"] = [{**c, "image_handle": handle_for(c.get("image_url"), f"card_{i}")}
+                      for i, c in enumerate(cards_of(t), start=1)]
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        cursor.execute(
+            "update public.whatsapp_templates set header_image_handle = %s, cards = %s "
+            "where id = %s and tenant_id = app.current_tenant_id()",
+            (t.get("header_image_handle"), Jsonb(cards_of(t) if is_carousel(t) else []), template_id))
+    return t
 
 
 def _rollback_claim(settings: Settings, tenant_id: str, user_id: str, template_id: str,
@@ -667,7 +1056,7 @@ def refresh_status(settings: Settings, tenant_id: str, user_id: str, template_id
 def revise(settings: Settings, tenant_id: str, user_id: str, template_id: str) -> None:
     """Rejected / paused / approved -> a new draft version (history kept; Meta id kept for edit)."""
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
-        cursor.execute(_SELECT + " where id = %s and tenant_id = app.current_tenant_id() for update",
+        cursor.execute(_select(cursor) + " where id = %s and tenant_id = app.current_tenant_id() for update",
                        (template_id,))
         t = _row(cursor.fetchone())
         if t is None:
@@ -893,8 +1282,7 @@ def send_blocker(template: dict[str, Any], *, conversation_channel_id: str,
 
 
 def send_values(template: dict[str, Any], form: dict[str, Any]) -> dict[str, str]:
-    names = list(dict.fromkeys(placeholders(template.get("header_text"))
-                               + placeholders(template["body_text"])))
+    names = all_placeholders(template)
     values = {}
     for name in names:
         value = str(form.get(f"var_{name}") or "").strip()
@@ -913,7 +1301,7 @@ def record_template_send(settings: Settings, *, tenant_id: str, channel_id: str,
     from . import customers  # noqa: PLC0415
 
     preview = render_preview(template, values)
-    text = "\n".join(p for p in (preview["header"], preview["body"], preview["footer"]) if p)
+    text = plain_text(preview)
     return customers.add_staff_reply(
         settings, tenant_id=tenant_id, channel_id=channel_id, conversation_id=conversation_id,
         actor_user_id=actor_user_id, body_text=text, message_type="template",
