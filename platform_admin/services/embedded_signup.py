@@ -326,14 +326,24 @@ def _complete_claimed(settings: Settings, tenant_id: str, user_id: str,
     version = settings.whatsapp_graph_api_version
     # 0. T1049: the plan's WhatsApp-number limit, BEFORE any Meta call so nothing is half-connected.
     #    When the session does not name the number yet it is checked again once Meta shows it.
-    #    A session that does not name the number yet cannot be matched to an existing channel
-    #    without asking Meta, so it is checked as "adding a number" up front, unless the tenant
-    #    already has a channel on this WABA (a reconnect of its own account).
+    #    A session that does not name the number yet is checked as "adding a number" up front. At or
+    #    over the limit it may only go on when it is a locally provable reconnect: the tenant has
+    #    exactly one WhatsApp channel on this WABA and that channel's phone_number_id is stored.
+    #    Meta must then name that same number, otherwise the session is refused (no registration,
+    #    no channel write).
     number_named = session["phone_number_id"] is not None
+    reconnect_of: str | None = None
+    refusal: ServiceError | None = None
     if number_named:
         _check_number_limit(settings, tenant_id, session["phone_number_id"])
-    elif not _tenant_has_waba(settings, tenant_id, session["waba_id"]):
-        _check_number_limit(settings, tenant_id, None)
+    else:
+        try:
+            _check_number_limit(settings, tenant_id, None)
+        except ServiceError as error:
+            reconnect_of = _sole_waba_number(settings, tenant_id, session["waba_id"])
+            if reconnect_of is None:
+                raise
+            refusal = error
     # 1. Code -> business token (5-minute TTL; single use).
     try:
         exchanged = meta_graph.exchange_code(version, meta_graph.config(), code)
@@ -370,6 +380,8 @@ def _complete_claimed(settings: Settings, tenant_id: str, user_id: str,
             return {**_fail(settings, tenant_id, session_id, "verify:bad_number",
                             "Meta returned a phone number Samma could not read. Start again."),
                     "session_id": session_id}
+        if refusal is not None and session["phone_number_id"] != reconnect_of:
+            raise refusal  # over the limit and not the number the tenant already has
         with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
             cursor.execute("update public.whatsapp_signup_sessions set phone_number_id = %s "
                            "where id = %s and tenant_id = app.current_tenant_id()",
@@ -415,18 +427,22 @@ def _complete_claimed(settings: Settings, tenant_id: str, user_id: str,
             "session_id": session_id}
 
 
-def _tenant_has_waba(settings: Settings, tenant_id: str, waba_id: str | None) -> bool:
-    """True when the tenant already has a channel on this WABA. Fails to False on any read error
-    (the limit check itself fails open)."""
+def _sole_waba_number(settings: Settings, tenant_id: str, waba_id: str | None) -> str | None:
+    """The stored phone_number_id when the tenant has exactly one WhatsApp channel on this WABA
+    and that id is known; otherwise None (nothing can be proven locally, or on any read error)."""
     if not waba_id:
-        return False
+        return None
     try:
         with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
-            cursor.execute("select 1 from public.tenant_channels where tenant_id = "
-                           "app.current_tenant_id() and waba_id = %s limit 1", (str(waba_id),))
-            return cursor.fetchone() is not None
+            cursor.execute("select phone_number_id from public.tenant_channels where tenant_id = "
+                           "app.current_tenant_id() and channel_type = 'whatsapp' and waba_id = %s "
+                           "limit 2", (str(waba_id),))
+            rows = cursor.fetchall()
     except Exception:  # noqa: BLE001
-        return False
+        return None
+    if len(rows) != 1 or not rows[0][0]:
+        return None
+    return str(rows[0][0])
 
 
 def _check_number_limit(settings: Settings, tenant_id: str, phone_number_id: str | None) -> None:

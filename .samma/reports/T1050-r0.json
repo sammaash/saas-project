@@ -1,0 +1,19 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1050",
+  "revision": 0,
+  "status": "completed",
+  "summary": "In embedded_signup._complete_claimed, an unnamed session (no phone_number_id) is now checked as 'adding a number' before any Meta call, with no WABA exemption. If the tenant is at or over its limit, the session only continues when it is a locally provable reconnect: the tenant has exactly one WhatsApp channel on that WABA and its stored phone_number_id is known (new helper _sole_waba_number, tenant-scoped). Otherwise it is refused with the existing plan-limit message and no Meta call. When Meta then names the number, a number other than the stored one is refused before the signup-session update, register_phone, subscribe_app or any tenant_channels write.\n\nThe old _tenant_has_waba exemption is removed. Under-limit tenants, PLAN_ENFORCEMENT off, fail-open behaviour and channels.connect_channel are unchanged. docs/PLAN_TIERS.md states the unnamed-session rule. No migration.",
+  "changes": [
+    "platform_admin/services/embedded_signup.py",
+    "docs/PLAN_TIERS.md",
+    "tests/test_signup_unnamed_limit_t1050.py"
+  ],
+  "tests": [
+    {"command": "python3 -m pytest -q tests/test_signup_unnamed_limit_t1050.py", "passed": true, "summary": "7 passed", "output_tail": ".......  [100%]\n7 passed"},
+    {"command": "python3 -m pytest -q tests/test_plan_followups_t1049.py", "passed": false, "summary": "Not runnable in this session: collection error (flask not installed, no Postgres available). Existing DB-backed tests were NOT run here; CI (isolation-tests, ui-screenshots) must confirm.", "output_tail": "ModuleNotFoundError: No module named 'flask'\n1 error in 0.23s"}
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "The existing DB-backed test test_embedded_signup_for_an_unnamed_number_is_refused_before_any_meta_call could not be run locally; by inspection it still holds (refused before Meta unless a sole channel with a stored id exists on WABA w1). The new tests stub the limit check and the local lookup, so the SQL of _sole_waba_number is only checked for tenant scoping, not executed against Postgres. Nothing in the 'deleted' status exists in tenant_channels (statuses: pending, active, disabled), so all existing channels on the WABA are counted for the reconnect proof. No migration; 0072 untouched."
+}
