@@ -44,7 +44,11 @@
     {% for s in audience.samples %}
     <div class="wa-preview" style="margin-bottom:.6rem">
       <small class="muted">To {{ s.to }}</small><br>
-      {% if s.error %}<span class="muted">{{ s.error }}</span>{% else %}<span class="wa-body">{{ s.text }}</span>{% endif %}
+      {% if s.error %}<span class="muted">{{ s.error }}</span>{% else %}
+      {% if s.image_url %}<img src="{{ s.image_url }}" alt="Header image" loading="lazy" referrerpolicy="no-referrer" style="display:block;max-width:100%;border-radius:6px;margin-bottom:6px">{% endif %}
+      <span class="wa-body">{{ s.text }}</span>
+      {% if s.cards %}<div style="display:flex;gap:8px;overflow-x:auto;margin-top:6px">{% for c in s.cards %}<div style="min-width:140px;max-width:170px;border:1px solid #ddd;border-radius:8px;padding:6px">{% if c.image_url %}<img src="{{ c.image_url }}" alt="Card {{ loop.index }}" loading="lazy" referrerpolicy="no-referrer" style="display:block;width:100%;border-radius:6px">{% endif %}<div>{{ c.body }}</div>{% for b in c.buttons %}<div class="muted" style="text-align:center">{{ b }}</div>{% endfor %}</div>{% endfor %}</div>{% endif %}
+      {% endif %}
     </div>
     {% endfor %}
     {% endif %}

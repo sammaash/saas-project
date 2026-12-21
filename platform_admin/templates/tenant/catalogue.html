@@ -10,6 +10,7 @@
 {% for product in products %}
 <div class="card">
   <h2>{{ product.name }} {% if not product.is_active %}<span class="badge">inactive</span>{% endif %}</h2>
+  {% if product.attributes and product.attributes.image_url and product.attributes.image_url.startswith('https://') %}<p><img src="{{ product.attributes.image_url }}" alt="{{ product.name }}" width="72" height="72" loading="lazy" referrerpolicy="no-referrer" style="object-fit:cover;border-radius:8px"></p>{% endif %}
   {% if product.description %}<p>{{ product.description }}</p>{% endif %}
   {% if product.category %}<p class="muted">{{ product.category }}</p>{% endif %}
   <table>

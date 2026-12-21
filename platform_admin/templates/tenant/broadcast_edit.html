@@ -1,6 +1,7 @@
 {% extends "tenant/base.html" %}
 {% block title %}{{ 'Edit broadcast' if broadcast.id else 'New broadcast' }}{% endblock %}
 {% block content %}
+{% from "tenant/_template_preview.html" import template_preview %}
 <h1>{{ 'Edit broadcast' if broadcast.id else 'New broadcast' }}</h1>
 {% if not templates %}
 <div class="card">
@@ -46,6 +47,14 @@
         <input name="fallback_{{ v }}" maxlength="60" placeholder="there" value="{{ form.get('fallback_' ~ v) or spec.get('fallback') or '' }}">
       </fieldset>
       {% endfor %}
+      {% if preview.header_image_url %}
+      <fieldset>
+        <legend>Header image</legend>
+        <label>Picture for this broadcast <span class="muted">(an https link, for example a product photo; leave empty to use the template's example image)</span>
+          <input name="header_image_url" type="url" maxlength="2000" placeholder="{{ preview.header_image_url }}" value="{{ form.get('header_image_url') or (saved.get('__header_image_url') or {}).get('value') or '' }}">
+        </label>
+      </fieldset>
+      {% endif %}
       <h2>3. Who receives it</h2>
       <p class="muted">Everyone who opted in to {{ 'marketing' if (chosen.meta_category or chosen.category) == 'MARKETING' else 'updates' }}
       on this WhatsApp number and has not opted out. You can narrow it down:</p>
@@ -59,11 +68,7 @@
     </div>
     <div class="card">
       <h2>Template</h2>
-      <div class="wa-preview">
-        {% if preview.header %}<strong>{{ preview.header }}</strong><br>{% endif %}
-        <span class="wa-body">{{ preview.body }}</span>
-        {% if preview.footer %}<br><small class="muted">{{ preview.footer }}</small>{% endif %}
-      </div>
+      {{ template_preview(preview, form.get('header_image_url') or (saved.get('__header_image_url') or {}).get('value')) }}
       <p class="muted">Variables show Meta's example values here.</p>
     </div>
   </div>

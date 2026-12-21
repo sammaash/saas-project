@@ -1,0 +1,66 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1054",
+ "revision": 0,
+ "status": "completed",
+ "summary": "Part A: products can carry a photo. The catalogue editor (admin) has an Image field (https only, no credentials, max 2000 chars) stored in attributes.image_url with a thumbnail; the tenant dashboard Catalogue shows the thumbnail read-only (that page has no editor). With configuration.menu.product_photos on (Menu Builder checkbox 'Show product photos', missing = off) the single-option menu view and a product with no options are sent as a button message with an IMAGE header; lists stay text. If Meta definitely refuses the picture the same turn re-sends the same buttons without it (then text) and logs only the image host; ambiguous outcomes are never resent. The AI sends the picture with its reply as the caption only when the setting is on, the reply is the model's own plain answer, the grounding guard did not object, and exactly one product named in the reply was returned by get_catalogue in this turn and has a sendable image. The simulator shows the image header.\n\nPart B: migration 0074 (written, NOT applied) adds header_format, header_image_url, header_image_handle, template_type, cards to whatsapp_templates. Templates now support Header None/Text/Image and a MARKETING-only Carousel (2-10 cards, image + text <=160 + up to 2 quick-reply/URL buttons; cards can be built from catalogue products). On submit the example images are fetched (SSRF-guarded), uploaded with the Resumable Upload API using the channel token, and the header_handle is sent; sending takes an image link per send (default = example image). Quick-reply buttons carry p1.<order|ask|book>.<product id>; taps open the product (or start a quotation request when quotations are on and the product has one orderable option), start the booking flow, and unknown/stale payloads get the main menu. Broadcasts accept approved image/carousel templates with a per-broadcast header image; the preview shows image and cards. Consent, sender and plan limits are untouched.\n\nThe app detects 0074 like 0065 (cached probe): while absent every query keeps the old column list, the editor hides Image/Carousel and saving media says 'not available yet'. Existing template content hashes are unchanged.",
+ "changes": [
+  "db/migrations/0074_template_media.sql",
+  "platform_admin/services/product_images.py",
+  "platform_admin/services/ai_photos.py",
+  "platform_admin/services/menu.py",
+  "platform_admin/services/menu_simulator.py",
+  "platform_admin/services/whatsapp.py",
+  "platform_admin/services/meta_graph.py",
+  "platform_admin/services/message_templates.py",
+  "platform_admin/services/broadcasts.py",
+  "platform_admin/services/catalogue.py",
+  "platform_admin/services/bot_config.py",
+  "platform_admin/services/automations.py",
+  "platform_admin/services/booking_staff_alerts.py",
+  "platform_admin/services/starter_templates.py",
+  "platform_admin/routes/__init__.py",
+  "platform_admin/routes/tenant_dashboard.py",
+  "platform_admin/templates/tenant_catalogue.html",
+  "platform_admin/templates/tenant/catalogue.html",
+  "platform_admin/templates/tenant_studio.html",
+  "platform_admin/templates/menu_simulator.html",
+  "platform_admin/templates/tenant/_template_preview.html",
+  "platform_admin/templates/tenant/template_edit.html",
+  "platform_admin/templates/tenant/template_detail.html",
+  "platform_admin/templates/tenant/broadcast_edit.html",
+  "platform_admin/templates/tenant/broadcast_detail.html",
+  "docs/WHATSAPP_MENU.md",
+  "docs/MESSAGE_TEMPLATES_MEDIA.md",
+  "tests/test_t1054_photos_templates.py",
+  "tests/test_t1054_catalogue_image.py",
+  "tests/test_migration_0074_path.py",
+  "tests/test_message_templates.py",
+  "tests/test_broadcasts.py",
+  "tests/test_whatsapp_menu.py",
+  "tests/test_migration_numbering.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m pytest tests/test_t1054_photos_templates.py tests/test_t1054_catalogue_image.py tests/test_message_templates.py tests/test_broadcasts.py tests/test_whatsapp_menu.py tests/test_menu_simulator.py tests/test_menu_db.py tests/test_migration_numbering.py tests/test_catalogue_workspace.py tests/test_starter_templates.py tests/test_automations.py tests/test_booking_staff_alerts.py tests/test_booking_flow_webhook.py (disposable local PostgreSQL 16, all migrations incl. 0074 applied)",
+   "passed": false,
+   "summary": "482 passed, 1 failed: tests/test_starter_templates.py::AutoAssignTests::test_a_number_that_is_not_active_yet_is_not_assigned_and_the_webhook_still_succeeds. It fails identically on the untouched base commit in this sandbox (checked with git stash -u); not caused by T1054.",
+   "output_tail": "FAILED tests/test_starter_templates.py::AutoAssignTests::test_a_number_that_is_not_active_yet_is_not_assigned_and_the_webhook_still_succeeds\n1 failed, 482 passed, 59 subtests passed in 56.27s"
+  },
+  {
+   "command": "python -m pytest tests/test_migration_0074_path.py -k Pg16 (real runner, non-superuser Supabase-role emulation, PG16, run as a non-root user)",
+   "passed": true,
+   "summary": "7 passed (PG17/18 binaries are not installed here; they are skipped locally and run in CI)",
+   "output_tail": "7 passed, 14 deselected"
+  },
+  {
+   "command": "python -m pytest tests -k 'not migration_00 and not pg1 and not pg_role' (full suite minus the cluster-based path tests)",
+   "passed": false,
+   "summary": "Run before the last test additions: 9 failures (test_booking_staff_alerts [flaky, passes alone], test_saas_hardening x1, test_saas_isolation x2, test_saas_migration_runner x4, test_starter_templates x1). The 8 deterministic ones fail identically on the untouched base commit in this sandbox (same 10 failures with and without my changes on those files); they look environmental (local DB/roles, running as a non-root user). The 0038/0064-style cluster tests could not be run as root and were not run (except 0074).",
+   "output_tail": "see summary"
+  }
+ ],
+ "findings_addressed": [],
+ "blocked_reason": "",
+ "notes": "1) NOT VERIFIED AGAINST META: developers.facebook.com is not reachable from this session, so the carousel template creation shape, the carousel send components and the Resumable Upload API steps were written from knowledge of the docs and are marked UNVERIFIED in code comments and docs/MESSAGE_TEMPLATES_MEDIA.md. An owner must check them against Meta's media-card-carousel-templates pages before the first real submission. The product-photo image header on interactive button messages is the established Cloud API shape.\n2) Migration 0074 is written, never applied to any real database (only to a disposable local test database). It follows 0073 (T1053): tests/test_migration_numbering.py now lists 73 in RESERVED_UNUSED so CI passes meanwhile; remove that entry when 0073 lands (the test will tell you).\n3) No file storage exists in the repo, so there is no 'Upload image': tenants paste an https link. The tenant dashboard Catalogue is read-only today, so the Image field is in the admin catalogue editor; the tenant page shows thumbnails.\n4) A product with several options is still a list message (WhatsApp lists cannot carry images); the photo appears on the single-option / no-option button views, as specified. 'Fall back to today's text message' is implemented as: same buttons without the picture, then text if those fail.\n5) Image download for Meta's upload is SSRF-guarded (https, public addresses only, no redirects, 5 MB, JPEG/PNG signature) but resolves DNS separately from the connection (small rebinding window). META_APP_ID must be set for image templates to submit.\n6) Playground catalogue cards already showed product images; no playground change was needed. The 'Book' payload starts the booking flow with a synthetic text turn.\n7) The AI photo reads the settings already loaded for the turn (no extra settings read per reply)."
+}

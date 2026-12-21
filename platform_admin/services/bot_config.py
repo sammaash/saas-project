@@ -393,6 +393,11 @@ def _menu_patch(form: SubmittedForm) -> dict[str, Any]:
     if form.submitted("menu_menu_button"):
         patch["menu_button"] = _flag(
             form.value("menu_menu_button"), "Add a Menu button to assistant replies")
+    if form.submitted("menu_product_photos"):
+        # "Show product photos": missing = off. Only a posted 1/true turns it on.
+        raw = form.value("menu_product_photos")
+        patch["product_photos"] = (
+            str(raw).strip().lower() in ("1", "true") if raw is not None else False)
 
     if form.submitted("menu_welcome_message"):
         welcome = v.text(
@@ -793,6 +798,7 @@ def field_values(stored: Mapping[str, Any]) -> dict[str, Any]:
         "menu_first_contact": menu.first_contact,
         "menu_menu_button": menu.menu_button,
         "menu_welcome_message": menu.welcome_message,
+        "menu_product_photos": menu_service.photos_enabled(stored),
         "menu_language": menu.language,
         "menu_options": [
             {

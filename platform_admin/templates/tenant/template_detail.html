@@ -1,6 +1,7 @@
 {% extends "tenant/base.html" %}
 {% block title %}{{ template.name }} - Message templates{% endblock %}
 {% block content %}
+{% from "tenant/_template_preview.html" import template_preview %}
 <h1>{{ template.name }} <span class="muted">v{{ template.version }}</span></h1>
 <p><span class="badge {{ template.status }}">{{ labels.get(template.status, template.status) }}</span></p>
 
@@ -23,11 +24,7 @@
 
 <div class="card">
   <h2>Preview</h2>
-  <div class="wa-preview">
-    {% if preview.header %}<strong>{{ preview.header }}</strong><br>{% endif %}
-    <span class="wa-body">{{ preview.body }}</span>
-    {% if preview.footer %}<br><small class="muted">{{ preview.footer }}</small>{% endif %}
-  </div>
+  {{ template_preview(preview) }}
   <p class="muted">Example values are shown in place of the variables.</p>
 </div>
 

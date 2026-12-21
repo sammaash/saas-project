@@ -12,7 +12,7 @@ from saas.tenant_admin import tenant_admin
 from ..config import Settings
 from .validation import ServiceError, translated
 
-from . import audit, validation as v
+from . import audit, product_images, validation as v
 
 
 def list_catalogue(
@@ -390,6 +390,7 @@ def save_product(
     product_id = v.uuid_value(product_id, "Product")
     basics = _product_basics(form)
     shown = str(form.get("shown") or "") == "1"
+    image_url = product_images.validate_image_url(form.get("image_url")) if "image_url" in form else None
     new_options = _new_option_rows(form)
     with v.translated(), tenant_admin(tenant_id, settings.app_database_url) as ta:
         product = ta.lock_product(product_id)
@@ -415,9 +416,18 @@ def save_product(
         if errors:
             raise v.ServiceError(" ".join(errors))
 
+        wanted = {**basics, "is_active": shown}
+        if "image_url" in form:
+            # Same key the Excel import writes. Only a posted field changes it, and the other
+            # attributes are kept exactly as they are.
+            attributes = dict(product.get("attributes") or {})
+            if image_url is None:
+                attributes.pop("image_url", None)
+            else:
+                attributes["image_url"] = image_url
+            wanted["attributes"] = attributes
         product_changes = {
-            key: value for key, value in {**basics, "is_active": shown}.items()
-            if product.get(key) != value
+            key: value for key, value in wanted.items() if product.get(key) != value
         }
         if product_changes:
             ta.savepoint("cw_product")
@@ -803,6 +813,7 @@ def workspace(
         prices = [x["price"] for x in product["variants"] if x.get("price") is not None]
         product["price_min"] = min(prices) if prices else None
         product["price_max"] = max(prices) if prices else None
+        product["image_url"] = product_images.product_image_url(product)
         product["shown_options"] = sum(1 for x in product["variants"] if x.get("is_active"))
         product["waiting"] = waiting.get(str(product["id"]), 0)
     entries: list[dict[str, Any]] = []

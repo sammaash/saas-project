@@ -399,3 +399,45 @@ With no upcoming booking, **My booking** answers "You have no upcoming bookings.
 exceeds ten rows in total, counting the auto-added **Request a Quotation** row. Configured
 rows always win: if the quotation row would be the eleventh, it is dropped, never a
 configured one. Booking rows that are hidden because bookings are off do not use up a row.
+
+## Product photos (T1054)
+
+Off unless the tenant ticks **Show product photos** in the Menu Builder
+(`configuration.menu.product_photos`, missing = off). With it off every menu renders exactly as before.
+
+* **Where the link lives.** A product's photo is `attributes.image_url`, the key the Excel import
+  already writes. The catalogue editor (admin Catalogue, product "Edit") has an **Image** field with a
+  thumbnail; the tenant dashboard Catalogue page shows the thumbnail read-only. A link must be
+  `https`, carry no credentials, and be at most 2,000 characters (`services/product_images.py`).
+  There is **no file storage** in this repository, so there is no "Upload image": tenants paste a link.
+* **Menu.** When a customer opens ONE product and it has an image, the button reply (the single-option
+  view, and a product with no options) gets an **image header** instead of the text header
+  (`interactive.header = {"type": "image", "image": {"link": ...}}`); the body text and buttons are
+  unchanged. A product with several options is still a list message, and WhatsApp list messages cannot
+  carry an image, so lists stay text.
+* **If Meta refuses the picture** (a definite rejection, a bad link), the same turn sends the same
+  buttons without the image (and text if those fail), and logs the failure with the image's **host
+  only**. An ambiguous outcome (timeout, 5xx) is never retried.
+* **The assistant.** It may send a product photo as an image message with the reply as its caption
+  only when: the setting is on; the reply is the model's own plain answer (not a handover, quotation or
+  blocked text); the grounding guard did not object; and the reply names **exactly one** product that
+  the catalogue tool returned in the same turn and that has a sendable image
+  (`services/ai_photos.py`). Otherwise it sends text, as before. A refused picture falls back to the
+  same text.
+* **Simulator and playground** render the image header (the playground's catalogue cards already
+  showed product images).
+
+### Promotion buttons
+
+A quick-reply button on a promotion or carousel card carries the payload `p1.<verb>.<product id>`
+(`menu.make_promo_payload`). Tapping it:
+
+| Payload | Result |
+|---|---|
+| `p1.ask.<product>` | opens that product in the menu (the view above) |
+| `p1.order.<product>` | starts a quotation request for it when quotations are on and it has one orderable option; otherwise opens the product so the customer picks an option (each option then starts the request) |
+| `p1.book.-` | starts the booking flow when bookings are enabled |
+| anything unknown, malformed, a hidden or deleted product, or bookings off | the main menu (a plain note when the menu itself is off) |
+
+Unlike a menu action id these payloads do not expire; staleness is judged by looking the product up
+again. They are answered even when the main menu is off, so a promotion's button never goes silent.
