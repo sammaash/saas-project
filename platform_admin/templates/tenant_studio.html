@@ -460,6 +460,16 @@
         <label class="check"><input type="checkbox" name="menu_enabled" value="1" {{ 'checked' if fields.menu_enabled else '' }}> Enable WhatsApp Menu</label>
         <p class="muted">When enabled, only the options below are shown, in position order. Disabled options remain
         saved but are neither displayed nor executable.</p>
+        <input type="hidden" name="present_menu_first_contact" value="1">
+        <label class="check"><input type="checkbox" name="menu_first_contact" value="1" {{ 'checked' if fields.menu_first_contact else '' }}> Show the menu on a customer's first message</label>
+        <p class="muted">A customer who has never written to you before is guided by the menu. A greeting alone (hi, hello,
+        habari...) gets the menu straight away; a real question is answered first and the menu follows as a second message.
+        Off by default.</p>
+        <input type="hidden" name="present_menu_menu_button" value="1">
+        <label class="check"><input type="checkbox" name="menu_menu_button" value="1" {{ 'checked' if fields.menu_menu_button else '' }}> Add a Menu button to assistant replies</label>
+        <p class="muted">Every automated assistant text reply carries a "Menu" button that opens the main menu (long replies
+        end with "Reply *Menu* anytime to see options." instead). Customers can also type menu, main menu, options, start,
+        help, msaada or orodha. Off by default.</p>
         <div class="form-grid">
         <label>Welcome message
           <input name="menu_welcome_message" maxlength="300" value="{{ fields.menu_welcome_message or '' }}">

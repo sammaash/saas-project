@@ -668,7 +668,10 @@ def _coordinated(sentence: str, groups: list[tuple[int, int, Any]], index: int) 
 #: A bare hour after at/for/around/from/by ("at 9", "around 3") or "N o'clock": 9:00 or 21:00.
 _BARE_HOUR_RE = re.compile(
     r"\b(?:at|for|around|from|by|about)\s+(1[0-2]|[1-9])\b(?!\s*(?::|\.\d|am|pm|a\.m|p\.m|%|"
-    r"hours?|hrs?|minutes?|mins?|days?|weeks?|people|persons?|guests?|kes|ksh|shillings?))"
+    r"hours?|hrs?|minutes?|mins?|days?|weeks?|people|persons?|guests?|kes|ksh|shillings?)"
+    # T1052: units and counted things ("30% off for 12 months", "from 3 plans") are not clock times.
+    r"|\s*(?:months?|years?|yrs?|mo|plans?|replies|messages?|products?|users?|seats?|"
+    r"specialists?|numbers?|percent)\b)"
     r"|\b(1[0-2]|[1-9])\s*o'?clock\b", re.I)
 
 
