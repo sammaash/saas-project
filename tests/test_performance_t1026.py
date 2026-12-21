@@ -570,8 +570,8 @@ class UnreadPredicateSqlTests(unittest.TestCase):
 
     def test_badge_and_unread_view_use_the_new_predicate(self):
         source = (ROOT / "platform_admin" / "services" / "customers.py").read_text()
-        self.assertIn('unread_exists=_unread_predicate(use_marks)', source)
-        self.assertIn('waiting = _UNREAD_EXISTS_SQL.format(conv="c")', source)
+        self.assertIn('unread_exists=_unread_predicate(use_marks, use_read=use_read)', source)
+        self.assertIn('waiting = _unread_predicate(False, "c", use_read=use_read)', source)
 
 
 class UnreadPredicateDifferentialTests(SaasDatabaseTestCase):

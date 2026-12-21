@@ -41,7 +41,7 @@ from markupsafe import Markup
 from saas import lead_qualification, paging, plans, usage
 from saas import quotations as saas_quotations
 from saas import tenant_membership
-from saas.tenant_context import shared_tenant_scope, tenant_transaction
+from saas.tenant_context import outside_shared_scope, shared_tenant_scope, tenant_transaction
 
 from .. import plan_gate
 from ..authz import (
@@ -687,6 +687,15 @@ def _connection_state(settings) -> dict:
             "wa_link": f"https://wa.me/{digits}" if len(digits) >= 8 else ""}
 
 
+def _newest_live_time(messages: list):
+    """Received time of the newest message shown that is not imported history (None if none)."""
+    for message in reversed(messages):
+        if (message.get("payload") or {}).get("imported_from") == "history":
+            continue
+        return message.get("received_at")
+    return None
+
+
 def _waiting_in(messages: list) -> int:
     """Customer messages after our last outbound one among the loaded messages."""
     count = 0
@@ -827,6 +836,28 @@ def _parse_have(header: str | None) -> dict:
     return have
 
 
+def _mark_opened_chat_read(settings, page_context: dict) -> None:
+    """T1053: the business opened this chat, so store that it is read (shared by the whole team).
+
+    Called only for a chat a user opened (the full page, or the live refresh of the open chat), never
+    for list polling, search, a "load earlier" page or the platform admin pages. It is the write a
+    read-only request makes, so it runs on its own connection AFTER the page's data was read, and only
+    when the shared rule lists the chat as unread (an already-read chat costs nothing). The stored
+    time is the newest live message the page SHOWED, not now(): a message that arrives meanwhile
+    stays unread. A failure never breaks the page: the chat then stays unread until the next open."""
+    up_to = page_context.get("read_up_to")
+    selected = page_context.get("selected")
+    if selected is None or up_to is None or not page_context.get("selected_unread"):
+        return
+    try:
+        with outside_shared_scope():
+            customers_service.mark_conversation_read(
+                settings, g.tenant_id, str(selected["id"]), g.get("tenant_user_id"), up_to)
+        _UNREAD_CACHE.pop(str(g.tenant_id), None)   # the shell badge of the next page is fresh
+    except Exception:  # noqa: BLE001 - read state is a convenience, the chat must still open
+        logging.getLogger("platform_admin.tenant_dashboard").warning("storing the read mark failed")
+
+
 def _render_inbox(selected_id: str | None):
     """The chat workspace. Authorisation (membership) has already run in the route decorator.
 
@@ -838,6 +869,7 @@ def _render_inbox(selected_id: str | None):
     settings = context().settings
     with shared_tenant_scope(g.tenant_id, settings.app_database_url):
         page_context = _inbox_context(settings, selected_id)
+    _mark_opened_chat_read(settings, page_context)
     html, hashes, _ = _render_regions(page_context)
     page_context["regions"] = {name: Markup(html.get(name, "")) for name in INBOX_REGIONS}
     page_context["region_hashes"] = ",".join(f"{name}={value}" for name, value in hashes.items())
@@ -931,9 +963,18 @@ def _inbox_context(settings, selected_id: str | None, *, fragment: bool = False,
     else:
         no_messages = total == 0 and not filtered
     chat = {}
+    read_up_to = None
+    selected_unread = False
     if selected is not None:
-        # Opening a chat marks it read on screen only: no read state is stored anywhere.
+        # Opening a chat clears its dot on screen at once; with migration 0073 the read mark is
+        # also stored (see _mark_opened_chat_read), without it this is the only effect.
         waiting = _waiting_in(messages)
+        if not before:     # a "load earlier" page is not the newest messages: it marks nothing
+            read_up_to = _newest_live_time(messages)
+            if read_up_to is not None and customers_service.read_marks_known():
+                selected_unread = bool(_safe(
+                    "unread state", lambda: customers_service.conversation_is_unread(
+                        settings, g.tenant_id, str(selected_id)), False))
         for thread in threads:
             if thread["id"] == selected["id"]:
                 thread["unread"] = 0
@@ -980,7 +1021,13 @@ def _inbox_context(settings, selected_id: str | None, *, fragment: bool = False,
                                         {"enabled": False, "has_contact": False})
         chat["initials"] = chat_view.initials(chat["name"])
         chat["masked_id"] = identity_service.mask_identifier(wa_id)
-    unread_total = max(0, counts["unread"] - (1 if chat.get("waiting") else 0)) if counts else 0
+    # The count was read before the mark is stored, so the open chat is taken out of it here, on
+    # screen: with 0073 only when the shared rule counted it, without 0073 when it is waiting.
+    if customers_service.read_marks_known():
+        on_screen = 1 if selected_unread else 0
+    else:
+        on_screen = 1 if chat.get("waiting") else 0
+    unread_total = max(0, counts["unread"] - on_screen) if counts else 0
     if counts is not None:
         # The badge in the shell is the same figure (same query, same tenant, same request):
         # reuse it for this request only instead of opening another connection for it.
@@ -1024,6 +1071,9 @@ def _inbox_context(settings, selected_id: str | None, *, fragment: bool = False,
         connection=connection,
         is_owner=_is_owner(),
         unread_total=unread_total,
+        read_marks=customers_service.read_marks_known(),
+        read_up_to=read_up_to,
+        selected_unread=selected_unread,
         empty_filter=chat_view.EMPTY_FILTER_TEXT.get(active),
         lead_state=lead_state,
         temp=temp,
@@ -1116,6 +1166,7 @@ def inbox_fragment(tenant_id):
         return response
     skip = ("log",) if request.args.get("before") else ()  # a paged-back view keeps its own log
     page_context = _inbox_context(settings, selected_id, fragment=True, signature=signature)
+    _mark_opened_chat_read(settings, page_context)  # the open chat shows a newer message: read too
     html, hashes, parts = _render_regions(page_context, skip=skip, redact=True)
     have = _parse_have(request.headers.get("X-Inbox-Have"))
     held = _parse_held(request.headers.get("X-Inbox-Keys"))
@@ -1229,6 +1280,19 @@ def inbox_set_attention(tenant_id, conversation_id):
     return redirect(
         url_for("tenant_dashboard.inbox_conversation", tenant_id=g.tenant_id, conversation_id=conversation_id)
     )
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/inbox/<uuid:conversation_id>/unread")
+@member_required
+def inbox_mark_unread(tenant_id, conversation_id):
+    """"Mark as unread" (T1053): flag a chat to come back to. CSRF-protected POST (the app-wide
+    guard), tenant-scoped, audited. Goes back to the list, NOT to the chat: opening the chat
+    again would read it straight away."""
+    result = customers_service.mark_conversation_unread(
+        context().settings, g.tenant_id, str(conversation_id), g.get("tenant_user_id"))
+    _UNREAD_CACHE.pop(str(g.tenant_id), None)
+    flash("Marked as unread." if result == "changed" else "There is no customer message to mark as unread.")
+    return redirect(url_for("tenant_dashboard.inbox", tenant_id=g.tenant_id))
 
 
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/inbox/<uuid:conversation_id>/reply")
