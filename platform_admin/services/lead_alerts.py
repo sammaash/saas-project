@@ -125,6 +125,7 @@ def send_next(settings: Settings, tenant_id: str, *,
         return Result(None, "idle")
     try:
         if not plans.plan_allows(tenant_id, plans.LEAD_QUALIFICATION, url):
+            _cancel_queued(tenant_id, url, "plan_not_included")
             return Result(None, "idle", "plan")
     except Exception as error:  # noqa: BLE001 - fail closed
         logger.warning("Hot lead alert plan check failed tenant=%s error=%s", tenant_id,
@@ -135,6 +136,8 @@ def send_next(settings: Settings, tenant_id: str, *,
             return Result(None, "idle", "table")
         tenant = lq.read_tenant_context(cursor)
         if not (tenant.alerts_on and tenant.switch_on):
+            # Cancel, don't defer: an alert queued while enabled must never go out after a re-enable.
+            lq.cancel_queued_alerts(cursor, "setting_off")
             return Result(None, "idle", "setting_off")
         claim = lq.claim_next_alert(cursor)
     if claim is None:
@@ -206,6 +209,15 @@ def send_next(settings: Settings, tenant_id: str, *,
         except Exception:  # noqa: BLE001
             pass
         return Result(customer_id, "error", type(error).__name__)
+
+
+def _cancel_queued(tenant_id: str, url: str, reason: str) -> None:
+    try:
+        with tenant_transaction(tenant_id, url) as cursor:
+            if lq.table_available(cursor):
+                lq.cancel_queued_alerts(cursor, reason)
+    except Exception as error:  # noqa: BLE001 - the age limit still expires them
+        logger.warning("Hot lead alert cancel failed tenant=%s error=%s", tenant_id, type(error).__name__)
 
 
 def _custom_text(send_text, settings, channel, phone_number_id, tenant_id, target, text) -> str | None:

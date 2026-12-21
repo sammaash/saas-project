@@ -468,6 +468,37 @@ class HotLeadAlertDatabaseTests(unittest.TestCase):
         self.assertEqual(self.send().outcome, "idle")
         self.assertEqual(self.buttons + self.texts, [])
 
+    def test_queued_alert_is_cancelled_when_setting_is_turned_off_and_back_on(self):
+        self.configure()
+        c = self.cold_lead()
+        self.make_hot(c)
+        self.configure(enabled=False)
+        self.assertEqual(self.send().outcome, "idle")
+        self.assertEqual(self.marker(c)["status"], "skipped")
+        self.configure()
+        self.assertEqual(self.send().outcome, "idle")
+        self.assertEqual(self.buttons + self.texts, [])
+
+    def test_queued_alert_is_cancelled_when_plan_blocks_it_and_not_sent_after_upgrade(self):
+        self.configure()
+        c = self.cold_lead()
+        self.make_hot(c)
+        os.environ["PLAN_ENFORCEMENT"] = "1"
+        self.set_plan("starter")
+        self.assertEqual(self.send().outcome, "idle")
+        self.assertEqual(self.marker(c)["status"], "skipped")
+        self.set_plan("growth")
+        self.assertEqual(self.send().outcome, "idle")
+        self.assertEqual(self.buttons + self.texts, [])
+
+    def test_no_alert_is_queued_on_a_plan_that_does_not_include_it(self):
+        os.environ["PLAN_ENFORCEMENT"] = "1"
+        self.set_plan("starter")
+        self.configure()
+        c = self.cold_lead()
+        self.make_hot(c)
+        self.assertIsNone(self.marker(c))
+
     def test_starter_plan_gets_no_alert_and_no_send(self):
         os.environ["PLAN_ENFORCEMENT"] = "1"
         self.set_plan("starter")

@@ -158,6 +158,11 @@ Numbering: `0067` is intentionally unused (reserved by the owner); the numbering
 
 ## Hot lead alert (T1057)
 
+**Cancel, not defer (revision 1).** An alert is only queued when the tenant's plan includes lead
+qualification (same plan gate as the worker). At delivery time, if the setting or the tenant kill switch is
+off, or the plan no longer allows it, every queued alert of that tenant is settled as `skipped`
+(`setting_off` / `plan_not_included`), so it can never be sent later after a re-enable or an upgrade.
+
 Off by default. The three levels and the thresholds (Hot 60 or more, Warm 30 to 59, Cold below 30) are
 unchanged, and so is the scoring.
 

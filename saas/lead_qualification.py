@@ -581,7 +581,8 @@ def rescore_customer(cursor: Any, customer_id: str, *, now: datetime | None = No
         manual, final_stage = False, "lost"  # STOP always wins, even over a staff choice
     else:
         final_stage = stage if manual else result.stage
-    if result.temperature == "hot" and previous_temperature != "hot" and tenant.alerts_on:
+    if (result.temperature == "hot" and previous_temperature != "hot" and tenant.alerts_on
+            and plans.worker_allows_in(cursor, plans.LEAD_QUALIFICATION, what="hot lead alert queue")):
         facts[ALERT_KEY] = _alert_marker(cursor, customer_id, evidence, final_stage, result, now)
     cursor.execute(_WRITE_SQL, (final_stage, bool(manual), result.score, result.temperature,
                                 json.dumps(facts), json.dumps(list(result.reasons)), RULES_VERSION,
@@ -695,6 +696,24 @@ def claim_next_alert(cursor: Any, *, now: datetime | None = None) -> dict[str, A
             _store_marker(cursor, str(customer_id), marker)
             claimed = {"customer_id": str(customer_id), **marker}
     return claimed
+
+
+def cancel_queued_alerts(cursor: Any, reason: str, *, now: datetime | None = None) -> int:
+    """Settle every ``queued`` alert of this tenant as ``skipped`` (``reason``), so an alert queued while
+    the setting/plan allowed it can never be sent later, after the tenant switched alerts off or the plan
+    changed. A claim in progress (``sending``) is left alone. Returns how many were cancelled."""
+    now = _aware(now) or datetime.now(timezone.utc)
+    cursor.execute(
+        "select customer_id, facts -> %(k)s::text from public.lead_profiles "
+        "where tenant_id = app.current_tenant_id() and facts -> %(k)s::text ->> 'status' = 'queued' "
+        "for update skip locked", {"k": ALERT_KEY})
+    cancelled = 0
+    for customer_id, raw in cursor.fetchall():
+        marker = dict(raw) if isinstance(raw, Mapping) else {}
+        _store_marker(cursor, str(customer_id), {**marker, "status": ALERT_SKIPPED, "reason": reason,
+                                                  "settled_at": now.isoformat()})
+        cancelled += 1
+    return cancelled
 
 
 def _store_marker(cursor: Any, customer_id: str, marker: dict[str, Any]) -> None:
