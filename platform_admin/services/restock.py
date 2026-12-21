@@ -107,6 +107,8 @@ def maybe_offer(settings: Settings, tenant_id: str, *, conversation: dict[str, A
                 dispatch: Callable[..., Any], send_buttons: Callable[..., str]) -> str | None:
     """Offer a restock notification after the turn's own reply. Never raises."""
     from . import customers  # noqa: PLC0415
+    from . import menu as menu_service  # noqa: PLC0415
+    from . import stockout  # noqa: PLC0415 - stockout imports this module
 
     if not conversation or not customer or not text:
         return None
@@ -116,54 +118,35 @@ def maybe_offer(settings: Settings, tenant_id: str, *, conversation: dict[str, A
     dispatched = False
     try:
         with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
-            if not plans.worker_allows_in(cursor, plans.AUTOMATIONS, what="restock offer"):
-                return None  # a plan without automations never promises a notification
-            if not automations.load(cursor, KIND)["enabled"]:
+            # The owner's switch ("When something is out of stock") and the plan (automations).
+            if not stockout.is_on(cursor, what="restock offer"):
                 return None
-        products = CatalogueService(tenant_id, settings.app_database_url).list_active_products()
-        product = unavailable_product(products, text)
+        catalogue = CatalogueService(tenant_id, settings.app_database_url).list_active_products()
+        product = unavailable_product(catalogue, text)
         if product is None:
             return None
         customer_id, conversation_id = str(customer["id"]), str(conversation["id"])
+        document = menu_service.load_document(settings, tenant_id) or {}
+        # T1060: count the ask and, the first time this product is asked for today, tell the team.
+        stockout.on_customer_ask(settings, tenant_id, product=product, customer_id=customer_id,
+                                 channel=channel, phone_number_id=phone_number_id,
+                                 document=document)
         with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
-            if automations.opted_out(cursor, customer_id):
-                return None
             # Offer policy (explicit): never while an alert is open or an offer is pending;
             # not for DECLINE_QUIET_DAYS after the customer said no, cancelled, ignored the
             # offer or let an alert expire. After a successful notification (or an offer that
             # never reached them, or a staff cancellation) a later stock-out may be offered
             # again: offers are only ever made when the customer asks about the product.
-            cursor.execute(
-                "select exists (select 1 from public.restock_subscriptions "
-                "where tenant_id = app.current_tenant_id() and customer_id = %s "
-                "and product_id = %s and (status in ('subscribed', 'sending') "
-                "  or (status = 'offered' and created_at > now() - make_interval(days => %s)) "
-                "  or (updated_at > now() - make_interval(days => %s) and ("
-                "        status in ('declined', 'expired') "
-                "        or (status = 'cancelled' and coalesce(reason, '') in ('customer', 'expired'))))))",
-                (customer_id, product["id"], OFFER_VALID_DAYS + DECLINE_QUIET_DAYS,
-                 DECLINE_QUIET_DAYS))
-            if cursor.fetchone()[0]:
+            subscription_id, state = stockout.open_offer(
+                cursor, customer_id=customer_id, conversation_id=conversation_id,
+                channel_id=channel_id, product_id=str(product["id"]), respect_quiet=True)
+            if state != "offer" or subscription_id is None:
                 return None
-            # An unanswered offer older than that quiet period is closed first.
-            cursor.execute(
-                "update public.restock_subscriptions set status = 'cancelled', reason = 'expired', "
-                "updated_at = now() where tenant_id = app.current_tenant_id() and customer_id = %s "
-                "and product_id = %s and status = 'offered'", (customer_id, product["id"]))
-            cursor.execute(
-                "insert into public.restock_subscriptions (tenant_id, customer_id, conversation_id, "
-                "channel_id, product_id) values (app.current_tenant_id(), %s, %s, %s, %s) "
-                "on conflict (tenant_id, customer_id, product_id) "
-                "where status in ('offered', 'subscribed', 'sending') do nothing returning id",
-                (customer_id, conversation_id, channel_id, product["id"]))
-            created = cursor.fetchone()
-            if created is None:
-                return None
-            subscription_id = str(created[0])
-            automations.record_event(cursor, KIND, "offered", subject_id=subscription_id,
-                                     detail={"product_id": str(product["id"])})
-        body = offer_text(str(product["name"]))
-        buttons = offer_buttons(subscription_id)
+        menu_on = menu_service.is_enabled(document)
+        body = stockout.reply_text(str(product["name"]), state)
+        buttons = stockout.reply_buttons(
+            subscription_id, state, product_id=str(product["id"]), menu_on=menu_on,
+            has_similar=bool(stockout.similar_products(catalogue, product)))
         row = customers.save_message(
             settings, tenant_id, channel_id, conversation_id, direction="outbound",
             sender_type="assistant", message_type="interactive", body_text=body,

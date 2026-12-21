@@ -18,9 +18,11 @@ try:
 except ImportError:
     from saas_test_support import SaasDatabaseTestCase  # type: ignore[no-redef]
 
-#: Numbers deliberately left unused (none now: the reserved 0067 landed with T1035).
-#: Any gap or reuse fails the guard.
-RESERVED_UNUSED: frozenset[int] = frozenset()
+#: Numbers deliberately left unused: 0073-0075 are claimed by T1053-T1055 (unmerged) and T1060 took
+#: the next free number, 0076. Remove each number from this set when its migration lands (the
+#: guard below fails with "remove [..] from RESERVED_UNUSED" once it exists). Any other gap or
+#: reuse fails the guard.
+RESERVED_UNUSED: frozenset[int] = frozenset({73, 74, 75})
 
 NAME = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql$")
 SIBLING_DIRS = (MIGRATIONS_DIR.parent / "local", MIGRATIONS_DIR.parent / "seeds")

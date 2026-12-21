@@ -1,0 +1,47 @@
+{% extends "tenant/base.html" %}
+{% block title %}Back in stock{% endblock %}
+{% block content %}
+<h1>Back in stock</h1>
+{% if data is none %}
+<p class="muted">This page is not available right now. Please try again shortly.</p>
+{% else %}
+{% if not data.enabled %}
+<p class="muted">"When something is out of stock" is switched off. You can switch it on from the <a href="{{ url_for('tenant_dashboard.catalogue', tenant_id=g.tenant_id) }}">Catalogue</a> page.</p>
+{% endif %}
+
+<div class="card">
+  <h2>Out of stock, customers asking</h2>
+  {% if not data["items"] %}
+  <p class="muted">Nothing out of stock has been asked for lately.</p>
+  {% endif %}
+  {% for item in data["items"] %}
+  <form method="post" action="{{ url_for('tenant_dashboard.back_in_stock_mark', tenant_id=g.tenant_id, product_id=item.id) }}" style="margin:0 0 12px">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <strong>{{ item.name }}</strong>
+    <span class="muted"> - {{ item.waiting }} waiting for a notice{% if item.asked %}, {{ item.asked }} asked in the last 7 days{% endif %}</span><br>
+    <button type="submit">Back in stock</button>
+  </form>
+  {% endfor %}
+</div>
+
+<div class="card">
+  <h2>Notices ready to send</h2>
+  {% if data.pending_total %}
+  <ul>
+    {% for item in data.pending %}<li>{{ item.name }}: {{ item.waiting }} waiting</li>{% endfor %}
+  </ul>
+  {% if data.send_ready %}
+  <form method="post" action="{{ url_for('tenant_dashboard.back_in_stock_send', tenant_id=g.tenant_id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit">Send notices ({{ data.pending_total }} customer{{ '' if data.pending_total == 1 else 's' }})</button>
+  </form>
+  <p class="muted">Only customers who tapped "Notify me" are messaged, each once, and never anyone who has opted out.</p>
+  {% else %}
+  <p class="muted">Sending is not switched on for this service yet.</p>
+  {% endif %}
+  {% else %}
+  <p class="muted">No notices are waiting. When you mark an item back in stock, the customers who asked to be told appear here.</p>
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}

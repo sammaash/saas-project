@@ -353,7 +353,7 @@ OPEN_ENDPOINTS = [
         "bookings_staff_new", "bookings_staff_state", "bookings_staff_update", "bookings_status",
         "bookings_team", "bookings_time_off_add", "bookings_time_off_edit",
         "bookings_time_off_remove", "bookings_time_off_remove_confirm",
-        "bookings_time_off_save", "catalogue", "conversation_detail", "customer_detail",
+        "bookings_time_off_save", "catalogue", "catalogue_out_of_stock_settings", "conversation_detail", "customer_detail",
         "enquiries", "handovers", "home", "inbox", "inbox_consent", "inbox_conversation", "inbox_fragment",
         "inbox_reply", "inbox_set_attention", "inbox_set_mode", "inbox_template",
         "inbox_template_send", "inbox_updates", "insights_feedback", "insights_feedback_prompt",
