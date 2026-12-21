@@ -2282,6 +2282,69 @@ def _booking_tap_turn(
         customer_key=customer_key, message_id=message_id, notice=mode != "ai_active")
 
 
+QUOTATION_OPEN_BOOKING_TEXT = (
+    "We're still working on your quotation request. Please finish that first, or talk "
+    "to staff."
+)
+
+
+def _menu_booking_turn(
+    settings, *, step: str, tenant_id: str, channel: dict, channel_id: str,
+    phone_number_id: str, conversation: dict | None, customer: dict | None, customer_key: str,
+    message_id: str, document: dict,
+):
+    """A tap (or typed label) of an OFFERED "Book an appointment" / "My booking" menu row.
+
+    The caller has already verified the conversation is automated (not paused or handled by
+    staff) and that bookings are on and the row is saved and enabled. The tenant comes from the
+    webhook only. This starts the existing deterministic booking flow; it creates nothing: only
+    the flow's own Confirm button books, reschedules or cancels.
+    """
+    if not conversation or not customer:
+        whatsapp_service.update_event(settings, tenant_id, message_id, "failed",
+                                      "booking_no_customer")
+        return jsonify(ok=True, ignored=True, kind="booking")
+    send = dict(
+        tenant_id=tenant_id, channel=channel, channel_id=channel_id,
+        phone_number_id=phone_number_id, conversation=conversation, customer=customer,
+        customer_key=customer_key, message_id=message_id, notice=False)
+    try:
+        if step == "book":
+            conversation_id = str(conversation["id"])
+            brief = booking_flow_service.load_brief(
+                tenant_id, conversation_id, settings.app_database_url)
+            if not booking_flow_service.is_open(brief, _booking_now()) and \
+                    quotation_flow.has_active_request(
+                        settings, tenant_id, conversation_id) is not None:
+                # An open quotation request keeps its precedence over starting a booking.
+                blocked = booking_flow_service.FlowStep(
+                    "ask", QUOTATION_OPEN_BOOKING_TEXT, reply="buttons",
+                    body=QUOTATION_OPEN_BOOKING_TEXT,
+                    buttons=tuple(menu_service.escape_buttons()))
+                return _send_booking_step(settings, blocked, **send)
+        ctx = _booking_context(settings, tenant_id=tenant_id, conversation=conversation,
+                               customer_key=customer_key, message_id=message_id,
+                               document=document)
+        flow_step = (booking_flow_service.start_new(ctx) if step == "book"
+                     else booking_flow_service.start_manage(ctx))
+    except Exception as error:  # noqa: BLE001 - never lose the customer's tap to a flow bug
+        db_errors.note(error, "persistence")
+        _db_gate("persistence")
+        logger.error("Menu booking start failed tenant=%s error=%s", tenant_id,
+                     type(error).__name__)
+        whatsapp_service.update_event(settings, tenant_id, message_id, "failed",
+                                      "booking_flow_error")
+        return jsonify(ok=True, booking=True, handled=False)
+    if flow_step.kind == "none_upcoming":
+        buttons = tuple(menu_service.no_booking_buttons(document))
+        flow_step = dataclasses.replace(flow_step, reply="buttons", body=flow_step.text,
+                                        buttons=buttons)
+    elif flow_step.kind == "staff":
+        flow_step.details = {**flow_step.details, "customer_message": "Menu: " + (
+            "Book an appointment" if step == "book" else "My booking")}
+    return _send_booking_step(settings, flow_step, **send)
+
+
 def _booking_human_reason(settings, tenant_id: str, conversation: dict | None
                           ) -> tuple[str, str] | None:
     """``(booking_request, intent)`` when the customer asks for a person in the middle of a booking,
@@ -2649,6 +2712,14 @@ def _whatsapp_webhook_deliver(state, settings, payload, event, coexistence_count
             )
         state["mode_verified"] = True
         _db_gate("persistence")
+        booking_menu_step = menu_service.booking_request(document, action_id=action_id)
+        if booking_menu_step is not None:
+            return _menu_booking_turn(
+                settings, step=booking_menu_step, tenant_id=tenant_id, channel=channel,
+                channel_id=channel_id, phone_number_id=event["phone_number_id"],
+                conversation=conversation, customer=customer,
+                customer_key=event["customer_key"], message_id=event["message_id"],
+                document=document)
         ctx = menu_service.MenuContext(
             settings=settings,
             tenant_id=tenant_id,
@@ -2881,6 +2952,13 @@ def _whatsapp_webhook_deliver(state, settings, payload, event, coexistence_count
                 conversation=conversation,
                 message_id=event["message_id"],
             )
+            booking_menu_step = menu_service.booking_request(document, text=event["text"])
+            if booking_menu_step is not None:
+                return _menu_booking_turn(
+                    settings, step=booking_menu_step, tenant_id=tenant_id, channel=channel,
+                    channel_id=channel_id, phone_number_id=event["phone_number_id"],
+                    conversation=conversation, customer=customer, customer_key=customer_key,
+                    message_id=event["message_id"], document=document)
             try:
                 menu_reply = menu_service.handle_text(menu_ctx, event["text"])
             except Exception:  # noqa: BLE001 - a menu bug must not break the AI path
