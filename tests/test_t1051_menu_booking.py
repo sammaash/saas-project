@@ -192,12 +192,17 @@ class StaleTapTests(unittest.TestCase):
             self.assertIsNone(menu.booking_request(document, action_id=forged))
         self.assertIn("expired", menu.handle_action(self._ctx(document), old).text)
 
-    def test_a_forged_direct_book_id_is_gated_by_the_saved_menu(self):
-        direct = menu.make_action("book")
-        self.assertIsNone(menu.booking_request(doc(None), action_id=direct))
-        self.assertIsNone(menu.booking_request(doc(_options(BOOK), bookings=False),
-                                               action_id=direct))
-        self.assertEqual(menu.booking_request(doc(_options(BOOK)), action_id=direct), "book")
+    def test_a_forged_direct_book_id_never_starts_booking(self):
+        for step in ("book", "my_booking"):
+            direct = menu.make_action(step)
+            for document in (doc(None), doc(_options(BOOK, MINE), bookings=False),
+                             doc(_options(BOOK, MINE))):
+                self.assertIsNone(menu.booking_request(document, action_id=direct))
+
+    def test_the_no_booking_button_is_a_saved_row_id_that_routes(self):
+        document = doc(_options(BOOK, MINE))
+        button = menu.no_booking_buttons(document)[0]
+        self.assertEqual(menu.booking_request(document, action_id=button["id"]), "book")
 
     def test_no_upcoming_buttons_offer_booking_only_when_offered(self):
         with_book = menu.no_booking_buttons(doc(_options(BOOK, MINE)))

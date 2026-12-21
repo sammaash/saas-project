@@ -1469,13 +1469,15 @@ def booking_request(
         parsed = parse_action(action_id, now=now)
         if parsed.selection is None:
             return None
-        step = parsed.selection.step
-        if step == "option":
-            option = next(
-                (entry for entry in config.options if entry.id == parsed.selection.arg),
-                None,
-            )
-            step = ACTION_STEPS.get(option.action) if option and option.enabled else None
+        # Only a tap on a configured option row (``m1.option.<saved id>``) can start booking.
+        # A direct ``book`` / ``my_booking`` id is unvalidated, so it takes the normal menu path.
+        if parsed.selection.step != "option":
+            return None
+        option = next(
+            (entry for entry in config.options if entry.id == parsed.selection.arg),
+            None,
+        )
+        step = ACTION_STEPS.get(option.action) if option and option.enabled else None
     if step in BOOKING_STEPS and booking_step_offered(document, step):
         return step
     return None
@@ -1489,9 +1491,19 @@ def escape_buttons() -> list[dict[str, str]]:
 def no_booking_buttons(document: dict[str, Any] | None) -> list[dict[str, str]]:
     """Buttons for "You have no upcoming bookings.": book again (only if offered) and menu."""
     buttons: list[dict[str, str]] = []
+    book_row = None
     if booking_step_offered(document, "book"):
+        book_row = next(
+            (
+                option
+                for option in menu_config(document).options
+                if option.enabled and ACTION_STEPS.get(option.action) == "book"
+            ),
+            None,
+        )
+    if book_row is not None:
         buttons.append(
-            {"id": make_action("book"), "title": BOOKING_LABELS["book_appointment"]}
+            {"id": make_option_action(book_row.id), "title": BOOKING_LABELS["book_appointment"]}
         )
     buttons.append({"id": make_action("main"), "title": "Main menu"})
     return buttons
