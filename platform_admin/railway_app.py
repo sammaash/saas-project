@@ -42,6 +42,12 @@ from platform_admin.services import automation_pump  # noqa: E402
 
 automation_pump.start(settings)
 
+# Hot lead alerts (T1057): sends the queued staff alert, only when LEAD_QUALIFICATION_ENABLED=1 and
+# WHATSAPP_SEND_ENABLED=1 (default off).
+from platform_admin.services import lead_alerts  # noqa: E402
+
+lead_alerts.start(settings)
+
 # WhatsApp coexistence (0070): imports staged chat-history chunks in the background, only when
 # WHATSAPP_COEXISTENCE_ENABLED=1 (default off).
 from platform_admin.services import history_import_pump  # noqa: E402

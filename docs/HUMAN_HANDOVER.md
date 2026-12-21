@@ -120,6 +120,17 @@ context, notification target and any delivery error. Staff can move a request to
 tenant's active channel. Everything is scoped by `_tenant()` (platform authorization) and by
 RLS, so tenant A cannot read or change tenant B's handovers — asserted by tests.
 
+## Hot lead alerts reuse this contact (T1057)
+
+When a business turns on "Alert my team when a lead turns Hot" (`configuration.lead_alerts.hot_enabled`, off by
+default; Growth and above), the staff contact above (`staff_target`: the human handover number, else the escalation
+WhatsApp number) also receives ONE short alert when a lead's temperature turns Hot, sent over the same channel with
+the same `_notify` text path. It carries a "Take over" reply button: tapped from one of the tenant's own staff
+numbers it pauses the AI on that conversation (same as the inbox's "Take over as human") and the staff member is told
+"Done: the AI is paused on <name>...". A tap from any other number is ignored. A handover request that is already open
+for the customer suppresses the alert, and the alert is never sent to the customer. Details, rules and limits are in
+`docs/LEAD_QUALIFICATION.md`.
+
 ## Limitations (deliberate, documented rather than hidden)
 
 * **Notification is synchronous.** There is no queue. A slow Meta call delays one webhook

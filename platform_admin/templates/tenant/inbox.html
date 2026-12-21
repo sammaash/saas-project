@@ -141,6 +141,15 @@
             <button type="submit" class="button small secondary">Save stage</button>
           </form>
           {% endif %}
+          {% set alerts = chat.lead_alerts or {} %}
+          <form method="post" class="lead-alert-form" data-lead-alerts action="{{ url_for('tenant_dashboard.inbox_lead_alerts', tenant_id=g.tenant_id) }}">
+            {{ csrf_field() }}
+            <input type="hidden" name="conversation_id" value="{{ selected.id }}">
+            <input type="hidden" name="hot_enabled" value="0">
+            <label class="check"><input type="checkbox" name="hot_enabled" value="1"{{ ' checked' if alerts.enabled }}> Alert my team when a lead turns Hot</label>
+            <button type="submit" class="button small secondary">Save</button>
+            {% if not alerts.has_contact %}<p class="muted" data-lead-alert-nocontact>Add a handover contact to receive alerts.</p>{% endif %}
+          </form>
         </details>
         {% elif lead_state == 'locked' %}
         <details class="lead-info" data-lead="locked">
