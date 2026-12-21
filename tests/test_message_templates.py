@@ -270,7 +270,7 @@ class TemplateLifecycleTests(SaasDatabaseTestCase):
             patch.object(product_images, "fetcher", lambda url: (b"\xff\xd8\xff" + url.encode(), "image/jpeg")),
             patch.object(meta_graph, "config", return_value=meta_graph.MetaConfig("123456", "s", "c")),
             patch.object(meta_graph, "upload_header_image",
-                         side_effect=lambda v, tok, app, data, mime, name="x": self.uploads.append(name)
+                         side_effect=lambda v, tok, app, data, mime, name="x", **kw: self.uploads.append(name)
                          or f"4::{name}"),
         ]
         for patcher in stacks:
