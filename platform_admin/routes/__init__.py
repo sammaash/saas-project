@@ -263,8 +263,9 @@ def _send_flow_reply(
     if reply.fallback is None:
         return menu_service.MenuSendResult(
             "failed", error_code="flow_send_failed", error_message="Flow could not be sent")
-    return _send_menu_reply(settings, channel, phone_number_id, tenant_id, recipient,
+    sent = _send_menu_reply(settings, channel, phone_number_id, tenant_id, recipient,
                             reply.fallback)
+    return dataclasses.replace(sent, fallback_reply=reply.fallback)
 
 
 def _record_menu_outbound(
@@ -364,10 +365,14 @@ def _dispatch_menu_reply(
     acknowledged without sending; outcomes are reported exactly as observed.
     """
 
+    fallback_sent: list = []
+
     def _send() -> str:
         result = _send_menu_reply(
             settings, channel, phone_number_id, tenant_id, customer_key, menu_reply
         )
+        if result.fallback_reply is not None:
+            fallback_sent.append(result.fallback_reply)
         if result.outcome == "sent" and result.wamid:
             return result.wamid
         raise outbound_dispatch.SendFailed(
@@ -393,6 +398,15 @@ def _dispatch_menu_reply(
         send=_send,
         notice=bool(getattr(menu_reply, "notice", False)),
     )
+    if fallback_sent and (outbox_row or {}).get("id"):
+        # T1063: the Flow was refused and the text menu went instead; make the history say so.
+        try:
+            customer_service.record_menu_fallback(
+                settings, tenant_id, str(outbox_row["id"]),
+                kind=fallback_sent[-1].kind, body_text=fallback_sent[-1].full_text)
+        except Exception as error:  # noqa: BLE001 - history detail only; the send is done
+            logger.warning("Could not record Flow fallback tenant=%s error=%s", tenant_id,
+                           type(error).__name__)
     if outcome.kind == "suppressed":
         whatsapp_service.update_event(
             settings, tenant_id, inbound_message_id, "failed", "ai_reply_suppressed"

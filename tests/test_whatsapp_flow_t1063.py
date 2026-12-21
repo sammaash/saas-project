@@ -219,12 +219,27 @@ class FlowSettingsAndMenuTests(unittest.TestCase):
         on = menu.main_menu(_doc(flow=_flow(label="Visit us")), now=1000)
         self.assertEqual(on.sections[0]["rows"][0]["title"], "Visit us")
 
-    def test_a_full_ten_option_menu_keeps_its_options(self):
+    def test_a_full_ten_option_menu_still_shows_explore(self):
         options = [{"id": f"o{i}", "label": f"Option {i}", "action": "faqs", "enabled": True,
                     "position": i} for i in range(1, 11)]
-        on = menu.main_menu(_doc(options=options, flow=_flow()), now=1000)
-        self.assertEqual(len(on.sections[0]["rows"]), 10)
-        self.assertNotIn("Explore", [r["title"] for r in on.sections[0]["rows"]])
+        with self.assertLogs("platform_admin.menu", level="WARNING"):
+            on = menu.main_menu(_doc(options=options, flow=_flow()), now=1000)
+        titles = [r["title"] for r in on.sections[0]["rows"]]
+        self.assertEqual(len(titles), 10)
+        self.assertEqual(titles[0], "Explore")
+        self.assertEqual(titles[-1], "Option 9")
+
+    def test_the_quotation_row_makes_way_for_explore_on_a_full_menu(self):
+        options = [{"id": f"o{i}", "label": f"Option {i}", "action": "faqs", "enabled": True,
+                    "position": i} for i in range(1, 10)]
+        with self.assertLogs("platform_admin.menu", level="WARNING"):
+            on = menu.main_menu(_doc(options=options, flow=_flow()), now=1000,
+                                quotations_enabled=True)
+        titles = [r["title"] for r in on.sections[0]["rows"]]
+        self.assertEqual(len(titles), 10)
+        self.assertIn("Explore", titles)
+        self.assertNotIn("Request a Quotation", titles)
+        self.assertIn("Option 9", titles)
 
     def test_explore_tap_builds_a_flow_reply_with_the_text_menu_as_fallback(self):
         ctx = menu.MenuContext(settings=_settings(), tenant_id="t", wa_id="1",
@@ -331,6 +346,39 @@ class FlowPayloadAndSendTests(unittest.TestCase):
         self.assertEqual((result.outcome, result.wamid), ("sent", "wamid.list"))
         send_list.assert_called_once()
         self.assertIn("Flow send rejected", "\n".join(logs.output))
+        # the caller records what the customer actually got, not the Flow
+        self.assertIsNotNone(result.fallback_reply)
+        self.assertEqual(result.fallback_reply.kind, "list")
+        self.assertNotEqual(result.fallback_reply.kind, "flow")
+
+    def test_history_records_the_fallback_menu_not_the_flow(self):
+        from platform_admin import routes as routes_pkg
+        from platform_admin.services import outbound_dispatch
+        error = whatsapp_service.WhatsAppSendError("rejected", http_status=400)
+
+        def run_send(settings, **kwargs):
+            wamid = kwargs["send"]()
+            return outbound_dispatch.DispatchOutcome(kind="sent", wamid=wamid) \
+                if hasattr(outbound_dispatch, "DispatchOutcome") else None
+
+        with patch("platform_admin.routes.whatsapp_service.send_flow", side_effect=error), \
+                patch("platform_admin.routes.whatsapp_service.send_list", return_value="wamid.l"), \
+                patch("platform_admin.routes.whatsapp_service.update_event"), \
+                patch("platform_admin.routes.outbound_dispatch.dispatch_reply",
+                      side_effect=run_send), \
+                patch("platform_admin.routes.customer_service.record_menu_fallback") as record, \
+                patch("platform_admin.routes.jsonify", lambda **kw: kw):
+            routes_pkg._dispatch_menu_reply(
+                _settings(), channel={"credentials_ref": "ref"}, phone_number_id=PHONE_ID,
+                tenant_id="tenant-1", conversation={"id": "c1"}, customer_key="254700000001",
+                menu_reply=self._reply(), outbox_row={"id": "m1"}, inbound_message_id="in1")
+        record.assert_called_once()
+        self.assertEqual(record.call_args.kwargs["kind"], "list")
+        self.assertEqual(record.call_args.args[2], "m1")
+
+    def test_a_sent_flow_has_no_fallback_reply(self):
+        with patch("platform_admin.routes.whatsapp_service.send_flow", return_value="wamid.flow"):
+            self.assertIsNone(self._send(self._reply()).fallback_reply)
 
     def test_a_flow_that_cannot_be_built_falls_back_too(self):
         with patch("platform_admin.routes.whatsapp_service.send_flow", side_effect=ValueError("x")), \
@@ -666,6 +714,21 @@ class BotStudioSettingsTests(unittest.TestCase):
         self.assertEqual(saved["flow"], {
             "enabled": True, "flow_id": FLOW_ID, "cta": "Open", "body": "Look around",
             "label": "Explore", "first_screen": "HOME", "faq_screen": ""})
+
+    def test_enabling_the_flow_on_a_full_menu_is_refused(self):
+        full = {f"option_id_{i}": f"o{i}" for i in range(10)}
+        full.update({f"option_label_{i}": f"Option {i}" for i in range(10)})
+        full.update({f"option_action_{i}": "faqs" for i in range(10)})
+        full.update({f"option_enabled_{i}": "1" for i in range(10)})
+        full.update({f"option_position_{i}": str(i + 1) for i in range(10)})
+        with self.assertRaises(Exception) as caught:
+            self._menu(present_menu_options="1", present_menu_flow_enabled="1",
+                       menu_flow_enabled="1", menu_flow_id=FLOW_ID, **full)
+        self.assertIn("Explore", str(caught.exception))
+        full["option_enabled_9"] = "0"
+        saved = self._menu(present_menu_options="1", present_menu_flow_enabled="1",
+                           menu_flow_enabled="1", menu_flow_id=FLOW_ID, **full)
+        self.assertTrue(saved["flow"]["enabled"])
 
     def test_an_unchecked_flow_box_is_an_explicit_off(self):
         self.assertEqual(self._menu(present_menu_flow_enabled="1")["flow"], {"enabled": False})

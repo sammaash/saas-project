@@ -313,6 +313,9 @@ class MenuSendResult:
     wamid: str | None = None
     error_code: str | None = None
     error_message: str | None = None
+    #: T1063: set only when a Flow could not be sent and this text/list fallback went instead,
+    #: so conversation history records what the customer actually received.
+    fallback_reply: "MenuReply | None" = None
 
 
 @dataclass
@@ -817,8 +820,16 @@ def main_menu(
             (make_action(step, None, now=now), label, description),
         )
     flow = flow_config(document) if flow_row else None
-    if flow is not None and len(entries) < MAX_LIST_ROWS:
-        # T1063: the opt-in "Explore" row leads the list. A full ten-row list keeps its options.
+    if flow is not None:
+        # T1063: the opt-in "Explore" row always leads the list. A WhatsApp list holds ten rows,
+        # so when the menu is already full a slot is reserved: the quotation row goes first
+        # (customers can still ask for a quote by typing), else the last option. Bot Studio
+        # refuses to enable the Flow on a full menu, so this only covers stale saved data.
+        while len(entries) >= MAX_LIST_ROWS:
+            drop = next((i for i, e in enumerate(entries)
+                         if e[1] == QUOTATION_MENU_OPTION[1]), len(entries) - 1)
+            logger.warning("Menu full; dropping row %r to keep the Flow row", entries[drop][1])
+            del entries[drop]
         entries.insert(0, (make_action("flow", None, now=now), flow.label, "Open it in WhatsApp"))
     rows = [
         {"id": action_id, "title": title, "description": description}

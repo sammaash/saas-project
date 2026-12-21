@@ -539,6 +539,14 @@ def _menu_patch(form: SubmittedForm) -> dict[str, Any]:
             raise v.ServiceError(
                 f"A menu can contain at most {menu_service.MAX_MENU_OPTIONS} options."
             )
+        if flow.get("enabled") is True and sum(
+            1 for option in options if option["enabled"]
+        ) >= menu_service.MAX_MENU_OPTIONS:
+            raise v.ServiceError(
+                "The WhatsApp Flow adds an Explore row, and a WhatsApp list holds "
+                f"{menu_service.MAX_LIST_ROWS} rows. Switch off at least one menu option "
+                "before enabling the Flow."
+            )
         patch["options"] = options
 
     return _column("configuration", _nested("menu", patch))

@@ -252,7 +252,11 @@ Settings are **administrator-only**: they live in the Bot Studio menu section, w
 platform administrator login. Business users never see or change them.
 
 **What the customer sees.** With the Flow enabled, the main menu gains one **Explore** row (first in
-the list; if the menu already has ten rows the Flow row is not added). Tapping it sends an
+the list). A WhatsApp list holds ten rows, so Bot Studio refuses to enable the Flow while ten menu
+options are switched on (switch one off first). If stale saved data still fills the list, the Explore
+row is kept and the quotation row (else the last option) is dropped, with a logged warning. If the
+Flow is refused and the text menu is sent instead, the conversation history records the text menu that
+the customer actually received (`payload.menu.fallback_from = "flow"`). Tapping it sends an
 interactive message of type `flow` (`flow_message_version` `3`, `flow_action` `navigate`,
 `flow_action_payload.screen` = `first_screen`, `mode` `published`, an opaque random per-send
 `flow_token`). If Meta definitely rejects the Flow message, the customer silently gets the text menu
