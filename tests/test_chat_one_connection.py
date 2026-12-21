@@ -39,7 +39,9 @@ WA_BASE = "2547000009"  # fictional +2547000009xx
 TAG = "t1028-fixture"
 
 CHAT_CONNECTIONS = 3
-CHAT_STATEMENTS = 40
+# T1053: opening an UNREAD chat adds one unread check on the shared connection (savepoint, query,
+# release) and, only then, one write transaction of its own (the read-only scope cannot write).
+CHAT_STATEMENTS = 45
 INBOX_CONNECTIONS = 2
 
 
