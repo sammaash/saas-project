@@ -413,7 +413,7 @@ class Recommendations(unittest.TestCase):
         rows[0] = {**rows[0], "monthly_price": 4321}
         plan = run(msgs, chats_per_month=10, plans=rows)["recommendation"]["plan"]
         self.assertEqual((plan["name"], plan["price"]), ("Starter", 4321.0))
-        self.assertEqual({p["price"] for p in plan["limits"]}, {4321.0, 7500.0, 18000.0})
+        self.assertEqual({p["price"] for p in plan["limits"]}, {4321.0, 9900.0, 24000.0})
 
     def test_a_gated_feature_lifts_the_plan_to_the_cheapest_plan_that_has_it(self):
         msgs = self.answered(10, "hello") + self.answered(1, "bulk order please", "q")

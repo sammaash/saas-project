@@ -347,6 +347,24 @@ def parse_event(payload: Any) -> dict[str, str] | None:
                 interactive = message.get("interactive")
                 if isinstance(interactive, dict):
                     action_type = interactive.get("type")
+                    if action_type == "nfm_reply":
+                        # A WhatsApp Flow completion (T1063). The reply is untrusted: only a
+                        # bounded raw string is kept here; menu.parse_flow_response validates it.
+                        reply = interactive.get("nfm_reply")
+                        raw = reply.get("response_json") if isinstance(reply, dict) else None
+                        if isinstance(raw, str) and interactive_event is None:
+                            event = {
+                                **base,
+                                "kind": "interactive",
+                                "action_type": "nfm_reply",
+                                "action_id": FLOW_REPLY_ACTION_ID,
+                                "action_title": "Flow completed",
+                            }
+                            if len(raw) <= FLOW_RESPONSE_MAX_CHARS:
+                                event["flow_response"] = raw
+                            else:
+                                event["flow_response_oversized"] = "1"
+                            interactive_event = event
                     if action_type in ("button_reply", "list_reply"):
                         reply = interactive.get(action_type)
                         action_id = _valid_action_id(
@@ -690,6 +708,57 @@ def _http_error_details(error: urllib.error.HTTPError) -> tuple[str | None, str 
     return code_text, message.strip()[:PROVIDER_ERROR_TEXT_MAX].replace("\x00", "")
 
 
+#: T1063: the action id given to a WhatsApp Flow completion (``nfm_reply``) event, and the
+#: largest ``response_json`` kept (a legitimate form reply is far smaller).
+FLOW_REPLY_ACTION_ID = "flow_reply"
+FLOW_RESPONSE_MAX_CHARS = 4000
+
+
+def build_flow_payload(
+    *,
+    recipient: str,
+    body: str,
+    flow_id: str,
+    cta: str,
+    screen: str,
+    flow_token: str,
+    header: str | None = None,
+    footer: str | None = None,
+) -> dict[str, Any]:
+    """A WhatsApp Flow message that opens a published Flow on ``screen`` (static, no endpoint).
+
+    ``flow_token`` is an opaque per-send value; it is never derived from tenant data. Meta's
+    limits are applied: a 1024-character body and a 20-character call-to-action.
+    """
+    if not str(flow_id or "").strip() or not str(screen or "").strip():
+        raise ValueError("A Flow message needs a flow id and a first screen.")
+    if not str(cta or "").strip() or not str(body or "").strip():
+        raise ValueError("A Flow message needs a body and a call-to-action.")
+    interactive: dict[str, Any] = {
+        "type": "flow",
+        "body": {"text": body[:1024]},
+        "action": {
+            "name": "flow",
+            "parameters": {
+                "flow_message_version": "3",
+                "flow_id": str(flow_id),
+                "flow_cta": cta[:20],
+                "flow_token": flow_token,
+                "mode": "published",
+                "flow_action": "navigate",
+                "flow_action_payload": {"screen": screen},
+            },
+        },
+    }
+    interactive.update(_interactive_header(header, footer))
+    return {
+        "messaging_product": "whatsapp",
+        "to": recipient,
+        "type": "interactive",
+        "interactive": interactive,
+    }
+
+
 def _interactive_header(header: str | None, footer: str | None,
                         image_url: str | None = None) -> dict[str, Any]:
     envelope: dict[str, Any] = {}
@@ -1029,10 +1098,15 @@ def build_template_payload(
 
     ``header_image_url`` adds an image header parameter ({"type": "image", "image": {"link"}});
     ``cards`` (a carousel template's cards, each with ``image_url``, ``body_text`` and
-    ``buttons``) adds the ``carousel`` component with one entry per card. Shapes as last known from
-    https://developers.facebook.com/docs/whatsapp/cloud-api/guides/send-message-templates/media-card-carousel-templates
-    (UNVERIFIED here: the docs host was unreachable from this session): header image parameter per
-    card, ``button`` components with ``sub_type`` quick_reply and a ``payload`` parameter.
+    ``buttons``) adds the ``carousel`` component with one entry per card.
+
+    Checked against Meta's "Media card carousel templates" send guide on 21 Dec 2026 (v27.0):
+    each card has an integer ``card_index``, a ``header`` image parameter, a ``body`` only when it
+    has variables, and one ``button`` component per quick reply (``sub_type`` quick_reply, string
+    ``index``, ``payload`` parameter). A URL button without a variable needs no parameter.
+    Difference: the guide shows the card image as ``image.id`` (a media id from the phone
+    number's media endpoint); the general Cloud API media object also accepts ``link``, which is
+    what is sent here.
     """
     placeholder = re.compile(r"\{\{\s*([a-z][a-z0-9_]*)\s*\}\}")
     components: list[dict[str, Any]] = []
@@ -1358,6 +1432,39 @@ def parse_order_events(payload: Any) -> list[dict[str, Any]]:
                     "profile_name": _profile_name(value.get("contacts"), sender),
                 })
     return events
+
+def send_flow(
+    settings: Settings,
+    *,
+    phone_number_id: str,
+    tenant_id: str,
+    credentials_ref: str | None,
+    recipient: str,
+    body: str,
+    flow_id: str,
+    cta: str,
+    screen: str,
+    flow_token: str,
+    header: str | None = None,
+    footer: str | None = None,
+) -> str:
+    """Send a published WhatsApp Flow message and return its wamid."""
+    return _post_message(
+        settings,
+        phone_number_id=phone_number_id,
+        tenant_id=tenant_id,
+        credentials_ref=credentials_ref,
+        payload=build_flow_payload(
+            recipient=recipient,
+            body=body,
+            flow_id=flow_id,
+            cta=cta,
+            screen=screen,
+            flow_token=flow_token,
+            header=header,
+            footer=footer,
+        ),
+    )
 
 
 def safe_document_filename(value: Any, *, default: str = "quotation.pdf") -> str:

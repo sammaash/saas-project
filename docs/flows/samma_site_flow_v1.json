@@ -1,0 +1,639 @@
+{
+  "version": "7.3",
+  "screens": [
+    {
+      "id": "HOME",
+      "title": "Welcome",
+      "data": {},
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "TextHeading",
+            "text": "Welcome to Samma"
+          },
+          {
+            "type": "TextBody",
+            "text": "Customer conversations on WhatsApp, made simple. What would you like to do?"
+          },
+          {
+            "type": "NavigationList",
+            "name": "home_list",
+            "list-items": [
+              {
+                "id": "plans",
+                "main-content": {
+                  "title": "Plans",
+                  "description": "See our plans"
+                },
+                "on-click-action": {
+                  "name": "navigate",
+                  "next": {
+                    "type": "screen",
+                    "name": "PLANS"
+                  },
+                  "payload": {}
+                }
+              },
+              {
+                "id": "how",
+                "main-content": {
+                  "title": "How it works",
+                  "description": "In a few steps"
+                },
+                "on-click-action": {
+                  "name": "navigate",
+                  "next": {
+                    "type": "screen",
+                    "name": "HOW"
+                  },
+                  "payload": {}
+                }
+              },
+              {
+                "id": "faq",
+                "main-content": {
+                  "title": "FAQs",
+                  "description": "Quick answers"
+                },
+                "on-click-action": {
+                  "name": "navigate",
+                  "next": {
+                    "type": "screen",
+                    "name": "FAQ"
+                  },
+                  "payload": {}
+                }
+              },
+              {
+                "id": "quote",
+                "main-content": {
+                  "title": "Get a quotation",
+                  "description": "What do you need?"
+                },
+                "on-click-action": {
+                  "name": "navigate",
+                  "next": {
+                    "type": "screen",
+                    "name": "QUOTE"
+                  },
+                  "payload": {}
+                }
+              },
+              {
+                "id": "demo",
+                "main-content": {
+                  "title": "Book a free demo",
+                  "description": "See it in action"
+                },
+                "on-click-action": {
+                  "name": "navigate",
+                  "next": {
+                    "type": "screen",
+                    "name": "DEMO"
+                  },
+                  "payload": {}
+                }
+              },
+              {
+                "id": "audit",
+                "main-content": {
+                  "title": "Free chat audit",
+                  "description": "We review your chats"
+                },
+                "on-click-action": {
+                  "name": "navigate",
+                  "next": {
+                    "type": "screen",
+                    "name": "AUDIT"
+                  },
+                  "payload": {}
+                }
+              },
+              {
+                "id": "talk",
+                "main-content": {
+                  "title": "Talk to our team",
+                  "description": "Chat with a person"
+                },
+                "on-click-action": {
+                  "name": "navigate",
+                  "next": {
+                    "type": "screen",
+                    "name": "TALK"
+                  },
+                  "payload": {}
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "PLANS",
+      "title": "Plans",
+      "data": {},
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "TextBody",
+            "text": "Pick a plan to see what is included."
+          },
+          {
+            "type": "NavigationList",
+            "name": "plans_list",
+            "list-items": [
+              {
+                "id": "plan_starter",
+                "main-content": {
+                  "title": "Starter",
+                  "description": "For one small team"
+                },
+                "on-click-action": {
+                  "name": "navigate",
+                  "next": {
+                    "type": "screen",
+                    "name": "PLAN"
+                  },
+                  "payload": {
+                    "plan_title": "Starter",
+                    "plan_text": "Everything you need to answer customers on WhatsApp, with a simple menu and FAQs.",
+                    "choice": "plan_starter"
+                  }
+                }
+              },
+              {
+                "id": "plan_growth",
+                "main-content": {
+                  "title": "Growth",
+                  "description": "For busy businesses"
+                },
+                "on-click-action": {
+                  "name": "navigate",
+                  "next": {
+                    "type": "screen",
+                    "name": "PLAN"
+                  },
+                  "payload": {
+                    "plan_title": "Growth",
+                    "plan_text": "More replies, quotations, bookings and lead tracking for a growing business.",
+                    "choice": "plan_growth"
+                  }
+                }
+              },
+              {
+                "id": "plan_business",
+                "main-content": {
+                  "title": "Business",
+                  "description": "For several teams"
+                },
+                "on-click-action": {
+                  "name": "navigate",
+                  "next": {
+                    "type": "screen",
+                    "name": "PLAN"
+                  },
+                  "payload": {
+                    "plan_title": "Business",
+                    "plan_text": "The most capacity, extra team seats and several WhatsApp numbers.",
+                    "choice": "plan_business"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "PLAN",
+      "title": "Plan",
+      "terminal": true,
+      "success": true,
+      "data": {
+        "plan_title": {
+          "type": "string",
+          "__example__": "Growth"
+        },
+        "plan_text": {
+          "type": "string",
+          "__example__": "What is included"
+        },
+        "choice": {
+          "type": "string",
+          "__example__": "plan_growth"
+        }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "TextHeading",
+            "text": "${data.plan_title}"
+          },
+          {
+            "type": "TextBody",
+            "text": "${data.plan_text}"
+          },
+          {
+            "type": "Footer",
+            "label": "I am interested",
+            "on-click-action": {
+              "name": "complete",
+              "payload": {
+                "choice": "${data.choice}"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "HOW",
+      "title": "How it works",
+      "terminal": true,
+      "success": true,
+      "data": {},
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "TextHeading",
+            "text": "How it works"
+          },
+          {
+            "type": "TextBody",
+            "text": "1. Customers message your WhatsApp number.\n2. Samma answers from your own information.\n3. Your team takes over whenever needed."
+          },
+          {
+            "type": "Footer",
+            "label": "Talk to our team",
+            "on-click-action": {
+              "name": "complete",
+              "payload": {
+                "choice": "talk_to_team"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "FAQ",
+      "title": "FAQs",
+      "data": {},
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "TextBody",
+            "text": "Choose a question."
+          },
+          {
+            "type": "NavigationList",
+            "name": "faq_list",
+            "list-items": [
+              {
+                "id": "faq_1",
+                "main-content": {
+                  "title": "How does it work?",
+                  "description": "Tap to read"
+                },
+                "on-click-action": {
+                  "name": "navigate",
+                  "next": {
+                    "type": "screen",
+                    "name": "ANSWER"
+                  },
+                  "payload": {
+                    "question": "How does it work?",
+                    "answer": "Customers message your WhatsApp number. Samma answers from your own information and hands over to your team when needed."
+                  }
+                }
+              },
+              {
+                "id": "faq_2",
+                "main-content": {
+                  "title": "Can my team take over?",
+                  "description": "Tap to read"
+                },
+                "on-click-action": {
+                  "name": "navigate",
+                  "next": {
+                    "type": "screen",
+                    "name": "ANSWER"
+                  },
+                  "payload": {
+                    "question": "Can my team take over?",
+                    "answer": "Yes. Anyone on your team can take over a chat at any time, and Samma steps back."
+                  }
+                }
+              },
+              {
+                "id": "faq_3",
+                "main-content": {
+                  "title": "Do I keep my number?",
+                  "description": "Tap to read"
+                },
+                "on-click-action": {
+                  "name": "navigate",
+                  "next": {
+                    "type": "screen",
+                    "name": "ANSWER"
+                  },
+                  "payload": {
+                    "question": "Do I keep my number?",
+                    "answer": "Yes. Samma works on your existing business WhatsApp number."
+                  }
+                }
+              },
+              {
+                "id": "faq_4",
+                "main-content": {
+                  "title": "Is there a free trial?",
+                  "description": "Tap to read"
+                },
+                "on-click-action": {
+                  "name": "navigate",
+                  "next": {
+                    "type": "screen",
+                    "name": "ANSWER"
+                  },
+                  "payload": {
+                    "question": "Is there a free trial?",
+                    "answer": "Book a free demo and we will show you how it works with your own questions."
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "ANSWER",
+      "title": "Answer",
+      "data": {
+        "question": {
+          "type": "string",
+          "__example__": "How does it work?"
+        },
+        "answer": {
+          "type": "string",
+          "__example__": "The answer"
+        }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "TextHeading",
+            "text": "${data.question}"
+          },
+          {
+            "type": "TextBody",
+            "text": "${data.answer}"
+          },
+          {
+            "type": "Footer",
+            "label": "Back to questions",
+            "on-click-action": {
+              "name": "navigate",
+              "next": {
+                "type": "screen",
+                "name": "FAQ"
+              },
+              "payload": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "QUOTE",
+      "title": "Get a quotation",
+      "terminal": true,
+      "success": true,
+      "data": {},
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "Form",
+            "name": "form",
+            "children": [
+              {
+                "type": "TextInput",
+                "name": "name",
+                "label": "Your name",
+                "input-type": "text",
+                "required": true
+              },
+              {
+                "type": "TextInput",
+                "name": "item",
+                "label": "What do you need?",
+                "input-type": "text",
+                "required": true
+              },
+              {
+                "type": "TextInput",
+                "name": "size",
+                "label": "Size or option",
+                "input-type": "text",
+                "required": false
+              },
+              {
+                "type": "TextInput",
+                "name": "quantity",
+                "label": "How many?",
+                "input-type": "number",
+                "required": false
+              },
+              {
+                "type": "TextArea",
+                "name": "details",
+                "label": "Anything else?",
+                "required": false
+              },
+              {
+                "type": "Footer",
+                "label": "Send request",
+                "on-click-action": {
+                  "name": "complete",
+                  "payload": {
+                    "choice": "quote_request",
+                    "name": "${form.name}",
+                    "item": "${form.item}",
+                    "size": "${form.size}",
+                    "quantity": "${form.quantity}",
+                    "details": "${form.details}"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "DEMO",
+      "title": "Book a free demo",
+      "terminal": true,
+      "success": true,
+      "data": {},
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "Form",
+            "name": "form",
+            "children": [
+              {
+                "type": "TextInput",
+                "name": "name",
+                "label": "Your name",
+                "input-type": "text",
+                "required": true
+              },
+              {
+                "type": "TextInput",
+                "name": "business",
+                "label": "Business name",
+                "input-type": "text",
+                "required": true
+              },
+              {
+                "type": "TextInput",
+                "name": "phone",
+                "label": "Phone number",
+                "input-type": "phone",
+                "required": true
+              },
+              {
+                "type": "TextInput",
+                "name": "date",
+                "label": "Preferred day",
+                "input-type": "text",
+                "required": false
+              },
+              {
+                "type": "TextInput",
+                "name": "time",
+                "label": "Preferred time",
+                "input-type": "text",
+                "required": false
+              },
+              {
+                "type": "Footer",
+                "label": "Book my demo",
+                "on-click-action": {
+                  "name": "complete",
+                  "payload": {
+                    "choice": "demo_request",
+                    "name": "${form.name}",
+                    "business": "${form.business}",
+                    "phone": "${form.phone}",
+                    "date": "${form.date}",
+                    "time": "${form.time}"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "AUDIT",
+      "title": "Free chat audit",
+      "terminal": true,
+      "success": true,
+      "data": {},
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "Form",
+            "name": "form",
+            "children": [
+              {
+                "type": "TextInput",
+                "name": "name",
+                "label": "Your name",
+                "input-type": "text",
+                "required": true
+              },
+              {
+                "type": "TextInput",
+                "name": "business",
+                "label": "Business name",
+                "input-type": "text",
+                "required": true
+              },
+              {
+                "type": "TextInput",
+                "name": "phone",
+                "label": "Phone number",
+                "input-type": "phone",
+                "required": true
+              },
+              {
+                "type": "OptIn",
+                "name": "consent",
+                "label": "I agree that Samma may review my business chats for this audit.",
+                "required": true
+              },
+              {
+                "type": "Footer",
+                "label": "Request my audit",
+                "on-click-action": {
+                  "name": "complete",
+                  "payload": {
+                    "choice": "audit_request",
+                    "name": "${form.name}",
+                    "business": "${form.business}",
+                    "phone": "${form.phone}",
+                    "consent": "${form.consent}"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "TALK",
+      "title": "Talk to our team",
+      "terminal": true,
+      "success": true,
+      "data": {},
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "TextHeading",
+            "text": "Talk to our team"
+          },
+          {
+            "type": "TextBody",
+            "text": "Tap below and a person will pick up this chat."
+          },
+          {
+            "type": "Footer",
+            "label": "Talk to our team",
+            "on-click-action": {
+              "name": "complete",
+              "payload": {
+                "choice": "talk_to_team"
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

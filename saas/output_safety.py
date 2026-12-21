@@ -139,6 +139,38 @@ _PENDING_PROMISES = (
                r"(?:team|staff)\b", re.I),
 )
 
+# T1056: a reply that says the request WAS or WILL BE handed to a person ("I'll hand over your request to
+# our team, and a member will follow up", "I've passed this to the team"). Only a recorded
+# request_staff_handover makes that true, so it is blocked like any other unbacked promise, and the
+# host then offers a real "Talk to staff" button instead of the generic fallback. Applied to MODEL text only
+# (``handover_claims=True``): the platform's own handover wording ("I've passed your booking request to our
+# team ...", the generic fallback) is true when it is sent and must keep passing the gate.
+_TEAM_WORD = r"(?:team|staff|member|manager|colleague|colleagues|human|person|agent|someone|support|owner)"
+_HANDOVER_CLAIMS = (
+    re.compile(r"\b(?:I|we)(?:'ll|\s+will|'ve|\s+have|'m|\s+am)?\s+(?:now\s+|just\s+|already\s+|also\s+)?"
+               r"(?:hand(?:ed|ing)?\s+(?:over|off)|pass(?:ed|ing)?|forward(?:ed|ing)?|escalat(?:e|ed|ing)|"
+               r"refer(?:red|ring)?|relay(?:ed|ing)?)\b[^.!?\n]{0,80}\b" + _TEAM_WORD + r"\b", re.I),
+    re.compile(r"\b(?:a\s+member|a\s+team\s+member|someone|somebody|one\s+of\s+(?:our|the)\s+(?:team|staff|agents))\b"
+               r"[^.!?\n]{0,30}\bwill\s+(?:contact|reach\s+out|get\s+back|follow\s+up|call|be\s+in\s+touch|"
+               r"take\s+over|assist)\b", re.I),
+    re.compile(r"\b(?:our|the)\s+(?:team|staff|agents?|support)\b[^.!?\n]{0,20}\bwill\s+(?:contact|reach\s+out|"
+               r"get\s+back|follow\s+up|call|be\s+in\s+touch|take\s+over)\b", re.I),
+    re.compile(r"\b(?:your\s+)?(?:request|message|details|query|enquiry|inquiry)\s+(?:has|have)\s+been\s+"
+               r"(?:passed|forwarded|handed|escalated|shared|sent)\b[^.!?\n]{0,40}\b" + _TEAM_WORD + r"\b", re.I),
+)
+
+#: Replaces a reply that claimed a handover that was never recorded (T1056). Honest: nothing was passed on.
+HANDOVER_OFFER_TEXT = (
+    "I haven't passed your request to our team yet. To reach a person now, tap *Talk to staff* below "
+    "or reply \"talk to a person\"."
+)
+
+
+def claims_handover(text: str | None) -> bool:
+    """True when ``text`` says the request was or will be handed to a person."""
+    value = str(text or "")
+    return any(pattern.search(value) for pattern in _HANDOVER_CLAIMS)
+
 
 # Deferred work the bot itself announces ("let me check", "I'll confirm and let you know",
 # "checking now..."). Nothing runs after the turn ends, so unless a staff handover was
@@ -215,7 +247,7 @@ class OutputCheck:
 
 def check_customer_text(
     text: str | None, *, allow_promises: bool = False, bookings: bool = False,
-    allow_booking_claims: bool = False,
+    allow_booking_claims: bool = False, handover_claims: bool = False,
 ) -> OutputCheck:
     """Decide whether ``text`` may be shown to a customer.
 
@@ -225,6 +257,9 @@ def check_customer_text(
 
     Reasons: ``empty``, ``raw_tool_call``, ``raw_tool_result``, ``tool_arguments``,
     ``internal_identifier``, ``tool_error``, ``unbacked_claim``, ``unbacked_promise``.
+
+    ``handover_claims`` (T1056) is True for the model's own text: it also blocks "I'll hand over your request to
+    our team" / "a member will follow up" when no handover was recorded (see ``_HANDOVER_CLAIMS``).
 
     ``allow_booking_claims`` (Bookings Phase 4b-1) is True ONLY for text the deterministic booking
     flow itself produced from a booking row it just read back: only that text may say a booking is
@@ -253,7 +288,7 @@ def check_customer_text(
             if pattern.search(value):
                 return OutputCheck(False, "unbacked_claim")
     if not allow_promises:
-        for pattern in _PENDING_PROMISES:
+        for pattern in _PENDING_PROMISES + (_HANDOVER_CLAIMS if handover_claims else ()):
             if pattern.search(value):
                 return OutputCheck(False, "unbacked_promise")
         if _defers_work(value):
@@ -263,11 +298,12 @@ def check_customer_text(
 
 def safe_customer_text(
     text: str | None, *, allow_promises: bool = False, bookings: bool = False,
-    allow_booking_claims: bool = False,
+    allow_booking_claims: bool = False, handover_claims: bool = False,
 ) -> tuple[str, str | None]:
     """``(text_to_send, blocked_reason)``: the original text, or the fallback and why."""
     result = check_customer_text(text, allow_promises=allow_promises, bookings=bookings,
-                                 allow_booking_claims=allow_booking_claims)
+                                 allow_booking_claims=allow_booking_claims,
+                                 handover_claims=handover_claims)
     if result.safe:
         return (text or "").strip(), None
     return FALLBACK_TEXT, result.reason

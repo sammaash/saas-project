@@ -1,0 +1,48 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1063",
+ "revision": 2,
+ "status": "completed",
+ "summary": "Explore row: when the Flow is enabled the main menu now always shows it. Bot Studio refuses to enable the Flow while ten menu options are switched on (with a clear message). If stale saved data still fills the list, the quotation row is dropped first (else the last option) with a logged warning, so Explore is never silently missing.\n\nHistory: when a Flow send is definitely rejected and the text menu goes instead, the send result now carries the fallback reply and the outbound conversation row is corrected (body, type, payload.menu.kind and fallback_from=flow) via a new tenant-scoped customers.record_menu_fallback. Best effort: a failure to correct the row is logged only.",
+ "changes": [
+  "platform_admin/services/menu.py",
+  "platform_admin/services/bot_config.py",
+  "platform_admin/services/customers.py",
+  "platform_admin/routes/__init__.py",
+  "tests/test_whatsapp_flow_t1063.py",
+  "docs/WHATSAPP_MENU.md"
+ ],
+ "tests": [
+  {
+   "command": "python -m pytest -q tests/test_whatsapp_flow_t1063.py tests/test_whatsapp_menu.py",
+   "passed": true,
+   "summary": "161 passed, 7 skipped (DB-backed tests skipped: no test database here)",
+   "output_tail": "161 passed, 7 skipped, 11 subtests passed"
+  },
+  {
+   "command": "python -m pytest -q --ignore=tests/test_migration_0058_path.py --ignore-glob='tests/test_migration_00[5-7]*_path.py' --ignore=tests/test_plan_followups_t1049.py --ignore=tests/test_plan_limit_pause_t1048.py",
+   "passed": true,
+   "summary": "2320 passed, 2498 skipped",
+   "output_tail": "2320 passed, 2498 skipped, 950 subtests passed"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Flow-enabled full menus silently omit the Explore row",
+   "action": "fixed",
+   "reason": "Explore is always inserted; Bot Studio rejects enabling the Flow on a full menu; runtime drops the quotation row (else last option) with a warning for stale data. Tests updated and added."
+  },
+  {
+   "title": "Outbound history can record the Flow reply even when the fallback text menu was sent",
+   "action": "fixed",
+   "reason": "MenuSendResult.fallback_reply plus record_menu_fallback update the outbound row to the fallback kind/body; unit test with mocks added."
+  },
+  {
+   "title": "Independent review did not pass",
+   "action": "fixed",
+   "reason": "Both listed findings addressed and tests run."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "No migration. DB-backed tests (BotStudioSavedSettingsTests) and the new record_menu_fallback SQL were not exercised against a real database in this environment; the SQL is a simple tenant-scoped update. Bot Studio full-menu check looks only at options in the submitted form, not previously stored ones. The ignored files need a local Postgres (initdb fails as root here) or fail identically on the unchanged branch (test_plan_followups_t1049, test_plan_limit_pause_t1048: 39 failed, 19 errors with my changes stashed); they were not run to a pass."
+}

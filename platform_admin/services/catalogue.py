@@ -460,6 +460,28 @@ def save_product(
                               "price": str(option["price"])})
 
 
+def set_product_image(settings: Settings, tenant_id: str, product_id: str, image_url: Any) -> str | None:
+    """Tenant dashboard: set or clear only the product photo link (``attributes.image_url``).
+
+    Same validation as the admin editor (https, no credentials, 2000 characters). Other
+    attributes are kept. Tenant-scoped through ``tenant_admin``. Returns the stored link.
+    """
+    product_id = v.uuid_value(product_id, "Product")
+    link = product_images.validate_image_url(image_url)
+    with v.translated(), tenant_admin(tenant_id, settings.app_database_url) as ta:
+        product = ta.lock_product(product_id)
+        if product is None:
+            raise v.ServiceError("Product not found.", 404)
+        attributes = dict(product.get("attributes") or {})
+        if link is None:
+            attributes.pop("image_url", None)
+        else:
+            attributes["image_url"] = link
+        if attributes != (product.get("attributes") or {}):
+            ta.update_product(product_id, attributes=attributes)
+    return link
+
+
 def save_advanced(
     settings: Settings, admin_id: str, tenant_id: str, product_id: str, form: dict[str, Any]
 ) -> None:

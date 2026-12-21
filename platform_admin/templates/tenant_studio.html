@@ -491,6 +491,29 @@
         <p class="muted">Every automated assistant text reply carries a "Menu" button that opens the main menu (long replies
         end with "Reply *Menu* anytime to see options." instead). Customers can also type menu, main menu, options, start,
         help, msaada or orodha. Off by default.</p>
+        <label>How FAQs are sent
+          <select name="menu_faq_style">
+            <option value="one_by_one" {{ 'selected' if fields.menu_faq_style != 'all_at_once' else '' }}>One by one: customer taps a question, gets the answer and the question list again</option>
+            <option value="all_at_once" {{ 'selected' if fields.menu_faq_style == 'all_at_once' else '' }}>All at once: every question and answer in as few messages as possible</option>
+          </select>
+          <span class="hint">All at once is quicker on a phone; one by one suits long answers.</span></label>
+        <fieldset class="menu-flow-settings">
+          <legend>WhatsApp Flow &ldquo;mini website&rdquo; (administrators only)</legend>
+          <input type="hidden" name="present_menu_flow_enabled" value="1">
+          <label class="check"><input type="checkbox" name="menu_flow_enabled" value="1" {{ 'checked' if fields.menu_flow_enabled else '' }}> Show an &ldquo;Explore&rdquo; row that opens the Flow</label>
+          <p class="muted">The Flow must already be created and <strong>published</strong> in this business's WhatsApp account
+          (business verification required); nothing is published from here. If a Flow message cannot be sent, the customer
+          gets the normal text menu. Off by default.</p>
+          <div class="form-grid">
+          <label>Flow ID <input name="menu_flow_id" maxlength="32" inputmode="numeric" value="{{ fields.menu_flow_id or '' }}" placeholder="digits from Meta"></label>
+          <label>Menu row label <input name="menu_flow_label" maxlength="24" value="{{ fields.menu_flow_label or '' }}" placeholder="Explore"></label>
+          <label>Button text <input name="menu_flow_cta" maxlength="20" value="{{ fields.menu_flow_cta or '' }}" placeholder="Open"></label>
+          <label>First screen <input name="menu_flow_first_screen" maxlength="40" value="{{ fields.menu_flow_first_screen or '' }}" placeholder="HOME"></label>
+          <label>FAQ screen <input name="menu_flow_faq_screen" maxlength="40" value="{{ fields.menu_flow_faq_screen or '' }}" placeholder="FAQ">
+            <span class="hint">Type none if the Flow has no FAQ screen; the FAQs row then sends the text FAQs.</span></label>
+          </div>
+          <label>Message text <textarea name="menu_flow_body" rows="2" maxlength="1024" placeholder="Explore everything in one place. Tap the button below.">{{ fields.menu_flow_body or '' }}</textarea></label>
+        </fieldset>
         <div class="form-grid">
         <label>Welcome message
           <input name="menu_welcome_message" maxlength="300" value="{{ fields.menu_welcome_message or '' }}">

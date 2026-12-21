@@ -28,8 +28,7 @@
   <h2>Related settings</h2>
   <ul class="list-plain">
     <li><span>WhatsApp number and connection</span><a href="{{ url_for('tenant_dashboard.whatsapp_connect', tenant_id=g.tenant_id) }}">WhatsApp</a></li>
-    <li><span>What your assistant knows and how it behaves</span><a href="{{ url_for('tenant_dashboard.bot_quality', tenant_id=g.tenant_id) }}">Bot Studio</a></li>
-    <li><span>Automatic quotation follow-ups and restock messages</span><a href="{{ url_for('tenant_dashboard.automations', tenant_id=g.tenant_id) }}">Automations</a></li>
+    <li><span>Automatic follow-ups on quotations</span><a href="{{ url_for('tenant_dashboard.quotations', tenant_id=g.tenant_id) }}">Quotations</a></li>
     <li><span>How customers react to your messages</span><a href="{{ url_for('tenant_dashboard.insights_feedback', tenant_id=g.tenant_id) }}">Customer feedback</a></li>
   </ul>
 </div>

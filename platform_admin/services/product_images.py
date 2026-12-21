@@ -26,7 +26,10 @@ def check_image_url(value: Any) -> str | None:
     try:
         parsed = urlparse(text)
         host = parsed.hostname
+        port = parsed.port  # raises ValueError for a non-numeric or out-of-range port
     except ValueError:
+        return None
+    if port is not None and not 1 <= port <= 65535:
         return None
     if parsed.scheme != "https" or not host:
         return None
@@ -70,44 +73,79 @@ FETCH_TIMEOUT_SECONDS = 10
 _MAGIC = ((b"\xff\xd8\xff", "image/jpeg"), (b"\x89PNG\r\n\x1a\n", "image/png"))
 
 
-def _public_host(host: str) -> bool:
-    """False when the host resolves to anything but a public address (SSRF guard)."""
+def _resolve_public(host: str) -> str | None:
+    """One validated public address for the host, or ``None`` (SSRF guard).
+
+    The caller connects to exactly this address, so a second DNS answer (DNS rebinding) can
+    never redirect the fetch to an internal address.
+    """
     import ipaddress  # noqa: PLC0415
     import socket  # noqa: PLC0415
 
     try:
         infos = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
     except OSError:
-        return False
+        return None
     if not infos:
-        return False
+        return None
+    chosen = None
     for info in infos:
-        address = ipaddress.ip_address(info[4][0].split("%")[0])
+        text = info[4][0].split("%")[0]
+        try:
+            address = ipaddress.ip_address(text)
+        except ValueError:
+            return None
         if not address.is_global:
-            return False
-    return True
+            return None
+        chosen = chosen or text
+    return chosen
+
+
+def _public_host(host: str) -> bool:
+    """False when the host resolves to anything but a public address."""
+    return _resolve_public(host) is not None
 
 
 def _fetch(url: str) -> tuple[bytes, str]:
-    import urllib.error  # noqa: PLC0415
-    import urllib.request  # noqa: PLC0415
-
-    class _NoRedirect(urllib.request.HTTPRedirectHandler):
-        def redirect_request(self, *args, **kwargs):  # noqa: ANN002, ANN003
-            return None
+    import http.client  # noqa: PLC0415
+    import socket  # noqa: PLC0415
+    import ssl  # noqa: PLC0415
 
     checked = check_image_url(url)
     if checked is None:
         raise ServiceError("The image link must be an https link.", 400)
-    host = urlparse(checked).hostname or ""
-    if not _public_host(host):
+    parsed = urlparse(checked)
+    host = parsed.hostname or ""
+    address = _resolve_public(host)
+    if address is None:
         raise ServiceError("The image link does not point to a public web address.", 400)
-    request = urllib.request.Request(checked, headers={"Accept": "image/jpeg,image/png"})
+    port = parsed.port or 443
+
+    class _Pinned(http.client.HTTPSConnection):
+        """TLS to the validated address, with the original host name for SNI and certificate."""
+
+        def connect(self):  # noqa: ANN202
+            sock = socket.create_connection((address, port), self.timeout)
+            peer = sock.getpeername()[0].split("%")[0]
+            if peer != address:  # defence in depth: the connected peer is the validated one
+                sock.close()
+                raise OSError("unexpected peer")
+            self.sock = self._context.wrap_socket(sock, server_hostname=host)
+
+    path = (parsed.path or "/") + (f"?{parsed.query}" if parsed.query else "")
+    conn = _Pinned(host, port, timeout=FETCH_TIMEOUT_SECONDS, context=ssl.create_default_context())
     try:
-        with urllib.request.build_opener(_NoRedirect).open(request, timeout=FETCH_TIMEOUT_SECONDS) as r:
-            data = r.read(MAX_IMAGE_BYTES + 1)
-    except (urllib.error.URLError, TimeoutError, OSError):
+        conn.request("GET", path, headers={"Accept": "image/jpeg,image/png", "Host": parsed.netloc})
+        response = conn.getresponse()
+        if response.status != 200:  # redirects (3xx) are never followed
+            raise ServiceError("The image could not be downloaded.", 502)
+        data = response.read(MAX_IMAGE_BYTES + 1)
+    except ServiceError:
+        raise
+    except (http.client.HTTPException, TimeoutError, OSError):
         raise ServiceError("The image could not be downloaded.", 502) from None
+    finally:
+        conn.close()
     if len(data) > MAX_IMAGE_BYTES:
         raise ServiceError("The image is larger than 5 MB.", 400)
     for magic, mime in _MAGIC:

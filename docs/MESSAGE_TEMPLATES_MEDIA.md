@@ -10,9 +10,8 @@ submit and the Meta-confirmed status sync are unchanged.
 `header_image_url`, `header_image_handle`, `template_type`, `cards`) and check constraints. It is additive
 and reversible (drop the columns). The application probes for the columns (as it does for 0065) and, while
 they are absent, reads and writes exactly the old column list and **hides Image and Carousel** in the
-editor; saving a media template then answers "not available yet". 0074 follows 0073 (T1053): until that
-lands the numbering guard (`tests/test_migration_numbering.py`) lists 73 in `RESERVED_UNUSED`; remove it
-then.
+editor; saving a media template then answers "not available yet". 0074 follows 0073 (T1053, now merged), so
+`RESERVED_UNUSED` in `tests/test_migration_numbering.py` is empty.
 
 ## Image header
 
@@ -29,7 +28,7 @@ then.
 ## Carousel (Marketing only)
 
 * 2 to 10 cards; each card has an https image, text (named variables allowed, at most 160 characters) and
-  up to two buttons. Every card must have the same button layout. A carousel has a message body and
+  up to two buttons (two button slots per card in the editor). Every card must have the same button layout. A carousel has a message body and
   cards only (no header or footer).
 * Buttons are **quick replies** (Order now / Ask about this / Book) or a fixed **link** (https). A
   quick-reply button's payload is built at send time as `p1.<verb>.<product id>` and is routed by the
@@ -45,14 +44,20 @@ then.
   quality or text-heavy images; a rejected template is revised and resubmitted as before.
 * Carousel templates are Marketing: each recipient needs a recorded marketing opt-in, and broadcasts keep
   their consent, sender, quiet-hours and plan limits (Starter has 0 recipients).
-* **Unverified field names.** The session that wrote this could not reach Meta's documentation. The
-  payload shapes in `meta_payload` / `_card_payload` (creation) and `whatsapp.build_template_payload`
-  (sending) follow the carousel template guides as last known (component `CAROUSEL` with `cards[]`;
-  send component `carousel` with `card_index`, per-card `header` image and `button` quick-reply payload
-  parameters; Resumable Upload API `/<APP_ID>/uploads` then `/<upload id>`). **Verify them against
-  https://developers.facebook.com/docs/whatsapp/business-management-api/message-templates/media-card-carousel-templates
-  and https://developers.facebook.com/docs/whatsapp/cloud-api/guides/send-message-templates/media-card-carousel-templates
-  before the first real submission.**
+* **Checked against Meta's guides on 21 Dec 2026 (v27.0).** Guides read: the media card carousel
+  template creation guide, the carousel send guide, the template components reference, the template
+  overview and the Graph API Resumable Upload guide. `meta_payload` / `_card_payload` (creation),
+  `whatsapp.build_template_payload` (sending) and `meta_graph.upload_header_image` (upload) match them.
+  Two documented differences:
+  * *Spelling.* The carousel guide writes types in lowercase (`carousel`, `header`, `format: image`,
+    `body`, `buttons`, `quick_reply`, `url`) while the components reference uses uppercase. Inside the
+    carousel component the lowercase spelling is used. Non-carousel templates keep their existing
+    spelling (already approved in production, including `parameter_format: NAMED`).
+  * *Card image.* The send guide shows the card image as `image.id` (a media id from the phone number's
+    media endpoint). The general Cloud API media object also accepts `link`, so a link is sent.
+  Exact JSON for a two-card carousel (creation and send) and for the upload calls is pinned in
+  `tests/test_t1054_photos_templates.py` (`VerifiedMetaShapeTests`).
+* **One launch check remains:** send one carousel to the Meta test number before the first customer send.
 
 ## Broadcasts
 
@@ -60,3 +65,11 @@ An approved image or carousel template is selectable like any other. The draft f
 **Header image** link for image templates (blank = the example image); the preview and the owner's
 "what they will see" samples show the picture and the cards. Per-send image links are stored under the
 reserved key `__header_image_url` of `variable_values`, so no schema change is needed.
+
+## Hardening and the tenant catalogue (revision 2)
+
+* The example-image download resolves the host once, requires every address to be public, then connects
+  to that validated address (TLS still verifies the original host name) and checks the connected peer,
+  so DNS rebinding cannot redirect it. Redirects are refused; the 5 MB cap and JPEG/PNG check remain.
+* The tenant dashboard Catalogue lets an **owner** set or clear each product's image link (same
+  validation as the admin editor); other members see the thumbnail only.

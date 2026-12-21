@@ -18,9 +18,9 @@ try:
 except ImportError:
     from saas_test_support import SaasDatabaseTestCase  # type: ignore[no-redef]
 
-#: Numbers deliberately left unused (none now: the reserved 0067 landed with T1035).
-#: Any gap or reuse fails the guard.
-RESERVED_UNUSED: frozenset[int] = frozenset()
+#: Numbers deliberately left unused: none below the newest migration (0075 is T1055's WhatsApp
+#: catalogue sync; 0076 is reserved for the in-flight out-of-stock task). Any gap or reuse fails.
+RESERVED_UNUSED: frozenset[int] = frozenset({76})  # numbers reserved by in-flight tasks
 
 NAME = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql$")
 SIBLING_DIRS = (MIGRATIONS_DIR.parent / "local", MIGRATIONS_DIR.parent / "seeds")

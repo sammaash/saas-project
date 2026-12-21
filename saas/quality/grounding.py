@@ -561,6 +561,98 @@ def _is_hours_statement(sentence: str) -> bool:
             and not _AVAILABILITY_RE.search(sentence))   # "We have 09:00 open" is an offer
 
 
+# T1056: a business-hours sentence does not always say "open" or "hours": "We are here Monday to Friday,
+# 9 AM to 5 PM." or "Our team is available Monday to Friday 9 AM to 5 PM." (Samma Demo, "What do you think
+# about politics?": the sentence was replaced by the slot text). Such a sentence is still an hours
+# statement when it offers nothing to book: it gives a RANGE of days or of times (never one day with one
+# time), no calendar date, no relative day, nothing about the customer's own booking, and none of the
+# wording that offers or confirms a time (only "available"/"availability" are tolerated, as in "the team
+# is available Monday to Friday"). What it states must still be the tenant's configured hours: the day
+# and time sets that ground it are the business_hours ones, so any other day or time is still a finding.
+_WEEKDAY_ABBRS = ("mon", "tue", "tues", "wed", "thu", "thur", "thurs", "fri", "sat", "sun")
+_WEEKDAY_TOKEN = (r"(?:mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:r|rs|rsday)?|fri(?:day)?|"
+                  r"sat(?:urday)?|sun(?:day)?)")
+_RANGE_JOIN = r"\s*(?:to|-|\u2013|\u2014|_|through|thru|until|till|and)\s*"
+_WEEKDAY_RANGE_RE = re.compile(r"\b(" + _WEEKDAY_TOKEN + r")" + _RANGE_JOIN + r"(" + _WEEKDAY_TOKEN + r")\b", re.I)
+_TIME_RANGE_RE = re.compile(
+    r"\b\d{1,2}(?::\d{2})?\s?(?:am|pm)?" + _RANGE_JOIN + r"\d{1,2}(?::\d{2})?\s?(?:am|pm)?\b", re.I)
+_WEAK_AVAILABLE_RE = re.compile(r"\b(?:available|availability)\b", re.I)
+_CONFIRM_CUE_RE = re.compile(
+    r"\b(?:see\s+you|come\s+(?:in|by|on|at)|visit|arrive|meet|pencil|put\s+you|down\s+for|confirm\w*|"
+    r"reserv\w*|schedul\w*|your)\b", re.I)
+_CALENDAR_RE = re.compile(
+    r"\b\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:" + _MONTH_PATTERN + r")\b|\b(?:" + _MONTH_PATTERN
+    + r")\.?\s+\d{1,2}\b|\d{1,2}/\d{1,2}|\d{4}-\d{2}-\d{2}", re.I)
+
+
+def _is_hours_range_statement(sentence: str, hours_known: bool) -> bool:
+    if not hours_known or _CALENDAR_RE.search(sentence) or _RELATIVE_DATE_RE.search(sentence):
+        return False
+    if not (_WEEKDAY_RANGE_RE.search(sentence) or _TIME_RANGE_RE.search(sentence)):
+        return False
+    stripped = _WEAK_AVAILABLE_RE.sub("", sentence)
+    return not (_OFFER_RE.search(stripped) or _AVAILABILITY_RE.search(stripped)
+                or _CONFIRM_CUE_RE.search(stripped) or _describes_own_booking(sentence))
+
+
+def weekdays_in_text(text: str) -> set[int]:
+    """Weekdays (0=Monday) a piece of hours text names: ``Mon-Fri``, ``Monday to Friday``, ``mon_sat``,
+    ``weekdays``, ``weekend``, ``daily``, ``Sunday``. A range covers every day between its ends."""
+    found: set[int] = set()
+    low = text.lower().replace("\u2013", "-").replace("\u2014", "-")
+
+    def index(token: str) -> int:
+        return _WD_ABBR[token.lower()[:3]]
+
+    if re.search(r"\bweek\s?days?\b", low):
+        found.update(range(5))
+    if re.search(r"\bweek\s?-?ends?\b", low):
+        found.update((5, 6))
+    if re.search(r"\b(?:daily|every\s?day|all\s+days|7\s+days)\b", low):
+        found.update(range(7))
+    for m in _WEEKDAY_RANGE_RE.finditer(low):
+        start, end = index(m.group(1)), index(m.group(2))
+        found.update(range(start, end + 1) if start <= end else list(range(start, 7)) + list(range(0, end + 1)))
+    for m in re.finditer(r"\b" + _WEEKDAY_TOKEN + r"\b", low):
+        found.add(index(m.group(0)))
+    return found
+
+
+def _hours_weekdays(business_hours: Any) -> set[int]:
+    """Weekdays (0=Monday) the tenant's business_hours name, in keys or text (``mon_sat``, ``Mon-Fri``)."""
+    found: set[int] = set()
+
+    def walk(node: Any) -> None:
+        if isinstance(node, Mapping):
+            for key, value in node.items():
+                key = str(key)
+                found.update(weekdays_in_text(key.replace("_", "-") if key.count("_") == 1
+                                              else key.replace("_", " ")))
+                walk(value)
+        elif isinstance(node, (list, tuple)):
+            for value in node:
+                walk(value)
+        elif isinstance(node, str):
+            found.update(weekdays_in_text(node))
+
+    walk(business_hours)
+    return found
+
+
+_IMPOSSIBLE_DAYS = {1: 29, 2: 29, 3: 31, 4: 30, 5: 31, 6: 30, 7: 31, 8: 31, 9: 30, 10: 31, 11: 30, 12: 31}
+_INVALID_WORDING_RE = re.compile(
+    r"\b(?:invalid|not\s+(?:a\s+)?(?:valid|real|possible|an?\s+actual)|isn'?t\s+(?:a\s+)?(?:valid|real|possible)|"
+    r"does(?:n'?t|\s+not)\s+exist|do(?:n'?t|\s+not)\s+exist|no\s+such|impossible|can'?t\s+be\s+right)\b",
+    re.I)
+
+
+def _impossible_dates(customer_message: str | None) -> set[tuple[int, int]]:
+    """(month, day) pairs the customer wrote that are not on the calendar (31 February, 31/06)."""
+    text = plain_quotes(customer_message)[:500]
+    _wd, pairs = _date_mentions(text)
+    return {(m, d) for m, d in pairs if d > _IMPOSSIBLE_DAYS.get(m, 31) or (m == 2 and d == 30)}
+
+
 @dataclass(frozen=True)
 class _SlotInstance:
     day: date
@@ -810,6 +902,7 @@ def check_booking_slots(
     staff_names: Iterable[str] = (),
     business_hours: Any = None,
     today: date | None = None,
+    customer_message: str | None = None,
 ) -> GroundingResult:
     """Findings for every date, time or team member's name in ``reply`` that this turn's booking tool
     results do not contain. Business hours ground only a sentence that is about opening hours and offers
@@ -825,14 +918,23 @@ def check_booking_slots(
                                 if r.get("tool") == "check_availability"]).text
     hours_text = json.dumps(business_hours, default=str) if business_hours else ""
     hours_weekdays, hours_days = _date_mentions(hours_text)
+    hours_weekdays = hours_weekdays | _hours_weekdays(business_hours)
     hours_times = clock_times(hours_text) | _hours_from_json(business_hours)
+    # T1056: dates the customer wrote that are not on the calendar; the reply may call them invalid.
+    impossible = _impossible_dates(customer_message)
     result = GroundingResult()
     for sentence in _sentences(reply):
         hours_ok = _is_hours_statement(sentence)
+        # An hours statement without the words "open"/"hours" (see _is_hours_range_statement): grounded
+        # by the configured hours like the one above, but it never exempts relative days or offers.
+        hours_range_ok = (not hours_ok) and _is_hours_range_statement(sentence, bool(hours_text))
         base = facts if _describes_own_booking(sentence) else general
-        allowed_times = base.times | (hours_times if hours_ok else set())
-        allowed_weekdays = base.weekdays | (hours_weekdays if hours_ok else set())
-        allowed_days = base.month_days | (hours_days if hours_ok else set())
+        use_hours = hours_ok or hours_range_ok
+        allowed_times = base.times | (hours_times if use_hours else set())
+        allowed_weekdays = base.weekdays | (hours_weekdays if use_hours else set())
+        allowed_days = base.month_days | (hours_days if use_hours else set())
+        if impossible and _INVALID_WORDING_RE.search(sentence):
+            allowed_days = allowed_days | impossible  # "31 February is not a valid date"
         weekdays, pairs = _date_mentions(sentence)
         for index in sorted(weekdays - allowed_weekdays):
             result.findings.append(Finding(
@@ -855,7 +957,7 @@ def check_booking_slots(
         for t in sorted(clock_times(sentence) - allowed_times):
             result.findings.append(Finding(
                 "ungrounded_time", sentence[:200], f"{t} is not in this turn's booking results"))
-        if not hours_ok:
+        if not (hours_ok or hours_range_ok):
             result.findings.extend(_slot_combination_findings(sentence, slots, staff_lower, today))
             result.findings.extend(_offer_only_findings(sentence, offer_times, offer_text,
                                                         sorted(staff_lower), today))

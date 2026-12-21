@@ -2,6 +2,9 @@
 {% block title %}Automations{% endblock %}
 {% block content %}
 <h1>Automations</h1>
+{% if admin_view %}
+<p class="muted">Platform admin &middot; <a href="{{ url_for('tenant_dashboard.templates', tenant_id=g.tenant_id) }}">Message templates</a> &middot; <a href="{{ url_for('tenant_dashboard.automations', tenant_id=g.tenant_id) }}">Automations</a> &middot; <a href="{{ url_for('tenant_dashboard.broadcasts', tenant_id=g.tenant_id) }}">Broadcasts</a> &middot; <a href="{{ url_for('admin.tenant_overview', tenant_id=g.tenant_id) }}">Back to the business</a></p>
+{% endif %}
 <p class="muted">Samma follows up on quotations and tells customers when a product they asked for is
 available again, so nobody has to remember. Every message respects the customer's choices: anyone
 who replied STOP is never messaged, and follow-ups and restock messages are not sent while staff are

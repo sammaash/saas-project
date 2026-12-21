@@ -133,6 +133,7 @@
       {% for i in range(10) %}
       {% set c = cards[i] if i < cards|length else {} %}
       {% set b = (c.buttons[0] if c.buttons else {}) %}
+      {% set b2 = (c.buttons[1] if c.buttons and c.buttons|length > 1 else {}) %}
       <div class="var-row">
         <input name="card_image" value="{{ c.image_url or '' }}" placeholder="Card {{ i + 1 }} image link (https)" maxlength="2000" aria-label="Card {{ i + 1 }} image">
         <input name="card_body" value="{{ c.body_text or '' }}" placeholder="Card text" maxlength="400" aria-label="Card {{ i + 1 }} text">
@@ -144,6 +145,13 @@
         </select>
         <input name="card_button_text" value="{{ b.text or '' }}" placeholder="Button text" maxlength="25" aria-label="Card {{ i + 1 }} button text">
         <input name="card_button_url" value="{{ b.url or '' }}" placeholder="Link (link buttons)" maxlength="2000" aria-label="Card {{ i + 1 }} button link">
+        <select name="card_button2_kind" aria-label="Card {{ i + 1 }} second button">
+          <option value="">No button</option>
+          {% for k, label in [('order', 'Order now'), ('ask', 'Ask about this'), ('book', 'Book'), ('url', 'Link')] %}
+          <option value="{{ k }}" {{ 'selected' if (b2.kind == k or (k == 'url' and b2.type == 'URL')) }}>{{ label }}</option>{% endfor %}
+        </select>
+        <input name="card_button2_text" value="{{ b2.text or '' }}" placeholder="Button text" maxlength="25" aria-label="Card {{ i + 1 }} second button text">
+        <input name="card_button2_url" value="{{ b2.url or '' }}" placeholder="Link (link buttons)" maxlength="2000" aria-label="Card {{ i + 1 }} second button link">
       </div>
       {% endfor %}
     </fieldset>

@@ -5,7 +5,7 @@
 {% if usage and usage.enforced %}
 <div class="card" id="usage" data-usage-card>
   <h2>Plan and usage</h2>
-  <p>Your plan: <strong>{{ usage.plan.name }}</strong>{% if usage.plan.founding %} <span class="badge ok">Founding customer: 30% off for 12 months</span>{% endif %}</p>
+  <p>Your plan: <strong>{{ usage.plan.name }}</strong>{% if usage.plan.founding %} <span class="badge ok">{{ usage.plan.founding_badge }}</span>{% endif %}</p>
   <p class="muted">Monthly counters reset on {{ usage.resets_on.strftime('%d %b %Y') }} ({{ usage.period }} so far).</p>
   <table>
     <thead><tr><th>What</th><th>Used</th><th>Limit</th></tr></thead>
