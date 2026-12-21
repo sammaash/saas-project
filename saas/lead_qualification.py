@@ -22,6 +22,12 @@ Switches: ``LEAD_QUALIFICATION_ENABLED`` (env, default OFF: nothing runs, no Ope
 changes) and a per-tenant kill switch (``tenant_settings.configuration.lead_qualification.enabled
 = false``). The plan feature ``lead_qualification`` (Growth and Business) gates the rest.
 Nothing here sends a message to anyone and nothing here changes consent (STOP is only READ).
+
+Hot lead alert (T1057): when the setting ``configuration.lead_alerts.hot_enabled`` is on, the moment a
+stored temperature turns ``hot`` (previous stored temperature not hot) this module only QUEUES one
+alert, as a small marker in ``lead_profiles.facts["_hot_alert"]`` (no migration). The sending to the
+business's own staff contact lives in ``platform_admin/services/lead_alerts.py``; nothing here sends,
+and nothing is ever sent to the lead.
 """
 
 from __future__ import annotations
@@ -116,6 +122,15 @@ def tenant_switch_on(configuration: Any) -> bool:
         if isinstance(block, Mapping) and block.get("enabled") is False:
             return False
     return True
+
+
+def hot_alerts_enabled(configuration: Any) -> bool:
+    """``configuration.lead_alerts.hot_enabled`` is exactly ``true``. Missing or anything else = OFF."""
+    if isinstance(configuration, Mapping):
+        block = configuration.get("lead_alerts")
+        if isinstance(block, Mapping) and block.get("hot_enabled") is True:
+            return True
+    return False
 
 
 # --- pure rules ---------------------------------------------------------------------------------------
@@ -442,6 +457,7 @@ class TenantContext:
     zone: str | None = None
     areas: tuple[str, ...] = ()
     switch_on: bool = True
+    alerts_on: bool = False
 
 
 def read_tenant_context(cursor: Any) -> TenantContext:
@@ -456,7 +472,8 @@ def read_tenant_context(cursor: Any) -> TenantContext:
     areas: tuple[str, ...] = ()
     if isinstance(rules, Mapping) and isinstance(rules.get("delivery_areas"), (list, tuple)):
         areas = tuple(str(a).strip() for a in rules["delivery_areas"] if str(a).strip())[:200]
-    return TenantContext(zone=zone, areas=areas, switch_on=tenant_switch_on(configuration))
+    return TenantContext(zone=zone, areas=areas, switch_on=tenant_switch_on(configuration),
+                         alerts_on=hot_alerts_enabled(configuration))
 
 
 _EVIDENCE_SQL = """
@@ -523,7 +540,7 @@ def read_evidence(cursor: Any, customer_id: str, wa_id: str | None) -> Evidence:
 
 _ENSURE_SQL = ("insert into public.lead_profiles (tenant_id, customer_id) "
                "values (app.current_tenant_id(), %s) on conflict (tenant_id, customer_id) do nothing")
-_LOCK_SQL = ("select stage, stage_manual, facts, extracted_at from public.lead_profiles "
+_LOCK_SQL = ("select stage, stage_manual, facts, extracted_at, temperature from public.lead_profiles "
              "where tenant_id = app.current_tenant_id() and customer_id = %s for update")
 _WRITE_SQL = ("update public.lead_profiles set stage = %s, stage_manual = %s, score = %s, "
               "temperature = %s, facts = %s::jsonb, reasons = %s::jsonb, rules_version = %s, "
@@ -550,7 +567,7 @@ def rescore_customer(cursor: Any, customer_id: str, *, now: datetime | None = No
     tenant = tenant or read_tenant_context(cursor)
     cursor.execute(_ENSURE_SQL, (customer_id,))
     cursor.execute(_LOCK_SQL, (customer_id,))
-    stage, manual, stored_facts, _extracted = cursor.fetchone()
+    stage, manual, stored_facts, _extracted, previous_temperature = cursor.fetchone()
     facts = dict(stored_facts) if isinstance(stored_facts, Mapping) else {}
     if new_facts:
         facts.update({k: dict(v) for k, v in new_facts.items() if k in FACT_KEYS})
@@ -564,10 +581,192 @@ def rescore_customer(cursor: Any, customer_id: str, *, now: datetime | None = No
         manual, final_stage = False, "lost"  # STOP always wins, even over a staff choice
     else:
         final_stage = stage if manual else result.stage
+    if (result.temperature == "hot" and previous_temperature != "hot" and tenant.alerts_on
+            and plans.worker_allows_in(cursor, plans.LEAD_QUALIFICATION, what="hot lead alert queue")):
+        facts[ALERT_KEY] = _alert_marker(cursor, customer_id, evidence, final_stage, result, now)
     cursor.execute(_WRITE_SQL, (final_stage, bool(manual), result.score, result.temperature,
                                 json.dumps(facts), json.dumps(list(result.reasons)), RULES_VERSION,
                                 extracted_at, now, customer_id))
     return Result(result.score, result.temperature, final_stage, result.reasons)
+
+
+# --- hot lead alert (T1057): queue only; the sending lives in platform_admin ---------------------------------
+#: Key inside ``lead_profiles.facts`` holding the alert marker. It is not a fact (it is never shown as one,
+#: and ``FACT_KEYS`` does not list it); ``facts`` is simply the existing jsonb field that fits.
+ALERT_KEY = "_hot_alert"
+ALERT_QUEUED, ALERT_SENDING, ALERT_SENT = "queued", "sending", "sent"
+ALERT_FAILED, ALERT_SKIPPED, ALERT_UNKNOWN, ALERT_EXPIRED = "failed", "skipped", "unknown", "expired"
+#: A queued alert older than this is dropped (a sender that was off must not page staff about old news).
+ALERT_MAX_AGE = timedelta(hours=6)
+#: A claim that never settled (the process died mid-send) becomes ``unknown`` and is NEVER resent.
+ALERT_CLAIM_TIMEOUT = timedelta(minutes=10)
+ALERT_REASONS_KEPT = 3
+
+_HANDLED_BY_PERSON_SQL = (
+    "select exists (select 1 from public.conversations where tenant_id = app.current_tenant_id() "
+    "and customer_id = %(cid)s and ai_mode <> 'ai_active') "
+    "or exists (select 1 from public.handover_requests where tenant_id = app.current_tenant_id() "
+    "and customer_id = %(cid)s and status in ('pending', 'notified', 'in_progress'))")
+
+
+def alert_blocker(cursor: Any, customer_id: str, evidence: Evidence, stage: str) -> str | None:
+    """Why a Hot lead must NOT be alerted about, or None. Lost / Won stage, STOP, imported-only history
+    (the evidence ignores imported messages, so no customer message means nothing to alert about) and a
+    conversation a person already handles (``ai_mode`` not ``ai_active``, or an open handover)."""
+    if evidence.stopped:
+        return "opted_out"
+    if stage in ("lost", "won"):
+        return "stage_" + stage
+    if evidence.inbound_count < 1:
+        return "no_customer_messages"
+    cursor.execute(_HANDLED_BY_PERSON_SQL, {"cid": customer_id})
+    if cursor.fetchone()[0]:
+        return "handled_by_person"
+    return None
+
+
+def _alert_marker(cursor: Any, customer_id: str, evidence: Evidence, stage: str, result: Result,
+                  now: datetime) -> dict[str, Any]:
+    blocker = alert_blocker(cursor, customer_id, evidence, stage)
+    if blocker:
+        return {"status": ALERT_SKIPPED, "reason": blocker, "at": now.isoformat()}
+    cursor.execute("select id from public.conversations where tenant_id = app.current_tenant_id() "
+                   "and customer_id = %s order by last_message_at desc nulls last, id limit 1",
+                   (customer_id,))
+    row = cursor.fetchone()
+    reasons = [r for r in result.reasons if "(+" in r][:ALERT_REASONS_KEPT]
+    return {"status": ALERT_QUEUED, "queued_at": now.isoformat(), "reasons": reasons,
+            "conversation_id": str(row[0]) if row else None}
+
+
+def hot_alert_of(facts: Any) -> dict[str, Any] | None:
+    marker = facts.get(ALERT_KEY) if isinstance(facts, Mapping) else None
+    return dict(marker) if isinstance(marker, Mapping) else None
+
+
+def _settle_locked(cursor: Any, customer_id: str, change: Callable[[dict[str, Any], dict[str, Any]], bool]
+                   ) -> dict[str, Any] | None:
+    """Lock the profile row, let ``change(marker, facts)`` edit the marker in place, store it. ``change``
+    returns False for "leave as is". Returns the marker (after the change) or None."""
+    cursor.execute("select facts from public.lead_profiles where tenant_id = app.current_tenant_id() "
+                   "and customer_id = %s for update", (customer_id,))
+    row = cursor.fetchone()
+    if row is None:
+        return None
+    facts = dict(row[0]) if isinstance(row[0], Mapping) else {}
+    marker = hot_alert_of(facts)
+    if marker is None or not change(marker, facts):
+        return None
+    facts[ALERT_KEY] = marker
+    cursor.execute("update public.lead_profiles set facts = %s::jsonb where tenant_id = "
+                   "app.current_tenant_id() and customer_id = %s", (json.dumps(facts), customer_id))
+    return marker
+
+
+def claim_next_alert(cursor: Any, *, now: datetime | None = None) -> dict[str, Any] | None:
+    """Claim ONE queued alert of this tenant for sending (``queued`` -> ``sending``), or None.
+
+    Stale queued alerts become ``expired`` and an abandoned claim becomes ``unknown`` first. The claim
+    commits before anything is sent, so two senders never send the same alert, and a crash after the
+    claim can never produce a second message."""
+    now = _aware(now) or datetime.now(timezone.utc)
+    cursor.execute(
+        "select customer_id, facts -> %(k)s::text from public.lead_profiles "
+        "where tenant_id = app.current_tenant_id() and facts -> %(k)s::text ->> 'status' in ('queued', 'sending') "
+        "order by updated_at limit 25 for update skip locked", {"k": ALERT_KEY})
+    claimed: dict[str, Any] | None = None
+    for customer_id, raw in cursor.fetchall():
+        marker = dict(raw) if isinstance(raw, Mapping) else {}
+        try:
+            stamp = datetime.fromisoformat(str(marker.get("attempted_at") or marker.get("queued_at")))
+        except ValueError:
+            stamp = now - ALERT_MAX_AGE - timedelta(seconds=1)
+        stamp = _aware(stamp)
+        if marker.get("status") == ALERT_SENDING:
+            if now - stamp >= ALERT_CLAIM_TIMEOUT:
+                _store_marker(cursor, str(customer_id), {**marker, "status": ALERT_UNKNOWN,
+                                                          "settled_at": now.isoformat()})
+            continue
+        if now - stamp >= ALERT_MAX_AGE:
+            _store_marker(cursor, str(customer_id), {**marker, "status": ALERT_EXPIRED,
+                                                      "settled_at": now.isoformat()})
+            continue
+        if claimed is None:
+            marker = {**marker, "status": ALERT_SENDING, "attempted_at": now.isoformat()}
+            _store_marker(cursor, str(customer_id), marker)
+            claimed = {"customer_id": str(customer_id), **marker}
+    return claimed
+
+
+def cancel_queued_alerts(cursor: Any, reason: str, *, now: datetime | None = None) -> int:
+    """Settle every ``queued`` alert of this tenant as ``skipped`` (``reason``), so an alert queued while
+    the setting/plan allowed it can never be sent later, after the tenant switched alerts off or the plan
+    changed. A claim in progress (``sending``) is left alone. Returns how many were cancelled."""
+    now = _aware(now) or datetime.now(timezone.utc)
+    cursor.execute(
+        "select customer_id, facts -> %(k)s::text from public.lead_profiles "
+        "where tenant_id = app.current_tenant_id() and facts -> %(k)s::text ->> 'status' = 'queued' "
+        "for update skip locked", {"k": ALERT_KEY})
+    cancelled = 0
+    for customer_id, raw in cursor.fetchall():
+        marker = dict(raw) if isinstance(raw, Mapping) else {}
+        _store_marker(cursor, str(customer_id), {**marker, "status": ALERT_SKIPPED, "reason": reason,
+                                                  "settled_at": now.isoformat()})
+        cancelled += 1
+    return cancelled
+
+
+def _store_marker(cursor: Any, customer_id: str, marker: dict[str, Any]) -> None:
+    cursor.execute(
+        "update public.lead_profiles set facts = jsonb_set(facts, array[%(k)s::text], %(m)s::jsonb, true) "
+        "where tenant_id = app.current_tenant_id() and customer_id = %(cid)s",
+        {"k": ALERT_KEY, "m": json.dumps(marker), "cid": customer_id})
+
+
+def settle_alert(cursor: Any, customer_id: str, status: str, *, now: datetime | None = None,
+                 reason: str | None = None) -> None:
+    """Record how a claimed alert ended (``sent`` / ``failed`` / ``skipped`` / ``unknown``)."""
+    now = _aware(now) or datetime.now(timezone.utc)
+
+    def change(marker: dict[str, Any], _facts: dict[str, Any]) -> bool:
+        marker["status"] = status
+        marker["settled_at"] = now.isoformat()
+        if status == ALERT_SENT:
+            marker["sent_at"] = now.isoformat()
+        if reason:
+            marker["reason"] = str(reason)[:200]
+        return True
+
+    _settle_locked(cursor, customer_id, change)
+
+
+def alert_blocker_now(cursor: Any, customer_id: str) -> str | None:
+    """Re-check, right before sending, that the alert is still wanted: the lead is still Hot and none of
+    the :func:`alert_blocker` reasons has appeared since it was queued."""
+    cursor.execute("select stage, temperature, facts from public.lead_profiles "
+                   "where tenant_id = app.current_tenant_id() and customer_id = %s", (customer_id,))
+    row = cursor.fetchone()
+    if row is None:
+        return "no_profile"
+    stage, temperature, _facts = row
+    if temperature != "hot":
+        return "no_longer_hot"
+    cursor.execute("select wa_id from public.customers where tenant_id = app.current_tenant_id() "
+                   "and id = %s", (customer_id,))
+    wa = cursor.fetchone()
+    return alert_blocker(cursor, customer_id, read_evidence(cursor, customer_id, wa[0] if wa else None),
+                         stage)
+
+
+def alert_chip(facts: Any) -> datetime | None:
+    """When the Hot lead alert for this customer was sent (the inbox chip), or None."""
+    marker = hot_alert_of(facts)
+    if marker and marker.get("status") == ALERT_SENT:
+        try:
+            return _aware(datetime.fromisoformat(str(marker.get("sent_at"))))
+        except ValueError:
+            return None
+    return None
 
 
 def set_manual_stage(cursor: Any, customer_id: str, stage: str, *, now: datetime | None = None
@@ -593,6 +792,7 @@ def get_profile(cursor: Any, customer_id: str) -> dict[str, Any] | None:
     profile = dict(zip(keys, row))
     profile["facts"] = profile["facts"] if isinstance(profile["facts"], dict) else {}
     profile["reasons"] = [str(r) for r in profile["reasons"]] if isinstance(profile["reasons"], list) else []
+    profile["hot_alert_sent_at"] = alert_chip(profile["facts"])
     profile["stage_label"] = STAGE_LABELS.get(profile["stage"], profile["stage"])
     profile["temperature_label"] = TEMPERATURE_LABELS.get(profile["temperature"], "")
     profile["fact_rows"] = [
@@ -803,3 +1003,11 @@ def ui_state(tenant_id: str, url: str | None, cursor: Any = None) -> str:
     except Exception as error:  # noqa: BLE001 - a screen never fails because of this feature
         logger.warning("lead qualification state unavailable: %s", type(error).__name__)
         return "off"
+
+
+def alert_sent_at(cursor: Any, customer_id: str) -> datetime | None:
+    """When this customer's Hot lead alert went out (the inbox chip), or None. Tenant-scoped."""
+    cursor.execute("select facts from public.lead_profiles where tenant_id = app.current_tenant_id() "
+                   "and customer_id = %s", (customer_id,))
+    row = cursor.fetchone()
+    return alert_chip(row[0]) if row else None

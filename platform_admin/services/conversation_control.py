@@ -318,6 +318,7 @@ def set_mode(
     tenant_id: str,
     conversation_id: str,
     new_mode: str,
+    metadata: dict[str, Any] | None = None,
 ) -> str:
     """Apply one AI-mode transition. Returns ``"changed"`` or ``"unchanged"``.
 
@@ -366,6 +367,7 @@ def set_mode(
                 event_type=_event_for(previous, new_mode),
                 previous_mode=previous,
                 new_mode=new_mode,
+                metadata=metadata,
             )
             if acknowledges:
                 clear_attention_locked(

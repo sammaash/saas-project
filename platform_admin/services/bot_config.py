@@ -45,6 +45,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from saas import plans
 from saas.bot import redact_sensitive_values
 from saas.quotations import quotations_enabled
 from saas.tenant_admin import tenant_admin
@@ -502,6 +503,26 @@ def _quotations_patch(form: SubmittedForm) -> dict[str, Any]:
     return _column("configuration", _nested("quotations", {"enabled": enabled}))
 
 
+def _lead_alerts_patch(form: SubmittedForm) -> dict[str, Any]:
+    """Hot lead alert (T1057) -> ``configuration.lead_alerts.hot_enabled``. Missing = OFF.
+
+    A boolean, so the template posts ``present_lead_alerts_hot_enabled`` next to the checkbox (an
+    unchecked box is a real "off"). Only this one key is written."""
+    if not form.submitted("lead_alerts_hot_enabled"):
+        return {}
+    enabled = _flag(form.value("lead_alerts_hot_enabled"), "Alert my team when a lead turns Hot")
+    return _column("configuration", _nested("lead_alerts", {"hot_enabled": enabled}))
+
+
+def lead_alerts_plan_error(tenant_id: str, url: str | None) -> str | None:
+    """Turning the alert ON needs the lead qualification plan feature (Growth and above); None when it
+    is allowed. Always allowed while PLAN_ENFORCEMENT is off."""
+    if plans.plan_allows(str(tenant_id), plans.LEAD_QUALIFICATION, url):
+        return None
+    name = plans.definition_for(plans.cheapest_plan_for(plans.LEAD_QUALIFICATION)).name
+    return f"Hot lead alerts are available on {name}."
+
+
 BUSINESS_MODELS = ("products", "services", "hybrid")
 
 
@@ -626,6 +647,13 @@ SECTIONS: tuple[SectionSpec, ...] = (
         _bookings_patch,
         markers=("bookings_enabled",),
     ),
+    SectionSpec(
+        "lead_alerts",
+        "Hot lead alerts",
+        ("configuration",),
+        _lead_alerts_patch,
+        markers=("lead_alerts_hot_enabled",),
+    ),
     SectionSpec("faq", "One FAQ", ("configuration",), _faq_patch),
     SectionSpec("document", "One document", ("configuration",), _document_patch),
 )
@@ -680,6 +708,12 @@ def apply_section(
     spec = section_spec(section)
     submitted = form if isinstance(form, SubmittedForm) else SubmittedForm(form)
     patch = spec.build(submitted)
+    if spec.name == "lead_alerts" and (
+        ((patch.get("configuration") or {}).get("lead_alerts") or {}).get("hot_enabled") is True
+    ):
+        problem = lead_alerts_plan_error(tenant_id, settings.app_database_url)
+        if problem:
+            raise v.ServiceError(problem, 403)
     focus = str(submitted.value(FOCUS_FIELD) or "").strip()
     if focus:
         patch = prune_columns(patch, tuple(part for part in focus.split(".") if part))
@@ -771,6 +805,14 @@ def field_values(stored: Mapping[str, Any]) -> dict[str, Any]:
             for option in menu.options
         ],
         "quotations_enabled": quotations_enabled(configuration),
+        "lead_alerts_hot_enabled": (
+            isinstance(configuration.get("lead_alerts"), Mapping)
+            and configuration["lead_alerts"].get("hot_enabled") is True
+        ),
+        "lead_alerts_has_contact": bool(
+            str(api.get("human_handover_number") or "").strip()
+            or str(escalation.get("whatsapp") or "").strip()
+        ),
         "website_link": knowledge.get("website_link"),
         "include_subpages": bool(scrape.get("include_subpages")),
         "max_pages": scrape.get("max_pages"),

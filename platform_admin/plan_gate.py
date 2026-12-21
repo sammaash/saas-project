@@ -41,6 +41,7 @@ ENDPOINT_FEATURES: dict[str, str] = {
     "tenant_dashboard.bot_quality_report": plans.BOT_QUALITY,
     "tenant_dashboard.bot_quality_compare": plans.BOT_QUALITY_COMPARE,
     "tenant_dashboard.inbox_lead_stage": plans.LEAD_QUALIFICATION,
+    "tenant_dashboard.inbox_lead_alerts": plans.LEAD_QUALIFICATION,
 }
 
 #: Endpoints whose feature depends on the ``<kind>`` in the URL (messaging automations). The

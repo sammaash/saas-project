@@ -122,6 +122,7 @@
           {%- else %} You&rsquo;re handling this{% endif -%}
           {%- if selected.status != 'open' %} &middot; {{ selected.status|capitalize }}{% endif %}
         </p>
+        {% if chat.hot_alert_sent_at %}<span class="booking-chip hot-alert-chip" data-hot-alert-chip>Hot lead alert sent {{ fmt_time(chat.hot_alert_sent_at) }}</span>{% endif %}
         {% if upcoming_booking %}<a class="booking-chip" href="{{ url_for('tenant_dashboard.bookings_detail', tenant_id=g.tenant_id, booking_id=upcoming_booking.id) }}">Upcoming booking: {{ when(upcoming_booking.start_at) }} &middot; {{ upcoming_booking.service_name }}</a>{% endif %}
       </div>
       <div class="conv-actions">

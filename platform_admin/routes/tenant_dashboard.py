@@ -972,6 +972,12 @@ def _inbox_context(settings, selected_id: str | None, *, fragment: bool = False,
         if lead_state == "on" and customer is not None and not fragment:
             chat["lead"] = _safe("lead profile", lambda: _lead_profile(settings, str(customer["id"])),
                                  None)
+        if lead_state == "on" and customer is not None:
+            chat["hot_alert_sent_at"] = _safe(
+                "hot lead alert chip", lambda: _hot_alert_sent_at(settings, str(customer["id"])), None)
+        if lead_state == "on" and not fragment:
+            chat["lead_alerts"] = _safe("lead alert setting", lambda: _lead_alert_setting(settings),
+                                        {"enabled": False, "has_contact": False})
         chat["initials"] = chat_view.initials(chat["name"])
         chat["masked_id"] = identity_service.mask_identifier(wa_id)
     unread_total = max(0, counts["unread"] - (1 if chat.get("waiting") else 0)) if counts else 0
@@ -1025,6 +1031,24 @@ def _inbox_context(settings, selected_id: str | None, *, fragment: bool = False,
         lead_stages=[(key, lead_qualification.STAGE_LABELS[key]) for key in lead_qualification.STAGES],
         lead_required_plan=plans.definition_for(plans.cheapest_plan_for(plans.LEAD_QUALIFICATION)).name,
     )
+
+
+def _hot_alert_sent_at(settings, customer_id: str):
+    with tenant_transaction(g.tenant_id, settings.app_database_url) as cursor:
+        return lead_qualification.alert_sent_at(cursor, customer_id)
+
+
+def _lead_alert_setting(settings) -> dict:
+    """The Hot lead alert checkbox state: the stored setting (missing = off) and whether a handover
+    contact exists (the same numbers the handover alert goes to)."""
+    with tenant_transaction(g.tenant_id, settings.app_database_url) as cursor:
+        cursor.execute("select configuration, business_rules from public.tenant_settings "
+                       "where tenant_id = app.current_tenant_id()")
+        row = cursor.fetchone()
+    configuration, rules = (row or (None, None))
+    document = {"configuration": configuration or {}, "business_rules": rules or {}}
+    return {"enabled": lead_qualification.hot_alerts_enabled(configuration),
+            "has_contact": bool(handover_service.staff_numbers(document))}
 
 
 def _lead_profile(settings, customer_id: str):
@@ -1150,6 +1174,35 @@ def inbox_lead_stage(tenant_id, customer_id):
     if result is None:
         abort(404)  # another tenant's customer looks exactly like a missing one
     flash("Stage updated." if stage != "auto" else "The stage is automatic again.")
+    target = (request.form.get("conversation_id") or "").strip()
+    try:
+        target = str(uuid.UUID(target))
+    except ValueError:
+        return redirect(url_for("tenant_dashboard.inbox", tenant_id=g.tenant_id))
+    return redirect(url_for("tenant_dashboard.inbox_conversation", tenant_id=g.tenant_id,
+                            conversation_id=target))
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/inbox/lead-alerts")
+@member_required
+def inbox_lead_alerts(tenant_id):
+    """Turn "Alert my team when a lead turns Hot" on or off (T1057). Gated like lead qualification
+    (plan_gate: Starter is refused), CSRF-protected, writes only ``configuration.lead_alerts.hot_enabled``
+    and leaves every other setting alone. Off by default; it never sends anything by itself."""
+    settings = context().settings
+    if _lead_state(settings) != "on":
+        abort(404)
+    enabled = "1" in request.form.getlist("hot_enabled")  # an unchecked box posts only the hidden "0"
+    with tenant_transaction(g.tenant_id, settings.app_database_url) as cursor:
+        cursor.execute(
+            "update public.tenant_settings set configuration = jsonb_set(coalesce(configuration, '{}'::jsonb), "
+            "'{lead_alerts}', coalesce(configuration -> 'lead_alerts', '{}'::jsonb) || "
+            "jsonb_build_object('hot_enabled', %s::boolean), true), updated_at = now() "
+            "where tenant_id = app.current_tenant_id()", (enabled,))
+        updated = cursor.rowcount
+    if updated != 1:
+        abort(404)
+    flash("Hot lead alerts are on." if enabled else "Hot lead alerts are off.")
     target = (request.form.get("conversation_id") or "").strip()
     try:
         target = str(uuid.UUID(target))
