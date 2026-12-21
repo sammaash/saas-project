@@ -188,12 +188,13 @@ def ensure_template(settings: Settings, tenant_id: str, user_id: str | None = No
             return None
         outcome = starter_templates.ensure_kind(settings, tenant_id, who, KIND)
         if outcome.get("outcome") == "failed":
-            logger.info("Restock template not set up tenant=%s source=%s reason=%s", tenant_id,
-                        source, str(outcome.get("message") or "")[:80])
+            # Never log the message text: it can come from validation or Meta and may hold personal data.
+            logger.info("Restock template not set up tenant=%s source=%s outcome=failed", tenant_id,
+                        source)
         return outcome
     except ServiceError as error:
-        logger.info("Restock template not set up tenant=%s source=%s reason=%s", tenant_id, source,
-                    error.message[:80])
+        logger.info("Restock template not set up tenant=%s source=%s error=%s status=%s", tenant_id,
+                    source, type(error).__name__, error.status)
     except Exception as error:  # noqa: BLE001 - saving the switch / the customer reply never depends on this
         logger.warning("Restock template setup failed tenant=%s source=%s error=%s", tenant_id,
                        source, type(error).__name__)
@@ -343,7 +344,7 @@ def _alert_team(settings: Settings, tenant_id: str, notice_id: str, *, product_n
     _settle(settings, tenant_id, notice_id, "failed" if error else "sent",
             "not_delivered" if error else None)
     if error:
-        logger.error("Out-of-stock alert failed tenant=%s reason=%s", tenant_id, error[:120])
+        logger.error("Out-of-stock alert failed tenant=%s reason=not_delivered", tenant_id)
     return error is None
 
 

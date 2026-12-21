@@ -339,6 +339,21 @@ class RestockTemplateSetupTests(OutOfStockCase):
         self.assertEqual(self._interactive()["interactive"]["action"]["buttons"][0]["reply"]["title"],
                          "Notify me")
 
+    def test_setup_logs_carry_no_provider_or_validation_text(self):
+        secret = "Acme Bakery +15550001111"
+        cases = [{"side_effect": so.ServiceError(f"Bad name {secret}", 409)},
+                 {"side_effect": None, "return_value": {"outcome": "failed", "message": secret}}]
+        for case in cases:
+            self.ensure_kind.side_effect = case["side_effect"]
+            if "return_value" in case:
+                self.ensure_kind.return_value = case["return_value"]
+            with self.assertLogs("platform_admin.services.stockout", level="INFO") as logs:
+                so.ensure_template(self.settings, TENANT_TWO_ID, OWNER_ID, source="switch")
+            joined = "\n".join(logs.output)
+            self.assertNotIn("Acme", joined)
+            self.assertNotIn("5550001111", joined)
+            self.assertIn(TENANT_TWO_ID, joined)
+
     def test_outside_the_window_with_no_template_sets_it_up_and_holds_honestly(self):
         self._enable("restock")
         self._inbound(5)

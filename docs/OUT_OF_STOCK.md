@@ -111,8 +111,9 @@ are no new settings.
 3. **lazily**, when an outside-window notice finds no template assigned.
 
 A failure (no WhatsApp number, a plan without Automations, a Meta error) never stops the switch
-saving or the customer's reply. It is logged with the tenant id and the error type only (no phone
-numbers, names or message text). A template someone already chose is never replaced.
+saving or the customer's reply. It is logged with the tenant id, the source and a bounded outcome (the exception class, or
+`outcome=failed`) only. Provider and validation message text is never logged, because it can hold
+phone numbers or names. A template someone already chose is never replaced.
 
 **What the business sees.** Inside the 24-hour window notices go out as text straight away. Outside
 it they are held, not dropped, until the template is approved; then they go out with it (the
