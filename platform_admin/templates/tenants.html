@@ -13,17 +13,22 @@
     <a href="{{ url_for('admin.tenants', status=s, page_size=request.args.get('page_size')) }}" class="{{ 'active' if (status or '') == s else '' }}">{{ (s or 'all') | title }}</a>
   {% endfor %}
 </nav>
+<p class="muted" data-meta-filters>Starter Meta messages (information only):
+  <a href="{{ url_for('admin.tenants', status=status, meta=('' if meta_mode == 'show' else 'show'), page_size=request.args.get('page_size')) }}" data-meta-show>{{ 'Hide counts' if meta_mode == 'show' else 'Show counts for this page' }}</a> &middot;
+  <a href="{{ url_for('admin.tenants', status=status, meta=('' if meta_mode == 'over' else 'over'), page_size=request.args.get('page_size')) }}" data-meta-filter>{{ 'Show all businesses' if meta_mode == 'over' else 'Only Starter businesses at or over 2,000 (all pages)' }}</a></p>
 <table>
-  <tr><th>Name</th><th>Slug</th><th>Status</th><th>Products</th><th>Active variants</th><th>Owners</th><th>WhatsApp</th><th>Subscription</th><th></th></tr>
+  <tr><th>Name</th><th>Slug</th><th>Status</th><th>Products</th><th>Active variants</th><th>Owners</th><th>WhatsApp</th><th>Subscription</th><th>Meta messages (Starter)</th><th></th></tr>
   {% for t in tenants %}
   <tr>
     <td><a href="{{ url_for('admin.tenant_overview', tenant_id=t.id) }}">{{ t.name }}</a></td>
     <td>{{ t.slug }}</td><td><span class="badge {{ t.status }}">{{ t.status }}</span></td>
     <td>{{ t.product_count }}</td><td>{{ t.active_variant_count }}</td><td>{{ t.owner_count }}</td>
     <td>{{ t.channel_status or '-' }}</td><td>{{ t.subscription_status or '-' }}</td>
+    {% set m = meta.get(t.id|string) %}
+    <td data-meta-count="{{ t.id }}">{% if not meta_mode or not m %}-{% elif m.count is none %}unavailable{% else %}<span class="{{ 'badge bad' if m.over else '' }}">{{ '{:,}'.format(m.count) }} / {{ '{:,}'.format(m.cap) }}</span>{% endif %}</td>
     <td><a class="button small secondary" href="{{ url_for('admin.tenant_studio', tenant_id=t.id) }}">Bot Studio</a></td>
   </tr>
-  {% else %}<tr><td colspan="9" class="muted">No tenants yet.</td></tr>{% endfor %}
+  {% else %}<tr><td colspan="10" class="muted">No tenants yet.</td></tr>{% endfor %}
 </table>
 {{ pager(page, noun='businesses') }}
 {% endblock %}

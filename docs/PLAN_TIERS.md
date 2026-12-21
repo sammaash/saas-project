@@ -28,7 +28,7 @@ before, plan limits are not shown, and usage is still counted (when migration 00
 | Lead qualification (scores, facts with quotes, stages; off until `LEAD_QUALIFICATION_ENABLED`, see `LEAD_QUALIFICATION.md`) | locked | yes | yes |
 | Inbox, handover, customers, catalogue, bookings core, booking reminders (confirmation/24h/2h), Bot Studio, WhatsApp connect, Settings | yes | yes | yes |
 
-Extra AI replies are KES 600 / 500 / 400 per 1,000 (display only: billing is manual, there is no
+Extra AI replies are KES 1,200 / 500 / 400 per 1,000 (display only: billing is manual, there is no
 charging code). A tenant with no live subscription is treated as Growth; migration 0066 also
 inserts an active, founding (30% off for 12 months, display only) Growth subscription for every
 tenant that has none.
@@ -97,3 +97,24 @@ Starter 1,000 pauses at 1,500; Growth 5,000 at 7,500; Business 15,000 at 22,500.
 
 Migration 0071 is additive (one table, RLS forced, `app_backend` select + insert, as 0066). Not applied
 by this change.
+
+## Plan Tiers v1.4 follow-ups (T1049)
+
+All of this is gated by `PLAN_ENFORCEMENT` (default off), fails open when a counter cannot be read
+(one warning per process), and needs no migration to run (migration 0072 is applied by the owner).
+
+- **Broadcasts stop at 150%.** At `floor(limit x 1.5)` recipients used in the month
+  (`plans.broadcast_stop_threshold`, the same single 1.5 factor as the AI pause) no further broadcast
+  message is sent: queued recipients are skipped with `skip_reason = 'plan_limit'`, the broadcast
+  finishes as `completed` with "Stopped: plan limit reached (150%)", and a new broadcast cannot be
+  confirmed or scheduled. Extra AI replies do not raise it. A small overshoot from concurrent sends
+  near the threshold is accepted (no locking on the hot path). Bookings are never refused; the
+  dashboard shows an upgrade prompt at 150% of the bookings limit.
+- **Starter extra replies** are KES 1,200 per 1,000 (Growth 500, Business 400). Display only.
+- **Starter Meta message count** (Samma admin only, information): delivered or read outbound
+  messages Samma's API sent in the tenant-timezone month, excluding coexistence app-sent and
+  imported messages and failed ones. Warning at 2,000 or more. Nothing is blocked or sent.
+- **WhatsApp numbers**: Starter 1, Growth 1, Business 2 (`whatsapp_numbers`). Only adding is blocked
+  (admin connect and Embedded Signup, before any Meta call); only active WhatsApp channels count;
+  pending, disabled or disconnected ones do not; reconnecting a number the tenant already has is never blocked.
+- **Activity log CSV export** (Business, Samma admin only, POST + CSRF, audit-logged).

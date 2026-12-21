@@ -23,6 +23,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from saas import plans, whatsapp_numbers
 from saas.tenant_context import tenant_transaction
 
 from ..config import Settings
@@ -323,6 +324,16 @@ def _complete_claimed(settings: Settings, tenant_id: str, user_id: str,
     """Steps after a successful FINISH claim. Handled failures return a result."""
     session_id = str(session["id"])
     version = settings.whatsapp_graph_api_version
+    # 0. T1049: the plan's WhatsApp-number limit, BEFORE any Meta call so nothing is half-connected.
+    #    When the session does not name the number yet it is checked again once Meta shows it.
+    #    A session that does not name the number yet cannot be matched to an existing channel
+    #    without asking Meta, so it is checked as "adding a number" up front, unless the tenant
+    #    already has a channel on this WABA (a reconnect of its own account).
+    number_named = session["phone_number_id"] is not None
+    if number_named:
+        _check_number_limit(settings, tenant_id, session["phone_number_id"])
+    elif not _tenant_has_waba(settings, tenant_id, session["waba_id"]):
+        _check_number_limit(settings, tenant_id, None)
     # 1. Code -> business token (5-minute TTL; single use).
     try:
         exchanged = meta_graph.exchange_code(version, meta_graph.config(), code)
@@ -363,6 +374,8 @@ def _complete_claimed(settings: Settings, tenant_id: str, user_id: str,
             cursor.execute("update public.whatsapp_signup_sessions set phone_number_id = %s "
                            "where id = %s and tenant_id = app.current_tenant_id()",
                            (session["phone_number_id"], session_id))
+    if not number_named:  # reconnect-of-own-WABA path: now that the number is known, re-check
+        _check_number_limit(settings, tenant_id, session["phone_number_id"])
     match = next((n for n in numbers if str(n.get("id")) == session["phone_number_id"]), None)
     if match is None:
         return {**_fail(settings, tenant_id, session_id, "verify:ids_mismatch",
@@ -400,6 +413,29 @@ def _complete_claimed(settings: Settings, tenant_id: str, user_id: str,
                         coexistence=bool(session["coexistence"]),
                         waba_id=session["waba_id"], phone_number_id=session["phone_number_id"]),
             "session_id": session_id}
+
+
+def _tenant_has_waba(settings: Settings, tenant_id: str, waba_id: str | None) -> bool:
+    """True when the tenant already has a channel on this WABA. Fails to False on any read error
+    (the limit check itself fails open)."""
+    if not waba_id:
+        return False
+    try:
+        with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+            cursor.execute("select 1 from public.tenant_channels where tenant_id = "
+                           "app.current_tenant_id() and waba_id = %s limit 1", (str(waba_id),))
+            return cursor.fetchone() is not None
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _check_number_limit(settings: Settings, tenant_id: str, phone_number_id: str | None) -> None:
+    """Refuse (409) a signup that would add a number past the plan's limit. Reconnecting a number
+    the tenant already has is never refused. Raises before any Meta registration call."""
+    try:
+        whatsapp_numbers.check_can_add(tenant_id, phone_number_id, settings.app_database_url)
+    except plans.PlanLimitError as error:
+        raise ServiceError(error.message, 409) from None
 
 
 def coexistence_service_pending(cursor: Any, channel_id: str) -> None:

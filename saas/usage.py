@@ -24,7 +24,7 @@ from datetime import date, datetime, timezone
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from . import plans
+from . import plans, whatsapp_numbers
 from .tenant_context import tenant_transaction
 
 logger = logging.getLogger("saas.usage")
@@ -249,6 +249,155 @@ def ai_paused(tenant_id: str, url: str | None = None, *, now: datetime | None = 
         return PauseState(enforced=True, readable=False)
 
 
+# --- T1049: broadcasts stop at 150% of the monthly broadcast-recipient limit ---------------------
+BROADCAST_STOP_MESSAGE = "Stopped: plan limit reached (150%)"
+BROADCAST_REFUSED_MESSAGE = ("You have used 150% of your plan's monthly broadcast messages, so a "
+                             "new broadcast cannot start. Ask Samma about upgrading.")
+
+
+def _stop_figures(cursor: Any, now: datetime) -> PauseState:
+    """Broadcast stop decision inside an open tenant transaction. Raises on any read error.
+
+    Same rule shape as the AI pause but WITHOUT extras: extra AI replies never raise this limit.
+    A limit of 0 (broadcasts not included) or unlimited never stops anything here."""
+    info = plans.read_plan(cursor)
+    limit = info.limit(plans.BROADCAST_RECIPIENTS)
+    zone_name = _tenant_zone_name(cursor)
+    period = period_for(now, zone_name)
+    resets = reset_date(now, zone_name)
+    threshold = plans.broadcast_stop_threshold(limit)
+    if threshold is None:
+        return PauseState(period=period, resets_on=resets, limit=limit, enforced=True)
+    count = used(cursor, BROADCAST_RECIPIENTS, period)
+    return PauseState(paused=count >= threshold, used=count, threshold=threshold, period=period,
+                      resets_on=resets, limit=limit, enforced=True)
+
+
+def broadcast_stopped_in(cursor: Any, *, now: datetime | None = None) -> PauseState:
+    """THE broadcast check, inside the caller's tenant transaction.
+
+    stopped <=> PLAN_ENFORCEMENT on AND the limit is neither unlimited nor 0 AND recipients
+    counted this period >= floor(limit x 1.5). FAILS OPEN: with enforcement off nothing is read;
+    an unreadable plan or counter means NOT stopped, with one warning per process."""
+    if not plans.enforcement_enabled():
+        return PauseState()
+    try:
+        cursor.execute("savepoint broadcast_stop_read")
+        state = _stop_figures(cursor, now or datetime.now(timezone.utc))
+        cursor.execute("release savepoint broadcast_stop_read")
+        return state
+    except Exception as error:  # noqa: BLE001 - fail open, always
+        try:
+            cursor.execute("rollback to savepoint broadcast_stop_read")
+        except Exception:  # noqa: BLE001
+            raise error from None
+        _warn_once("broadcast_stop:" + ("missing" if _missing(error) else type(error).__name__),
+                   "Broadcast stop check could not read usage counters (%s); broadcasts left running",
+                   "table missing" if _missing(error) else type(error).__name__)
+        return PauseState(enforced=True, readable=False)
+
+
+def broadcast_stopped(tenant_id: str, url: str | None = None, *, now: datetime | None = None
+                      ) -> PauseState:
+    """``broadcast_stopped_in`` in its own transaction (the confirm / schedule refusal)."""
+    if not plans.enforcement_enabled():
+        return PauseState()
+    try:
+        with tenant_transaction(tenant_id, url) as cursor:
+            return broadcast_stopped_in(cursor, now=now)
+    except Exception as error:  # noqa: BLE001 - fail open
+        _warn_once("broadcast_stop:" + type(error).__name__,
+                   "Broadcast stop check could not read usage counters (%s); broadcasts left running",
+                   type(error).__name__)
+        return PauseState(enforced=True, readable=False)
+
+
+# --- T1049: information-only Starter Meta message count ------------------------------------------
+def month_bounds(now: datetime, zone_name: Any) -> tuple[datetime, datetime]:
+    """UTC start (inclusive) and end (exclusive) of ``now``'s calendar month in the tenant zone."""
+    zone = _zone(zone_name)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    local = now.astimezone(zone)
+    start = datetime(local.year, local.month, 1, tzinfo=zone)
+    nxt = reset_date(now, zone_name)
+    end = datetime(nxt.year, nxt.month, 1, tzinfo=zone)
+    return start.astimezone(timezone.utc), end.astimezone(timezone.utc)
+
+
+#: Outbound messages Samma's API sent that Meta delivered. Coexistence echoes (typed in the
+#: WhatsApp Business app, marked ``payload.source = business_app_echo``) and imported history are
+#: NOT charged to Samma's card, and failed / undelivered messages are not either.
+META_MESSAGES_SQL = (
+    "select count(*) from public.messages m where m.tenant_id = app.current_tenant_id() "
+    "and m.direction = 'outbound' and m.delivery_status in ('delivered', 'read') "
+    "and (m.payload ->> 'source') is distinct from 'business_app_echo' "
+    "and (m.payload ->> 'imported_from') is distinct from 'history' "
+    "and m.received_at >= %s and m.received_at < %s")
+
+
+def meta_message_count(cursor: Any, now: datetime, zone_name: Any) -> int:
+    """Delivered / read API-sent messages this tenant-timezone month. Read-only; raises on error."""
+    start, end = month_bounds(now, zone_name)
+    cursor.execute(META_MESSAGES_SQL, (start, end))
+    return int(cursor.fetchone()[0])
+
+
+def meta_messages_for(cursor: Any, plan_code: str, now: datetime, zone_name: Any
+                      ) -> dict[str, Any] | None:
+    """The admin card: Starter tenants only. Never raises (a failed read shows 'unavailable')
+    and never changes anything: information for the owner of Samma only."""
+    if plan_code != "starter":
+        return None
+    cap = plans.STARTER_META_MESSAGES
+    try:
+        cursor.execute("savepoint meta_count")
+        count = meta_message_count(cursor, now, zone_name)
+        cursor.execute("release savepoint meta_count")
+    except Exception as error:  # noqa: BLE001
+        try:
+            cursor.execute("rollback to savepoint meta_count")
+        except Exception:  # noqa: BLE001
+            raise error from None
+        logger.warning("meta message count failed error=%s", type(error).__name__)
+        return {"count": None, "cap": cap, "over": False}
+    return {"count": count, "cap": cap, "over": count >= cap}
+
+
+_LIST_PLAN_SQL = (
+    "select p.code, coalesce((select timezone from public.tenant_settings "
+    "where tenant_id = app.current_tenant_id()), %s) from public.subscriptions s "
+    "join public.plans p on p.id = s.plan_id where s.tenant_id = app.current_tenant_id() "
+    "and s.status in ('trial','active','past_due','suspended') limit 1")
+
+
+def starter_meta_counts(tenant_ids: list[str], url: str | None = None,
+                        now: datetime | None = None) -> dict[str, dict[str, Any]]:
+    """Admin tenants list: ``{tenant_id: {count, cap, over}}`` for the Starter tenants among
+    ``tenant_ids`` (others are absent). Read-only; two statements per tenant; a tenant whose count
+    cannot be read is shown as unavailable. Never raises, never changes anything."""
+    when = now or datetime.now(timezone.utc)
+    out: dict[str, dict[str, Any]] = {}
+    for tenant_id in tenant_ids:
+        try:
+            with tenant_transaction(str(tenant_id), url) as cursor:
+                cursor.execute(_LIST_PLAN_SQL, (DEFAULT_ZONE,))
+                row = cursor.fetchone()
+                if row is None or row[0] != "starter":
+                    continue
+                try:
+                    count: int | None = meta_message_count(cursor, when, row[1])
+                except Exception as error:  # noqa: BLE001
+                    logger.warning("meta message list count failed error=%s", type(error).__name__)
+                    count = None
+            cap = plans.STARTER_META_MESSAGES
+            out[str(tenant_id)] = {"count": count, "cap": cap,
+                                   "over": count is not None and count >= cap}
+        except Exception as error:  # noqa: BLE001
+            logger.warning("meta message list count failed error=%s", type(error).__name__)
+    return out
+
+
 def add_extra_replies(tenant_id: str, url: str | None, amount: Any, reason: Any,
                       created_by: str | None, *, now: datetime | None = None,
                       on_recorded: Any = None) -> dict[str, Any]:
@@ -372,6 +521,18 @@ def summary(tenant_id: str, url: str | None = None, *, now: datetime | None = No
             if not _missing(error):
                 raise
             cursor.execute("rollback to savepoint spec_read")
+        # T1049: WhatsApp numbers (active channels), and the admin-only Starter Meta count.
+        try:
+            cursor.execute("savepoint numbers_read")
+            caps.append({"key": plans.WHATSAPP_NUMBERS, "label": "WhatsApp numbers",
+                         "limit": info.limit(plans.WHATSAPP_NUMBERS),
+                         "used": whatsapp_numbers.used_in(cursor)})
+            cursor.execute("release savepoint numbers_read")
+        except Exception as error:  # noqa: BLE001
+            cursor.execute("rollback to savepoint numbers_read")
+            logger.warning("whatsapp number count failed error=%s", type(error).__name__)
+        meta = meta_messages_for(cursor, info.code if info.from_subscription else "", now,
+                                 zone_name)
     ai_used = next(r["used"] for r in rows if r["metric"] == AI_REPLIES)
     base = plans.ai_pause_threshold(ai_limit)
     pause_at = None if base is None else base + extra
@@ -383,7 +544,16 @@ def summary(tenant_id: str, url: str | None = None, *, now: datetime | None = No
              "would_pause": bool(extras_ok and pause_at is not None and ai_used >= pause_at)}
     for cap in caps:
         cap["state"] = state_for(cap["used"], cap["limit"])
-    return {"plan": info, "period": period, "resets_on": reset_date(now, zone_name),
+    bcast = next(r for r in rows if r["metric"] == BROADCAST_RECIPIENTS)
+    stop_at = plans.broadcast_stop_threshold(bcast["limit"])
+    broadcast_stop = {"limit": bcast["limit"], "stop_at": stop_at, "used": bcast["used"],
+                      "paused": bool(plans.enforcement_enabled() and stop_at is not None
+                                     and bcast["used"] >= stop_at)}
+    book = next(r for r in rows if r["metric"] == BOOKINGS)
+    book_at = plans.broadcast_stop_threshold(book["limit"])
+    return {"plan": info, "broadcast_stop": broadcast_stop, "meta_messages": meta,
+            "bookings_upgrade_prompt": bool(plans.enforcement_enabled() and book_at is not None
+                                            and book["used"] >= book_at), "period": period, "resets_on": reset_date(now, zone_name),
             "metrics": rows, "caps": caps, "enforced": plans.enforcement_enabled(),
             "extra_replies_price": info.extra_replies_price, "ai_pause": pause,
             "overage": {r["metric"]: r["overage"] for r in rows if r["overage"]}}
@@ -395,7 +565,12 @@ def warnings(data: dict[str, Any]) -> list[dict[str, Any]]:
     out = []
     pause = data.get("ai_pause") or {}
     for row in data["metrics"]:
-        if row["metric"] == AI_REPLIES and pause.get("paused"):
+        if row["metric"] == BOOKINGS and data.get("bookings_upgrade_prompt"):
+            out.append({"metric": row["metric"], "level": "upgrade", **row})
+        elif row["metric"] == BROADCAST_RECIPIENTS and (data.get("broadcast_stop") or {}).get(
+                "paused"):
+            out.append({"metric": row["metric"], "level": "paused", **row})
+        elif row["metric"] == AI_REPLIES and pause.get("paused"):
             out.append({"metric": row["metric"], "level": "paused", **row})
         elif row["state"] in ("warn", "full", "over"):
             out.append({"metric": row["metric"], "level": "warn" if row["state"] == "warn"

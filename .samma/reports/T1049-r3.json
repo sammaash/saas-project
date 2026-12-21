@@ -1,0 +1,51 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1049",
+ "revision": 3,
+ "status": "completed",
+ "summary": "Fixed the two review findings. saas/whatsapp_numbers.py used_in() now counts only active WhatsApp channels (added channel_type = 'whatsapp' alongside status = 'active'), so the Usage card count and the add-a-number check use the same, correct predicate. docs/PLAN_TIERS.md no longer says pending channels count: only active WhatsApp channels count; pending, disabled or disconnected do not.\n\nAdded a regression test (test_only_active_whatsapp_channels_are_counted). tenant_channels currently has a CHECK allowing only channel_type 'whatsapp' (migration 0004), so a non-WhatsApp row cannot be inserted; the test asserts the counting query carries both predicates and that a pending channel does not change the count.",
+ "changes": [
+  "saas/whatsapp_numbers.py",
+  "docs/PLAN_TIERS.md",
+  "tests/test_plan_followups_t1049.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m pytest tests/test_plan_followups_t1049.py -q (scratch local PostgreSQL 16, migrations applied)",
+   "passed": true,
+   "summary": "57 passed",
+   "output_tail": "57 passed in 10.24s"
+  },
+  {
+   "command": "python -m pytest tests -q --ignore-glob='tests/test_migration_*_path.py' (scratch local PostgreSQL 16)",
+   "passed": false,
+   "summary": "4533 passed, 4 failed, 34 skipped. All 4 failures are tests/test_saas_migration_runner.py tests that start their own PostgreSQL with initdb, which refuses to run as root in this sandbox (environmental, unrelated to this change).",
+   "output_tail": "FAILED tests/test_saas_migration_runner.py::VariantAForwardMigrationTests::test_a_variant_a_database_applies_0037_and_records_its_checksum\nFAILED ...::test_the_variant_a_plus_0037_database_reports_no_mismatch\nFAILED ...::VariantBLedgerRejectionTests::test_variant_b_ledger_is_rejected_before_any_pending_migration_runs\nFAILED ...::ZeroThirtySevenGuardTests::test_0037_refuses_a_preexisting_quotation_table\n4 failed, 4533 passed, 34 skipped, 2801 subtests passed in 648.64s"
+  },
+  {
+   "command": "python -m pytest tests/test_migration_00{65,66,68,70,71,72}_path.py",
+   "passed": false,
+   "summary": "Not runnable here: these start their own PostgreSQL via initdb, which fails when run as root (79 errors, all CalledProcessError from initdb). Not run successfully; CI (PG 16/17/18) is the authority for them.",
+   "output_tail": "subprocess.CalledProcessError: initdb ... returned non-zero exit status 1"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "WhatsApp-number limit counts all active tenant channels, not only WhatsApp channels",
+   "action": "fixed",
+   "reason": "used_in() now filters channel_type = 'whatsapp' and status = 'active'. Regression test added; note the DB check constraint currently permits only 'whatsapp', so the filter is defensive."
+  },
+  {
+   "title": "Documentation still says pending WhatsApp channels count",
+   "action": "fixed",
+   "reason": "docs/PLAN_TIERS.md now says only active WhatsApp channels count; pending, disabled or disconnected do not."
+  },
+  {
+   "title": "Independent review did not pass",
+   "action": "fixed",
+   "reason": "Both listed findings addressed; no behaviour outside the number-count predicate changed."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "Migration 0072 was not applied anywhere. Concurrent broadcast sends near the 150% threshold may overshoot slightly; no locking was added to the hot path, per the requirements. The sandbox test failures listed above are initdb-as-root only; please rely on CI for the migration path tests on PG 16/17/18."
+}

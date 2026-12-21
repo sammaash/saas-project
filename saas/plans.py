@@ -62,9 +62,14 @@ CATALOGUE_PRODUCTS = "catalogue_products"
 BOOKING_SPECIALISTS = "booking_specialists"
 BOOKINGS = "bookings_per_month"
 BROADCAST_RECIPIENTS = "broadcast_recipients_per_month"
+#: T1049: active WhatsApp numbers (a hard cap on ADDING a number; existing ones keep working).
+WHATSAPP_NUMBERS = "whatsapp_numbers"
 
 LIMIT_KEYS = (AI_REPLIES, SEATS, CATALOGUE_PRODUCTS, BOOKING_SPECIALISTS, BOOKINGS,
-              BROADCAST_RECIPIENTS)
+              BROADCAST_RECIPIENTS, WHATSAPP_NUMBERS)
+#: Keys a stored ``plans.limits`` row may lack (migration 0072 adds them): the in-code default
+#: for the plan code is used, so the app runs with 0072 absent.
+OPTIONAL_STORED_KEYS = (WHATSAPP_NUMBERS,)
 #: Limits that are counted per calendar month in the tenant's timezone (soft limits).
 METERED = {AI_REPLIES: "ai_replies", BOOKINGS: "bookings", BROADCAST_RECIPIENTS:
            "broadcast_recipients"}
@@ -74,10 +79,16 @@ METERED = {AI_REPLIES: "ai_replies", BOOKINGS: "bookings", BROADCAST_RECIPIENTS:
 AI_PAUSE_FACTOR = 1.5
 AI_PAUSE_PERCENT = 150
 
+#: T1049: broadcasts stop at the same multiple of the monthly broadcast-recipient limit (the one
+#: constant above, not a second one). Extra AI replies never raise it.
+BROADCAST_STOP_PERCENT = AI_PAUSE_PERCENT
+#: T1049: Meta messages Samma's card pays for per Starter tenant per month (information only).
+STARTER_META_MESSAGES = 2000
+
 HARD_CAPS = (SEATS, CATALOGUE_PRODUCTS, BOOKING_SPECIALISTS)
 
 #: Extra AI replies, KES per 1,000 (display only; billing is manual).
-EXTRA_REPLIES_KES_PER_1000 = {"starter": 600, "growth": 500, "business": 400}
+EXTRA_REPLIES_KES_PER_1000 = {"starter": 1200, "growth": 500, "business": 400}
 
 UNLIMITED = None
 
@@ -88,21 +99,22 @@ PLAN_DEFINITIONS: dict[str, dict[str, Any]] = {
         "name": "Starter", "monthly_price": 2900,
         "features": [],
         "limits": {AI_REPLIES: 1000, SEATS: 2, CATALOGUE_PRODUCTS: 50, BOOKING_SPECIALISTS: 3,
-                   BOOKINGS: 150, BROADCAST_RECIPIENTS: 0},
+                   BOOKINGS: 150, BROADCAST_RECIPIENTS: 0, WHATSAPP_NUMBERS: 1},
     },
     "growth": {
         "name": "Growth", "monthly_price": 7500,
         "features": [QUOTATIONS, MESSAGE_TEMPLATES, BROADCASTS, AUTOMATIONS, BOOKING_ADVANCED,
                      BOT_QUALITY, LEAD_QUALIFICATION],
         "limits": {AI_REPLIES: 5000, SEATS: 5, CATALOGUE_PRODUCTS: 500, BOOKING_SPECIALISTS: 5,
-                   BOOKINGS: UNLIMITED, BROADCAST_RECIPIENTS: 2000},
+                   BOOKINGS: UNLIMITED, BROADCAST_RECIPIENTS: 2000, WHATSAPP_NUMBERS: 1},
     },
     "business": {
         "name": "Business", "monthly_price": 18000,
         "features": [QUOTATIONS, MESSAGE_TEMPLATES, BROADCASTS, AUTOMATIONS, BOOKING_ADVANCED,
                      BOT_QUALITY, BOT_QUALITY_COMPARE, LEAD_QUALIFICATION],
         "limits": {AI_REPLIES: 15000, SEATS: 15, CATALOGUE_PRODUCTS: UNLIMITED,
-                   BOOKING_SPECIALISTS: 15, BOOKINGS: UNLIMITED, BROADCAST_RECIPIENTS: 10000},
+                   BOOKING_SPECIALISTS: 15, BOOKINGS: UNLIMITED, BROADCAST_RECIPIENTS: 10000,
+                   WHATSAPP_NUMBERS: 2},
     },
 }
 
@@ -115,12 +127,20 @@ FEATURE_LABELS = {
 }
 
 
-def stored_limits(code: str) -> dict[str, Any]:
-    """The value stored in ``plans.limits`` for a plan code (versioned shape)."""
+def stored_limits(code: str, *, before_0072: bool = False) -> dict[str, Any]:
+    """The value stored in ``plans.limits`` for a plan code (versioned shape).
+
+    ``before_0072=True`` is the shape migrations 0066 / 0068 wrote: without ``whatsapp_numbers``
+    (added by 0072) and with the old Starter extras price (600)."""
     d = PLAN_DEFINITIONS[code]
+    limits = dict(d["limits"])
+    price = EXTRA_REPLIES_KES_PER_1000[code]
+    if before_0072:
+        for key in OPTIONAL_STORED_KEYS:
+            limits.pop(key, None)
+        price = 600 if code == "starter" else price
     return {"version": LIMITS_VERSION, "features": sorted(d["features"]),
-            "limits": dict(d["limits"]), "extra_replies_kes_per_1000":
-            EXTRA_REPLIES_KES_PER_1000[code]}
+            "limits": limits, "extra_replies_kes_per_1000": price}
 
 
 def validate_limits(value: Any) -> dict[str, Any]:
@@ -130,7 +150,8 @@ def validate_limits(value: Any) -> dict[str, Any]:
     features, limits = value.get("features"), value.get("limits")
     if not isinstance(features, (list, tuple)) or not all(f in GATED_FEATURES for f in features):
         raise ValueError("plan limits: features must be a list of known gated feature keys")
-    if not isinstance(limits, Mapping) or set(limits) != set(LIMIT_KEYS):
+    required = set(LIMIT_KEYS) - set(OPTIONAL_STORED_KEYS)
+    if not isinstance(limits, Mapping) or not required <= set(limits) <= set(LIMIT_KEYS):
         raise ValueError("plan limits: limits must define exactly the known keys")
     for key, amount in limits.items():
         if amount is not None and (isinstance(amount, bool) or not isinstance(amount, int)
@@ -171,7 +192,9 @@ def definition_for(code: str, db_limits: Any = None) -> PlanInfo:
     if db_limits:
         try:
             ok = validate_limits(db_limits)
-            features, limits = ok["features"], ok["limits"]
+            features = ok["features"]
+            # A key the stored row lacks (0072 not applied) takes the code default of its plan.
+            limits = {**base["limits"], **ok["limits"]}
         except ValueError:
             logger.warning("plan %s has invalid stored limits; using the built-in definition", code)
     return PlanInfo(code=code, name=base["name"], features=frozenset(features),
@@ -179,6 +202,14 @@ def definition_for(code: str, db_limits: Any = None) -> PlanInfo:
 
 
 # --- the rollout switch ------------------------------------------------------------------------
+def broadcast_stop_threshold(limit: int | None) -> int | None:
+    """T1049: ``floor(limit x 1.5)`` for broadcast recipients, from the SAME factor as the AI
+    pause. None = unlimited, and also None for a limit of 0 (not included: unchanged behaviour)."""
+    if limit is None or int(limit) <= 0:
+        return None
+    return ai_pause_threshold(limit)
+
+
 def ai_pause_threshold(limit: int | None) -> int | None:
     """``floor(limit x AI_PAUSE_FACTOR)``; None for an unlimited plan. Integer maths where the
     factor is 3/2 so a float rounding error can never move a boundary."""

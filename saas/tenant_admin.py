@@ -1065,6 +1065,15 @@ class TenantAdmin:
 
     # -- audit ---------------------------------------------------------------
 
+    def list_audit_range(self, start: Any, end: Any, limit: int = 50000) -> list[dict[str, Any]]:
+        """This tenant's audit rows with ``start <= created_at < end``, oldest first (T1049 export)."""
+        return self._all(
+            "select id, actor_user_id, actor_type, action, entity_type, entity_id, metadata, "
+            "created_at from public.audit_log where tenant_id = app.current_tenant_id() "
+            "and created_at >= %s and created_at < %s order by created_at, id limit %s",
+            (start, end, max(1, min(int(limit), 100000))),
+        )
+
     def list_audit(self, limit: int = 100) -> list[dict[str, Any]]:
         return self._all(
             "select id, actor_user_id, actor_type, action, entity_type, entity_id, metadata, "

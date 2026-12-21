@@ -161,7 +161,7 @@ class _Migration0066PathTests:
         self.assertEqual({c: rows[c][1] for c in rows}, {"starter": 2900, "growth": 7500, "business": 18000})
         for code, (_, _, limits) in rows.items():
             # 0066 predates the lead_qualification feature (added to the plan rows by 0068).
-            expected = plans.stored_limits(code)
+            expected = plans.stored_limits(code, before_0072=True)
             expected["features"] = [f for f in expected["features"] if f != plans.LEAD_QUALIFICATION]
             self.assertEqual(plans.validate_limits(json.loads(limits)), plans.validate_limits(expected))
         self.assertEqual(dict(self._q(db, "select version, checksum from public.saas_schema_migrations"

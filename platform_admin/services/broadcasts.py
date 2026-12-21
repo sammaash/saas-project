@@ -61,6 +61,9 @@ STUCK_CLAIM_MINUTES = 10
 FAILURE_PAUSE_MIN_ATTEMPTS = 20
 FAILURE_PAUSE_RATIO = 0.3
 
+#: T1049: skip reason for recipients left over when the plan's 150% broadcast limit is reached.
+PLAN_LIMIT_SKIP = "plan_limit"
+
 UNFINISHED = ("scheduled", "sending", "paused")
 STATUS_LABELS = {
     "draft": "Draft", "scheduled": "Scheduled", "sending": "Sending", "paused": "Paused",
@@ -73,6 +76,7 @@ SKIP_LABELS = {
     "no_number": "No WhatsApp number on record",
     "template_unavailable": "The template is no longer approved by Meta",
     "cancelled": "Broadcast cancelled before sending",
+    PLAN_LIMIT_SKIP: "Plan limit reached (150%): not sent",
 }
 
 #: Meta error codes (Cloud API) that mean "stop this broadcast now".
@@ -486,6 +490,11 @@ def confirm(settings: Settings, tenant_id: str, user_id: str, broadcast_id: str,
             broadcast = _get(cursor, broadcast_id, lock=True)
             if broadcast["status"] != "draft":
                 raise ServiceError("This broadcast was already confirmed or cancelled.", 409)
+            # T1049: at or over 150% of the monthly broadcast limit nothing new starts or is
+            # scheduled. Enforcement-gated and fail-open (see usage.broadcast_stopped_in).
+            if usage.broadcast_stopped_in(cursor).paused:
+                raise ServiceError(usage.BROADCAST_STOP_MESSAGE + ". " + "Ask Samma about "
+                                   "upgrading.", 409)
             template = templates.get_template(settings, tenant_id, str(broadcast["template_id"]))
             if not is_sendable(template):
                 raise ServiceError("The template is no longer approved by Meta.", 409)
@@ -641,6 +650,11 @@ def report(settings: Settings, tenant_id: str, broadcast_id: str) -> dict[str, A
             (broadcast_id,))
         opted_out = cursor.fetchone()[0]
         cursor.execute(
+            "select count(*) from public.broadcast_recipients r where r.broadcast_id = %s "
+            "and r.tenant_id = app.current_tenant_id() and r.skip_reason = %s",
+            (broadcast_id, PLAN_LIMIT_SKIP))
+        plan_limit_skipped = int(cursor.fetchone()[0])
+        cursor.execute(
             "select cu.name, cu.wa_id, r.status, r.skip_reason, r.error_code, r.error_message, "
             "       r.sent_at, m.delivery_status, m.error_code "
             "from public.broadcast_recipients r "
@@ -666,6 +680,7 @@ def report(settings: Settings, tenant_id: str, broadcast_id: str) -> dict[str, A
         "failed": by_status.get("failed", 0) + delivery.get("failed", 0),
         "unknown": by_status.get("unknown", 0),
         "skipped": by_status.get("skipped", 0),
+        "plan_limit_skipped": plan_limit_skipped,
         "replied": replied,
         "opted_out_after": opted_out,
         "rows": rows,
@@ -709,6 +724,24 @@ def _finish_if_done(cursor: Any, broadcast_id: str) -> bool:
         _event(cursor, broadcast_id, "completed")
         return True
     return False
+
+
+def _stop_for_plan_limit(cursor: Any, broadcast_id: str) -> None:
+    """Skip every queued recipient (``plan_limit``) and finish with the stop reason. Recipients
+    already sent are untouched; claims still in flight settle on their own. No new status: the
+    existing ``completed`` carries the reason in ``paused_reason``."""
+    cursor.execute(
+        "update public.broadcast_recipients set status = 'skipped', skip_reason = %s, "
+        "updated_at = now() where broadcast_id = %s and tenant_id = app.current_tenant_id() "
+        "and status = 'queued'", (PLAN_LIMIT_SKIP, broadcast_id))
+    skipped = cursor.rowcount
+    cursor.execute(
+        "update public.broadcasts set paused_reason = %s, updated_at = now() where id = %s "
+        "and tenant_id = app.current_tenant_id() and status = 'sending'",
+        (usage.BROADCAST_STOP_MESSAGE, broadcast_id))
+    if skipped:
+        _event(cursor, broadcast_id, "plan_limit_stop", None, {"skipped": skipped})
+    _finish_if_done(cursor, broadcast_id)
 
 
 def _claim(cursor: Any, broadcast: dict[str, Any], limits: Pacing) -> dict[str, Any] | None:
@@ -813,6 +846,12 @@ def send_next(settings: Settings, tenant_id: str, *, send_template: Callable[...
             _pause(cursor, broadcast_id, "Too many messages failed. Check the report, then "
                    "resume or cancel.", None)
             return SendResult(broadcast_id, "paused", "failure_ratio")
+        # T1049: at or over 150% of the monthly broadcast limit, make NO further send: every
+        # recipient still queued is skipped for good and the broadcast finishes with the reason.
+        # Checked before claiming. Extra AI replies do not raise it; bookings never reach here.
+        if usage.broadcast_stopped_in(cursor).paused:
+            _stop_for_plan_limit(cursor, broadcast_id)
+            return SendResult(broadcast_id, "paused", PLAN_LIMIT_SKIP)
         claim = _claim(cursor, locked, limits)
     if claim is None:
         return SendResult(broadcast_id, "idle")
