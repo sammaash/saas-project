@@ -31,7 +31,7 @@ from platform_admin.services import whatsapp as whatsapp_service
 from platform_admin.services.validation import ServiceError
 
 PHONE_ID = "phone-test-1"
-SECRET = "fake-app-secret-for-tests"
+SECRET = "app-secret"
 PRODUCT_ID = "11111111-1111-4111-8111-111111111111"
 PRODUCT_ID_2 = "22222222-2222-4222-8222-222222222222"
 
