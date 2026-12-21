@@ -1737,7 +1737,7 @@ def _faqs_entry(ctx: MenuContext, *, now: float | None) -> MenuReply:
     """The FAQs row: the Flow's FAQ screen when the tenant has one, else the text FAQs."""
     text_faqs = _faqs(ctx, now=now)
     config = flow_config(ctx.document)
-    if config is None or not config.faq_screen or not _faq_entries(ctx.document):
+    if config is None or not config.faq_screen:
         return text_faqs
     return _flow_reply(config, config.faq_screen, text_faqs)
 

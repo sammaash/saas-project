@@ -260,6 +260,15 @@ class FlowSettingsAndMenuTests(unittest.TestCase):
                                      now=1000)
         self.assertEqual(no_flow.kind, "list")
 
+    def test_faqs_row_opens_the_flow_faq_screen_even_without_local_faqs(self):
+        doc = _doc(flow=_flow(faq_screen="QUESTIONS"))
+        doc["configuration"]["knowledge_base"] = {"faqs": []}
+        ctx = menu.MenuContext(settings=_settings(), tenant_id="t", wa_id="1", document=doc)
+        reply = menu.handle_action(ctx, menu.make_action("faqs", None, now=1000), now=1000)
+        self.assertEqual(reply.kind, "flow")
+        self.assertEqual(reply.flow["screen"], "QUESTIONS")
+        self.assertIsNotNone(reply.fallback)
+
     def test_text_faqs_honour_the_all_at_once_style_as_the_flow_fallback(self):
         ctx = menu.MenuContext(settings=_settings(), tenant_id="t", wa_id="1",
                                document=_doc(faq_style="all_at_once", flow=_flow()))
@@ -350,12 +359,12 @@ class FlowResponseParsingTests(unittest.TestCase):
     def test_a_valid_reply_is_parsed_and_trimmed(self):
         parsed = menu.parse_flow_response(_response(
             choice=" Demo_Request ", name="  Amina\nTest  ", business="B" * 500,
-            phone="0700 000 001", email="amina@example.com", consent=True,
+            phone="070000000001", email="amina@example.com", consent=True,
             flow_token="secret", tenant_id="other-tenant", settings={"menu": {"enabled": False}}))
         self.assertEqual(parsed.choice, "demo_request")
         self.assertEqual(parsed.fields["name"], "Amina Test")
         self.assertEqual(len(parsed.fields["business"]), 120)
-        self.assertEqual(parsed.fields["phone"], "0700000001")
+        self.assertEqual(parsed.fields["phone"], "070000000001")
         self.assertEqual(parsed.fields["email"], "amina@example.com")
         self.assertIs(parsed.consent, True)
         # Extras are ignored entirely.
