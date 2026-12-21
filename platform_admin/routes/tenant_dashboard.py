@@ -38,6 +38,7 @@ from flask import (
 )
 
 from markupsafe import Markup
+from saas import handover as handover_store
 from saas import lead_qualification, paging, plans, usage
 from saas import quotations as saas_quotations
 from saas import tenant_membership
@@ -992,6 +993,7 @@ def _inbox_context(settings, selected_id: str | None, *, fragment: bool = False,
     customer = None
     indicator = None
     attention_source = None
+    handover_alert_failed = None
     upcoming_booking = None
     before = (request.args.get("before") or "").strip() or None
     if selected_id is not None:
@@ -1012,6 +1014,11 @@ def _inbox_context(settings, selected_id: str | None, *, fragment: bool = False,
         if customer is not None:
             upcoming_booking = _try_bookings(
                 bookings_service.next_booking_for_customer, str(customer["id"]))
+        # The staff alert for this customer's request did not reach the team (T1071).
+        handover_alert_failed = _safe(
+            "undelivered staff alert",
+            lambda: handover_store.undelivered_alert_for_conversation(
+                g.tenant_id, str(selected_id), settings.app_database_url), None)
         if indicator == "orange":
             # Why the alert is up (T1048: "plan_limit" = the AI paused at 150% of the plan).
             attention_source = _safe(
@@ -1117,6 +1124,7 @@ def _inbox_context(settings, selected_id: str | None, *, fragment: bool = False,
         customer=customer,
         indicator=indicator,
         attention_source=attention_source,
+        handover_alert_failed=handover_alert_failed,
         indicator_labels=conversation_control.INDICATOR_LABELS,
         search=search,
         status=status,
@@ -1266,6 +1274,11 @@ def inbox_set_mode(tenant_id, conversation_id):
         conversation_id=str(conversation_id),
         new_mode=new_mode,
     )
+    if new_mode == "ai_active":
+        # Handing the conversation back to the AI closes the handover: staff dealt with it.
+        handover_service.auto_resolve(
+            context().settings, g.tenant_id, str(conversation_id), by="AI resumed from the inbox"
+        )
     flash("Conversation mode updated." if result == "changed" else "Conversation mode unchanged.")
     return redirect(
         url_for("tenant_dashboard.inbox_conversation", tenant_id=g.tenant_id, conversation_id=conversation_id)
@@ -1412,6 +1425,10 @@ def inbox_reply(tenant_id, conversation_id):
     )
     if outcome.kind == "sent":
         flash("Reply sent.")
+        # Staff answered the customer: their open requests for a person are done.
+        handover_service.auto_resolve(
+            settings, g.tenant_id, str(conversation_id), by="staff replied in the inbox"
+        )
     elif outcome.kind == "failed":
         flash("Reply failed to send.", "error")
     else:
@@ -1809,6 +1826,9 @@ def inbox_template_send(tenant_id, conversation_id):
     )
     if outcome.kind == "sent":
         flash("Template message sent.")
+        handover_service.auto_resolve(
+            settings, g.tenant_id, str(conversation_id), by="staff replied in the inbox"
+        )
     elif outcome.kind == "failed":
         flash("Template message failed to send.", "error")
     else:

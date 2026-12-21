@@ -997,6 +997,22 @@ STARTERS: dict[str, dict[str, Any]] = {
     },
 }
 
+#: Not a gallery starter and not tied to an automation: the standard UTILITY template Samma uses
+#: to reach a business's OWN staff phone when that phone's 24-hour window is closed (handover and
+#: hot lead alerts). Set up behind the scenes by ``starter_templates.ensure_staff_alert``.
+STAFF_ALERT_STARTER: dict[str, Any] = {
+    "label": "Staff alert",
+    "name": "staff_alert",
+    "category": "UTILITY",
+    "header_text": None,
+    "body_text": ("A customer {{customer_name}} asked for help: {{reason}}. "
+                  "Open Samma to reply."),
+    "footer_text": None,
+    "variables": [{"name": "customer_name", "example": "Amina", "description": "Customer's name"},
+                  {"name": "reason", "example": "wants to speak to a person",
+                   "description": "Why the customer needs the team"}],
+}
+
 _BOOKING_EXAMPLES = {
     "customer_name": ("Amina", "Customer's first name"),
     "business_name": ("Amani Salon", "Your business name"),
