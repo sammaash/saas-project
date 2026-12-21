@@ -38,6 +38,20 @@ editor; saving a media template then answers "not available yet". 0074 follows 0
 * Content pinned by the owner's approval includes the images, card texts and buttons; the Meta handles are
   not part of the hash, and are re-uploaded at each submission.
 
+## Upload session ids (T1072)
+
+Meta's real Resumable Upload session id is not a plain token: it looks like
+`upload:<base64 text>?sig=<token>` and can contain `+`, `/`, `=` and `%` as well as the `?sig=` query. Step 2
+posts to that id **exactly as returned** (path and its own query; `_url` neither re-encodes it nor adds a
+second `?`). `meta_graph.valid_upload_id` accepts `upload:` plus up to 1000 URL-safe characters with an
+optional query part, and refuses whitespace, control characters, `#`, a scheme or host (`//`) and `..`
+segments (also when percent-encoded). The returned `header_handle` has the shape
+`4::<base64>:<token>`; it is only checked for presence and length.
+
+If step 1 gives no usable id, nothing is sent to Meta. The log line holds the tenant and template ids,
+the response's keys and the id's length and character classes, never the id, token or body text. The owner
+sees "The image upload step failed inside Samma ... try again or contact support".
+
 ## Meta review notes
 
 * Use real, relevant photos you own. Meta reviews the example image and may reject misleading, low
