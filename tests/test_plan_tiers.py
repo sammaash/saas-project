@@ -119,7 +119,7 @@ class DefinitionTests(unittest.TestCase):
         self.assertEqual([d[c][plans.BROADCAST_RECIPIENTS] for c in plans.PLAN_ORDER],
                          [0, 2000, 10000])
         self.assertEqual([plans.PLAN_DEFINITIONS[c]["monthly_price"] for c in plans.PLAN_ORDER],
-                         [2900, 7500, 18000])
+                         [2900, 9900, 24000])
         self.assertEqual(plans.EXTRA_REPLIES_KES_PER_1000, {"starter": 1200, "growth": 500,
                                                              "business": 400})
 

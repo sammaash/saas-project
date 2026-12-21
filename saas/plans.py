@@ -28,6 +28,7 @@ import os
 import threading
 import time
 from dataclasses import dataclass
+from datetime import date, datetime
 from typing import Any, Iterator, Mapping
 
 logger = logging.getLogger("saas.plans")
@@ -102,14 +103,14 @@ PLAN_DEFINITIONS: dict[str, dict[str, Any]] = {
                    BOOKINGS: 150, BROADCAST_RECIPIENTS: 0, WHATSAPP_NUMBERS: 1},
     },
     "growth": {
-        "name": "Growth", "monthly_price": 7500,
+        "name": "Growth", "monthly_price": 9900,
         "features": [QUOTATIONS, MESSAGE_TEMPLATES, BROADCASTS, AUTOMATIONS, BOOKING_ADVANCED,
                      BOT_QUALITY, LEAD_QUALIFICATION],
         "limits": {AI_REPLIES: 5000, SEATS: 5, CATALOGUE_PRODUCTS: 500, BOOKING_SPECIALISTS: 5,
                    BOOKINGS: UNLIMITED, BROADCAST_RECIPIENTS: 2000, WHATSAPP_NUMBERS: 1},
     },
     "business": {
-        "name": "Business", "monthly_price": 18000,
+        "name": "Business", "monthly_price": 24000,
         "features": [QUOTATIONS, MESSAGE_TEMPLATES, BROADCASTS, AUTOMATIONS, BOOKING_ADVANCED,
                      BOT_QUALITY, BOT_QUALITY_COMPARE, LEAD_QUALIFICATION],
         "limits": {AI_REPLIES: 15000, SEATS: 15, CATALOGUE_PRODUCTS: UNLIMITED,
@@ -117,6 +118,62 @@ PLAN_DEFINITIONS: dict[str, dict[str, Any]] = {
                    WHATSAPP_NUMBERS: 2},
     },
 }
+
+#: List price history (KES a month), oldest first: ``(effective_from, price)``. Prices changed on
+#: 21 December 2026 (Growth 7,500 -> 9,900, Business 18,000 -> 24,000). A founding customer keeps
+#: the list price that was in force when their founding period started (display only: billing is
+#: manual and nothing here charges anyone). Append a row for the next change; never edit history.
+LIST_PRICE_HISTORY: dict[str, list[tuple[date, int]]] = {
+    "starter": [(date.min, 2900)],
+    "growth": [(date.min, 7500), (date(2026, 12, 21), 9900)],
+    "business": [(date.min, 18000), (date(2026, 12, 21), 24000)],
+}
+
+
+def _as_date(value: Any) -> date | None:
+    if isinstance(value, datetime):
+        return value.date()
+    return value if isinstance(value, date) else None
+
+
+def founding_start_date(founding_until: Any, created_at: Any) -> date | None:
+    """When a founding period started: ``founding_until`` minus the founding months when it is
+    set, else the subscription's ``created_at``. None when neither is known."""
+    until = _as_date(founding_until)
+    if until is not None:
+        months = until.year * 12 + (until.month - 1) - _FOUNDING["months"]
+        year, month = divmod(months, 12)
+        month += 1
+        for day in (until.day, 28):          # 29-31 Feb etc. clamp to a valid day
+            try:
+                return date(year, month, day)
+            except ValueError:
+                continue
+    return _as_date(created_at)
+
+
+def list_price_on(code: str, on: date | None) -> int:
+    """The list price in force for plan ``code`` on ``on``; the current price when ``on`` is
+    unknown or the plan has no history."""
+    history = LIST_PRICE_HISTORY.get(code)
+    if on is None or not history:
+        return int((PLAN_DEFINITIONS.get(code) or PLAN_DEFINITIONS[DEFAULT_PLAN])["monthly_price"])
+    price = history[0][1]
+    for effective_from, amount in history:
+        if effective_from <= on:
+            price = amount
+    return int(price)
+
+
+def founding_monthly_price(code: str, founding_start: date | None,
+                           discount_percent: int | None) -> int:
+    """KES a month a founding customer pays: the list price in force on ``founding_start`` less
+    ``discount_percent``, rounded half-up to a whole shilling. Pure. Missing start -> the current
+    list price; missing discount -> the standard founding discount."""
+    percent = _FOUNDING["discount_percent"] if discount_percent is None else int(discount_percent)
+    percent = min(max(percent, 0), 100)
+    return (list_price_on(code, _as_date(founding_start)) * (100 - percent) + 50) // 100
+
 
 #: Lowest plan that includes each gated feature (for the "Available on Growth" screen).
 FEATURE_LABELS = {
@@ -161,6 +218,11 @@ def validate_limits(value: Any) -> dict[str, Any]:
             "limits": dict(limits)}
 
 
+def _day(value: date | None) -> str:
+    """``21 Dec 2027`` (no zero padding, locale independent)."""
+    return f"{value.day} {value.strftime('%b')} {value.year}"
+
+
 @dataclass(frozen=True)
 class PlanInfo:
     code: str
@@ -170,6 +232,10 @@ class PlanInfo:
     status: str = "active"
     founding: bool = False
     from_subscription: bool = False
+    #: Display only: KES a month the founding customer pays (None when not founding).
+    founding_price: int | None = None
+    founding_until: date | None = None
+    founding_discount_percent: int | None = None
 
     def allows(self, feature: str) -> bool:
         if feature == BROADCASTS:
@@ -178,6 +244,25 @@ class PlanInfo:
 
     def limit(self, key: str) -> int | None:
         return self.limits.get(key)
+
+    @property
+    def founding_badge(self) -> str:
+        """Business dashboard badge text (display only)."""
+        if self.founding_price is None:
+            return "Founding customer"
+        text = f"Founding customer: KES {self.founding_price:,} a month"
+        return text + (f" until {_day(self.founding_until)}" if self.founding_until else "")
+
+    @property
+    def founding_admin_note(self) -> str:
+        """Admin tenant subscription page text (display only; billing is manual)."""
+        if self.founding_price is None:
+            return "Founding tenant."
+        percent = 30 if self.founding_discount_percent is None else self.founding_discount_percent
+        text = (f"Founding tenant: KES {self.founding_price:,} a month ({percent}% off the list "
+                f"price when they joined)")
+        text += f", until {_day(self.founding_until)}." if self.founding_until else "."
+        return text + " Billing is manual."
 
     @property
     def extra_replies_price(self) -> int:
@@ -251,11 +336,14 @@ def _schema_missing(error: Exception) -> bool:
     return getattr(error, "sqlstate", None) in ("42P01", "42703", "42883")
 
 
-_LIVE = ("select p.code, p.limits, s.status, coalesce(s.founding, false) "
+_LIVE = ("select p.code, p.limits, s.status, coalesce(s.founding, false), "
+         "s.founding_discount_percent, s.founding_until, s.created_at "
          "from public.subscriptions s join public.plans p on p.id = s.plan_id "
          "where s.tenant_id = app.current_tenant_id() "
          "and s.status in ('trial','active','past_due','suspended') limit 1")
-_LIVE_PRE_0066 = _LIVE.replace("coalesce(s.founding, false)", "false")
+_LIVE_PRE_0066 = _LIVE.replace(
+    "coalesce(s.founding, false), s.founding_discount_percent, s.founding_until, s.created_at",
+    "false, null, null, null")
 
 
 def read_plan(cursor: Any) -> PlanInfo:
@@ -275,10 +363,15 @@ def read_plan(cursor: Any) -> PlanInfo:
     cursor.execute("release savepoint plan_read")
     if row is None:
         return definition_for(DEFAULT_PLAN)
-    code, limits, status, founding = row
+    code, limits, status, founding, percent, until, created_at = row
     info = definition_for(str(code), limits)
+    price = None
+    if founding:
+        price = founding_monthly_price(info.code, founding_start_date(until, created_at), percent)
     return PlanInfo(code=info.code, name=info.name, features=info.features, limits=info.limits,
-                    status=str(status), founding=bool(founding), from_subscription=True)
+                    status=str(status), founding=bool(founding), from_subscription=True,
+                    founding_price=price, founding_until=_as_date(until),
+                    founding_discount_percent=None if percent is None else int(percent))
 
 
 def tenant_plan(tenant_id: str, url: str | None = None, *, fresh: bool = False) -> PlanInfo:
