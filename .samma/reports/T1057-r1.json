@@ -1,0 +1,40 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1057",
+ "revision": 1,
+ "status": "completed",
+ "summary": "Fixed both major review findings. (1) rescore_customer now queues a Hot alert only if the plan allows lead qualification (plans.worker_allows_in). (2) lead_alerts.send_next now cancels queued alerts (marks them skipped with a reason) when the setting/tenant switch is off or the plan blocks it, instead of leaving them queued, so they cannot be sent after a re-enable or upgrade. Added lq.cancel_queued_alerts, three new tests and a docs note.",
+ "changes": [
+  "saas/lead_qualification.py",
+  "platform_admin/services/lead_alerts.py",
+  "tests/test_hot_lead_alert.py",
+  "docs/LEAD_QUALIFICATION.md"
+ ],
+ "tests": [
+  {
+   "command": "python3 -m pytest tests/test_hot_lead_alert.py tests/test_lead_qualification*.py -q",
+   "passed": true,
+   "summary": "49 passed, 62 skipped (database tests skipped: no PostgreSQL in this environment)",
+   "output_tail": "49 passed, 62 skipped in 0.41s"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Disabled or plan-blocked queued alerts are deferred, not cancelled",
+   "action": "fixed",
+   "reason": "send_next now settles queued alerts as skipped when setting/switch off or plan blocks. Tests added (queued->disable->re-enable, queued->plan blocked->upgrade) but they need PostgreSQL and were skipped here."
+  },
+  {
+   "title": "Alert queueing is not itself plan-gated",
+   "action": "fixed",
+   "reason": "rescore_customer checks plans.worker_allows_in before creating the marker; test added (skipped here, needs PostgreSQL)."
+  },
+  {
+   "title": "Independent review did not pass",
+   "action": "fixed",
+   "reason": "Both listed major findings addressed."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "The new DB-backed tests could not run locally (no PostgreSQL); they will run in CI. Not executed here, so unverified against a real database. No migration."
+}
