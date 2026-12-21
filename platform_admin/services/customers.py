@@ -687,6 +687,48 @@ def plan_limit_pause_sent(settings: Settings, tenant_id: str, conversation_id: s
         return cursor.fetchone() is not None
 
 
+def is_first_inbound(
+    settings: Settings, tenant_id: str, customer_id: str, inbound_provider_message_id: str
+) -> bool:
+    """T1052: is this inbound message the customer's first INBOUND message ever in this tenant?
+
+    Decided from the messages store, scoped to the tenant by RLS and to the customer record (a
+    customer's BSUID / phone aliases resolve to the same customer row, and a merge moves every
+    conversation to it). Outbound-only history (broadcasts, staff messages) does not count;
+    imported coexistence history does when it holds an inbound message from the customer. The
+    message itself is excluded and anything stored before it (created_at, then id) makes it
+    "not first", so a redelivery of the same message id still gets the same answer, and two
+    near-simultaneous first messages cannot both conclude that the other came earlier.
+    """
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        cursor.execute(
+            """
+            select cur.id
+            from public.messages cur
+            join public.conversations cc
+              on cc.id = cur.conversation_id and cc.tenant_id = cur.tenant_id
+            where cur.tenant_id = app.current_tenant_id()
+              and cur.direction = 'inbound'
+              and cur.provider_message_id = %s
+              and cc.customer_id = %s
+              and not exists (
+                select 1
+                from public.messages m
+                join public.conversations c
+                  on c.id = m.conversation_id and c.tenant_id = m.tenant_id
+                where m.tenant_id = cur.tenant_id
+                  and c.customer_id = cc.customer_id
+                  and m.direction = 'inbound'
+                  and m.id <> cur.id
+                  and (m.created_at, m.id) < (cur.created_at, cur.id)
+              )
+            limit 1
+            """,
+            (inbound_provider_message_id, customer_id),
+        )
+        return cursor.fetchone() is not None
+
+
 def find_outbound_reply(
     settings: Settings,
     tenant_id: str,
@@ -1012,6 +1054,16 @@ def inbox_signature(
                 reactions = cursor.fetchone()
                 if reactions[0]:
                     parts.extend(["r"] + [str(value) for value in reactions])
+        # A chat opened or marked unread (0073) changes the dots and badges of every open
+        # screen of the business. Only once the table exists and holds a row, so the marker is
+        # unchanged until then.
+        if read_marks_available(cursor):
+            cursor.execute(
+                "select count(*), coalesce(max(updated_at), 'epoch'::timestamptz) "
+                "from public.conversation_read_marks where tenant_id = app.current_tenant_id()")
+            read = cursor.fetchone()
+            if read[0]:
+                parts.extend(["u"] + [str(value) for value in read])
     return hashlib.sha256("|".join(parts).encode()).hexdigest()[:16]
 
 
@@ -1066,6 +1118,26 @@ _UNREAD_COUNT_SQL = """(
 )"""
 
 
+#: With migration 0073 (T1053) the count also requires the message to be newer than the stored
+#: read mark of the conversation (primary-key lookup): ``{conv}`` is the conversations alias.
+_READ_MARK_SQL = """coalesce((
+          select rk.last_read_at from public.conversation_read_marks rk
+          where rk.conversation_id = {conv}.id
+            and rk.tenant_id = app.current_tenant_id()), '-infinity'::timestamptz)"""
+
+
+def _unread_count_sql(conv: str = "c", *, use_read: bool = False) -> str:
+    """The per-conversation unread count (the number on a list row). With ``use_read`` only inbound
+    messages newer than the stored read mark count; without it, today's rule."""
+    sql = _UNREAD_COUNT_SQL.format(conv=conv)
+    if not use_read:
+        return sql
+    marker = "      and um.direction = 'inbound'\n"
+    assert marker in sql
+    return sql.replace(
+        marker, marker + "      and um.received_at > " + _READ_MARK_SQL.format(conv=conv) + "\n", 1)
+
+
 #: Same predicate as ``_UNREAD_COUNT_SQL > 0`` (T1026 r3), used by the unread badge and the
 #: "unread" filter. "Some inbound message is newer than the newest outbound one" is equivalent to
 #: "the newest message is inbound, and no outbound message shares its timestamp", so one short
@@ -1099,11 +1171,17 @@ _UNREAD_MARKS_SQL = """exists (
 _MARKS_PROBE_SQL = (
     "select pg_catalog.has_table_privilege(p.k, 'select'), "
     # 0067 (T1035) rides on this one statement so the chat's statement budget does not grow.
-    "pg_catalog.to_regclass('public.message_reactions') is not null "
-    "from (select pg_catalog.to_regclass('public.conversation_message_marks') as k) p"
+    "pg_catalog.to_regclass('public.message_reactions') is not null, "
+    # 0073 (T1053): the stored read state, readable and writable by the application role.
+    "coalesce(pg_catalog.has_table_privilege(p.r, 'select') "
+    "and pg_catalog.has_table_privilege(p.r, 'insert') "
+    "and pg_catalog.has_table_privilege(p.r, 'update'), false) "
+    "from (select pg_catalog.to_regclass('public.conversation_message_marks') as k, "
+    "pg_catalog.to_regclass('public.conversation_read_marks') as r) p"
 )
 _MARKS_RECHECK_SECONDS = 60
-_marks_seen: dict[str, Any] = {"present": False, "reactions": False, "checked_at": None}
+_marks_seen: dict[str, Any] = {"present": False, "reactions": False, "read": False,
+                               "checked_at": None}
 _marks_lock = threading.Lock()
 
 
@@ -1128,8 +1206,25 @@ def _probe(cursor: Any) -> dict[str, Any]:
     with _marks_lock:
         _marks_seen["present"] = bool(row) and row[0] is True
         _marks_seen["reactions"] = bool(row) and len(row) > 1 and row[1] is True
+        _marks_seen["read"] = bool(row) and len(row) > 2 and row[2] is True
         _marks_seen["checked_at"] = now
         return dict(_marks_seen)
+
+
+def read_marks_available(cursor: Any) -> bool:
+    """Is migration 0073 (stored read state) applied and usable? Same once-a-minute probe as 0065.
+    ``INBOX_READ_MARKS=0`` forces today's unread rule."""
+    if os.environ.get("INBOX_READ_MARKS", "1").strip().lower() in ("0", "false", "off", "no"):
+        return False
+    return _probe(cursor)["read"]
+
+
+def read_marks_known() -> bool:
+    """The last probe's answer, without touching the database (False before the first probe)."""
+    if os.environ.get("INBOX_READ_MARKS", "1").strip().lower() in ("0", "false", "off", "no"):
+        return False
+    with _marks_lock:
+        return bool(_marks_seen["read"])
 
 
 def reactions_available(cursor: Any) -> bool:
@@ -1142,10 +1237,43 @@ def reset_marks_probe() -> None:
     with _marks_lock:
         _marks_seen["present"] = False
         _marks_seen["reactions"] = False
+        _marks_seen["read"] = False
         _marks_seen["checked_at"] = None
 
 
-def _unread_predicate(use_marks: bool, conv: str = "c") -> str:
+#: Stored form with the read mark (0065 and 0073): an inbound message newer than the newest
+#: outbound message AND than the read mark. Both tables are read by primary key.
+_UNREAD_MARKS_READ_SQL = """exists (
+    select 1 from public.conversation_message_marks uk
+    where uk.conversation_id = {conv}.id
+      and uk.tenant_id = app.current_tenant_id()
+      and uk.last_inbound_at > coalesce(uk.last_outbound_at, '-infinity'::timestamptz)
+      and uk.last_inbound_at > """ + _READ_MARK_SQL + """
+)"""
+
+#: Without 0065 but with 0073: the newest live message is inbound (the T1026 walk, which already
+#: implies "newer than the newest outbound") and it is newer than the read mark.
+_UNREAD_EXISTS_READ_SQL = """exists (
+    select 1 from (
+        select um.direction, um.received_at from public.messages um
+        where um.conversation_id = {conv}.id
+          and um.tenant_id = app.current_tenant_id()
+          and (um.payload ->> 'imported_from') is distinct from 'history'
+        order by um.received_at desc, (um.direction = 'outbound') desc
+        limit 1
+    ) nm
+    where nm.direction = 'inbound'
+      and nm.received_at > """ + _READ_MARK_SQL + """
+)"""
+
+
+def _unread_predicate(use_marks: bool, conv: str = "c", *, use_read: bool = False) -> str:
+    """THE one definition of "unread" for the list filter, the shell badge and the counts: an
+    inbound, non-imported message newer than the newest outbound message (and, with migration 0073,
+    newer than the stored read mark). Four forms: marks table present or absent x read table
+    present or absent; every form means the same."""
+    if use_read:
+        return (_UNREAD_MARKS_READ_SQL if use_marks else _UNREAD_EXISTS_READ_SQL).format(conv=conv)
     return (_UNREAD_MARKS_SQL if use_marks else _UNREAD_EXISTS_SQL).format(conv=conv)
 
 
@@ -1169,7 +1297,7 @@ _INBOX_PREVIEW = """left join lateral (
             ) preview on true"""
 
 
-def _inbox_counts_sql(simulator: str, *, use_marks: bool) -> str:
+def _inbox_counts_sql(simulator: str, *, use_marks: bool, use_read: bool = False) -> str:
     """Whole-inbox figures: every chat, the archived ones, and the ones waiting for a reply.
     With migration 0065 the waiting test is a plain join to the stored marks (one pass over the
     tenant's conversations); without it, the per-conversation look into ``messages``."""
@@ -1178,9 +1306,14 @@ def _inbox_counts_sql(simulator: str, *, use_marks: bool) -> str:
             left join public.conversation_message_marks k
                    on k.conversation_id = c.id and k.tenant_id = app.current_tenant_id()"""
         waiting = "k.last_inbound_at > coalesce(k.last_outbound_at, '-infinity'::timestamptz)"
+        if use_read:   # 0073: and newer than the stored read mark (primary-key join)
+            marks_join += """
+            left join public.conversation_read_marks rk
+                   on rk.conversation_id = c.id and rk.tenant_id = app.current_tenant_id()"""
+            waiting += " and k.last_inbound_at > coalesce(rk.last_read_at, '-infinity'::timestamptz)"
     else:
         marks_join = ""
-        waiting = _UNREAD_EXISTS_SQL.format(conv="c")
+        waiting = _unread_predicate(False, "c", use_read=use_read)
     return f"""
             select count(*),
                    count(*) filter (where c.status = 'archived'),
@@ -1203,7 +1336,7 @@ _LEAD_HOT_FIRST = ("case lp.temperature when 'hot' then 0 when 'warm' then 1 whe
 
 
 def _inbox_page_sql(where: str, *, paged_first: bool, lead: bool = False,
-                    hot_first: bool = False) -> str:
+                    hot_first: bool = False, use_read: bool = False) -> str:
     """The inbox list statement. ``where`` uses the aliases ``c`` / ``cu`` (and ``preview`` when
     searching, ``lp`` when ``lead``). Parameters: the ``where`` parameters, then limit and offset.
 
@@ -1213,7 +1346,7 @@ def _inbox_page_sql(where: str, *, paged_first: bool, lead: bool = False,
     the marks instead of from a look into ``messages`` for every conversation of the tenant.
     """
     columns = _INBOX_COLUMNS.format(
-        name=display_name_sql("cu."), unread_count=_UNREAD_COUNT_SQL.format(conv="c"))
+        name=display_name_sql("cu."), unread_count=_unread_count_sql("c", use_read=use_read))
     lead_join = _LEAD_JOIN if lead else ""
     if lead:
         columns += _LEAD_COLUMNS
@@ -1300,6 +1433,7 @@ def inbox_threads(
 
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
         use_marks = _marks_available(cursor)
+        use_read = read_marks_available(cursor)
         where = "where c.tenant_id = app.current_tenant_id()"
         if hide_simulator:
             where += SIMULATOR_CUSTOMER_FILTER.format(alias="cu.")
@@ -1310,7 +1444,8 @@ def inbox_threads(
         if exclude_archived and not status:
             where += " and c.status <> 'archived'"
         if view:
-            where += INBOX_VIEWS[view].format(unread_exists=_unread_predicate(use_marks))
+            where += INBOX_VIEWS[view].format(
+                unread_exists=_unread_predicate(use_marks, use_read=use_read))
         if lead and temperature:
             where += " and lp.temperature = %s"
             params.append(temperature)
@@ -1347,7 +1482,7 @@ def inbox_threads(
 
         cursor.execute(
             _inbox_page_sql(where, paged_first=use_marks and not search, lead=lead,
-                            hot_first=hot_first),
+                            hot_first=hot_first, use_read=use_read),
             [*params, page_size, offset],
         )
         rows = [_row_to_dict(cursor, row) for row in cursor.fetchall()]
@@ -1359,9 +1494,107 @@ def inbox_counts(settings: Settings, tenant_id: str, *, hide_simulator: bool = T
     the archived ones, and how many are waiting for a reply. One read-only tenant query."""
     simulator = SIMULATOR_CUSTOMER_FILTER.format(alias="cu.") if hide_simulator else ""
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
-        cursor.execute(_inbox_counts_sql(simulator, use_marks=_marks_available(cursor)))
+        use_marks = _marks_available(cursor)
+        cursor.execute(_inbox_counts_sql(simulator, use_marks=use_marks,
+                                         use_read=read_marks_available(cursor)))
         total, archived, unread = cursor.fetchone()
     return {"total": int(total), "archived": int(archived), "unread": int(unread)}
+
+
+#: The newest live (not imported) message time of a conversation: the point a chat is read up to.
+_NEWEST_LIVE_MESSAGE_SQL = """(
+    select max(rm.received_at) from public.messages rm
+    where rm.conversation_id = c.id and rm.tenant_id = app.current_tenant_id()
+      and (rm.payload ->> 'imported_from') is distinct from 'history')"""
+
+_MARK_READ_SQL = f"""
+    insert into public.conversation_read_marks as r
+           (tenant_id, conversation_id, last_read_at, last_read_by, updated_at)
+    select c.tenant_id, c.id, newest.at, %s, now()
+    from public.conversations c
+    cross join lateral (select coalesce(%s::timestamptz, {_NEWEST_LIVE_MESSAGE_SQL}) as at) newest
+    where c.id = %s and c.tenant_id = app.current_tenant_id() and newest.at is not null
+    on conflict (tenant_id, conversation_id) do update
+       set last_read_at = excluded.last_read_at, last_read_by = excluded.last_read_by,
+           updated_at = now()
+     where excluded.last_read_at > r.last_read_at
+"""
+
+
+def conversation_is_unread(settings: Settings, tenant_id: str, conversation_id: str) -> bool:
+    """Does the shared unread rule list this conversation right now? (One primary-key lookup, the
+    SAME predicate as the filter and the badge.) False while migration 0073 is not applied."""
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        if not read_marks_available(cursor):
+            return False
+        predicate = _unread_predicate(_marks_available(cursor), "c", use_read=True)
+        cursor.execute(
+            "select 1 from public.conversations c where c.id = %s "
+            f"and c.tenant_id = app.current_tenant_id() and {predicate}", (conversation_id,))
+        return cursor.fetchone() is not None
+
+
+def mark_conversation_read(settings: Settings, tenant_id: str, conversation_id: str,
+                           user_id: str | None, up_to: Any = None) -> bool:
+    """The business has opened this chat (T1053): store that it is read up to ``up_to``.
+
+    ``up_to`` is the received time of the newest message the page showed (the caller reads it from
+    the messages it rendered); never ``now()``, so a message that arrives after the page was read is
+    never swallowed. Without it the newest live message of the chat is used. Idempotent and
+    forward-only (an older or equal time changes nothing), safe under concurrent opens (one atomic
+    upsert on the primary key), tenant-scoped (the conversation must be this tenant's and RLS
+    re-checks the row). Returns True when a row was written; False when nothing changed or while
+    migration 0073 is not applied. Call it only for a chat a user opened, never from list polling,
+    search, previews or the platform admin pages.
+    """
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        if not read_marks_available(cursor):
+            return False
+        cursor.execute(_MARK_READ_SQL, (user_id, up_to, conversation_id))
+        return cursor.rowcount == 1
+
+
+_MARK_UNREAD_SQL = f"""
+    insert into public.conversation_read_marks as r
+           (tenant_id, conversation_id, last_read_at, last_read_by, updated_at)
+    select c.tenant_id, c.id, newest.at - interval '1 microsecond', %s, now()
+    from public.conversations c
+    cross join lateral (
+        select max(rm.received_at) as at from public.messages rm
+        where rm.conversation_id = c.id and rm.tenant_id = app.current_tenant_id()
+          and rm.direction = 'inbound'
+          and (rm.payload ->> 'imported_from') is distinct from 'history') newest
+    where c.id = %s and c.tenant_id = app.current_tenant_id() and newest.at is not null
+    on conflict (tenant_id, conversation_id) do update
+       set last_read_at = least(r.last_read_at, excluded.last_read_at),
+           last_read_by = excluded.last_read_by, updated_at = now()
+"""
+
+
+def mark_conversation_unread(settings: Settings, tenant_id: str, conversation_id: str,
+                             user_id: str | None) -> str:
+    """"Mark as unread" (T1053): put the read mark just before the newest customer message so the
+    chat shows as unread again. Returns ``"changed"``, or ``"unchanged"`` when the chat has no
+    customer message to flag. A mark that is already earlier is left alone (never moved forward).
+    Audited in ``audit_log`` (ids only). 404 for another tenant's conversation; 503 while
+    migration 0073 is not applied."""
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        if not read_marks_available(cursor):
+            raise ServiceError("Mark as unread is not available yet.", 503)
+        cursor.execute(
+            "select 1 from public.conversations where id = %s and tenant_id = app.current_tenant_id()",
+            (conversation_id,))
+        if cursor.fetchone() is None:
+            raise ServiceError("Conversation not found.", 404)
+        cursor.execute(_MARK_UNREAD_SQL, (user_id, conversation_id))
+        if cursor.rowcount != 1:
+            return "unchanged"
+        cursor.execute(
+            "insert into public.audit_log (tenant_id, actor_user_id, actor_type, action, "
+            "entity_type, entity_id, metadata) values (app.current_tenant_id(), %s, 'system', "
+            "'conversation.marked_unread', 'conversation', %s, '{}'::jsonb)",
+            (user_id, conversation_id))
+        return "changed"
 
 
 def recent_records(

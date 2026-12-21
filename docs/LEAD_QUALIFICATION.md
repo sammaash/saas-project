@@ -17,7 +17,10 @@ before: no worker work, no OpenAI call, no change on any screen.
 
 Nothing here is imported by the reply path (`saas/bot.py`, webhooks, dispatch). A customer's reply
 text and reply time cannot change, and a test fails if any reply module starts to mention this
-feature. The feature **never sends a message** and **never changes consent**: STOP is only read.
+feature. Scoring **never sends a message** and **never changes consent**: STOP is only read. The one
+exception is the optional, off-by-default **Hot lead alert** (T1057, below): when a business turns it on, ONE
+short WhatsApp message goes to the business's own handover contact when a lead turns Hot. Nothing is ever sent
+to the lead.
 
 ## Switches
 
@@ -153,6 +156,68 @@ needs migration 0066. See the rollback note at the top of the file. **It is not 
 Numbering: `0067` is intentionally unused (reserved by the owner); the numbering guard knows it
 (`RESERVED_UNUSED` in `tests/test_migration_numbering.py`). Remove that entry when a 0067 exists.
 
+## Hot lead alert (T1057)
+
+**Cancel, not defer (revision 1).** An alert is only queued when the tenant's plan includes lead
+qualification (same plan gate as the worker). At delivery time, if the setting or the tenant kill switch is
+off, or the plan no longer allows it, every queued alert of that tenant is settled as `skipped`
+(`setting_off` / `plan_not_included`), so it can never be sent later after a re-enable or an upgrade.
+
+Off by default. The three levels and the thresholds (Hot 60 or more, Warm 30 to 59, Cold below 30) are
+unchanged, and so is the scoring.
+
+* **Setting**: `tenant_settings.configuration.lead_alerts.hot_enabled` (missing = **off**). The checkbox
+  "Alert my team when a lead turns Hot" is in the inbox lead panel (tenant dashboard) and in Bot Studio
+  (Behaviour & rules, below the escalation settings). It is gated like lead qualification (plan feature
+  `lead_qualification`, Growth and above, `PLAN_ENFORCEMENT` respected): Starter sees "Available on Growth" and
+  cannot switch it on. With no handover contact the checkbox shows "Add a handover contact to receive alerts".
+* **Trigger** (the leads worker, `saas/lead_qualification.py`): when it stores a temperature of `hot` and the
+  previously stored temperature was not `hot` (or there was none), and the setting is on, it **queues one alert**.
+  It decides this under the profile row lock against the stored temperature, so a worker retry or restart cannot
+  queue a second one. The same lead is alerted again only after it has been non-hot and becomes Hot again. No alert
+  (the marker is stored as `skipped` with the reason, and not retried) for: stage Lost or Won, a customer who sent
+  STOP, a customer with only imported history (no live customer message), or a conversation a person already
+  handles (`ai_mode` not `ai_active`, or an open handover request).
+* **Where the state lives (no migration)**: a small marker under the key `_hot_alert` inside the existing
+  `lead_profiles.facts` jsonb (`status` `queued` / `sending` / `sent` / `failed` / `skipped` / `unknown` /
+  `expired`, timestamps, the first three scoring reasons and the conversation id). It is not a fact: it is never
+  shown as one and the model never sees it. Alerts are only ever written while migration 0068 exists; without it
+  the whole feature (and so the alert) is absent, exactly as before.
+* **Delivery** (`platform_admin/services/lead_alerts.py`, a small pump in the web process started by
+  `railway_app`, only when `LEAD_QUALIFICATION_ENABLED=1` and `WHATSAPP_SEND_ENABLED=1`, because only the web
+  process holds the WhatsApp credentials): to `handover.staff_target` (the human handover number, else the
+  escalation WhatsApp number), over the tenant's active channel, with the same `handover._notify` text send. The
+  handover path has no 24-hour template fallback, so none is added: a failed send is stored as `failed` with the
+  reason. The claim (`queued` -> `sending`) commits before sending, so an alert is sent at most once; a claim that
+  never settles becomes `unknown` and is never resent; a queued alert older than 6 hours is dropped. Just before
+  sending it re-checks that the setting is still on, the plan allows it, and the lead is still Hot and not
+  Lost/Won/STOP/handled by a person. With no staff contact nothing is sent (`skipped`, `no_staff_contact`).
+* **Text**: `Hot lead: <name> - <up to 3 reasons in plain words> - interested in: <need>. Open: <inbox link>`.
+  Reasons are the rule reasons in plain words (asked the price; needs it this week; gave a quantity or budget; ...).
+  Only extracted facts, never message text. A customer without a name is shown masked like the inbox
+  (`2547****010`), and any long digit run in a name or fact is masked too: the full phone number is never in it.
+* **Take over button**: the message is an interactive reply-button message with one button, "Take over"
+  (id `hotlead.takeover.<conversation id>`); if the interactive send is rejected the same text goes as plain text.
+  Tapping it from one of the tenant's own staff numbers (last nine digits compared, same as the handover
+  safety net) pauses the AI on that conversation (`ai_mode` -> `human`, the inbox's "Take over as human", audited
+  as a `human_takeover` control event with `{"source": "hot_lead_alert", "note": "taken over from hot lead alert"}`)
+  and answers "Done: the AI is paused on <name>. Reply to the customer from the inbox or your WhatsApp app." A tap
+  from any other number is ignored without a reply and nothing is stored for it. The handler is
+  `platform_admin/services/hot_lead_takeover.py`, which contains no lead code, so the reply path still does not import
+  lead qualification.
+* **Dashboard**: the inbox chat shows the chip "Hot lead alert sent <time>". There is no in-app notification or push
+  channel for tenant users in this product (the inbox badge counts unread chats only), so none was built.
+* The AI keeps replying to the customer until someone takes over; nothing customer-facing changes.
+
 ## Out of scope
 
-Sending anything to a lead (follow-up targeting comes later) and any CRM export.
+Sending anything to a lead (follow-up targeting comes later) and any CRM export. (The Hot lead alert above goes
+to the business's own staff contact, never to the lead.)
+
+## Prospect chat audit
+
+The prospect chat audit (`docs/CHAT_AUDIT.md`) scores past chats with the **same rules and thresholds**
+(`evaluate`, `HOT_AT`, `WARM_AT`, `temperature_for`, `PRICE_WORDS`) to show a prospect the Hot leads they
+missed. It has no AI call, so it reads facts with the deterministic fallbacks in this module
+(`fallback_facts`, `needed_by_from_text`, `has_quantity_or_budget`, `is_opt_out`). If a weight or a
+threshold changes here, the audit changes with it; the live path does not call the fallbacks.

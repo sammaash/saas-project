@@ -319,6 +319,8 @@ class PrototypeSafetyTests(_InboxTestCase):
             {
                 "/t/<uuid:tenant_id>/inbox/<uuid:conversation_id>/mode",
                 "/t/<uuid:tenant_id>/inbox/<uuid:conversation_id>/attention",
+                # T1053 (0073): "Mark as unread". Writes one tenant-scoped read mark; sends nothing.
+                "/t/<uuid:tenant_id>/inbox/<uuid:conversation_id>/unread",
                 "/t/<uuid:tenant_id>/inbox/<uuid:conversation_id>/reply",
                 # Message templates (0055): record consent; send an approved template
                 # (through the same dispatch boundary as a staff reply).
@@ -327,6 +329,9 @@ class PrototypeSafetyTests(_InboxTestCase):
                 # Lead qualification (0068, T1036): staff set a lead's stage. Sends nothing and
                 # touches no consent; plan-gated and off unless LEAD_QUALIFICATION_ENABLED.
                 "/t/<uuid:tenant_id>/inbox/lead/<uuid:customer_id>/stage",
+                # Hot lead alert (T1057): the owner's on/off checkbox. Changes one setting, sends
+                # nothing itself; plan-gated like lead qualification.
+                "/t/<uuid:tenant_id>/inbox/lead-alerts",
             },
         )
 

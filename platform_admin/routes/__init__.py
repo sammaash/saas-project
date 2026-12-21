@@ -46,6 +46,7 @@ from ..services import identity as identity_service
 from ..services import conversation_control
 from ..services import quotation_followups
 from ..services import restock as restock_service
+from ..services import hot_lead_takeover
 from ..services import response_times as response_times_service
 from ..services import booking_reminders as booking_reminders_service
 from ..services import automations as automations_service
@@ -87,9 +88,10 @@ logger = logging.getLogger("platform_admin.playground")
 
 
 def _send_ai_reply(settings, *, channel: dict, phone_number_id: str, tenant_id: str,
-                   recipient: str, text: str, image_url: str | None = None) -> str:
-    """The AI's reply as text, or as a picture with the reply as its caption when a grounded
-    product photo applies. A picture Meta definitely refuses falls back to the same text in the
+                   recipient: str, text: str, image_url: str | None = None,
+                   menu_button: bool = False) -> str:
+    """The AI's reply as text (with the T1052 Menu button when ``menu_button``), or as a picture
+    with the reply as its caption when a grounded product photo applies. A picture Meta definitely refuses falls back to the same text in the
     same turn; an ambiguous outcome is raised, never resent. Logs name only the image's host."""
     common = dict(phone_number_id=phone_number_id, tenant_id=tenant_id,
                   credentials_ref=channel.get("credentials_ref"), recipient=recipient)
@@ -105,7 +107,9 @@ def _send_ai_reply(settings, *, channel: dict, phone_number_id: str, tenant_id: 
         except (ServiceError, ValueError) as error:
             logger.warning("AI product photo unavailable; sending text tenant=%s host=%s error=%s",
                            tenant_id, product_images.url_host(image_url), type(error).__name__)
-    return whatsapp_service.send_text(settings, text=text, **common)
+    return _send_ai_text(settings, channel=channel, phone_number_id=phone_number_id,
+                         tenant_id=tenant_id, recipient=recipient, text=text,
+                         menu_button=menu_button)
 
 
 def _send_menu_image(settings, channel: dict, phone_number_id: str, tenant_id: str,
@@ -284,16 +288,23 @@ def _record_menu_outbound(
     inbound_message_id: str,
     reply: "menu_service.MenuReply",
     message_key: str | None = None,
+    reply_to: str | None = None,
 ) -> tuple[dict | None, str]:
     """Record the outbound intent before sending, reusing the existing message service.
 
     Returns ``(row, state)`` where state is one of:
     ``new`` (safe to send), ``already_sent`` (do not send), ``ambiguous`` (do not send),
     ``unavailable`` (could not record; send anyway, without delivery correlation).
+
+    ``reply_to`` replaces the inbound id as the correlation key for a SECOND outbound message
+    to the same inbound message (the first-contact menu), which the one-reply-per-inbound
+    unique index would otherwise refuse; the same key also makes that message idempotent.
     """
     if not conversation_id:
         return None, "unavailable"
     message_type = "interactive" if reply.kind in ("list", "buttons") else "text"
+    if reply_to:
+        inbound_message_id = reply_to
     common = {
         "direction": "outbound",
         "sender_type": "assistant",
@@ -1060,6 +1071,11 @@ PLAN_LIMIT_PAUSE_TEXT = "Thanks for your message. The team will reply shortly."
 PLAN_LIMIT_REASON = "ai_paused_plan_limit"
 
 
+def _plan_pause_state(settings, tenant_id: str):
+    """The one place the webhook asks whether the plan has paused this tenant's AI (T1048)."""
+    return usage.ai_paused(tenant_id, settings.app_database_url)
+
+
 def _plan_limit_pause_turn(
     settings,
     *,
@@ -1081,7 +1097,7 @@ def _plan_limit_pause_turn(
     message is not an AI reply and is never metered. Small overshoot from concurrent messages
     near the threshold is accepted (no locking on the hot path).
     """
-    state = usage.ai_paused(tenant_id, settings.app_database_url)
+    state = _plan_pause_state(settings, tenant_id)
     if not state.paused:
         return None
 
@@ -2385,6 +2401,69 @@ def _promo_book_turn(
         customer_key=customer_key, message_id=message_id, notice=False)
 
 
+QUOTATION_OPEN_BOOKING_TEXT = (
+    "We're still working on your quotation request. Please finish that first, or talk "
+    "to staff."
+)
+
+
+def _menu_booking_turn(
+    settings, *, step: str, tenant_id: str, channel: dict, channel_id: str,
+    phone_number_id: str, conversation: dict | None, customer: dict | None, customer_key: str,
+    message_id: str, document: dict,
+):
+    """A tap (or typed label) of an OFFERED "Book an appointment" / "My booking" menu row.
+
+    The caller has already verified the conversation is automated (not paused or handled by
+    staff) and that bookings are on and the row is saved and enabled. The tenant comes from the
+    webhook only. This starts the existing deterministic booking flow; it creates nothing: only
+    the flow's own Confirm button books, reschedules or cancels.
+    """
+    if not conversation or not customer:
+        whatsapp_service.update_event(settings, tenant_id, message_id, "failed",
+                                      "booking_no_customer")
+        return jsonify(ok=True, ignored=True, kind="booking")
+    send = dict(
+        tenant_id=tenant_id, channel=channel, channel_id=channel_id,
+        phone_number_id=phone_number_id, conversation=conversation, customer=customer,
+        customer_key=customer_key, message_id=message_id, notice=False)
+    try:
+        if step == "book":
+            conversation_id = str(conversation["id"])
+            brief = booking_flow_service.load_brief(
+                tenant_id, conversation_id, settings.app_database_url)
+            if not booking_flow_service.is_open(brief, _booking_now()) and \
+                    quotation_flow.has_active_request(
+                        settings, tenant_id, conversation_id) is not None:
+                # An open quotation request keeps its precedence over starting a booking.
+                blocked = booking_flow_service.FlowStep(
+                    "ask", QUOTATION_OPEN_BOOKING_TEXT, reply="buttons",
+                    body=QUOTATION_OPEN_BOOKING_TEXT,
+                    buttons=tuple(menu_service.escape_buttons()))
+                return _send_booking_step(settings, blocked, **send)
+        ctx = _booking_context(settings, tenant_id=tenant_id, conversation=conversation,
+                               customer_key=customer_key, message_id=message_id,
+                               document=document)
+        flow_step = (booking_flow_service.start_new(ctx) if step == "book"
+                     else booking_flow_service.start_manage(ctx))
+    except Exception as error:  # noqa: BLE001 - never lose the customer's tap to a flow bug
+        db_errors.note(error, "persistence")
+        _db_gate("persistence")
+        logger.error("Menu booking start failed tenant=%s error=%s", tenant_id,
+                     type(error).__name__)
+        whatsapp_service.update_event(settings, tenant_id, message_id, "failed",
+                                      "booking_flow_error")
+        return jsonify(ok=True, booking=True, handled=False)
+    if flow_step.kind == "none_upcoming":
+        buttons = tuple(menu_service.no_booking_buttons(document))
+        flow_step = dataclasses.replace(flow_step, reply="buttons", body=flow_step.text,
+                                        buttons=buttons)
+    elif flow_step.kind == "staff":
+        flow_step.details = {**flow_step.details, "customer_message": "Menu: " + (
+            "Book an appointment" if step == "book" else "My booking")}
+    return _send_booking_step(settings, flow_step, **send)
+
+
 def _booking_human_reason(settings, tenant_id: str, conversation: dict | None
                           ) -> tuple[str, str] | None:
     """``(booking_request, intent)`` when the customer asks for a person in the middle of a booking,
@@ -2529,6 +2608,230 @@ def _staff_verify_turn(settings, *, channel, tenant_id: str, event: dict, code: 
     return jsonify(ok=True, staff_verify=outcome)
 
 
+def _hot_lead_takeover_turn(settings, *, channel, tenant_id: str, event: dict, conversation_id: str):
+    """Answer a "Take over" tap on a Hot lead alert: only the tenant's own staff numbers may use it.
+
+    The AI is paused on that conversation (the inbox's Take over, audited as "taken over from hot lead
+    alert") and the staff member gets one confirmation. Nothing is sent to the customer."""
+    message_id = event["message_id"]
+    try:
+        document = menu_service.load_document(settings, tenant_id)
+        if not hot_lead_takeover.is_staff_sender(document, event["customer_key"]):
+            whatsapp_service.update_event(settings, tenant_id, message_id, "ignored", "not_staff")
+            return jsonify(ok=True, ignored=True, kind=event["kind"])
+        name = hot_lead_takeover.take_over(settings, tenant_id=tenant_id,
+                                           conversation_id=conversation_id)
+    except Exception as error:  # noqa: BLE001 - fail closed: nothing was paused that we know of
+        db_errors.note(error, "persistence")
+        logger.error("Hot lead takeover failed tenant=%s error=%s", tenant_id, type(error).__name__)
+        whatsapp_service.update_event(settings, tenant_id, message_id, "failed", "hot_lead_takeover_failed")
+        return jsonify(ok=True, hot_lead_takeover="error")
+    if name is None:
+        whatsapp_service.update_event(settings, tenant_id, message_id, "ignored", "unknown_conversation")
+        return jsonify(ok=True, ignored=True, kind=event["kind"])
+    try:
+        wamid = whatsapp_service.send_text(
+            settings, phone_number_id=event["phone_number_id"], tenant_id=tenant_id,
+            credentials_ref=channel.get("credentials_ref"), recipient=event["customer_key"],
+            text=hot_lead_takeover.DONE_TEXT.format(name=name))
+    except Exception as error:  # noqa: BLE001 - the AI is already paused; the confirmation is a courtesy
+        logger.error("Hot lead takeover reply failed tenant=%s error=%s", tenant_id, type(error).__name__)
+        wamid = None
+    whatsapp_service.update_event(settings, tenant_id, message_id, "processed", response_message_id=wamid)
+    return jsonify(ok=True, hot_lead_takeover=True)
+
+
+def _send_ai_text(settings, *, channel: dict, phone_number_id: str, tenant_id: str,
+                  recipient: str, text: str, menu_button: bool) -> str:
+    """Send one automated AI text reply; with the Menu button setting on, as a one-button
+    interactive message that opens the main menu (T1052).
+
+    A reply too long for an interactive body, or an interactive send that was definitely
+    rejected, goes as plain text ending with the "Reply *Menu* anytime" line. An ambiguous
+    interactive failure is re-raised: the message may already be delivered, so nothing is resent.
+    """
+    credentials_ref = channel.get("credentials_ref")
+    if menu_button:
+        if len(text) <= menu_service.MENU_BUTTON_BODY_LIMIT:
+            try:
+                return whatsapp_service.send_buttons(
+                    settings,
+                    phone_number_id=phone_number_id,
+                    tenant_id=tenant_id,
+                    credentials_ref=credentials_ref,
+                    recipient=recipient,
+                    body=text,
+                    buttons=[{"id": menu_service.PERMANENT_MAIN_ACTION,
+                              "title": menu_service.MENU_BUTTON_TITLE}],
+                )
+            except whatsapp_service.WhatsAppSendError as error:
+                if error.ambiguous:
+                    raise
+                logger.warning("Menu button send rejected; using text tenant=%s code=%s",
+                               tenant_id, error.provider_code or error.http_status)
+            except (ServiceError, ValueError) as error:
+                logger.warning("Menu button send unavailable; using text tenant=%s error=%s",
+                               tenant_id, type(error).__name__)
+        hinted = f"{text}\n\n{menu_service.MENU_HINT_LINE}"
+        if len(hinted) <= 4096:
+            text = hinted
+    return whatsapp_service.send_text(
+        settings,
+        phone_number_id=phone_number_id,
+        tenant_id=tenant_id,
+        credentials_ref=credentials_ref,
+        recipient=recipient,
+        text=text,
+    )
+
+
+def _menu_button_from_response(response) -> bool:
+    """The tenant's ``menu_button`` setting, read from the context the bot turn already loaded
+    (so an ordinary reply costs no extra settings read). Anything unexpected means off."""
+    bot_settings = getattr(getattr(response, "context", None), "settings", None)
+    if not isinstance(bot_settings, dict):
+        return False
+    return menu_service.menu_button_enabled({"configuration": bot_settings.get("configuration")})
+
+
+def _note_first_contact(state: dict, settings, *, tenant_id: str, channel: dict, channel_id: str,
+                        event: dict, customer: dict | None, conversation: dict | None) -> None:
+    """Remember in ``state`` that this inbound text is the customer's first ever (T1052).
+
+    Looked at before any automated work, from the messages store. Never raises: when the lookup
+    fails the message is simply treated as not first (no menu, today's behaviour).
+    """
+    if not customer or not conversation or not settings.whatsapp_send_enabled:
+        return
+    try:
+        first = customer_service.is_first_inbound(
+            settings, tenant_id, str(customer["id"]), event["message_id"])
+    except Exception as error:  # noqa: BLE001 - treated as "not first"
+        logger.info("First-contact lookup failed tenant=%s error=%s", tenant_id,
+                    type(error).__name__)
+        return
+    if first is True:
+        state["first_contact"] = {
+            "tenant_id": tenant_id, "channel": channel, "channel_id": channel_id,
+            "message_id": event["message_id"], "phone_number_id": event["phone_number_id"],
+            "customer_key": event["customer_key"], "customer": customer,
+            "conversation": conversation, "main_menu_sent": False, "handled": False,
+        }
+
+
+def _first_contact_allowed(settings, tenant_id: str, conversation: dict):
+    """The tenant document when the first-contact menu may be sent now, else None.
+
+    Needs the menu enabled and valid with ``first_contact`` on, sending on, an active AI mode
+    (not paused or handled by a person) and no plan AI pause. Anything unreadable means no menu.
+    """
+    try:
+        document = menu_service.load_document(settings, tenant_id) or {}
+        if not menu_service.first_contact_enabled(document):
+            return None
+        mode, _attention = _automation_state(settings, tenant_id, conversation)
+        if mode != "ai_active":
+            return None
+        if _plan_pause_state(settings, tenant_id).paused:
+            return None
+        return document
+    except Exception as error:  # noqa: BLE001 - no menu rather than a broken turn
+        logger.info("First-contact settings unreadable tenant=%s error=%s", tenant_id,
+                    type(error).__name__)
+        return None
+
+
+def _first_contact_greeting_turn(settings, state: dict, first: dict, *, event: dict, channel: dict,
+                                 customer: dict | None, customer_key: str, conversation: dict):
+    """A greeting-only first message: the main menu (its welcome text) and no AI call.
+
+    Returns the webhook response, or None to let the message take the ordinary path.
+    """
+    tenant_id = first["tenant_id"]
+    document = _first_contact_allowed(settings, tenant_id, conversation)
+    if document is None:
+        return None
+    ctx = menu_service.MenuContext(
+        settings=settings, tenant_id=tenant_id, wa_id=customer_key, document=document,
+        channel=channel, phone_number_id=event["phone_number_id"], customer=customer,
+        conversation=conversation, message_id=event["message_id"])
+    try:
+        reply = menu_service.first_contact_menu(
+            document, greeting_only=True,
+            quotations_enabled=menu_service.quotations_offered(ctx))
+    except Exception:  # noqa: BLE001 - a menu bug must not break the AI path
+        logger.exception("First-contact menu build failed tenant=%s", tenant_id)
+        return None
+    first["handled"] = True
+    outbox_row, outbox_state = _record_menu_outbound(
+        settings, tenant_id, first["channel_id"], str(conversation["id"]),
+        event["message_id"], reply)
+    if outbox_state == "already_sent":
+        whatsapp_service.update_event(
+            settings, tenant_id, event["message_id"], "processed",
+            response_message_id=(outbox_row or {}).get("provider_message_id"))
+        return jsonify(ok=True, menu=True, duplicate_reply=True)
+    if outbox_state == "ambiguous":
+        whatsapp_service.update_event(settings, tenant_id, event["message_id"], "failed",
+                                      "ambiguous_send")
+        return jsonify(ok=True, ambiguous=True)
+    return _dispatch_menu_reply(
+        settings, channel=channel, phone_number_id=event["phone_number_id"],
+        tenant_id=tenant_id, conversation=conversation, customer_key=customer_key,
+        menu_reply=reply, outbox_row=outbox_row, inbound_message_id=event["message_id"])
+
+
+def _first_contact_followup(settings, state: dict, first: dict) -> None:
+    """After the ordinary handling of a customer's first real message: the main menu as a
+    SECOND message ("Here's what else I can help with:"). Best effort: any failure is logged.
+
+    Sent only when the first handling really delivered a reply, the main menu was not already
+    sent, and the conversation is still in AI mode. The outbox row is keyed
+    ``<inbound id>:first_menu`` so a retry can never send it twice.
+    """
+    if first.get("main_menu_sent"):
+        return
+    tenant_id = first["tenant_id"]
+    conversation = first["conversation"]
+    existing = customer_service.find_outbound_reply(
+        settings, tenant_id, first["channel_id"], first["message_id"])
+    if not (existing or {}).get("provider_message_id"):
+        return  # the first handling produced no customer reply
+    document = _first_contact_allowed(settings, tenant_id, conversation)
+    if document is None:
+        return
+    ctx = menu_service.MenuContext(
+        settings=settings, tenant_id=tenant_id, wa_id=first["customer_key"], document=document,
+        channel=first["channel"], phone_number_id=first["phone_number_id"],
+        customer=first["customer"], conversation=conversation, message_id=first["message_id"])
+    reply = menu_service.first_contact_menu(
+        document, greeting_only=False, quotations_enabled=menu_service.quotations_offered(ctx))
+    outbox_row, outbox_state = _record_menu_outbound(
+        settings, tenant_id, first["channel_id"], str(conversation["id"]),
+        first["message_id"], reply, reply_to=f"{first['message_id']}:first_menu")
+    if outbox_state in ("already_sent", "ambiguous"):
+        return
+    channel = first["channel"]
+    phone_number_id = first["phone_number_id"]
+    customer_key = first["customer_key"]
+
+    def _send() -> str:
+        result = _send_menu_reply(settings, channel, phone_number_id, tenant_id, customer_key, reply)
+        if result.outcome == "sent" and result.wamid:
+            return result.wamid
+        raise outbound_dispatch.SendFailed(
+            result.error_code or ("ambiguous_send" if result.outcome == "uncertain"
+                                  else "menu_delivery_failed"),
+            (result.error_message or "First-contact menu delivery failed")[:500],
+            ambiguous=result.outcome == "uncertain")
+
+    outcome = outbound_dispatch.dispatch_reply(
+        settings, tenant_id=tenant_id, conversation_id=str(conversation["id"]),
+        message_row_id=str(outbox_row["id"]) if (outbox_row or {}).get("id") else None,
+        sender_type="assistant", send=_send)
+    logger.info("First-contact menu tenant=%s outcome=%s", tenant_id, outcome.kind)
+
+
 def _whatsapp_webhook_turn(state: dict):
     settings = context().settings
     raw_body = request.get_data(cache=True)
@@ -2564,6 +2867,20 @@ def _whatsapp_webhook_turn(state: dict):
 
 
 def _whatsapp_webhook_deliver(state, settings, payload, event, coexistence_counts):
+    """One verified delivery, then (T1052) the optional first-contact menu as a second message."""
+    response = _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence_counts)
+    first = state.get("first_contact")
+    if first and not first.get("handled"):
+        first["handled"] = True
+        try:
+            _first_contact_followup(settings, state, first)
+        except Exception as error:  # noqa: BLE001 - the menu must never break or repeat the reply
+            logger.error("First-contact menu failed tenant=%s error=%s",
+                         first.get("tenant_id"), type(error).__name__)
+    return response
+
+
+def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence_counts):
     """The ordinary part of one verified delivery (messages, statuses, templates, reactions).
     ``coexistence_counts`` is what the coexistence handler stored for the same delivery (or None)."""
     co = {"coexistence": coexistence_counts} if coexistence_counts is not None else {}
@@ -2603,8 +2920,9 @@ def _whatsapp_webhook_deliver(state, settings, payload, event, coexistence_count
         remind_tap = booking_reminders_service.parse_button(action_id)
         booking_tap = booking_flow_service.parse_action(action_id)
         promo_tap = menu_service.parse_promo(action_id)
+        takeover_conversation = hot_lead_takeover.parse_button(action_id)
         if (consent_action is None and restock_tap is None and remind_tap is None
-                and booking_tap is None and promo_tap is None
+                and booking_tap is None and promo_tap is None and takeover_conversation is None
                 and not action_id.startswith(menu_service.ACTION_PREFIX + ".")):
             # Not one of our menu ids (or menus are off): acknowledge and ignore, exactly
             # as an unsupported interactive message behaved before menus existed.
@@ -2629,7 +2947,7 @@ def _whatsapp_webhook_deliver(state, settings, payload, event, coexistence_count
                         event["phone_number_id"], event["action_type"])
             return jsonify(ok=True, ignored=True, kind=event["kind"])
         if consent_action is None and restock_tap is None and remind_tap is None \
-                and booking_tap is None:
+                and booking_tap is None and takeover_conversation is None:
             document = menu_service.load_document(settings, tenant_id)
             parsed = menu_service.parse_action(action_id)
             # A promotion's quick-reply button (p1.*) is the tenant's own message: it is answered
@@ -2656,6 +2974,12 @@ def _whatsapp_webhook_deliver(state, settings, payload, event, coexistence_count
             "message_id": event["message_id"],
             "conversation": None,
         }
+
+        if takeover_conversation is not None:
+            # A "Take over" tap on a Hot lead alert (T1057). The staff number is never stored as a
+            # customer; a tap from any other number is ignored.
+            return _hot_lead_takeover_turn(settings, channel=channel, tenant_id=tenant_id,
+                                           event=event, conversation_id=takeover_conversation)
 
         customer = None
         conversation = None
@@ -2755,6 +3079,14 @@ def _whatsapp_webhook_deliver(state, settings, payload, event, coexistence_count
             )
         state["mode_verified"] = True
         _db_gate("persistence")
+        booking_menu_step = menu_service.booking_request(document, action_id=action_id)
+        if booking_menu_step is not None:
+            return _menu_booking_turn(
+                settings, step=booking_menu_step, tenant_id=tenant_id, channel=channel,
+                channel_id=channel_id, phone_number_id=event["phone_number_id"],
+                conversation=conversation, customer=customer,
+                customer_key=event["customer_key"], message_id=event["message_id"],
+                document=document)
         ctx = menu_service.MenuContext(
             settings=settings,
             tenant_id=tenant_id,
@@ -2892,6 +3224,9 @@ def _whatsapp_webhook_deliver(state, settings, payload, event, coexistence_count
             type(error).__name__,
         )
     _touch_conversation(settings, tenant_id, conversation)
+    _note_first_contact(state, settings, tenant_id=tenant_id, channel=channel,
+                        channel_id=channel_id, event=event, customer=customer,
+                        conversation=conversation)
 
     # --- per-conversation AI control, decided BEFORE any automated work ---------
     # Paused / human-handled conversations get no model call, no tools, no menu and
@@ -2975,6 +3310,15 @@ def _whatsapp_webhook_deliver(state, settings, payload, event, coexistence_count
             ack_kind="discount_request_ack",
         )
 
+    # T1052: a greeting-only first message gets the main menu and nothing else (no AI call).
+    first = state.get("first_contact")
+    if first and conversation and menu_service.is_greeting(event["text"]):
+        handled = _first_contact_greeting_turn(
+            settings, state, first, event=event, channel=channel, customer=customer,
+            customer_key=customer_key, conversation=conversation)
+        if handled is not None:
+            return handled
+
     # Explicit menu commands: "menu", "order <number>", a legacy option name, or a
     # possibly configured row label. Lowercase ordinary chat stays on the AI path
     # without a settings read; the authoritative label check happens after load.
@@ -2997,12 +3341,21 @@ def _whatsapp_webhook_deliver(state, settings, payload, event, coexistence_count
                 conversation=conversation,
                 message_id=event["message_id"],
             )
+            booking_menu_step = menu_service.booking_request(document, text=event["text"])
+            if booking_menu_step is not None:
+                return _menu_booking_turn(
+                    settings, step=booking_menu_step, tenant_id=tenant_id, channel=channel,
+                    channel_id=channel_id, phone_number_id=event["phone_number_id"],
+                    conversation=conversation, customer=customer, customer_key=customer_key,
+                    message_id=event["message_id"], document=document)
             try:
                 menu_reply = menu_service.handle_text(menu_ctx, event["text"])
             except Exception:  # noqa: BLE001 - a menu bug must not break the AI path
                 logger.exception("Menu text handling failed tenant=%s", tenant_id)
                 menu_reply = None
             if menu_reply is not None:
+                if first and menu_service.is_main_menu_reply(menu_reply):
+                    first["main_menu_sent"] = True  # the customer typed "menu": no second menu
                 outbox_row, outbox_state = _record_menu_outbound(
                     settings,
                     tenant_id,
@@ -3336,6 +3689,8 @@ def _whatsapp_webhook_deliver(state, settings, payload, event, coexistence_count
             and conversation
             and handover_outcome.get("reason") == "customer_request"
         )
+        # T1052: the optional "Menu" button on an automated AI reply (never on a handover reply).
+        menu_button = (not handover_reply) and _menu_button_from_response(response)
         if human_notice:
             try:
                 conversation_control.request_human(
@@ -3373,7 +3728,7 @@ def _whatsapp_webhook_deliver(state, settings, payload, event, coexistence_count
             send=lambda: _send_ai_reply(
                 settings, channel=channel, phone_number_id=event["phone_number_id"],
                 tenant_id=tenant_id, recipient=customer_key, text=reply_text,
-                image_url=ai_photo),
+                image_url=ai_photo, menu_button=menu_button),
         )
         if outcome.kind == "suppressed":
             whatsapp_service.update_event(
@@ -3920,21 +4275,51 @@ def _perform_playground_action(
     customer_message = form.get("customer_message", "")
     histories = _playground_histories()
     history = histories.get(tenant_key, [])
-    response = playground_service.respond_to_customer(
-        settings,
-        context().bot_provider,
-        tenant["id"],
-        customer_message,
-        history,
-        context_data.get("bot_context"),
-    )
     now = datetime.now().astimezone().strftime("%H:%M")
-    messages = (
-        {"role": "user", "text": response["customer_message"][:750], "time": now},
-        {"role": "assistant", "text": response["response"][:750], "time": now},
-    )
+    # T1052: the simulator behaves like the WhatsApp channel. A tenant with no history here is a
+    # brand-new customer (Reset conversation clears it), so with "first_contact" on a greeting
+    # gets the main menu alone, and any other first message is answered and then followed by the
+    # menu. "menu_button" adds the Menu button (or the hint line on a long reply). Defaults: off.
+    document = {"configuration": (context_data.get("settings") or {}).get("configuration")}
+    first_contact = (not history) and menu_service.first_contact_enabled(document)
+    if first_contact and menu_service.is_greeting(customer_message):
+        menu_reply = menu_service.first_contact_menu(document, greeting_only=True)
+        text = playground_service.v.text(customer_message, "Customer message", max_length=2_000) or ""
+        response = {"mode": "safe-test", "tenant": context_data["tenant"],
+                    "response": menu_reply.text, "customer_message": text}
+        messages = (
+            {"role": "user", "text": text[:750], "time": now},
+            {"role": "assistant", "text": menu_reply.text[:750], "time": now, "menu": True},
+        )
+    else:
+        response = playground_service.respond_to_customer(
+            settings,
+            context().bot_provider,
+            tenant["id"],
+            customer_message,
+            [item for item in history if not item.get("menu")],
+            context_data.get("bot_context"),
+        )
+        reply_text = response["response"]
+        reply = {"role": "assistant", "text": reply_text[:750], "time": now}
+        if menu_service.menu_button_enabled(document):
+            if len(reply_text) <= menu_service.MENU_BUTTON_BODY_LIMIT:
+                reply["button"] = menu_service.MENU_BUTTON_TITLE
+            else:
+                reply["text"] = (reply_text[:750] + "\n\n" + menu_service.MENU_HINT_LINE)
+        messages = (
+            {"role": "user", "text": response["customer_message"][:750], "time": now},
+            reply,
+        )
+        if first_contact:
+            menu_reply = menu_service.first_contact_menu(document, greeting_only=False)
+            messages = (*messages, {"role": "assistant", "text": menu_reply.text[:750],
+                                    "time": now, "menu": True})
     history.extend(messages)
-    histories[tenant_key] = history[-4:]
+    # Keep the last four conversation turns as before; the menu bubbles are display-only and
+    # never reach the model.
+    turns = [index for index, item in enumerate(history) if not item.get("menu")]
+    histories[tenant_key] = history[turns[-4]:] if len(turns) >= 4 else history
     session["playground_histories"] = histories
     output.update(result=response, messages=list(messages))
     return output
@@ -4170,7 +4555,7 @@ def tenant_profile(tenant_id):
 #: area that shows that section.
 RULES_SECTION_AREA = {
     "identity": "instructions", "persona": "instructions",
-    "rules": "behaviour", "hours": "behaviour", "logic": "behaviour",
+    "rules": "behaviour", "hours": "behaviour", "logic": "behaviour", "lead_alerts": "behaviour",
     "knowledge": "knowledge", "faq": "knowledge", "document": "knowledge",
     "menu": "channel", "api": "channel", "quotations": "channel",
 }

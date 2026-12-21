@@ -348,6 +348,10 @@ class NotInTheReplyPathTests(unittest.TestCase):
         "platform_admin/worker/loop.py",
         "platform_admin/worker/__main__.py",
         "platform_admin/routes/tenant_dashboard.py",
+        # T1058: the offline prospect chat audit reuses the pure scoring rules (never the AI or the
+        # database). It is imported only by the admin audit pages, never by the reply path.
+        "saas/chat_audit.py",
+        "platform_admin/services/lead_alerts.py",  # T1057: sends the staff alert (pump, not the reply path)
     }
 
     def test_only_the_worker_and_the_dashboard_import_it(self):
@@ -863,6 +867,12 @@ class LeadDatabaseTests(unittest.TestCase):
         first = client.get(f"/t/{T1}/inbox/fragment?c={self.hot['conv']}")
         self.assertEqual(first.status_code, 200)
         etag = first.headers["ETag"]
+        # T1053: opening an unread chat stores its read mark (migration 0073), which changes the
+        # marker once; the poll after that settles on a stable one.
+        settled = client.get(f"/t/{T1}/inbox/fragment?c={self.hot['conv']}",
+                             headers={"If-None-Match": etag})
+        if settled.status_code == 200:
+            etag = settled.headers["ETag"]
         self.assertEqual(client.get(f"/t/{T1}/inbox/fragment?c={self.hot['conv']}",
                                     headers={"If-None-Match": etag}).status_code, 304)
         self.assertIn("lead-hot", first.get_data(as_text=True))  # the list region carries the badge

@@ -67,7 +67,9 @@ The Rules / AI page renders the stored options as editable rows. Each row has:
   numeric suffix if needed.
 - **label**: the WhatsApp row title, at most 24 characters.
 - **action**: one of the fixed action types `browse_products`, `place_order`, `my_order`,
-  `delivery_collection`, `faqs`, `handover`. Configuration is data, never executable code.
+  `delivery_collection`, `faqs`, `handover`, `book_appointment`, `my_booking`. Configuration
+  is data, never executable code. The two booking actions are described under
+  [Booking actions](#booking-actions).
 - **on**: whether the row is displayed and executable.
 - **position**: a unique positive number from 1 to 10; rows are rendered in this order.
 
@@ -152,6 +154,66 @@ refuse the tap.
 No environment variable or Railway variable turns quotations on, and the toggle is
 tenant-scoped: enabling it for one tenant says nothing about any other tenant.
 
+## Guided first contact and the Menu button (T1052)
+
+Two further switches live next to `enabled` in `configuration.menu`. Both are booleans, a
+**missing key means off**, and neither does anything unless the menu itself is enabled and
+valid, so existing tenants behave exactly as before until an operator turns them on. They are
+checkboxes in the Menu Builder (Bot Studio > WhatsApp channel > Menu), saved with the menu. No
+migration is needed.
+
+```json
+{"menu": {"enabled": true, "first_contact": true, "menu_button": true}}
+```
+
+### `first_contact`: the menu on a customer's first message ever
+
+"First message ever" means this tenant holds no earlier **inbound** message from the customer:
+the customer record (which already covers its phone and BSUID aliases) has no inbound row with an
+earlier `created_at`/`id`. Outbound-only contacts (for example broadcast recipients who never
+wrote) are still new; an imported coexistence chat that contains an inbound message from the
+customer is not. The decision is made from the messages store, from the tenant resolved by the
+webhook, right after the inbound message is stored. A redelivered webhook is dropped by the event
+claim, and the follow-up menu row is keyed `<inbound message id>:first_menu`, so the same unique
+index that guarantees one reply per inbound message also guarantees at most one first-contact
+menu.
+
+* **Greeting only** (hi, hello, hey, good morning/afternoon/evening, habari, niaje, sasa, mambo,
+  hujambo, jambo; any case, with punctuation or emoji; the list is `GREETINGS` in `menu.py`): the
+  main menu is sent with the configured welcome text and nothing else. No AI call is made.
+* **Anything else**: handled exactly as today (menu command, booking flow, quotation, AI) and then
+  the main menu follows as a **second** message, led by "Here's what else I can help with:" (or the
+  configured welcome text when the owner set one). If the first handling already sent the main menu
+  (the customer typed "menu"), it is not sent again.
+* **Never sent** when the conversation is paused or human-handled, when the plan has paused the AI,
+  when sending is switched off, when the first handling delivered no reply to the customer, or when
+  the tenant's menu is disabled or invalid. A failure sending the menu is logged and never breaks or
+  repeats the reply that was already sent.
+* The menu is recorded in the outbox like every menu reply, so it appears in the inbox and the
+  Bot playground. It is not an AI reply and is not metered.
+
+### `menu_button`: the menu is always one tap away
+
+Every automated AI text reply carries one reply button, **Menu**, that opens the main menu. The
+button id never expires (a stale button on an old reply still works). A reply longer than 1024
+characters (the interactive body limit), or an interactive send that Meta definitely rejects, goes
+as plain text ending with `Reply *Menu* anytime to see options.`. An ambiguous interactive failure
+is not retried. Menu replies and booking / quotation flow steps keep their own buttons and never
+get a second Menu button; handover acknowledgements are not decorated.
+
+### Menu words
+
+With the menu enabled, these exact messages (after trimming, case and punctuation) open the main
+menu: `menu`, `main menu`, `options`, `start`, `help`, `msaada`, `orodha`. "help me with my order"
+stays on the AI path. `START` still re-subscribes a customer who had sent `STOP` (that consent
+rule is applied first); for everyone else it opens the menu.
+
+### Playground
+
+The admin Bot playground (and the Studio test chat) shows both behaviours: a first message gets
+the menu after the reply (a greeting alone gets only the menu), the Menu button is drawn under
+replies, and **Reset conversation** counts as a new customer for the playground only.
+
 ## Commands and flows
 
 | Entry | Behaviour |
@@ -164,6 +226,9 @@ tenant-scoped: enabling it for one tenant says nothing about any other tenant.
 | `delivery_collection` action | Shows configured `business_rules.delivery_fee` and `business_hours`; otherwise offers staff |
 | `faqs` action | Lists `configuration.knowledge_base.faqs` (paginated with **More questions**); a tap shows the stored answer |
 | `handover` action | Records and notifies through the existing handover store |
+
+| `book_appointment` action | Starts the existing deterministic booking flow for a new booking (see [Booking actions](#booking-actions)). Offered only when bookings are enabled |
+| `my_booking` action | Starts the existing manage path: the customer's own upcoming bookings, with reschedule / cancel. Offered only when bookings are enabled |
 
 Labels are tenant-defined. Exact labels are accepted as a text fallback (for example a
 configured `Browse Products`), and taps always use the stable option id. Legacy aliases
@@ -299,6 +364,41 @@ never fall back to `SAAS_DATABASE_URL`. Set `SAAS_TEST_APP_DATABASE_URL` (or use
 `db/local` loopback grants) for tests that exercise `app_backend`.
 `tests/test_test_database_guard.py` proves that unsafe or missing configuration is rejected
 before `psycopg.connect` or `apply_migrations` can run.
+
+## Booking actions
+
+Two optional action types connect the menu to the booking flow (`booking_flow`):
+
+| Action | Default label | Row description | Starts |
+|---|---|---|---|
+| `book_appointment` | Book an appointment | Pick a time that suits you | A new booking, exactly as if the customer had typed a booking request without naming a service: the service list, or the one service when only one is active |
+| `my_booking` | My booking | See, move or cancel | The manage path: the customer's own upcoming bookings, then reschedule or cancel |
+
+They are never added automatically. The six historical defaults are unchanged, and a tenant
+that never edits its menu sees exactly the same menu as before. An operator adds the rows in
+the Menu Builder (the action dropdown lists *Book Appointment* and *My Booking*); they pass
+the same validation as every other row (stable id, label of at most 24 characters,
+position 1-10, at most ten rows).
+
+**Bookings gate.** The rows are shown in the WhatsApp main menu only while bookings are
+enabled for the tenant (`configuration.bookings.enabled`, the same switch the booking flow
+uses), even if they are saved. While bookings are off, a typed label is ordinary chat. A
+stale tap on a hidden or disabled row gets an honest message ("Booking through chat isn't
+available right now...") with **Talk to staff** and **Main menu** buttons, and nothing else
+happens: no flow state is created.
+
+**Safety rules are unchanged.** Starting from the menu creates nothing. Only the flow's own
+**Confirm** button creates a booking (and only **Confirm move** / **Cancel booking** change
+one). The AI never claims a booking. A forged or expired menu id never starts a booking.
+Paused or human-handled conversations get no automated reply, an open quotation request
+keeps its precedence over starting a booking, and the tenant always comes from the webhook.
+With no upcoming booking, **My booking** answers "You have no upcoming bookings." with
+**Book an appointment** (only if that row is offered) and **Main menu** buttons.
+
+**The 10-row rule.** A WhatsApp list holds at most ten rows. The rendered main menu never
+exceeds ten rows in total, counting the auto-added **Request a Quotation** row. Configured
+rows always win: if the quotation row would be the eleventh, it is dropped, never a
+configured one. Booking rows that are hidden because bookings are off do not use up a row.
 
 ## Product photos (T1054)
 

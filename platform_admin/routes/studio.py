@@ -54,7 +54,12 @@ def render_studio(tenant: dict, *, area: str | None = None, rules: dict | None =
     # JSON API (playground.js), so a conversation continues between here and the full page.
     from . import _playground_histories  # noqa: PLC0415
 
+    from ..services import bot_config as _bot_config  # noqa: PLC0415
+
+    lead_alerts_lock = _bot_config.lead_alerts_plan_error(
+        str(tenant["id"]), context().settings.app_database_url)
     return render_template("tenant_studio.html", tenant=tenant, tab="studio", data=data, area=area,
+                           lead_alerts_lock=lead_alerts_lock,
                            areas=AREAS, history=_playground_histories().get(str(tenant["id"]), []),
                            demo_time=datetime.now().astimezone().strftime("%H:%M"), **rules)
 

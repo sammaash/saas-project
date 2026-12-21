@@ -102,6 +102,7 @@ entry is treated as `failed`. Confirm all of it once with a real test number bef
 * Tenant page → **Run chat audit** (POST, CSRF, platform admin only): reads the tenant's messages of
   the last 180 days (imported plus live) into `saas/chat_audit.py` with `source="history"`, renders the
   existing report, stores nothing.
+  The report includes the Hot leads section (`docs/CHAT_AUDIT.md`).
 * The WhatsApp tab (admin) and the connect page (tenant) show the import status, message count and period,
   the contacts / chat-history sync state (request ids, failures and how to fix them), a disconnect notice
   with Meta's reason, and the reminder to open the Business app at least every 14 days.

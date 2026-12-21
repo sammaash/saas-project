@@ -1,0 +1,47 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1053",
+  "revision": 0,
+  "status": "completed",
+  "summary": "Opened chats now stop showing as unread. Migration 0073 adds public.conversation_read_marks (one row per tenant_id + conversation_id: last_read_at not null, last_read_by uuid null, updated_at; composite FK to conversations on delete cascade; RLS enabled and forced with the tenant policy; app_backend select/insert/update only, no DELETE; no content, no backfill; self-check block and a rollback note like 0065). It is written only and has not been applied to any real database (it was applied only to a disposable local PostgreSQL 16 used by the tests).\n\nUnread (list dot and number, the Unread filter, the shell badge and inbox_counts) is one shared predicate, customers._unread_predicate, in four forms (0065 marks table present/absent x 0073 table present/absent): an inbound, non-imported message newer than BOTH the newest outbound message and last_read_at. The read table is read by primary key and the 0065+0073 form never touches messages (query-plan test). 0073 is detected by the same once-a-minute probe as 0065 (one statement carries all three answers); with 0073 absent every statement is byte-for-byte today's, there is no Mark as unread button and nothing is written. INBOX_READ_MARKS=0 forces the old rule.\n\nOpening a chat (full page, or the live refresh of the open chat) upserts last_read_at = the received time of the newest live message the page showed (never now(); imported history is never the read point), forward-only (greatest, via 'where excluded > existing'), one atomic upsert so concurrent opens do not error. Because the inbox page and fragment run inside a read-only shared transaction, the write runs on its own connection after the page data was read (new saas.tenant_context.outside_shared_scope) and only when the shared rule lists the chat as unread, so already-read chats cost nothing. List polling, the list's live refresh, search, 'load earlier' pages and admin pages never write. 'Mark as unread' (chat header, CSRF POST /t/<tenant>/inbox/<conv>/unread) sets last_read_at one microsecond before the newest live inbound message (never moves an earlier mark forward), is tenant-scoped, writes an audit_log event 'conversation.marked_unread' (ids only) and returns to the list so the chat is not read again at once. 'Waiting for a reply' logic (Needs you / attention, response times, follow-ups) is untouched. The inbox change marker now includes the read marks once any exist, so other open screens refresh when a chat is opened or marked unread elsewhere.\n\nDocs: the Unread section of docs/DASHBOARD_CHAT_WORKSPACE.md was rewritten (meaning, shared business-wide state, Mark as unread, what does not mark read, before/after 0073) and docs/INBOX.md points to it.",
+  "changes": [
+    "db/migrations/0073_conversation_read_marks.sql",
+    "platform_admin/services/customers.py",
+    "platform_admin/routes/tenant_dashboard.py",
+    "platform_admin/templates/tenant/_inbox_regions.html",
+    "saas/tenant_context.py",
+    "docs/DASHBOARD_CHAT_WORKSPACE.md",
+    "docs/INBOX.md",
+    "tests/test_read_state_t1053.py",
+    "tests/test_migration_0073_path.py",
+    "tests/saas_test_support.py",
+    "tests/test_performance_t1026.py",
+    "tests/test_tenant_inbox.py",
+    "tests/test_plan_tiers.py",
+    "tests/test_chat_one_connection.py",
+    "tests/test_lead_qualification.py"
+  ],
+  "tests": [
+    {
+      "command": "python -m unittest tests.test_read_state_t1053",
+      "passed": true,
+      "summary": "42 tests OK (SQL shape in four forms, probe, routes, real-database rule in all four forms, RLS isolation, concurrent opens, forward-only, imported history, Mark as unread incl. audit, end-to-end real app: only opening marks read, 0073 absent = old behaviour, query plans)",
+      "output_tail": "Ran 42 tests in ~4s\n\nOK"
+    },
+    {
+      "command": "python -m unittest tests.test_migration_0073_path tests.test_migration_0065_path (as a non-root OS user, SAAS_REQUIRE_PG16_REGRESSION=1)",
+      "passed": true,
+      "summary": "0073 path test on the Supabase role model through the real runner: clean apply starts empty, RLS/grants, no-op reapply, additive, injected failure rolls back, RLS behaviour, documented rollback (PG16 only; PG17/18 binaries are not installed here and skip)",
+      "output_tail": "Ran 34 tests in 11.079s\n\nOK (skipped=10)"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p 'test_*.py'  (as a non-root OS user, against a disposable local PostgreSQL 16 with migrations 0001-0073 + local + seed applied; SAAS_REQUIRE_PG16_REGRESSION=1)",
+      "passed": true,
+      "summary": "4759 tests OK, 45 skipped (PG17/PG18 server binaries are not installed in this environment)",
+      "output_tail": "----------------------------------------------------------------------\nRan 4759 tests in 791.085s\n\nOK (skipped=45)"
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "MIGRATION: 0073 is NOT applied anywhere real; apply it with the usual backup-first package. It is additive (one new table) and needs no provisioner wrapper (no function created or replaced). Rollback: drop table public.conversation_read_marks (as a new forward migration); the app falls back by itself within a minute. There is no backfill, so right after applying nothing changes until a chat is opened (chats without a row behave as unread exactly as today).\n\nBehaviour notes for the reviewer: (1) Opening an unread chat now makes one extra short write connection and ~3 extra statements; tests/test_chat_one_connection.py CHAT_STATEMENTS was raised from 40 to 45 for that (connection budget of 3 unchanged); an already-read chat adds nothing. (2) After the first open of an unread chat the inbox marker changes once, so the first poll afterwards re-renders (200 instead of 304) and then settles; tests/test_lead_qualification.py test_live_refresh_keeps_working_with_the_feature_on was adjusted to settle first. (3) 'Mark as unread' on a chat whose newest message is OUR reply does not make it show unread (unread requires an inbound message newer than our newest outbound), as specified. (4) If the same chat is still open in another tab, its live refresh reads it again after Mark as unread. (5) The audit event goes to public.audit_log (actor_type 'system' with the user id, as the bookings audit does) because app_backend may only insert 'system' rows there and conversation_control_events has a closed event-type check that would need a constraint change. (6) The 0065 marks table is not filtered by imported_from for the 'marks absent' payload filter and vice versa; both are consistent for rows written by the importer, which sets the column and the payload marker. (7) Tests that write audit rows delete them again (the test role can delete; the app role cannot). Local test infrastructure only: tests were run against a throwaway PostgreSQL started in the session; no real database, production endpoint or message channel was touched."
+}

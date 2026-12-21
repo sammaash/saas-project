@@ -8,6 +8,7 @@
 {% for item in history %}
 <div class="bubble {{ 'customer-bubble' if item.role == 'user' else 'business-bubble' }}">
   <p>{{ item.text }}</p>
+  {% if item.button %}<div class="reply-buttons"><span class="reply-button">{{ item.button }}</span></div>{% endif %}
   <span class="message-meta">{{ item.time or demo_time }}{% if item.role == 'user' %} <span class="ticks" aria-label="Simulated delivered">&#10003;&#10003;</span>{% endif %}</span>
 </div>
 {% endfor %}
