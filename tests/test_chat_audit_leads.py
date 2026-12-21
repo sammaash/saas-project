@@ -220,6 +220,102 @@ class Outcomes(unittest.TestCase):
         asked = hot_chat("b") + [m("b", "business", at(2, "11:00"), "please pay to till 123456")]
         self.assertEqual(self.outcome(asked)[1], ["answered_fast"])
 
+    def test_a_price_question_with_no_reply_is_never_answered_not_quiet(self):
+        chat = [m("u", "customer", at(2, "09:00"),
+                  "Do you have alternator for Toyota Premio 2008? How much? need it today"),
+                m("z", "customer", at(9), "hello")]
+        leads = run(chat)["leads"]
+        warm = {o["key"]: o["warm"] for o in leads["outcomes"]}
+        self.assertEqual(warm["never_answered"], 1)
+        self.assertEqual(warm["went_quiet_after_price"], 0)
+        self.assertEqual(leads["hot_quiet_after_price"] + leads["warm_quiet_after_price"], 0)
+        self.assertEqual(leads["hot_waited_or_unanswered"] + leads["warm_waited_or_unanswered"], 1)
+        self.assertIn("never answered", leads["examples"][0]["text"])
+
+    def test_a_price_answered_then_24h_of_silence_is_quiet_after_a_price(self):
+        chat = [m("u", "customer", at(2, "09:00"), "how much for 20 cupcakes? need them today"),
+                m("u", "business", at(2, "09:05"), "2000"),
+                m("z", "customer", at(9), "hello")]
+        leads = run(chat)["leads"]
+        self.assertEqual({o["key"]: o["warm"] + o["hot"] for o in leads["outcomes"]}
+                         ["went_quiet_after_price"], 1)
+        self.assertEqual(leads["warm_quiet_after_price"], 1)
+
+    def test_a_second_message_in_the_same_run_does_not_overcount(self):
+        # price question + "hello??" in one run, never answered: not quiet, never answered
+        chat = [m("u", "customer", at(2, "09:00"), "how much for 20 cupcakes? need them today"),
+                m("u", "customer", at(2, "09:30"), "hello??"),
+                m("z", "customer", at(9), "hello")]
+        leads, got = self.outcome(chat)
+        self.assertEqual(leads["warm_quiet_after_price"], 0)
+        self.assertEqual({o["key"]: o["warm"] for o in leads["outcomes"]}["never_answered"], 1)
+        # an answered price, then a customer follow-up that is not a price: did not go quiet
+        chat = [m("u", "customer", at(2, "09:00"), "how much for 20 cupcakes? need them today"),
+                m("u", "business", at(2, "09:05"), "2000"),
+                m("u", "customer", at(2, "09:10"), "ok thanks"),
+                m("u", "customer", at(2, "09:11"), "see you"),
+                m("z", "customer", at(9), "hello")]
+        self.assertEqual(run(chat)["leads"]["warm_quiet_after_price"], 0)
+        # two price questions in one run, one answer: counted as one lead
+        chat = [m("u", "customer", at(2, "09:00"), "how much for 20 cupcakes? need them today"),
+                m("u", "customer", at(2, "09:01"), "and how much for 2 dozen"),
+                m("u", "business", at(2, "09:05"), "2000 and 3000"),
+                m("z", "customer", at(9), "hello")]
+        self.assertEqual(run(chat)["leads"]["warm_quiet_after_price"], 1)
+
+    MPESA = "QJK7X8Y2ZP Confirmed. Ksh3,600.00 paid to TAUSI SHOP. on 2/3/26 at 11:00 AM."
+
+    def test_a_customer_pasted_mpesa_confirmation_is_bought(self):
+        chat = hot_chat("b") + [m("b", "customer", at(2, "11:00"), self.MPESA),
+                                m("b", "business", at(2, "11:02"), "Received, asante! Dispatching now.")]
+        leads, got = self.outcome(chat)
+        self.assertEqual(got, ["bought"])
+        self.assertEqual(leads["hot_bought"], 1)
+        self.assertIn("payment or order confirmation", leads["examples"][0]["text"])
+        # the same SMS before the peak is not a sale signal for that lead
+        before = [m("b", "customer", at(2, "08:00"), self.MPESA)] + hot_chat("b")
+        self.assertEqual(self.outcome(before)[1], ["answered_fast"])
+
+    def test_a_business_acknowledgement_alone_is_not_bought(self):
+        chat = hot_chat("b") + [m("b", "business", at(2, "11:00"), "Received, asante!")]
+        self.assertEqual(self.outcome(chat)[1], ["answered_fast"])
+        # not after an ordinary customer message either
+        chat = hot_chat("b") + [m("b", "customer", at(2, "10:50"), "ok will pay later"),
+                                m("b", "business", at(2, "11:00"), "Received, asante!")]
+        self.assertEqual(self.outcome(chat)[1], ["answered_fast"])
+        # a plain price is not a payment confirmation
+        chat = hot_chat("b") + [m("b", "customer", at(2, "10:50"), "Ksh3,600 ok?")]
+        self.assertEqual(self.outcome(chat)[1], ["answered_fast"])
+
+    def test_an_acknowledgement_straight_after_a_customer_payment_message_is_bought(self):
+        chat = hot_chat("b") + [m("b", "customer", at(2, "11:00"), "nimetuma Ksh 3600 sasa hivi"),
+                                m("b", "business", at(2, "11:02"), "Tumepokea, asante")]
+        self.assertEqual(self.outcome(chat)[1], ["bought"])
+
+    def test_example_text_matches_its_label(self):
+        chat = [m("e", "customer", at(2, "09:00"),
+                  "Do you have alternator for Toyota Premio 2008? How much? need it today"),
+                m("e", "business", at(2, "09:05"), "Yes, 9500"),
+                m("e", "customer", at(2, "09:10"), "ok 2 pieces, Delivery to Thika inachukua siku ngapi?")]
+        ex = run(chat)["leads"]["examples"][0]
+        self.assertIn("asked the price", ex["text"])
+        self.assertIn("alternator for Toyota Premio", ex["text"])
+        self.assertNotIn("Delivery to Thika", ex["text"])
+        # product named first, price asked later: the label says price, so the quote is the price
+        chat = [m("e", "customer", at(2, "09:00"), "Do you have brake pads for a Vitz?"),
+                m("e", "business", at(2, "09:05"), "Yes"),
+                m("e", "customer", at(2, "09:10"), "how much for 2 pieces? need them today")]
+        text = run(chat)["leads"]["examples"][0]["text"]
+        self.assertIn("asked the price", text)
+        self.assertIn("how much for 2 pieces", text)
+        # a product only: labelled "named a product" and quotes the product message
+        chat = [m("e", "customer", at(2, "09:00"), "Do you have brake pads for a Vitz? 20 pieces, need today"),
+                m("e", "business", at(2, "09:05"), "Yes"),
+                m("e", "customer", at(2, "09:10"), "Delivery to Thika inachukua siku ngapi?")]
+        text = run(chat)["leads"]["examples"][0]["text"]
+        self.assertIn("named a product", text)
+        self.assertIn("brake pads", text)
+
     def test_outcome_table_adds_up(self):
         chat = (hot_chat("a") + hot_chat("b", reply_after=None) + hot_chat("c", day=3,
                 reply_after=timedelta(hours=3)))
@@ -317,6 +413,7 @@ class Recommendations(unittest.TestCase):
         chat = [m("g", "customer", at(2, "09:00"), "how much for 20 cupcakes? need them tomorrow"),
                 m("g", "business", at(2, "09:05"), "2000"),
                 m("g", "customer", at(2, "09:20"), "how much for 2 dozen"),
+                m("g", "business", at(2, "09:25"), "3000"),
                 m("z", "customer", at(9), "hello")]
         feats = self.features(run(chat))
         self.assertIn("follow_ups", feats)
@@ -326,9 +423,11 @@ class Recommendations(unittest.TestCase):
         rows = plan_rows({"growth": 12345})
         report = ca.analyse(hot_chat(reply_after=None), ca.AuditSettings(chats_per_month=100), rows)
         self.assertEqual(report["recommendation"]["plan"]["price"], 12345)
-        self.assertNotIn("hot_lead_alerts", {f["key"] for f in
-                         ca.analyse(hot_chat(), ca.AuditSettings(chats_per_month=100),
-                                    [])["recommendation"]["features"]} - {"hot_lead_alerts"})
+        # with no plan rows the alert is still recommended, but no plan is named
+        no_plans = ca.analyse(hot_chat(reply_after=None), ca.AuditSettings(chats_per_month=100),
+                              [])["recommendation"]
+        self.assertIsNone(no_plans["plan"]["name"])
+        self.assertIn("hot_lead_alerts", {f["key"] for f in no_plans["features"]})
 
 
 class Performance(unittest.TestCase):

@@ -280,8 +280,8 @@ LEAD_EXAMPLE_LIMIT = 10
 #: Outcome rows of the report table, in precedence order (a lead falls in the FIRST that fits).
 LEAD_OUTCOMES: tuple[tuple[str, str], ...] = (
     ("bought", "Bought (best-effort signal)"),
-    ("went_quiet_after_price", "Went quiet after a price"),
     ("never_answered", "Never answered"),
+    ("went_quiet_after_price", "Went quiet after a price"),
     ("answered_slow", "Answered slow (1-24 h)"),
     ("answered_fast", "Answered fast (within 1 h)"),
 )
@@ -292,6 +292,17 @@ _PURCHASE_CONFIRM = re.compile(
     r"(?:received|confirm(?:ed)?)\s+(?:your\s+)?payment|order\s+(?:is\s+)?confirmed|"
     r"your\s+order\s+(?:has\s+been\s+)?(?:placed|confirmed)|malipo\s+yamepokelewa)(?!\w)",
     re.IGNORECASE)
+_NOT_A_PRICE = re.compile(r"\b(?:siku|saa|mara|wiki|miezi)\s+ngapi\b", re.IGNORECASE)
+# A customer-pasted M-Pesa SMS: code + "Confirmed" + a Ksh amount + "paid to" / "sent to".
+_CUSTOMER_PAYMENT = re.compile(
+    r"(?-i:\b(?=[A-Z0-9]*\d)[A-Z0-9]{8,12})\s+confirmed\b[\s\S]{0,200}?\bksh\.?\s?\d"
+    r"[\s\S]{0,200}?\b(?:paid|sent)\s+to\b", re.IGNORECASE)
+# A looser "I paid" message; only used to accept a short business acknowledgement right after it.
+_CUSTOMER_PAID_LOOSE = re.compile(
+    r"\bconfirmed\b[\s\S]{0,200}?\bksh\.?\s?\d|"
+    r"\b(?:paid|sent|nimetuma|nimelipa)\b[\s\S]{0,80}?\b(?:ksh|kes)\.?\s?\d", re.IGNORECASE)
+_PAYMENT_ACK = re.compile(
+    r"(?<!\w)(?:received,?\s+asante|payment\s+received|tumepokea)(?!\w)", re.IGNORECASE)
 
 
 @dataclass
@@ -304,7 +315,8 @@ class _Lead:
     needed_in_days: int | None = None
     wait: timedelta | None = None           # from the start of the peak turn to the next business message
     wait_class: str = "never"                # fast | slow | never
-    quiet_after_price: bool = False
+    quiet_after_price: bool = False          # the business answered a price question, then 24 h of silence
+    unanswered_price: bool = False           # the customer's last run asked a price; no business reply
     bought: bool = False
     nothing_more: bool = False               # the customer wrote nothing after the peak turn
     end_score: int = 0
@@ -321,10 +333,11 @@ class _Lead:
     def outcome(self) -> str:
         if self.bought:
             return "bought"
+        if self.wait_class == "never" or self.unanswered_price:
+            return "never_answered"
         if self.quiet_after_price:
             return "went_quiet_after_price"
-        return {"fast": "answered_fast", "slow": "answered_slow", "never": "never_answered"}[
-            self.wait_class]
+        return {"fast": "answered_fast", "slow": "answered_slow"}[self.wait_class]
 
 
 def _lead_for(key: str, msgs: Sequence[Message], *, tz: ZoneInfo, areas: Sequence[str],
@@ -347,7 +360,7 @@ def _lead_for(key: str, msgs: Sequence[Message], *, tz: ZoneInfo, areas: Sequenc
 
     facts: dict[str, dict[str, str]] = {}
     price = product = False
-    topic_text = ""          # the first message that asked a price (else named a product), redacted later
+    price_text = product_text = ""   # the first message that asked a price / named a product
     seen = 0
     last_evidence: lq.Evidence | None = None
     last_out: datetime | None = None
@@ -356,30 +369,35 @@ def _lead_for(key: str, msgs: Sequence[Message], *, tz: ZoneInfo, areas: Sequenc
     peak_run_start: datetime | None = None
     peak_index = -1
     last_in: datetime | None = None
-    last_run_price = False
+    run_price = False        # the customer's current run (since the last business message) asked a price
+    price_answered = False   # the business replied to the customer's last price run, nothing since
     zone_name = tz.key
     for i, m in enumerate(chat):
         if m.sender == "business":
+            if run_start is not None and run_price:
+                price_answered = True
             last_out, reply, run_start = m.sent_at, None, None
             continue
         if m.sender != "customer":
             continue
         text = m.text if m.kind == "text" else ""
         if run_start is None:
-            run_start, last_run_price = m.sent_at, False
+            run_start, run_price, price_answered = m.sent_at, False, False
         if last_out is not None and reply is None:
             reply = m.sent_at
         seen += 1
         last_in = m.sent_at
         if text:
-            msg_price = lq.asked_price(text) or bool(_TOPIC_PATTERNS["price"].search(text))
+            # "siku ngapi" / "saa ngapi" ask how many days / what time, not a price
+            priced = _NOT_A_PRICE.sub(" ", text)
+            msg_price = lq.asked_price(priced) or bool(_TOPIC_PATTERNS["price"].search(priced))
             msg_product = bool(_TOPIC_PATTERNS["product"].search(text))
             if msg_price and not price:
-                topic_text = text
-            elif msg_product and not (price or product):
-                topic_text = text
+                price_text = text
+            if msg_product and not product:
+                product_text = text
             price, product = price or msg_price, product or msg_product
-            last_run_price = last_run_price or msg_price
+            run_price = run_price or msg_price
             facts.update(lq.fallback_facts(text, m.sent_at, zone=zone_name))
             for area in areas:
                 if area and re.search(r"(?<!\w)" + re.escape(area.strip()) + r"(?!\w)", text,
@@ -396,7 +414,9 @@ def _lead_for(key: str, msgs: Sequence[Message], *, tz: ZoneInfo, areas: Sequenc
         if result.score > lead.peak_score:
             lead.peak_score, lead.peak_at, peak_index = result.score, m.sent_at, i
             peak_run_start = run_start
-            lead.peak_text = topic_text or text
+            # the quote is the message the label refers to: the price question, else the product
+            # message, else the peak message itself
+            lead.peak_text = (price_text if price else product_text if product else "") or text
             flags = [("price" if price else "product")] if (price or product) else []
             lead.peak_flags = tuple(flags)
             due = facts.get("needed_by", {}).get("value")
@@ -423,10 +443,22 @@ def _lead_for(key: str, msgs: Sequence[Message], *, tz: ZoneInfo, areas: Sequenc
                            else "slow" if lead.wait <= SLOW_REPLY else "never")
     after_peak = chat[peak_index + 1:]
     lead.nothing_more = not any(m.sender == "customer" for m in after_peak)
-    lead.bought = any(m.sender == "business" and m.kind == "text"
-                      and _PURCHASE_CONFIRM.search(m.text or "") for m in after_peak)
+    lead.bought = any(
+        (m.sender == "business" and m.kind == "text" and _PURCHASE_CONFIRM.search(m.text or ""))
+        or (m.sender == "customer" and m.kind == "text" and _CUSTOMER_PAYMENT.search(m.text or ""))
+        for m in after_peak)
+    if not lead.bought:
+        # a short business acknowledgement counts only straight after a customer payment message
+        for j in range(peak_index + 2, len(chat)):
+            prev, cur = chat[j - 1], chat[j]
+            if (cur.sender == "business" and cur.kind == "text" and prev.sender == "customer"
+                    and prev.kind == "text" and _PAYMENT_ACK.search(cur.text or "")
+                    and _CUSTOMER_PAID_LOOSE.search(prev.text or "")):
+                lead.bought = True
+                break
+    lead.unanswered_price = bool(run_price and run_start is not None)
     lead.quiet_after_price = bool(
-        last_run_price and last_in is not None and data_end is not None
+        price_answered and last_in is not None and data_end is not None
         and data_end - last_in >= QUIET_AFTER)
     return lead
 
@@ -447,6 +479,8 @@ def _describe(lead: _Lead, name: str) -> str:
     if "quantity" in lead.peak_flags:
         bits.append("gave a quantity or budget")
     bits.append(_wait_phrase(lead))
+    if lead.unanswered_price and lead.wait_class != "never":
+        bits.append("the last price question was never answered")
     if lead.bought:
         bits.append("then a payment or order confirmation followed")
     elif lead.nothing_more:
@@ -460,15 +494,16 @@ def _lead_report(leads: Sequence[_Lead], label: Mapping[str, str], settings: Aud
     hot = [l for l in leads if l.peak_score >= lq.HOT_AT]
     warm = [l for l in leads if lq.WARM_AT <= l.peak_score < lq.HOT_AT]
     def late(group: Sequence[_Lead]) -> int:
-        return sum(1 for l in group if l.wait_class in ("slow", "never"))
+        return sum(1 for l in group if l.wait_class in ("slow", "never") or l.unanswered_price)
     def quiet(group: Sequence[_Lead]) -> int:
-        return sum(1 for l in group if l.quiet_after_price)
+        return sum(1 for l in group if l.outcome == "went_quiet_after_price")
     outcomes = [{"key": k, "label": lab,
                  "hot": sum(1 for l in hot if l.outcome == k),
                  "warm": sum(1 for l in warm if l.outcome == k)} for k, lab in LEAD_OUTCOMES]
     severity = {"never": 0, "slow": 1, "fast": 2}
     ranked = sorted(hot + warm, key=lambda l: (
-        l.peak_score < lq.HOT_AT, severity[l.wait_class], -l.peak_score, _cust_no(label[l.conversation])))
+        l.peak_score < lq.HOT_AT,
+        0 if l.outcome == "never_answered" else severity[l.wait_class], -l.peak_score, _cust_no(label[l.conversation])))
     examples = [{"customer": label[l.conversation], "temperature": l.temperature,
                  "score": l.peak_score,
                  "peaked": l.peak_at.astimezone(ZoneInfo(settings.timezone)).date().isoformat(),
