@@ -55,8 +55,8 @@ _CUSTOMER = {SANDBOX_CUSTOMER_WA: str(uuid5(_NS, "customer-1")),
 
 
 class SandboxFlowBackend:
-    def __init__(self, today: date | None = None):
-        self.sandbox = booking_tools.SandboxBackend(today)
+    def __init__(self, today: date | None = None, *, services=None, closed_weekdays=None):
+        self.sandbox = booking_tools.SandboxBackend(today, services=services, closed_weekdays=closed_weekdays)
         self.secret = self.sandbox.secret
         self.today = self.sandbox.today
         self.bookings: list[dict[str, Any]] = []
@@ -125,7 +125,8 @@ class SandboxFlowBackend:
                "start_at": ref.start_at, "end_at": ref.start_at + timedelta(
                    minutes=int(service["duration_minutes"])), "status": "confirmed",
                "service_name": service["name"], "duration_minutes": service["duration_minutes"],
-               "price": Decimal(service["price"]), "idempotency_key": key, "replayed": False}
+               "price": Decimal(service["price"]) if service["price"] is not None else None,
+               "idempotency_key": key, "replayed": False}
         self.bookings.append(row)
         return dict(row)
 
@@ -139,7 +140,7 @@ class SandboxFlowBackend:
     def seed(self) -> None:
         service = self.sandbox.services_[0]
         base = self.sandbox.next_monday(self.today, 4) + timedelta(days=1)  # a Tuesday
-        for number, owner, hour, name in ((1, "customer-1", 14, "Haircut"),
+        for number, owner, hour, name in ((1, "customer-1", 14, service["name"]),
                                           (2, "customer-2", 15, "Colour treatment")):
             start = datetime.combine(base, time(hour, 0), tzinfo=self.tz).astimezone(UTC)
             self.existing.append({
@@ -147,7 +148,8 @@ class SandboxFlowBackend:
                 "customer_id": str(uuid5(_NS, owner)), "service_id": service["id"],
                 "staff_id": self.sandbox.staff_[0]["id"], "start_at": start,
                 "end_at": start + timedelta(minutes=60), "status": "confirmed",
-                "service_name": name, "duration_minutes": 60, "price": Decimal("800"),
+                "service_name": name, "duration_minutes": 60,
+                "price": Decimal("800") if not self.sandbox.mirrored else service["price"],
                 "rescheduled_from_start_at": None, "idempotency_key": None})
 
     def bring_inside_cutoff(self, now: datetime) -> None:
@@ -215,9 +217,13 @@ class FlowSession:
     wa_id: str = SANDBOX_CUSTOMER_WA
     escalate_topics: tuple[str, ...] = ()
     provider: Any = None
+    #: T1056: the tenant's own active services and closed weekdays (see ``booking_tools.SandboxBackend``).
+    services: Any = None
+    closed_weekdays: Any = None
 
     def __post_init__(self):
-        self.backend = SandboxFlowBackend(self.today)
+        self.backend = SandboxFlowBackend(self.today, services=self.services,
+                                          closed_weekdays=self.closed_weekdays)
         self.store = flow.MemoryStore()
         # The same fixed clock as booking_tools.SandboxTools: 09:00 Nairobi on the sandbox's "today".
         self.now = datetime.combine(self.backend.today, time(6, 0), tzinfo=UTC)

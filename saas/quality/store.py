@@ -574,6 +574,19 @@ def fail_stale_evaluations(cur: Any, minutes: int = STALE_RUNNING_MINUTES) -> in
     return cur.rowcount or 0
 
 
+def evaluation_worker_seen(cur: Any, minutes: int = 10) -> bool:
+    """True when a worker claimed or finished one of this tenant's evaluations in the last ``minutes``
+    (T1056): proof that a ``j8_evaluations`` worker is alive even when it writes no heartbeat row."""
+    cur.execute(
+        "select exists (select 1 from public.bot_evaluations where tenant_id = app.current_tenant_id() "
+        "and worker_id is not null and coalesce(completed_at, started_at) > now() - make_interval(mins => %s))",
+        (int(minutes),),
+    )
+    row = cur.fetchone()
+    value = row["exists"] if isinstance(row, Mapping) else (row[0] if row else False)
+    return bool(value)
+
+
 def claim_next_evaluation(cur: Any, worker_id: str) -> dict[str, Any] | None:
     """Claim this tenant's oldest queued evaluation (skip rows another worker holds)."""
     return _one(

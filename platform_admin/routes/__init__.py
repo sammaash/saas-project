@@ -2614,7 +2614,7 @@ def _hot_lead_takeover_turn(settings, *, channel, tenant_id: str, event: dict, c
 
 
 def _send_ai_text(settings, *, channel: dict, phone_number_id: str, tenant_id: str,
-                  recipient: str, text: str, menu_button: bool) -> str:
+                  recipient: str, text: str, menu_button: bool, staff_button: bool = False) -> str:
     """Send one automated AI text reply; with the Menu button setting on, as a one-button
     interactive message that opens the main menu (T1052).
 
@@ -2623,6 +2623,30 @@ def _send_ai_text(settings, *, channel: dict, phone_number_id: str, tenant_id: s
     interactive failure is re-raised: the message may already be delivered, so nothing is resent.
     """
     credentials_ref = channel.get("credentials_ref")
+    if staff_button:
+        # T1056: the honest handover offer carries a "Talk to staff" button; the reply itself also
+        # says "reply talk to a person", so a rejected or too-long interactive send loses nothing.
+        if len(text) <= menu_service.MENU_BUTTON_BODY_LIMIT:
+            try:
+                return whatsapp_service.send_buttons(
+                    settings,
+                    phone_number_id=phone_number_id,
+                    tenant_id=tenant_id,
+                    credentials_ref=credentials_ref,
+                    recipient=recipient,
+                    body=text,
+                    buttons=[{"id": menu_service.PERMANENT_STAFF_ACTION,
+                              "title": menu_service.STAFF_BUTTON_TITLE}],
+                )
+            except whatsapp_service.WhatsAppSendError as error:
+                if error.ambiguous:
+                    raise
+                logger.warning("Staff button send rejected; using text tenant=%s code=%s",
+                               tenant_id, error.provider_code or error.http_status)
+            except (ServiceError, ValueError) as error:
+                logger.warning("Staff button send unavailable; using text tenant=%s error=%s",
+                               tenant_id, type(error).__name__)
+        menu_button = False
     if menu_button:
         if len(text) <= menu_service.MENU_BUTTON_BODY_LIMIT:
             try:
@@ -2937,7 +2961,10 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
                 and booking_tap is None and takeover_conversation is None:
             document = menu_service.load_document(settings, tenant_id)
             parsed = menu_service.parse_action(action_id)
-            if not menu_service.is_enabled(document) or (
+            # T1056: the "Talk to staff" button on the honest handover offer works even when the
+            # tenant's menu is switched off.
+            if (not menu_service.is_enabled(document)
+                    and action_id != menu_service.PERMANENT_STAFF_ACTION) or (
                 parsed.selection is None and not parsed.expired
             ):
                 logger.info(
@@ -3715,6 +3742,7 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
                 recipient=customer_key,
                 text=reply_text,
                 menu_button=menu_button,
+                staff_button=getattr(response, "staff_offer", False) is True and not handover_reply,
             ),
         )
         if outcome.kind == "suppressed":

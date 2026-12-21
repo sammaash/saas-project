@@ -25,6 +25,7 @@ from .quality import knowledge as _knowledge
 from .tenant_admin import tenant_admin
 from . import booking_tools as _booking_tools
 from . import forged_text as _forged_text
+from . import human_request as _human_request
 from . import input_checks as _input_checks
 from . import tool_policy
 from . import tools as _tools
@@ -47,6 +48,10 @@ HANDOVER_RETRY_NOTE = (
     'with TOOL_CALL: {"name": "request_staff_handover", "arguments": {...}} as described in the '
     "HANDOVER PROTOCOL, then reply. Otherwise write your reply again without saying that anything is "
     "recorded or that anyone will follow up."
+)
+#: Said when a customer asked for a person and recording the handover failed (nothing was passed on).
+HUMAN_HANDOVER_FAILED_TEXT = (
+    "Sorry, I couldn't pass your request to our team just now. Please try again in a moment."
 )
 #: Replies longer than this get one request for a shorter version (the bot quality evaluation's
 #: length limit for customer replies).
@@ -185,6 +190,9 @@ class BotResponse:
     retrieval: dict[str, Any] | None = None
     grounding: dict[str, Any] | None = None
     tool_results: tuple[dict[str, Any], ...] = ()
+    #: T1056: True when ``text`` is the platform's honest offer to reach a person (the model claimed a
+    #: handover that was never recorded). The host sends it with a "Talk to staff" button.
+    staff_offer: bool = False
 
 
 class BotResponseProvider(Protocol):
@@ -568,6 +576,27 @@ class BotResponseEngine:
                 )
         return results
 
+    def _direct_human_handover(
+        self, registry: Any, tool_context: Any, context: TenantBotContext, customer_message: str, *,
+        effective_mode: str, verified_customer_wa_id: str | None, tool_executor: Any, bookings_on: bool,
+    ) -> dict[str, Any]:
+        """Record the handover for a customer who asked for a person and word the reply (T1056)."""
+        results = self._execute_permitted(
+            registry, tool_context,
+            [("request_staff_handover", {
+                "product": "Customer asked to speak to a person",
+                "reason": "customer_request",
+                "notes": customer_message[:200]})],
+            mode=effective_mode, identity=verified_customer_wa_id or None, executor=tool_executor,
+            bookings_enabled=bookings_on)
+        entry = next((r for r in results if r.get("tool") == "request_staff_handover"), {})
+        if entry.get("ok") and isinstance(entry.get("data"), dict):
+            contact = _human_request.has_staff_contact(context.settings)
+            text = (_human_request.ACKNOWLEDGEMENT if contact
+                    else _human_request.NO_CONTACT_ACKNOWLEDGEMENT)
+            return {"text": text, "handover": entry["data"], "failed": False, "results": results}
+        return {"text": HUMAN_HANDOVER_FAILED_TEXT, "handover": None, "failed": True, "results": results}
+
     @staticmethod
     def _history(turns: Sequence[ConversationTurn]) -> tuple[ConversationTurn, ...]:
         cleaned: list[ConversationTurn] = []
@@ -839,6 +868,26 @@ class BotResponseEngine:
             + ({"role": "user", "text": request.customer_message[:400]},),
         )
 
+        # T1056: a clear request for a person starts the handover directly, before the model, so it never
+        # depends on the model calling request_staff_handover (evaluation handover.explicit_request: the
+        # model said "I'll hand over your request" and called nothing, so nobody was alerted). In live
+        # mode the WhatsApp webhook already does this before the engine runs; this covers the engine's
+        # other hosts and the evaluation sandbox. Playground (safe test mode) never records anything.
+        if (
+            not safe_test_mode
+            and _human_request.is_human_request(customer_message)
+            and registry.get("request_staff_handover") is not None
+        ):
+            direct = self._direct_human_handover(
+                registry, tool_context, context, customer_message, effective_mode=effective_mode,
+                verified_customer_wa_id=verified_customer_wa_id, tool_executor=tool_executor,
+                bookings_on=bookings_on)
+            logger.info("Human request handled directly tenant=%s channel=%s recorded=%s",
+                        tenant_id_str, request.channel, bool(direct["handover"]))
+            return BotResponse(
+                text=direct["text"], context=context, handover=direct["handover"],
+                handover_failed=direct["failed"], raw_text="", tool_results=tuple(direct["results"]))
+
         messages: list[dict[str, str]] = [
             {"role": "system", "content": request.system_prompt},
         ]
@@ -889,7 +938,7 @@ class BotResponseEngine:
                     and not handover_failed
                     and not request.safe_test_mode
                     and registry.get("request_staff_handover") is not None
-                    and output_safety.check_customer_text(candidate).reason == "unbacked_promise"
+                    and output_safety.check_customer_text(candidate, handover_claims=True).reason == "unbacked_promise"
                 ):
                     handover_retry_used = True
                     logger.info(
@@ -1016,12 +1065,19 @@ class BotResponseEngine:
         # that was actually recorded makes "the team will follow up" true; a failed one
         # does not (the host answers it with its own apology).
         output_blocked: str | None = None
+        staff_offer = False
         if budget_exhausted:
             final_text, output_blocked = output_safety.FALLBACK_TEXT, "tool_budget_exhausted"
         else:
+            claimed_text = final_text
             final_text, output_blocked = output_safety.safe_customer_text(
-                final_text, bookings=bookings_on, allow_promises=bool(handover)
+                final_text, bookings=bookings_on, handover_claims=True,
+                allow_promises=bool(handover)
             )
+            # T1056: the reply claimed a handover that no successful request_staff_handover backs: the
+            # customer gets an honest offer (the host adds a "Talk to staff" button), never the claim.
+            if output_blocked == "unbacked_promise" and output_safety.claims_handover(claimed_text):
+                final_text, staff_offer = output_safety.HANDOVER_OFFER_TEXT, True
         # Grounding guard (bot quality platform, D-07): computed whenever the tenant
         # enables it or the turn is an evaluation; it replaces the reply only when enabled.
         grounding_result = None
@@ -1047,6 +1103,7 @@ class BotResponseEngine:
                 staff_names=_booking_staff_names(tool_context, tool_executor),
                 business_hours=context.settings.get("business_hours"),
                 today=_booking_today(tool_executor, context),
+                customer_message=customer_message,
             )
             if grounding_result is None:
                 grounding_result = slot_result
@@ -1078,6 +1135,7 @@ class BotResponseEngine:
             retrieval=retrieval.as_dict() if retrieval is not None else None,
             grounding=grounding_result.as_dict() if grounding_result is not None else None,
             tool_results=tuple(turn_results),
+            staff_offer=staff_offer,
         )
         response_processing_ms = (time.perf_counter() - response_started) * 1_000
         logger.info(
