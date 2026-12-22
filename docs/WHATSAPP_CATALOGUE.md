@@ -1,0 +1,82 @@
+# WhatsApp catalogue (T1055)
+
+Samma can mirror its own catalogue into a **Meta catalogue** linked to your WhatsApp Business
+account. Customers then see real product cards with photos, browse in WhatsApp's native shop, add to a
+WhatsApp cart and press "Send order"; the cart arrives in Samma as an order or a quotation request.
+
+**Samma is the source of truth.** Samma copies to Meta, one direction only. Anything you change in the
+catalogue inside Commerce Manager or the WhatsApp Business app (coexistence) is **not** copied back and
+is overwritten by the next sync of that item.
+
+Everything is **off by default**. A business with no linked catalogue sees no change at all.
+
+## Linking (owner, once)
+
+Catalogue > **WhatsApp catalogue** (owners only).
+
+1. Samma reads which catalogues Meta shows as connected to your WhatsApp account.
+2. If there is none, the page lists the steps. Samma never creates a catalogue:
+   1. Create a catalogue in Commerce Manager (it can be empty; Samma fills it).
+   2. Connect it to your WhatsApp Business account (Commerce Manager settings, or Business Settings >
+      WhatsApp accounts).
+   3. Make sure the WhatsApp connection has the `catalogue_management` permission; if not, reconnect
+      WhatsApp on the WhatsApp page and approve it.
+   4. Press **Check again**.
+3. Choose the catalogue and press **Link this catalogue**. Linking changes nothing in WhatsApp.
+4. Press **Sync now**.
+5. Turn on **product cards for customers** when you are happy with the result. Until then customers
+   get the same text lists as before.
+6. **Show catalogue in WhatsApp** (the cart and catalogue button on your number) is changed only when
+   you press that button (and **Hide it** reverses it). Samma never changes it by itself.
+
+## What syncs
+
+For every product option (variant): name (product - option), description, price and currency, in stock
+or out of stock, photo, link if the product has one, category. The **retailer id** Meta shows is
+`samma-<option id>`; it never changes, so carts and cards keep working after edits.
+
+* Shown, active, available options are "in stock". Hidden, deactivated or out-of-stock options, and
+  options you delete, are marked **out of stock** in Meta. Nothing is deleted there.
+* Samma checks for changes in the background about once a minute and only sends what changed. **Sync
+  now** resends everything. Large catalogues are sent in batches of 500 with automatic backoff if Meta
+  says to slow down.
+* Per-item problems are shown on the WhatsApp catalogue page, e.g. **Missing image**, **Price
+  invalid**, **Currency missing**. Such an item is not sent until fixed.
+* The photo comes from the product photo (T1054, `attributes.image_url`, must be https). Until photos
+  exist an item shows "Missing image".
+* Plan: part of the catalogue feature on every plan. Product limits are the existing catalogue limits.
+  One sync handles up to 5,000 options.
+
+## What customers get (when linked and the setting is on)
+
+* **Browse products**: a multi-product message (one section per category, up to 10 sections and 30
+  products; one card per product). If it cannot be sent, the usual text list is sent.
+* **A product with a single option** in the menu: a single-product card.
+* **Promotion templates**: `whatsapp_catalogue.mpm_template_components` builds the send components for
+  an MPM template from retailer ids. The template editor / broadcast screens are T1054 work and are not
+  on this base; wiring them is a follow-up.
+* **Cart orders**: the customer's cart is read for items and quantities only. Prices always come from
+  Samma's catalogue, never from the cart. With quotations on it becomes a quotation (request); otherwise
+  the same draft order the assistant creates. The customer gets the usual summary. Items that are not
+  available are named and a person is offered; if nothing is available no record is made. A repeated
+  webhook never creates a second record. The inbox shows "Order from WhatsApp cart".
+
+## Troubleshooting
+
+| You see | What to do |
+|---|---|
+| "Meta refused access ... catalogue_management" | Reconnect WhatsApp and approve the catalogue permission. |
+| No catalogue listed | Connect the catalogue to the WhatsApp account in Commerce Manager, then Check again. |
+| Missing image / Price invalid | Fix the option in the catalogue; it syncs on the next pass or press Sync now. |
+| Cards are not sent | Check the product cards switch is on and the options show "In sync". Customers get text lists meanwhile. |
+| Carts do nothing | The cart's catalogue must be the one linked here. |
+
+## Technical notes
+
+* Migration `0075_whatsapp_catalogue_sync.sql` (written, not applied; the app works without it): tables
+  `whatsapp_catalogue_links` and `whatsapp_catalogue_items`, forced RLS, no token columns (tokens stay in
+  the channel credential vault).
+* Worker job `j10_catalogue_sync` (add it to the worker's job list; no new service).
+* The Meta endpoints and field names are in `platform_admin/services/meta_graph.py`. They were written
+  **without access to Meta's documentation** and must be re-verified (especially the price format of the
+  Catalog Batch API and the commerce settings endpoint) before a live link.

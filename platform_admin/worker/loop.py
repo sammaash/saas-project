@@ -220,6 +220,7 @@ class WorkerLoop:
             "j7_diagnostics": lambda tenant_id: self.alerts.tenant_scan(tenant_id),
             "j8_evaluations": self._run_evaluations,
             "j9_leads": self._run_leads,
+            "j10_catalogue_sync": self._run_catalogue_sync,
         }
 
     def _run_evaluations(self, tenant_id: str) -> None:
@@ -236,6 +237,20 @@ class WorkerLoop:
 
         lead_qualification.run_tenant(self.config.database_url, tenant_id, self._lead_provider,
                                       should_stop=self._stop_event.is_set)
+
+    def _run_catalogue_sync(self, tenant_id: str) -> None:
+        """J10 (T1055): push this tenant's catalogue to its linked Meta catalogue. Debounced to one
+        look per minute per tenant; does nothing for a tenant with no link (or before migration 0075)."""
+        import os  # noqa: PLC0415
+        from types import SimpleNamespace  # noqa: PLC0415
+
+        from platform_admin.services import whatsapp_catalogue  # noqa: PLC0415
+
+        # Only the two settings the sync reads: the worker's own app_backend DSN and the Graph version.
+        shim = SimpleNamespace(
+            app_database_url=self.config.database_url,
+            whatsapp_graph_api_version=(os.environ.get("WHATSAPP_GRAPH_API_VERSION", "") or "v21.0").strip())
+        whatsapp_catalogue.run_due_sync(shim, tenant_id)
 
     def request_shutdown(self) -> None:
         """Stop claiming and exit the loop at the next cycle boundary."""

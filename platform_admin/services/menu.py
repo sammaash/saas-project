@@ -45,6 +45,7 @@ from ..config import Settings
 from . import booking_flow
 from . import conversation_control
 from . import handover as handover_service
+from . import whatsapp_catalogue
 from . import product_images
 
 logger = logging.getLogger("platform_admin.menu")
@@ -306,6 +307,9 @@ class MenuReply:
     #: Platform-owned acknowledgement of a request for a person: sent even though
     #: that request has just paused automation (``outbound_dispatch`` ``notice``).
     notice: bool = False
+    #: T1055: for ``kind`` "mpm" / "spm" (WhatsApp catalogue messages): what the send needs
+    #: (``link``, ``header``, ``sections`` / ``retailer``). ``text`` stays the text fallback.
+    commerce: dict[str, Any] | None = None
     #: A product photo (https link) for the header of a ``buttons`` reply. Always ``None``
     #: unless the tenant turned ``configuration.menu.product_photos`` on. Lists cannot carry
     #: an image, so it is ignored for them; ``text`` stays the complete fallback.
@@ -1285,6 +1289,31 @@ def _more_row(
 
 
 def _browse(ctx: MenuContext, *, page: int = 0, now: float | None = None) -> MenuReply:
+    """Browse products: the text/list menu, upgraded to a WhatsApp multi-product message when the
+    tenant has linked a synced Meta catalogue and turned sending on (T1055). The text list is kept
+    as the fallback inside the reply, and any lookup problem keeps today's reply unchanged."""
+    reply = _browse_text(ctx, page=page, now=now)
+    if page:
+        return reply
+    try:
+        link = whatsapp_catalogue.sending_link(
+            ctx.settings, ctx.tenant_id, str((ctx.channel or {}).get("channel_id") or ""))
+        if link is None:
+            return reply
+        products = _active_products(_catalogue(ctx) or [])
+        sections = whatsapp_catalogue.browse_sections(
+            ctx.settings, ctx.tenant_id, str(link["channel_id"]), products)
+        if not sections:
+            return reply
+        return dataclasses.replace(reply, kind="mpm", commerce={
+            "link": link, "header": "Browse Products", "sections": sections,
+            "body": "Tap View items to see photos and add what you like to your cart."})
+    except Exception:  # noqa: BLE001 - never lose the ordinary menu
+        logger.exception("Catalogue browse upgrade failed tenant=%s", ctx.tenant_id)
+        return reply
+
+
+def _browse_text(ctx: MenuContext, *, page: int = 0, now: float | None = None) -> MenuReply:
     products = _catalogue(ctx)
     if products is None:
         return _buttons(
@@ -1551,6 +1580,34 @@ def _find_product(
 
 
 def _product(
+    ctx: MenuContext, product_id: str | None, *, page: int = 0, now: float | None = None
+) -> MenuReply:
+    """A product and its options; a single-option product becomes a WhatsApp product card when the
+    tenant's catalogue is linked and synced (T1055), with the text reply kept as the fallback."""
+    reply = _product_text(ctx, product_id, page=page, now=now)
+    if page:
+        return reply
+    try:
+        link = whatsapp_catalogue.sending_link(
+            ctx.settings, ctx.tenant_id, str((ctx.channel or {}).get("channel_id") or ""))
+        if link is None:
+            return reply
+        product, _refusal = _find_product(ctx, product_id)
+        variants = _active_variants(product) if product else []
+        if len(variants) != 1:
+            return reply  # several options: the option list is still needed
+        retailer = whatsapp_catalogue.single_product_retailer(
+            ctx.settings, ctx.tenant_id, str(link["channel_id"]), [str(variants[0]["id"])])
+        if not retailer:
+            return reply
+        return dataclasses.replace(reply, kind="spm", commerce={
+            "link": link, "retailer": retailer, "body": str(product.get("name") or "")[:1024]})
+    except Exception:  # noqa: BLE001
+        logger.exception("Single-product upgrade failed tenant=%s", ctx.tenant_id)
+        return reply
+
+
+def _product_text(
     ctx: MenuContext, product_id: str | None, *, page: int = 0, now: float | None = None
 ) -> MenuReply:
     """A product and its options. Each option is a row the customer can tap."""

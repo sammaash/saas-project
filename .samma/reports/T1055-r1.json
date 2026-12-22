@@ -1,0 +1,49 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1055",
+  "revision": 1,
+  "status": "completed",
+  "summary": "CI failure fixed. The only failing check in isolation-tests was tests/test_migration_numbering.py (migration numbers must be contiguous): the T1055 migration was renumbered to 0075 on the assumption that T1054's migration (0074) would already be in the base, but T1054 has not merged into platform-admin-dashboard, so 0074 was missing.\n\nI merged the T1054 branch (origin/claude/samma-t1054, which adds 0074_template_media.sql, product photos and template media - the stated prerequisite of this task) into the T1055 branch with a normal merge commit (no history rewrite). Three conflicts were resolved by keeping both sides: the menu send path now supports T1054's photo header for button replies and T1055's mpm/spm catalogue messages; both new Reply fields (image_url and commerce) and both imports are kept; the T1054 media Graph helpers and the T1055 catalogue Graph helpers sit side by side in meta_graph.py. T1055 already read the photo from attributes.image_url, the same key T1054 stores, so the two line up with no code change.\n\nT1054 had also added a RESERVED_UNUSED={73} entry to the numbering guard because 0073 was then unclaimed. 0073 (T1053) has landed on this branch, so that entry made the guard fail; I reset it to the empty set.",
+  "changes": [
+    "db/migrations/0074_template_media.sql (via T1054 merge)",
+    "platform_admin/routes/__init__.py",
+    "platform_admin/services/menu.py",
+    "platform_admin/services/meta_graph.py",
+    "tests/test_migration_numbering.py"
+  ],
+  "tests": [
+    {
+      "command": "python db/run_migrations.py --include-local --seed (throwaway local PostgreSQL 16, migrations 0001-0075)",
+      "passed": true,
+      "summary": "migrations complete",
+      "output_tail": "migrations complete"
+    },
+    {
+      "command": "python -m pytest -q -p no:cacheprovider tests (as non-root user, throwaway local PostgreSQL 16)",
+      "passed": false,
+      "summary": "5032 passed, 354 skipped, 5 failed (4 in tests/test_bookings_db.py, 1 in tests/test_inbox_fragment.py)",
+      "output_tail": "FAILED tests/test_bookings_db.py::RemovalTests::test_both_refuse_when_the_flag_is_off\nSUBFAILED tests/test_bookings_db.py::FlagOffTests::test_every_entry_point_refuses_when_the_flag_is_absent_or_false (x3)\nFAILED tests/test_inbox_fragment.py::InboxFragmentTests::test_typed_composer_text_survives_a_fragment_refresh (browserType.launch: EACCES: permission denied, mkdtemp '/tmp/playwright-artifacts-...')\n5 failed, 5032 passed, 354 skipped, 2902 subtests passed in 798.07s"
+    },
+    {
+      "command": "python -m pytest -q -p no:cacheprovider tests/test_bookings_db.py on origin/claude/samma-t1054 alone",
+      "passed": false,
+      "summary": "same 4 failures without any T1055 code",
+      "output_tail": "4 failed, 81 passed, 95 subtests passed"
+    },
+    {
+      "command": "python -m pytest -q tests/test_migration_numbering.py tests/test_migration_0074_path.py tests/test_migration_0075_path.py tests/test_whatsapp_catalogue_t1055.py (as non-root user)",
+      "passed": true,
+      "summary": "the numbering guard, the 0074/0075 migration path tests and all T1055 tests pass (this run was before the one-line RESERVED_UNUSED fix: the numbering guard was re-checked in the full run above, where it passed)",
+      "output_tail": ""
+    }
+  ],
+  "findings_addressed": [
+    {
+      "title": "CI isolation-tests: test_migration_numbers_are_contiguous_from_0001 (gap at 0074)",
+      "action": "fixed",
+      "reason": "Merged T1054 (0074) so numbers run 0001..0075 contiguously, and removed T1054's stale RESERVED_UNUSED={73} entry now that 0073 exists."
+    }
+  ],
+  "blocked_reason": "",
+  "notes": "The 5 local failures are not caused by this change: the 4 test_bookings_db failures also occur on the T1054 branch by itself in this sandbox, CI's only failure on the previous run was the numbering guard (these tests passed there), and test_inbox_fragment needs Playwright to write to /tmp, which the non-root sandbox user cannot. Treat CI as the authority; I could not verify those 5 locally.\n\nT1054 is now inside this branch, so merging T1055 also lands T1054 (migration 0074). If T1054 merges first, this branch will merge cleanly (same commits); if the owner wants T1055 alone, merge T1054 first. Migrations are written only, never applied to a real database.\n\nCarried over from r0 (still true): Meta endpoints and payload shapes were written from memory and must be re-verified against Meta's docs before the owner links a real account; the promotion template editor / broadcast UI for carousel and MPM templates and the single-product message for grounded AI answers remain follow-ups."
+}
