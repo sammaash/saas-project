@@ -52,9 +52,14 @@ or out of stock, photo, link if the product has one, category. The **retailer id
 * **Browse products**: a multi-product message (one section per category, up to 10 sections and 30
   products; one card per product). If it cannot be sent, the usual text list is sent.
 * **A product with a single option** in the menu: a single-product card.
+* **An AI answer about one product**: when the assistant's plain reply names exactly one product that the
+  catalogue lookup returned in that same turn (the same rule as AI product photos), the product has a
+  single active option and it is synced, the reply is sent as a single-product card with the reply as its
+  body. If it cannot be sent, the usual text (or photo) goes out.
 * **Promotion templates**: `whatsapp_catalogue.mpm_template_components` builds the send components for
-  an MPM template from retailer ids. The template editor / broadcast screens are T1054 work and are not
-  on this base; wiring them is a follow-up.
+  an MPM template from retailer ids. The template editor and broadcast screens only know "standard" and
+  "carousel" templates (a database check allows nothing else), so MPM / catalogue templates there need a
+  further migration and are a follow-up.
 * **Cart orders**: the customer's cart is read for items and quantities only. Prices always come from
   Samma's catalogue, never from the cart. With quotations on it becomes a quotation (request); otherwise
   the same draft order the assistant creates. The customer gets the usual summary. Items that are not

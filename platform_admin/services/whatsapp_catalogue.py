@@ -569,6 +569,23 @@ def single_product_retailer(settings: Settings, tenant_id: str, channel_id: str,
     return None
 
 
+def product_card_for_ai(settings: Settings, tenant_id: str, channel_id: str | None,
+                        variant_ids: list[str]) -> dict[str, Any] | None:
+    """For a grounded AI answer about one single-option product: the link and the synced retailer id
+    to send it as a product card, or None (not linked, sending off, not synced) so the ordinary
+    reply goes out. Never raises."""
+    try:
+        if not variant_ids or not channel_id:
+            return None
+        link = sending_link(settings, tenant_id, channel_id)
+        if link is None:
+            return None
+        retailer = single_product_retailer(settings, tenant_id, str(link["channel_id"]), variant_ids)
+        return {"link": link, "retailer": retailer} if retailer else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def send_catalogue_reply(settings: Settings, tenant_id: str, channel: Mapping[str, Any],
                          recipient: str, *, kind: str, link: Mapping[str, Any], header: str = "",
                          body: str = "", sections: list[dict[str, Any]] | None = None,

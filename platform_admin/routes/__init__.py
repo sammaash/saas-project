@@ -91,12 +91,29 @@ logger = logging.getLogger("platform_admin.playground")
 
 def _send_ai_reply(settings, *, channel: dict, phone_number_id: str, tenant_id: str,
                    recipient: str, text: str, image_url: str | None = None,
-                   menu_button: bool = False, staff_button: bool = False) -> str:
+                   menu_button: bool = False, staff_button: bool = False,
+                   product_card: dict | None = None) -> str:
     """The AI's reply as text (with the T1052 Menu button when ``menu_button``), or as a picture
     with the reply as its caption when a grounded product photo applies. A picture Meta definitely refuses falls back to the same text in the
     same turn; an ambiguous outcome is raised, never resent. Logs name only the image's host."""
     common = dict(phone_number_id=phone_number_id, tenant_id=tenant_id,
                   credentials_ref=channel.get("credentials_ref"), recipient=recipient)
+    if product_card and not staff_button:
+        # T1055: a WhatsApp single-product card (the reply is its body) for a grounded product of a
+        # linked, synced catalogue. A definite refusal falls through to the photo / text below in
+        # the same turn; an ambiguous outcome is raised, never resent.
+        try:
+            return whatsapp_catalogue_service.send_catalogue_reply(
+                settings, tenant_id, {**channel, "phone_number_id": phone_number_id}, recipient,
+                kind="spm", link=product_card["link"], retailer=product_card["retailer"], body=text)
+        except whatsapp_service.WhatsAppSendError as error:
+            if error.ambiguous:
+                raise
+            logger.warning("AI product card refused; sending text tenant=%s code=%s", tenant_id,
+                           error.provider_code or error.http_status)
+        except (ServiceError, ValueError) as error:
+            logger.warning("AI product card unavailable; sending text tenant=%s error=%s",
+                           tenant_id, type(error).__name__)
     if image_url and not staff_button:  # a T1056 staff offer needs its button, so no photo
         try:
             return whatsapp_service.send_image(settings, image_url=image_url, caption=text, **common)
@@ -3930,6 +3947,7 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
                     type(error).__name__,
                 )
         ai_photo = None
+        ai_card = None
         if not (handover_reply or isinstance(response.quotation, dict)
                 or response.quotation_failed is True or response.quotation_pdf):
             # A product photo (opt-in): only the model's own reply, about one catalogue product
@@ -3942,6 +3960,15 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
                     grounding=getattr(response, "grounding", None))
             except Exception:  # noqa: BLE001 - text only
                 ai_photo = None
+            try:
+                ai_card = whatsapp_catalogue_service.product_card_for_ai(
+                    settings, tenant_id, channel_id,
+                    ai_photos.variant_ids_for_reply(
+                        reply_text, response.tool_results,
+                        output_blocked=getattr(response, "output_blocked", None),
+                        grounding=getattr(response, "grounding", None)))
+            except Exception:  # noqa: BLE001 - text only
+                ai_card = None
         outcome = outbound_dispatch.dispatch_reply(
             settings,
             tenant_id=tenant_id,
@@ -3952,7 +3979,7 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
             send=lambda: _send_ai_reply(
                 settings, channel=channel, phone_number_id=event["phone_number_id"],
                 tenant_id=tenant_id, recipient=customer_key, text=reply_text,
-                image_url=ai_photo, menu_button=menu_button,
+                image_url=ai_photo, product_card=ai_card, menu_button=menu_button,
                 staff_button=getattr(response, "staff_offer", False) is True and not handover_reply),
         )
         if outcome.kind == "suppressed":

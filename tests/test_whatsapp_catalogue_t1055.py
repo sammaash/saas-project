@@ -384,6 +384,108 @@ class OffByDefaultTests(unittest.TestCase):
         self.assertNotRegex(body.lower(), r"(token|secret|password|ciphertext)\w*\s+(text|bytea)")
 
 
+class AiProductCardTests(unittest.TestCase):
+    """A grounded AI answer about ONE single-option product becomes a product card (T1055)."""
+
+    @staticmethod
+    def tools(*products):
+        return [{"tool": "get_catalogue", "ok": True, "data": {"products": list(products)}}]
+
+    def test_one_named_single_option_product_gives_its_option_id(self):
+        from platform_admin.services import ai_photos
+
+        tools = self.tools(product(variants=[variant()]), product(id="p2", name="Bread", variants=[
+            variant(id="22222222-bbbb-4bbb-8bbb-222222222222")]))
+        self.assertEqual(ai_photos.variant_ids_for_reply("The Cake is KES 1,500.", tools), [VID])
+
+    def test_nothing_when_it_does_not_apply(self):
+        from platform_admin.services import ai_photos
+
+        one = self.tools(product(variants=[variant()]))
+        two_options = self.tools(product(variants=[variant(), variant(id="22222222-bbbb-4bbb-8bbb-222222222222")]))
+        both = self.tools(product(variants=[variant()]), product(id="p2", name="Bread", variants=[
+            variant(id="22222222-bbbb-4bbb-8bbb-222222222222")]))
+        cases = [
+            ("The Cake is KES 1,500.", two_options, {}),                      # a card shows one option
+            ("The Cake and the Bread are on offer.", both, {}),               # two products named
+            ("We have something nice.", one, {}),                             # none named
+            ("The Cake is KES 1,500.", [], {}),                               # not from this turn's lookup
+            ("The Cake is KES 1,500.", one, {"output_blocked": "ungrounded_slot"}),
+            ("The Cake is KES 1,500.", one, {"grounding": {"passed": False}}),
+            ("The Cake " + "x" * 1100, one, {}),                              # too long for a card body
+        ]
+        for text, tools, extra in cases:
+            with self.subTest(text=text[:30], extra=extra):
+                self.assertEqual(ai_photos.variant_ids_for_reply(text, tools, **extra), [])
+
+    def test_inactive_products_and_options_are_ignored(self):
+        from platform_admin.services import ai_photos
+
+        self.assertEqual(ai_photos.variant_ids_for_reply(
+            "The Cake is KES 1,500.", self.tools(product(is_active=False, variants=[variant()]))), [])
+        self.assertEqual(ai_photos.variant_ids_for_reply(
+            "The Cake is KES 1,500.", self.tools(product(variants=[variant(is_active=False)]))), [])
+
+    def test_card_only_when_linked_sending_on_and_synced(self):
+        link = {"catalog_id": CATALOG, "channel_id": "c", "send_enabled": True}
+        retailer = wc.retailer_id(VID)
+        with patch.object(wc, "sending_link", return_value=link), \
+                patch.object(wc, "_synced_retailer_ids", return_value={VID: retailer}):
+            self.assertEqual(wc.product_card_for_ai(object(), "t", "c", [VID]),
+                             {"link": link, "retailer": retailer})
+        with patch.object(wc, "sending_link", return_value=link), \
+                patch.object(wc, "_synced_retailer_ids", return_value={}):
+            self.assertIsNone(wc.product_card_for_ai(object(), "t", "c", [VID]))  # not synced
+        with patch.object(wc, "sending_link", return_value=None):
+            self.assertIsNone(wc.product_card_for_ai(object(), "t", "c", [VID]))  # off / unlinked
+        with patch.object(wc, "sending_link", side_effect=RuntimeError("db down")):
+            self.assertIsNone(wc.product_card_for_ai(object(), "t", "c", [VID]))
+        self.assertIsNone(wc.product_card_for_ai(object(), "t", "c", []))
+        self.assertIsNone(wc.product_card_for_ai(object(), "t", None, [VID]))
+
+    def send(self, side_effect, *, staff_button=False):
+        from platform_admin.routes import _send_ai_reply, whatsapp_catalogue_service
+
+        sent_text = []
+        card = {"link": {"catalog_id": CATALOG, "channel_id": "c"}, "retailer": wc.retailer_id(VID)}
+        calls = []
+
+        def spy(*args, **kwargs):
+            calls.append(kwargs)
+            return side_effect(*args, **kwargs)
+
+        with patch.object(whatsapp_catalogue_service, "send_catalogue_reply", spy), \
+                patch.object(whatsapp, "send_text", lambda *a, **k: sent_text.append(k["text"]) or "wamid.TXT"), \
+                patch.object(whatsapp, "send_buttons", lambda *a, **k: sent_text.append(k["body"]) or "wamid.BTN"):
+            result = _send_ai_reply(object(), channel={"credentials_ref": "x"}, phone_number_id=PHONE_ID,
+                                    tenant_id=TENANT_ONE_ID, recipient="254700000001",
+                                    text="The Cake is KES 1,500.", product_card=card,
+                                    staff_button=staff_button)
+        return result, sent_text, calls
+
+    def test_card_is_sent_with_the_reply_as_its_body(self):
+        result, text, calls = self.send(lambda *a, **k: "wamid.SPM")
+        self.assertEqual((result, text), ("wamid.SPM", []))
+        self.assertEqual((calls[0]["kind"], calls[0]["body"], calls[0]["retailer"]),
+                         ("spm", "The Cake is KES 1,500.", wc.retailer_id(VID)))
+
+    def test_definite_rejection_or_builder_error_falls_back_to_text(self):
+        error = whatsapp.WhatsAppSendError("no", 502, provider_code="131009", http_status=400, ambiguous=False)
+        for failure in (error, ValueError("bad id")):
+            with self.subTest(type(failure).__name__):
+                result, text, _ = self.send(error_raiser(failure))
+                self.assertEqual(text, ["The Cake is KES 1,500."])
+
+    def test_ambiguous_outcome_is_raised_never_resent(self):
+        error = whatsapp.WhatsAppSendError("maybe", 502, http_status=503, ambiguous=True)
+        with self.assertRaises(whatsapp.WhatsAppSendError):
+            self.send(error_raiser(error))
+
+    def test_a_staff_offer_keeps_its_button_so_no_card(self):
+        result, text, calls = self.send(lambda *a, **k: "wamid.SPM", staff_button=True)
+        self.assertEqual((calls, text), ([], ["The Cake is KES 1,500."]))
+
+
 # ======================================================================================= database
 @contextlib.contextmanager
 def as_superuser():
