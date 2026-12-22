@@ -1,0 +1,29 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1079",
+  "revision": 0,
+  "status": "completed",
+  "summary": "A client who reconnects a Business-app number is no longer left silently blocked. Two independent paths now clear the disconnected mark.\n\nWebhook: account_update PARTNER_ADDED and PARTNER_APP_INSTALLED are handled as reconnect events, as is ACCOUNT_RECONNECTED. The shared logic is a new coexistence.clear_disconnected(), which writes one 'whatsapp_coexistence.reconnected' audit row only when the channel was actually disconnected. If the change carries an entry time older than the stored disconnected_at it is logged (event name only) and acknowledged without clearing; with no timestamp it clears. A later disconnect still marks the channel disconnected as before.\n\nEmbedded Signup: when a business_app (coexistence) signup completes, including on a reused channel, the same helper runs in the signup transaction with event EMBEDDED_SIGNUP_COMPLETED, behind a savepoint (safe without migration 0070) and a no-op when WHATSAPP_COEXISTENCE_ENABLED is off.\n\nDisconnect handling, the send guard, other account_update events and the schema are unchanged. No migration. For reconnect events no import row is created any more when none exists (nothing to clear).",
+  "changes": [
+    "platform_admin/services/coexistence.py",
+    "platform_admin/services/embedded_signup.py",
+    "tests/test_coexistence_t1079.py"
+  ],
+  "tests": [
+    {
+      "command": "python -m pytest -q tests/test_coexistence_t1079.py tests/test_coexistence_t1043.py tests/test_meta_embedded_signup.py",
+      "passed": true,
+      "summary": "89 passed, 7 skipped in 14.99s",
+      "output_tail": "........................................................................ [ 75%]\n............sssssss.....                                                 [100%]\n89 passed, 7 skipped in 14.99s"
+    },
+    {
+      "command": "python -m pytest -q -rfE   (full suite, local PostgreSQL 16, migrations + seed applied)",
+      "passed": false,
+      "summary": "4 failed, 5393 passed, 368 skipped, 106 errors. All failures/errors are environmental: they call initdb to build throwaway clusters, which refuses to run as root in this sandbox (test_saas_migration_runner.py x4 fail identically on base commit 8c121f6; test_migration_00{72..76}_path.py error at initdb). Nothing in the coexistence, signup, bot or send tests fails.",
+      "output_tail": "ERROR tests/test_migration_0076_path.py::Migration0076PathPg16Tests::test_c01_clean_apply\nERROR tests/test_migration_0076_path.py::Migration0076PathPg16Tests::test_c02_reapplication_is_a_noop\nERROR tests/test_migration_0076_path.py::Migration0076PathPg16Tests::test_c03_additive\nERROR tests/test_migration_0076_path.py::Migration0076PathPg16Tests::test_c04_failure_rolls_everything_back\nERROR tests/test_migration_0076_path.py::Migration0076PathPg16Tests::test_c05_tenant_scoped_and_once_only\nERROR tests/test_migration_0076_path.py::Migration0076PathPg16Tests::test_c06_without_0057_the_migration_fails_closed\nERROR tests/test_migration_0076_path.py::Migration0076PathPg16Tests::test_c07_due_tenants_until_the_summary_is_settled\n4 failed, 5393 passed, 368 skipped, 106 errors, 3058 subtests passed in 1123.55s (0:18:43)"
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "The full-suite run is NOT fully green here only because initdb cannot run as root in this sandbox (4 failures reproduce on the unmodified base commit; 106 errors are the migration path tests that need their own cluster). CI as a non-root user should run those. Reconnect events no longer create a whatsapp_history_imports row if none exists. A reconnect whose entry time is earlier than our stored disconnected_at (which is our receipt time) is ignored by design, so a reconnect delivered within moments of a delayed disconnect could be skipped; the Embedded Signup path still clears it."
+}
