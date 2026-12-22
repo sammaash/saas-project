@@ -433,6 +433,10 @@ def sync_catalogue(settings: Settings, tenant_id: str, channel: Mapping[str, Any
             if not item["available"]:
                 summary["unavailable"] += 1
         for vid in gone:
+            if not force and known[vid] == ("gone", "ok"):
+                # Tombstone already sent: treat as unchanged so we do not re-send every sync.
+                summary["unchanged"] += 1
+                continue
             data = {"id": retailer_id(vid), "availability": "out of stock"}
             requests.append((vid, {"method": "UPDATE", "data": data}))
             results[vid] = ("ok", None, "gone")

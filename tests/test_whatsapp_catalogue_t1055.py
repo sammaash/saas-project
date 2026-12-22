@@ -766,6 +766,20 @@ class CatalogueDatabaseTests(SaasDatabaseTestCase):
         self.assertEqual(self.fake.batches[-1][0]["data"], {"id": wc.retailer_id(self.v1),
                                                             "availability": "out of stock"})
 
+    def test_deleted_variant_tombstone_is_not_resent_on_later_syncs(self):
+        self.link()
+        self.sync()
+        with as_superuser() as cursor:
+            cursor.execute("delete from public.product_variants where id = %s", (self.v1,))
+        self.sync()  # first sync after the delete marks it unavailable
+        self.fake.batches.clear()
+        summary = self.sync()
+        self.assertEqual(self.fake.batches, [])
+        self.assertEqual(summary["pushed"], 0)
+        # a forced sync still re-sends it
+        self.sync(force=True)
+        self.assertTrue(any(r["data"]["id"] == wc.retailer_id(self.v1) for r in self.fake.batches[-1]))
+
     def test_meta_per_item_errors_are_mapped(self):
         self.link()
         self.fake.errors[wc.retailer_id(self.v1)] = "Image URL could not be fetched"
