@@ -259,26 +259,75 @@ def announces_booking_lookup(text: str | None) -> bool:
     return any(pattern.search(value) for pattern in _LOOKUP_ANNOUNCEMENTS)
 
 
-_BOOKING_QUESTION_RE = re.compile(
-    r"\b(?:book(?:ing|ed)?|appointments?|slots?|availab\w*|free|open(?:ing)?|closed?|"
-    r"mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:rs|rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|"
-    r"tomorrow|today|tonight|next\s+week|"
-    r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|"
-    r"oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|"
-    r"price|prices|cost|how\s+much|how\s+long|duration|services?|"
-    r"miadi|nafasi|weka|bei|huduma|kesho|leo|jumatatu|jumanne|jumatano|alhamisi|ijumaa|jumamosi|jumapili)\b"
-    r"|\b\d{1,2}[:.]\d{2}\b|\b\d{1,2}\s?(?:am|pm)\b|\b\d{4}-\d{2}-\d{2}\b",
+_MONTHS = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|"
+           r"oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)")
+_DAYS = (r"(?:mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:rs|rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|"
+         r"tomorrow|tonight|today|next\s+week|kesho|leo|jumatatu|jumanne|jumatano|alhamisi|ijumaa|jumamosi|jumapili)")
+# Date or time syntax: "10:30", "3pm", "2026-12-28", "28 December", "28th of December", "December 28".
+# A bare month word is NOT enough ("May I ask...").
+_DATE_TIME_RE = re.compile(
+    r"\b\d{1,2}[:.]\d{2}\b|\b\d{1,2}\s?(?:am|pm)\b|\b\d{4}-\d{2}-\d{2}\b"
+    r"|\b\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?" + _MONTHS + r"\b"
+    r"|\b" + _MONTHS + r"\s+\d{1,2}(?:st|nd|rd|th)?\b",
+    re.I,
+)
+# Words that are clearly about booking on their own.
+_BOOKING_STRONG_RE = re.compile(
+    r"\b(?:book(?:ing|ed)?|appointments?|reserv\w*|slots?|availab\w*|miadi|nafasi|"
+    r"prices?|pricing|cost|how\s+much|how\s+long|duration|bei)\b",
+    re.I,
+)
+_DAY_RE = re.compile(r"\b" + _DAYS + r"\b", re.I)
+# Ambiguous words: only count together with a day or a date/time ("free" + "Saturday", "open" + "tomorrow").
+_BOOKING_WEAK_RE = re.compile(
+    r"\b(?:free|open(?:ing)?|closed?|come|visit|call|demo|meeting|session|services?|huduma)\b", re.I
+)
+# Off-topic subjects (the usual avoid_topics): never a booking question unless a strong booking word is present.
+_OFF_TOPIC_RE = re.compile(
+    r"\b(?:politic\w*|election\w*|president\w*|government|religio\w*|church|mosque|god|bible|quran|"
+    r"vote|voting|speech|opinion|think\s+about)\b",
     re.I,
 )
 
 
 def looks_like_booking_question(message: str | None) -> bool:
-    """True when a customer message plausibly asks about appointments, days, times, services or prices.
+    """True when a customer message plausibly asks about appointments, days, times or a service price/duration.
 
-    Gate for the booking-lookup retry: an off-topic message ("what do you think about politics?") must never
-    be pushed toward a booking lookup.
+    Gate for the booking-lookup retry. Ambiguous words ("free", "open", "may", "services") never qualify on
+    their own, and an off-topic message ("what do you think about politics?", "may I ask about religion?")
+    is never pushed toward a booking lookup.
     """
-    return bool(_BOOKING_QUESTION_RE.search(str(message or "")))
+    value = str(message or "")
+    strong = bool(_BOOKING_STRONG_RE.search(value))
+    dated = bool(_DATE_TIME_RE.search(value))
+    if _OFF_TOPIC_RE.search(value) and not (strong or dated):
+        return False
+    if strong or dated:
+        return True
+    return bool(_DAY_RE.search(value) and _BOOKING_WEAK_RE.search(value))
+
+
+_AVAILABILITY_INTENT_RE = re.compile(
+    r"\b(?:slots?|availab\w*|free|open(?:ing)?|closed?|nafasi|miadi|book(?:ing)?|appointments?)\b", re.I
+)
+_AVAILABILITY_ANNOUNCE_RE = re.compile(
+    r"\b(?:availability|available|times?|slots?|calendar|schedule|nafasi|muda|saa|upatikanaji|ratiba)\b"
+    r"|\bngoja\s+niangalie\b",
+    re.I,
+)
+
+
+def needs_availability_lookup(message: str | None, reply: str | None = None) -> bool:
+    """True when answering needs a real check_availability result, not just list_services/get_service_details.
+
+    That is when the customer names a day, date or time, or asks about slots, free times, opening or booking,
+    or when the announced lookup itself is about availability or times. A pure price/duration question
+    ("how much is a haircut?") is backed by list_services/get_service_details alone.
+    """
+    text = str(message or "")
+    if _DATE_TIME_RE.search(text) or _DAY_RE.search(text) or _AVAILABILITY_INTENT_RE.search(text):
+        return True
+    return bool(_AVAILABILITY_ANNOUNCE_RE.search(str(reply or "")))
 
 
 # The model can never send, attach or email a document (only the platform's quotation

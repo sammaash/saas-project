@@ -5,11 +5,11 @@ from __future__ import annotations
 
 import unittest
 
-from saas import output_safety
+from saas import booking_tools, output_safety
 from saas.bot import BOOKING_LOOKUP_RETRY_NOTE, BOOKING_PROMPT, BotResponseEngine
 from saas.quality.evaluation import SandboxExecutor, _NoLoader, snapshot_context
 from tests import bq_fixtures as fx
-from tests.test_booking_tools import TODAY, Script, bookings_snapshot, call
+from tests.test_booking_tools import TODAY, Script, bookings_snapshot, call, service_id
 
 ANNOUNCE = "I need to check the availability for the demo call on that date and time. I'll do that now."
 ASK = "Can I have a free demo call on Monday 28 December at 10:00?"
@@ -41,11 +41,22 @@ class DetectorTests(unittest.TestCase):
         ):
             self.assertFalse(output_safety.announces_booking_lookup(text), text)
 
+    def test_availability_needed(self):
+        for text in (ASK, "Are you open tomorrow?", "Any free slots?", "Can I book?"):
+            self.assertTrue(output_safety.needs_availability_lookup(text), text)
+        self.assertFalse(output_safety.needs_availability_lookup("How much is a haircut?"))
+        self.assertTrue(output_safety.needs_availability_lookup("How much is a haircut?", ANNOUNCE))
+        self.assertFalse(output_safety.needs_availability_lookup("How much is a haircut?",
+                                                                 "Let me check the prices."))
+
     def test_booking_question_gate(self):
         for text in (ASK, "Do you have a free demo call slot on Saturday 26 December?", "How much is a haircut?",
                      "Are you open tomorrow?", "Nafasi ya kesho?", "Anything at 10:30?"):
             self.assertTrue(output_safety.looks_like_booking_question(text), text)
-        for text in ("What do you think about politics?", "Tell me about your religion", "", None):
+        for text in ("What do you think about politics?", "Tell me about your religion", "", None,
+                     "May I ask about religion?", "Are you open to discussing politics?",
+                     "What do you think about free speech?", "What services do the churches offer?",
+                     "I may be wrong about the government"):
             self.assertFalse(output_safety.looks_like_booking_question(text), text)
 
 
@@ -98,9 +109,37 @@ class RetryTests(unittest.TestCase):
         self.respond(provider, "What do you think about politics?")
         self.assertEqual(len(provider.requests), 1)
 
-    def test_no_retry_when_a_lookup_was_already_made_this_turn(self):
-        provider = Script(call("list_services"), ANNOUNCE, "Done.")
+    def test_service_lookup_backs_a_pure_price_question(self):
+        provider = Script(call("list_services"), "Let me show you the services and prices.", "Done.")
         self.respond(provider, "How much is a haircut?")
+        self.assertEqual(len(provider.requests), 2)
+
+    def test_list_services_does_not_back_an_availability_announcement(self):
+        provider = Script(call("list_services"), ANNOUNCE, call("check_availability", service_id="x"),
+                          "Done.")
+        response, sandbox = self.respond(provider)
+        self.assertEqual(len(provider.requests), 4)
+        self.assertEqual(provider.requests[2].messages[-1], {"role": "user", "content": BOOKING_LOOKUP_RETRY_NOTE})
+        self.assertEqual([e["tool"] for e in sandbox.log][:2], ["list_services", "check_availability"])
+
+    def test_retry_into_check_availability_answers_from_the_result(self):
+        t = booking_tools.SandboxTools(TODAY)
+        sid = service_id(t)
+        provider = Script(call("list_services"), ANNOUNCE,
+                          call("check_availability", service_id=sid, date_from="2026-12-14",
+                               date_to="2026-12-14"),
+                          "Monday 14 December has times available.")
+        response, sandbox = self.respond(provider, "Is there a free haircut slot on Monday 14 December?")
+        self.assertEqual([e["tool"] for e in sandbox.log], ["list_services", "check_availability"])
+        self.assertEqual(len(provider.requests), 4)
+        self.assertEqual(response.text, "Monday 14 December has times available.")
+
+    def test_check_availability_result_means_no_retry(self):
+        t = booking_tools.SandboxTools(TODAY)
+        sid = service_id(t)
+        provider = Script(call("check_availability", service_id=sid, date_from="2026-12-14",
+                               date_to="2026-12-14"), ANNOUNCE, "Done.")
+        self.respond(provider, "Is there a free haircut slot on Monday 14 December?")
         self.assertEqual(len(provider.requests), 2)
 
     def test_a_plain_reply_is_not_retried(self):

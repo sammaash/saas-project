@@ -542,6 +542,16 @@ class OpenAIChatProvider:
         return result
 
 
+def _booking_lookup_backed(turn_results: list[dict[str, Any]], *, availability_needed: bool) -> bool:
+    """True when this turn already has the lookup result that backs the answer (T1074).
+
+    Questions about a day, date, time, free slots or opening need a successful check_availability;
+    list_services / get_service_details back only a pure service, price or duration answer.
+    """
+    wanted = {"check_availability"} if availability_needed else BOOKING_LOOKUP_TOOLS
+    return any(entry.get("tool") in wanted and entry.get("ok") for entry in turn_results)
+
+
 class BotResponseEngine:
     """Generate grounded responses from tenant context and conversation history."""
 
@@ -980,9 +990,11 @@ class BotResponseEngine:
                     and not request.safe_test_mode
                     and output_safety.announces_booking_lookup(candidate)
                     and output_safety.looks_like_booking_question(request.customer_message)
-                    and not any(
-                        entry.get("tool") in BOOKING_LOOKUP_TOOLS and entry.get("ok")
-                        for entry in turn_results
+                    and not _booking_lookup_backed(
+                        turn_results,
+                        availability_needed=output_safety.needs_availability_lookup(
+                            request.customer_message, candidate
+                        ),
                     )
                 ):
                     booking_retry_used = True
