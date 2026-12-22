@@ -185,14 +185,28 @@ def overview(settings: Settings, tenant_id: str, channel: Mapping[str, Any]) -> 
     return result
 
 
-def _reset_items(cursor: Any, channel_id: str) -> None:
+UNLINKED_PREFIX = "unlinked:"
+
+
+def _reset_items(cursor: Any, channel_id: str, previous_catalog_id: str | None) -> None:
     """Mark every pushed item pending again so the next sync re-sends it (app_backend has no DELETE
-    on the items table). Tombstones for deleted variants ('gone') are kept: they were never in
-    the new catalogue and must not be sent to it."""
-    cursor.execute("update public.whatsapp_catalogue_items set sync_status = 'pending', content_hash = null, "
+    on the items table; the schema is fixed, so no new column).
+
+    An item that was sent as a real item keeps a marker ``unlinked:<catalog id>`` in content_hash
+    instead of null: unlinking does not change Meta, so that catalogue may still hold the item. If
+    the same catalogue is linked again and the variant was deleted meanwhile, sync sends one
+    out-of-stock tombstone; for any other catalogue the marker means "never sent here".
+    Items that never had a hash stay null, and tombstones ('gone') are kept: they must not be
+    sent again. An existing marker is kept (it names the catalogue the item may still be in)."""
+    marker = (UNLINKED_PREFIX + previous_catalog_id) if previous_catalog_id else None
+    cursor.execute("update public.whatsapp_catalogue_items set sync_status = 'pending', "
+                   "content_hash = case when content_hash is null then null "
+                   "when content_hash like %s then content_hash "
+                   "else %s::text end, "
                    "last_error = null, last_synced_at = null "
                    "where tenant_id = app.current_tenant_id() and channel_id = %s "
-                   "and content_hash is distinct from 'gone'", (channel_id,))
+                   "and content_hash is distinct from 'gone'",
+                   (UNLINKED_PREFIX + "%", marker, channel_id))
 
 
 def link_catalogue(settings: Settings, tenant_id: str, channel: Mapping[str, Any],
@@ -224,7 +238,7 @@ def link_catalogue(settings: Settings, tenant_id: str, channel: Mapping[str, Any
                 return _row(cursor, cursor.fetchone())
             # A different (or first) catalogue is a NEW link: nothing was ever pushed to it. Sending
             # stays off and the background worker stays idle until the owner presses Sync now.
-            _reset_items(cursor, str(channel["id"]))
+            _reset_items(cursor, str(channel["id"]), str(existing[0]) if existing else None)
             cursor.execute(
                 "insert into public.whatsapp_catalogue_links (tenant_id, channel_id, catalog_id, "
                 "sync_status, dirty_at) values (app.current_tenant_id(), %s, %s, 'pending', now()) "
@@ -241,8 +255,10 @@ def link_catalogue(settings: Settings, tenant_id: str, channel: Mapping[str, Any
 def unlink_catalogue(settings: Settings, tenant_id: str, channel_id: str) -> None:
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
         cursor.execute("delete from public.whatsapp_catalogue_links "
-                       "where tenant_id = app.current_tenant_id() and channel_id = %s", (str(channel_id),))
-        _reset_items(cursor, str(channel_id))
+                       "where tenant_id = app.current_tenant_id() and channel_id = %s "
+                       "returning catalog_id", (str(channel_id),))
+        removed = cursor.fetchone()
+        _reset_items(cursor, str(channel_id), str(removed[0]) if removed else None)
 
 
 def set_send_enabled(settings: Settings, tenant_id: str, channel_id: str, enabled: bool) -> bool:
@@ -458,12 +474,19 @@ def sync_catalogue(settings: Settings, tenant_id: str, channel: Mapping[str, Any
                 summary["unavailable"] += 1
         for vid in gone:
             digest_known = known[vid][0]
-            if digest_known == "gone" or not digest_known:
-                # A tombstone is an upsert of a bare {id, availability}; never push one (even with
-                # force) when it was already sent, or when the variant was never sent as a real item
-                # to the currently linked catalogue (relink resets items to no hash).
-                if digest_known != "gone" or known[vid][1] != "ok":
-                    results[vid] = ("ok", None, "gone")  # nothing to tell Meta; stop re-checking
+            # A tombstone is an upsert of a bare {id, availability}. Never push one (even with
+            # force) when it was already sent, or when the variant was never sent as a real item
+            # to the currently linked catalogue.
+            if digest_known == "gone":
+                if known[vid][1] != "ok":
+                    results[vid] = ("ok", None, "gone")
+                summary["unchanged"] += 1
+                continue
+            sent_here = bool(digest_known) and (
+                not str(digest_known).startswith(UNLINKED_PREFIX)
+                or str(digest_known) == UNLINKED_PREFIX + str(catalog_id))
+            if not sent_here:
+                results[vid] = ("ok", None, "gone")  # nothing to tell Meta; stop re-checking
                 summary["unchanged"] += 1
                 continue
             data = {"id": retailer_id(vid), "availability": "out of stock"}
@@ -596,7 +619,8 @@ def _synced_retailer_ids(settings: Settings, tenant_id: str, channel_id: str,
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
         sql = ("select variant_id, retailer_id from public.whatsapp_catalogue_items "
                "where tenant_id = app.current_tenant_id() and channel_id = %s and sync_status = 'ok' "
-               "and content_hash is not null and content_hash <> 'gone'")
+               "and content_hash is not null and content_hash <> 'gone' "
+               "and content_hash not like 'unlinked:%%'")
         params: list[Any] = [str(channel_id)]
         if variant_ids is not None:
             sql += " and variant_id = any(%s::uuid[])"

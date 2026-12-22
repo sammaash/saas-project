@@ -843,6 +843,41 @@ class CatalogueDatabaseTests(SaasDatabaseTestCase):
         self.sync(force=True)
         self.assertNotIn(wc.retailer_id(self.v1), json.dumps(self.fake.batches))
 
+    def test_unlink_delete_relink_same_catalogue_sends_one_tombstone(self):
+        self.link()
+        self.sync()
+        wc.unlink_catalogue(self.settings, TENANT_TWO_ID, self.channel["id"])
+        with as_superuser() as cursor:
+            cursor.execute("delete from public.product_variants where id = %s", (self.v1,))
+        self.link()
+        self.fake.batches.clear()
+        self.sync(force=True)
+        sent = [r for b in self.fake.batches for r in b if r["data"]["id"] == wc.retailer_id(self.v1)]
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0]["data"], {"id": wc.retailer_id(self.v1), "availability": "out of stock"})
+        self.fake.batches.clear()
+        self.sync(force=True)
+        self.assertNotIn(wc.retailer_id(self.v1), json.dumps(self.fake.batches))
+
+    def test_unlink_delete_relink_different_catalogue_sends_no_tombstone(self):
+        other = "5558888888888"
+        self.fake.catalogs = [{"id": CATALOG, "name": "Shop"}, {"id": other, "name": "Other"}]
+        self.link()
+        self.sync()
+        wc.unlink_catalogue(self.settings, TENANT_TWO_ID, self.channel["id"])
+        with as_superuser() as cursor:
+            cursor.execute("delete from public.product_variants where id = %s", (self.v1,))
+        wc.link_catalogue(self.settings, TENANT_TWO_ID, self.channel, other)
+        self.fake.batches.clear()
+        self.sync(force=True)
+        self.assertNotIn(wc.retailer_id(self.v1), json.dumps(self.fake.batches))
+
+    def test_unlinked_items_are_not_treated_as_sent_for_cards(self):
+        self.link()
+        self.sync()
+        wc.unlink_catalogue(self.settings, TENANT_TWO_ID, self.channel["id"])
+        self.assertEqual(wc._synced_retailer_ids(self.settings, TENANT_TWO_ID, self.channel["id"]), {})
+
     def test_forced_sync_still_resends_live_items(self):
         self.link()
         self.sync()
