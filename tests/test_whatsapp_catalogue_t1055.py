@@ -50,6 +50,7 @@ class FakeMeta:
         self.errors: dict[str, str] = {}
         self.fail: list[Exception] = []
         self.batches: list[list[dict]] = []
+        self.batch_catalogs: list[str] = []
 
     def __call__(self, method, url, *, token=None, json_body=None):
         self.calls.append((method, url, token, json_body))
@@ -65,6 +66,7 @@ class FakeMeta:
             return {"data": [self.commerce]}
         if "/items_batch" in url:
             self.batches.append(json_body["requests"])
+            self.batch_catalogs.append(url.split("/items_batch")[0].rstrip("/").split("/")[-1])
             return {"handles": [f"h{len(self.batches)}"]}
         if "check_batch_request_status" in url:
             batch = self.batches[-1]
@@ -871,6 +873,37 @@ class CatalogueDatabaseTests(SaasDatabaseTestCase):
         self.fake.batches.clear()
         self.sync(force=True)
         self.assertNotIn(wc.retailer_id(self.v1), json.dumps(self.fake.batches))
+
+    def test_sync_a_then_b_then_relink_a_after_delete_sends_one_tombstone_to_a(self):
+        other = "5558888888888"
+        self.fake.catalogs = [{"id": CATALOG, "name": "Shop"}, {"id": other, "name": "Other"}]
+        self.link()
+        self.sync()                                   # live item sent to A
+        wc.link_catalogue(self.settings, TENANT_TWO_ID, self.channel, other)
+        self.sync(force=True)                         # live item sent to B (A may still hold it)
+        with as_superuser() as cursor:
+            cursor.execute("delete from public.product_variants where id = %s", (self.v1,))
+        self.link()                                   # back to A
+        self.fake.batches.clear()
+        self.fake.batch_catalogs.clear()
+        self.sync(force=True)
+        rid = wc.retailer_id(self.v1)
+        sent = [(c, r) for c, b in zip(self.fake.batch_catalogs, self.fake.batches)
+                for r in b if r["data"]["id"] == rid]
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0][0], CATALOG)
+        self.assertEqual(sent[0][1]["data"], {"id": rid, "availability": "out of stock"})
+        self.fake.batches.clear()
+        self.sync(force=True)
+        self.assertNotIn(rid, json.dumps(self.fake.batches))
+        # B still holds a live copy: linking B again sends its one tombstone, then never again
+        wc.link_catalogue(self.settings, TENANT_TWO_ID, self.channel, other)
+        self.fake.batches.clear()
+        self.sync(force=True)
+        self.assertEqual(json.dumps(self.fake.batches).count(rid), 1)
+        self.fake.batches.clear()
+        self.sync(force=True)
+        self.assertNotIn(rid, json.dumps(self.fake.batches))
 
     def test_unlinked_items_are_not_treated_as_sent_for_cards(self):
         self.link()
