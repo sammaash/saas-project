@@ -67,8 +67,12 @@ configured and the product has no link, the item shows **Link missing** until on
   (MPM) / carousel-catalogue kind, the migration they need (0077, widening the `template_type` check) and
   their template-editor / broadcast screens. The template editor and broadcasts still know only
   "standard" and "carousel" templates. Migration 0077 is not part of this work.
-* **The public business page** that the fallback item link points to (`/b/<slug>`) is an address
-  only: no page is served there yet. Product links set on a product are used first.
+* **The public business page** that the fallback item link points to (`/b/<slug>`) is served by Samma
+  (a short public page telling the visitor to continue in WhatsApp). It reads no business data and shows
+  no phone number. Product links set on a product are used first. The background sync reads the platform
+  address from `PLATFORM_PUBLIC_URL`, so the worker needs that variable too.
+* **No ingestion**: when Meta answers a batch with no handles (nothing ingested), each item in that batch
+  shows "Meta did not ingest this item" so the owner can press Sync now again.
 * **Cart orders**: the customer's cart is read for items and quantities only. Prices always come from
   Samma's catalogue, never from the cart. With quotations on it becomes a quotation (request); otherwise
   the same draft order the assistant creates. The customer gets the usual summary. Items that are not

@@ -82,3 +82,18 @@ class LegalPagesTests(_TenantAppTestCase):
         for value in OPERATOR.values():
             text = " ".join(value) if isinstance(value, tuple) else value
             self.assertNotRegex(text, r"[<>]|placeholder|example\.|TODO", text)
+
+
+class BusinessPageTests(_TenantAppTestCase):
+    """/b/<slug> is the fallback catalogue item link (T1076): public, static, no tenant data."""
+
+    def test_business_page_is_served_without_signing_in(self):
+        response = self.client.get("/b/test-bakery")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("noindex", response.headers.get("X-Robots-Tag", ""))
+        self.assertIn("WhatsApp", response.get_data(as_text=True))
+
+    def test_bad_slugs_are_not_found(self):
+        for slug in ("ab", "-bad-slug", "Bad_Slug", "x" * 41):
+            with self.subTest(slug=slug):
+                self.assertEqual(self.client.get(f"/b/{slug}").status_code, 404)

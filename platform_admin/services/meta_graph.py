@@ -298,13 +298,18 @@ def set_commerce_settings(version: str, token: str, phone_number_id: str, *,
 
 def items_batch(version: str, token: str, catalog_id: str,
                 requests: list[dict[str, Any]]) -> list[str]:
-    """POST /<CATALOG_ID>/items_batch (Catalog Batch API). Returns Meta's batch handles."""
+    """POST /<CATALOG_ID>/items_batch (Catalog Batch API). Returns Meta's batch handles.
+
+    Meta returns an empty ``handles`` array when nothing was ingested (checked 22 Dec 2026); that is
+    returned as an empty list so the caller can tell the owner that no items were accepted."""
     if not requests or len(requests) > CATALOGUE_BATCH_MAX:
         raise ServiceError("A catalogue batch must hold between 1 and 5,000 items.", 500)
     result = transport("POST", _url(version, f"{require_id(catalog_id, 'Catalogue')}/items_batch"),
                        token=token, json_body={"item_type": "PRODUCT_ITEM", "requests": requests})
     handles = result.get("handles")
-    if not isinstance(handles, list) or not handles or not all(isinstance(h, str) for h in handles):
+    if isinstance(handles, list) and not handles:
+        return []
+    if not isinstance(handles, list) or not all(isinstance(h, str) for h in handles):
         raise MetaGraphError("Meta did not accept the catalogue update.", 502, ambiguous=True)
     return handles
 

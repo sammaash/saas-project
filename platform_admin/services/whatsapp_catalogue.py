@@ -441,6 +441,12 @@ def sync_catalogue(settings: Settings, tenant_id: str, channel: Mapping[str, Any
             chunk = requests[start:start + BATCH_SIZE]
             handles = _post_with_backoff(lambda c=chunk: meta_graph.items_batch(
                 version, token, catalog_id, [r for _v, r in c]), sleep)
+            if not handles:
+                # Meta ingested nothing from this batch: say so on every item instead of a crash.
+                for vid, _request in chunk:
+                    results[vid] = ("error", "Meta did not ingest this item", None)
+                    summary["errors"] += 1
+                continue
             status = _post_with_backoff(lambda h=handles[0]: meta_graph.check_batch_request_status(
                 version, token, catalog_id, h), sleep)
             by_id = {str(e.get("id") or e.get("retailer_id") or ""): e for e in (status.get("errors") or [])

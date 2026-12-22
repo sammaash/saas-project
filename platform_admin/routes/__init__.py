@@ -3084,18 +3084,18 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
     reactions = whatsapp_service.parse_reaction_events(payload)
     if reactions:
         feedback_service.capture(settings, reactions)
-    if event is None:
-        # WhatsApp cart orders (T1055). Only for a tenant that linked a catalogue and only for that
-        # catalogue's carts; anything else is acknowledged and ignored exactly as before.
-        cart_orders = whatsapp_service.parse_order_events(payload)
-        handled_orders = 0
-        for cart in cart_orders:
-            try:
-                handled_orders += 1 if _cart_order_turn(settings, cart) else 0
-            except Exception as error:  # noqa: BLE001 - never fail the whole delivery on one cart
-                logger.error("Cart order failed type=%s", type(error).__name__)
-        if handled_orders:
-            co = {**co, "orders": handled_orders}
+    # WhatsApp cart orders (T1055). Only for a tenant that linked a catalogue and only for that
+    # catalogue's carts; anything else is acknowledged and ignored exactly as before. Parsed even
+    # when the same delivery also carries an ordinary message (T1076): Meta can batch both.
+    cart_orders = whatsapp_service.parse_order_events(payload)
+    handled_orders = 0
+    for cart in cart_orders:
+        try:
+            handled_orders += 1 if _cart_order_turn(settings, cart) else 0
+        except Exception as error:  # noqa: BLE001 - never fail the whole delivery on one cart
+            logger.error("Cart order failed type=%s", type(error).__name__)
+    if handled_orders:
+        co = {**co, "orders": handled_orders}
     if event is not None and not _batched_template_opt_outs(settings, payload, event):
         # Nothing of this delivery was accepted yet: Meta redelivers it all (fail closed).
         return jsonify(ok=False, error="Temporarily unavailable."), 503

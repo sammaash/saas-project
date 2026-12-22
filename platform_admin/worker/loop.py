@@ -246,9 +246,11 @@ class WorkerLoop:
 
         from platform_admin.services import whatsapp_catalogue  # noqa: PLC0415
 
-        # Only the two settings the sync reads: the worker's own app_backend DSN and the Graph version.
+        # Only the settings the sync reads: the worker's own app_backend DSN, the Graph version and
+        # the platform's public URL (the fallback item link for products with no link of their own).
         shim = SimpleNamespace(
             app_database_url=self.config.database_url,
+            public_url=(os.environ.get("PLATFORM_PUBLIC_URL", "") or "").strip() or None,
             whatsapp_graph_api_version=(os.environ.get("WHATSAPP_GRAPH_API_VERSION", "") or "v21.0").strip())
         whatsapp_catalogue.run_due_sync(shim, tenant_id)
 

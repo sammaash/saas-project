@@ -297,6 +297,46 @@ class OrderWebhookParseTests(unittest.TestCase):
         self.assertIsNone(whatsapp.parse_event(cart_payload([])))
 
 
+class T1076ReviewFixTests(unittest.TestCase):
+    def test_worker_passes_the_public_url_so_fallback_links_exist(self):
+        from types import SimpleNamespace  # noqa: PLC0415
+
+        from platform_admin.worker.loop import WorkerLoop  # noqa: PLC0415
+
+        seen = {}
+        fake_self = SimpleNamespace(config=SimpleNamespace(database_url="postgresql://x/y"))
+        with patch.dict(os.environ, {"PLATFORM_PUBLIC_URL": "https://app.example.test/"}), \
+                patch.object(wc, "run_due_sync", lambda shim, tenant: seen.update(shim=shim)):
+            WorkerLoop._run_catalogue_sync(fake_self, "t1")
+        link = wc.business_page_url(seen["shim"], {"slug": "test-bakery"})
+        self.assertEqual(link, "https://app.example.test/b/test-bakery")
+
+    def test_empty_handles_means_nothing_ingested_not_a_crash(self):
+        fake = FakeMeta()
+        fake.__class__ = type("EmptyMeta", (FakeMeta,), {"__call__": lambda self, m, u, **k: (
+            {"handles": []} if "/items_batch" in u else FakeMeta.__call__(self, m, u, **k))})
+        with patch.object(meta_graph, "transport", fake):
+            self.assertEqual(meta_graph.items_batch(
+                "v21.0", TOKEN, CATALOG, [{"method": "UPDATE", "data": {"id": "x"}}]), [])
+
+    def test_order_is_handled_beside_an_ordinary_text_message(self):
+        from platform_admin.routes import _whatsapp_webhook_deliver_inner  # noqa: PLC0415
+
+        payload = cart_payload([{"product_retailer_id": wc.retailer_id(VID), "quantity": 1}])
+        payload["entry"][0]["changes"][0]["value"]["messages"].append(
+            {"id": "wamid.TXT1", "from": "254700000001", "type": "text", "text": {"body": "hi"}})
+        event = {"kind": "text"}
+        from flask import Flask  # noqa: PLC0415
+
+        # The ordinary-message half is stopped early (opt-out batch not accepted -> 503, which is
+        # the existing fail-closed path); the cart must already have been handled by then.
+        with Flask(__name__).app_context(), \
+                patch("platform_admin.routes._cart_order_turn", return_value=True) as turn, \
+                patch("platform_admin.routes._batched_template_opt_outs", return_value=False):
+            _whatsapp_webhook_deliver_inner({}, object(), payload, event, None)
+        self.assertEqual(turn.call_count, 1)
+
+
 class MetaCallTests(unittest.TestCase):
     def setUp(self):
         self.fake = FakeMeta()
