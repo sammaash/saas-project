@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -32,6 +32,7 @@ from saas import handover as handover_store
 from ..config import Settings
 from . import audit
 from . import channels as channel_service
+from . import staff_alerts
 from . import tenants as tenant_service
 from . import validation as v
 from . import whatsapp as whatsapp_service
@@ -46,6 +47,11 @@ CONTEXT_TURNS = 4
 
 #: Statuses a member of staff may choose in the dashboard.
 STAFF_STATUSES = handover_store.STAFF_STATUSES
+
+#: A repeat request from a customer who already has an open, already-alerted request pages staff
+#: again only once the previous alert is at least this old (or the AI was handed back in between).
+#: Inside it a double tap stays quiet. One named constant, so the rule is changed in one place.
+REALERT_INTERVAL = timedelta(minutes=30)
 
 APOLOGY = (
     "Sorry — I couldn't record your request just now, so the team could not be notified "
@@ -195,8 +201,8 @@ def notification_text(
     """The WhatsApp message staff receive. Plain text, no customer secrets beyond contact."""
     lines = [f"New customer request — {business_name}", ""]
     lines.append(f"Requested: {record.get('requested_product')}")
-    details = record.get("details") or {}
-    if isinstance(details, dict) and details:
+    details = handover_store.public_details(record.get("details"))
+    if details:
         joined = " · ".join(f"{key}: {value}" for key, value in details.items())
         lines.append(f"Details: {joined}")
     wa_id = str(record.get("wa_id") or "").strip()
@@ -319,16 +325,26 @@ def deliver(
         timezone_name=settings_document.get("timezone"),
         reference=handover_id[:8],
     )
-    error = _notify(
+    # Text while the staff phone's 24-hour window is open, the approved staff template outside it
+    # (and plain text with an honest note when that template is not approved yet).
+    sent = staff_alerts.send_alert(
         settings,
+        tenant_id=tenant_id,
         channel=channel,
         phone_number_id=phone_number_id,
-        tenant_id=tenant_id,
         target=target,
         text=text,
+        values=staff_alerts.template_values(
+            record.get("customer_name"), record.get("wa_id"),
+            record.get("requested_product") or reason_label(record.get("reason")),
+        ),
     )
+    error = sent.error
     if error is None:
-        handover_store.mark_notified(tenant_id, handover_id, target, database_url)
+        handover_store.mark_notified(
+            tenant_id, handover_id, target, database_url,
+            message_id=sent.message_id, via=sent.via, note=sent.note,
+        )
         return True
     handover_store.mark_failed(tenant_id, handover_id, error, database_url)
     logger.error(
@@ -339,6 +355,66 @@ def deliver(
     )
     return False
 
+
+
+def _as_utc(value: Any) -> datetime | None:
+    if not isinstance(value, datetime):
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def should_alert_again(
+    settings: Settings,
+    tenant_id: str,
+    record: dict[str, Any],
+    *,
+    conversation_id: str | None = None,
+    now: datetime | None = None,
+) -> bool:
+    """Does a repeat request for this EXISTING request need a fresh staff alert?
+
+    * A request whose alert never went out (``pending``) or failed is always tried again.
+    * ``notified`` / ``in_progress``: no, while the last alert is younger than ``REALERT_INTERVAL``
+      and the AI has not been handed back since (a double tap must not page staff twice);
+      yes once the last alert is older, or when the AI was resumed after that alert -- the
+      earlier alert belongs to a conversation that has since moved on.
+    * A ``notified`` request with no recorded alert time (never produced by ``mark_notified``) is
+      treated as just alerted: quiet, as before this rule existed.
+    """
+    if str(record.get("status") or "") not in ("notified", "in_progress"):
+        return True
+    last = _as_utc(record.get("notified_at"))
+    if last is None:
+        return False
+    if (now or datetime.now(timezone.utc)) - last >= REALERT_INTERVAL:
+        return True
+    conversation = conversation_id or record.get("conversation_id")
+    if not conversation:
+        return False
+    try:
+        return handover_store.ai_resumed_since(
+            tenant_id, str(conversation), last, settings.app_database_url
+        )
+    except Exception:  # noqa: BLE001 - when unsure, quiet is today's behaviour
+        logger.exception("Could not check whether the AI was resumed (tenant %s)", tenant_id)
+        return False
+
+
+def auto_resolve(
+    settings: Settings, tenant_id: str, conversation_id: str, *, by: str
+) -> int:
+    """Staff took this conversation over (replied, or resumed the AI): close its open requests.
+
+    ``by`` says who or what did it (stored on each request and shown on the Handovers page).
+    Best effort and never raises: the reply or the mode change that triggered it has succeeded.
+    """
+    try:
+        return handover_store.resolve_for_conversation(
+            tenant_id, str(conversation_id), by, settings.app_database_url
+        )
+    except Exception:  # noqa: BLE001
+        logger.exception("Could not auto-resolve handover requests (tenant %s)", tenant_id)
+        return 0
 
 
 def staff_assistance_text(notified: bool) -> str:
@@ -404,9 +480,14 @@ def request_staff_assistance(
         customer_name=(customer or {}).get("name"),
         database_url=settings.app_database_url,
     )
-    # A repeated tap for the same open, already-notified request must not page staff
-    # again. A pending/failed record still gets a delivery attempt.
-    if str(record.get("status") or "") == "notified" and not _created:
+    # A repeated tap for the same open, already-alerted request must not page staff again
+    # inside the re-alert interval -- "I've let the team know" is then true, because an alert went
+    # out moments ago. Past the interval (or after the AI was handed back) it is a new alert; a
+    # pending/failed record always gets a delivery attempt.
+    if not _created and not should_alert_again(
+        settings, tenant_id, record,
+        conversation_id=str(conversation["id"]) if conversation and conversation.get("id") else None,
+    ):
         return True, staff_assistance_text(True)
     notified = deliver(
         settings,
@@ -525,8 +606,12 @@ def handle_turn(
         outcome["reason"] = str(record.get("reason") or "")
     reason = str(record.get("reason") or "") or None
     product = None if reason == "customer_request" else record.get("requested_product")
-    if str(record.get("status") or "") in ("notified", "in_progress"):
-        # Already delivered earlier: do not re-notify staff, but answer consistently.
+    if not should_alert_again(
+        settings, tenant_id, record,
+        conversation_id=str((conversation or {}).get("id") or "") or None,
+    ):
+        # Alerted moments ago (inside the re-alert interval): do not page staff again, and
+        # answer consistently -- the team really was alerted.
         return confirmation_text(business, product, notified=True, reason=reason)
 
     notified = deliver(
@@ -556,7 +641,31 @@ def tenant_requests(
     )
     if hide_simulator:
         rows = [row for row in rows if not str(row.get("wa_id") or "").startswith("simulator-")]
-    return rows
+    return [describe(row) for row in rows]
+
+
+def describe(row: dict[str, Any]) -> dict[str, Any]:
+    """A request row plus what the Handovers page shows about its alerts.
+
+    ``alerts_sent`` / ``realerts`` / ``last_alert_at`` / ``alert_via`` come from the bookkeeping
+    on the request, ``resolved_by`` says who or what closed it, and ``alert_undelivered`` is true
+    when the alert failed (never sent, or Meta reported it as not delivered): the page then says
+    "alert not delivered" rather than "notified".
+    """
+    info = handover_store.alert_info(row)
+    resolved = (row.get("details") or {}).get(handover_store.RESOLVED_KEY) \
+        if isinstance(row.get("details"), dict) else None
+    sent = int(info.get("alerts_sent") or 0)
+    return {
+        **row,
+        "public_details": handover_store.public_details(row.get("details")),
+        "alerts_sent": sent,
+        "realerts": max(0, sent - 1),
+        "last_alert_at": row.get("notified_at") or info.get("last_alert_at"),
+        "alert_via": info.get("via"),
+        "resolved_by": (resolved or {}).get("by") if isinstance(resolved, dict) else None,
+        "alert_undelivered": str(row.get("status") or "") == "failed",
+    }
 
 
 def status_summary(

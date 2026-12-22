@@ -227,20 +227,125 @@ def open_requests(
         return _rows(cursor, cursor.fetchall())
 
 
+#: Key inside ``details`` that holds the alert bookkeeping (no migration: ``details`` is jsonb).
+#: ``alerts_sent`` (every alert that went out, the first included), ``last_alert_at``,
+#: ``message_id`` (the WhatsApp id of the latest alert, which is how a failed delivery status
+#: finds its request), ``via`` (``text`` / ``template``). Keys starting with an underscore are
+#: internal and are never shown as customer details or put into staff alert text.
+ALERT_KEY = "_alert"
+RESOLVED_KEY = "_resolved"
+
+
+def alert_info(row: dict[str, Any] | None) -> dict[str, Any]:
+    """The alert bookkeeping of a request row (empty when none was recorded)."""
+    details = (row or {}).get("details")
+    info = details.get(ALERT_KEY) if isinstance(details, dict) else None
+    return info if isinstance(info, dict) else {}
+
+
+def public_details(details: Any) -> dict[str, Any]:
+    """Details a person should see: internal ``_`` keys removed."""
+    if not isinstance(details, dict):
+        return {}
+    return {key: value for key, value in details.items() if not str(key).startswith("_")}
+
+
 def mark_notified(
-    tenant_id: str, handover_id: str, target: str | None, database_url: str | None = None
+    tenant_id: str,
+    handover_id: str,
+    target: str | None,
+    database_url: str | None = None,
+    *,
+    message_id: str | None = None,
+    via: str | None = None,
+    note: str | None = None,
 ) -> None:
-    """Record a delivered staff notification. Never called unless delivery succeeded."""
+    """Record a staff alert that went out (Meta accepted it). Never called on a failed send.
+
+    Every call counts one alert in ``details._alert`` (``alerts_sent`` / ``last_alert_at`` /
+    ``message_id`` / ``via``), so a re-alert is visible on the request. A request staff already
+    work on (``in_progress``) or closed keeps its status. ``note`` is an honest caveat (for
+    example "may not be delivered") shown next to the status.
+    """
+    alert = {"message_id": message_id, "via": via}
     with tenant_transaction(tenant_id, database_url) as cursor:
         cursor.execute(
-            """
+            f"""
             update public.handover_requests
-            set status = 'notified', notification_target = %s, notification_error = null,
-                attempts = attempts + 1, notified_at = now()
+            set status = case when status in ('in_progress', 'resolved') then status
+                              else 'notified' end,
+                notification_target = %s, notification_error = %s,
+                attempts = attempts + 1, notified_at = now(),
+                details = jsonb_set(
+                    coalesce(details, '{{}}'::jsonb), '{{{ALERT_KEY}}}',
+                    coalesce(details -> '{ALERT_KEY}', '{{}}'::jsonb) || %s::jsonb
+                    || jsonb_build_object(
+                        'alerts_sent',
+                        coalesce((details -> '{ALERT_KEY}' ->> 'alerts_sent')::int, 0) + 1,
+                        'last_alert_at', to_jsonb(now())),
+                    true)
             where tenant_id = app.current_tenant_id() and id = %s
             """,
-            (target, handover_id),
+            (target, note or None, Jsonb(alert), handover_id),
         )
+
+
+def mark_alert_undelivered(
+    tenant_id: str, message_id: str, reason: str, database_url: str | None = None
+) -> int:
+    """Meta reported that the alert with this WhatsApp message id was NOT delivered.
+
+    The request that alert belongs to (matched on ``details._alert.message_id``, newest alert
+    only) becomes ``failed`` with the reason, so the Handovers page and the inbox say "alert
+    not delivered" instead of "notified". A resolved request is left alone. Returns how many
+    requests changed (0 when the id is not a handover alert).
+    """
+    if not str(message_id or "").strip():
+        return 0
+    with tenant_transaction(tenant_id, database_url) as cursor:
+        cursor.execute(
+            f"""
+            update public.handover_requests
+            set status = 'failed', notification_error = %s
+            where tenant_id = app.current_tenant_id()
+              and details -> '{ALERT_KEY}' ->> 'message_id' = %s
+              and status <> 'resolved'
+            """,
+            (str(reason or "alert not delivered")[:500], message_id),
+        )
+        return cursor.rowcount
+
+
+def resolve_for_conversation(
+    tenant_id: str,
+    conversation_id: str,
+    resolved_by: str,
+    database_url: str | None = None,
+) -> int:
+    """Resolve this customer's open requests for one conversation (staff took it from here).
+
+    Matches requests recorded against the conversation, and requests with no conversation
+    recorded (the AI tool path) for the same customer. Records who/what resolved them in
+    ``details._resolved``. Returns the number resolved. Tenant scoped like everything here.
+    """
+    with tenant_transaction(tenant_id, database_url) as cursor:
+        cursor.execute(
+            f"""
+            update public.handover_requests h
+            set status = 'resolved', resolved_at = now(),
+                details = coalesce(h.details, '{{}}'::jsonb) || jsonb_build_object(
+                    '{RESOLVED_KEY}', jsonb_build_object('by', %s::text, 'at', to_jsonb(now())))
+            where h.tenant_id = app.current_tenant_id() and h.status <> 'resolved'
+              and (h.conversation_id = %s
+                   or (h.conversation_id is null and h.wa_id in (
+                        select cu.wa_id from public.conversations c
+                        join public.customers cu
+                          on cu.id = c.customer_id and cu.tenant_id = c.tenant_id
+                        where c.id = %s and c.tenant_id = app.current_tenant_id())))
+            """,
+            (str(resolved_by)[:120], conversation_id, conversation_id),
+        )
+        return cursor.rowcount
 
 
 def mark_failed(
@@ -305,3 +410,50 @@ def count_open(tenant_id: str, database_url: str | None = None) -> int:
         )
         return int(cursor.fetchone()[0])
 
+
+
+def ai_resumed_since(
+    tenant_id: str, conversation_id: str, since: Any, database_url: str | None = None
+) -> bool:
+    """True when the AI was handed back on this conversation after ``since``.
+
+    Read from the conversation control audit trail (``ai_resumed`` events), so it is true even
+    though the customer's new request has already paused the AI again.
+    """
+    with tenant_transaction(tenant_id, database_url) as cursor:
+        cursor.execute(
+            "select exists (select 1 from public.conversation_control_events "
+            "where tenant_id = app.current_tenant_id() and conversation_id = %s "
+            "and event_type = 'ai_resumed' and created_at > %s)",
+            (conversation_id, since),
+        )
+        return bool(cursor.fetchone()[0])
+
+
+def undelivered_alert_for_conversation(
+    tenant_id: str, conversation_id: str, database_url: str | None = None
+) -> str | None:
+    """The reason the staff alert for this conversation was not delivered, or None.
+
+    True for an open request that is ``failed`` (the alert could not be sent, or Meta reported it as
+    not delivered), matched like ``resolve_for_conversation``. The inbox shows "alert not delivered"
+    from it. A resolved request, or one whose alert went out, gives None.
+    """
+    with tenant_transaction(tenant_id, database_url) as cursor:
+        cursor.execute(
+            """
+            select coalesce(h.notification_error, 'The staff alert could not be sent.')
+            from public.handover_requests h
+            where h.tenant_id = app.current_tenant_id() and h.status = 'failed'
+              and (h.conversation_id = %s
+                   or (h.conversation_id is null and h.wa_id in (
+                        select cu.wa_id from public.conversations c
+                        join public.customers cu
+                          on cu.id = c.customer_id and cu.tenant_id = c.tenant_id
+                        where c.id = %s and c.tenant_id = app.current_tenant_id())))
+            order by h.created_at desc limit 1
+            """,
+            (conversation_id, conversation_id),
+        )
+        row = cursor.fetchone()
+        return str(row[0]) if row else None

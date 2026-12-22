@@ -177,6 +177,10 @@ class HotLeadAlertDatabaseTests(unittest.TestCase):
         lq.reset_probe()
         plans.clear_cache()
         self.buttons, self.texts = [], []
+        # T1071: by default the staff phone's 24-hour window is open (tests that need it closed patch it).
+        window = patch("platform_admin.services.lead_alerts.staff_alerts.staff_window_open", return_value=True)
+        window.start()
+        self.addCleanup(window.stop)
         self.channel = {"phone_number_id": "phone-test-1057", "credentials_ref": "ref-1057",
                         "status": "active", "id": CH1}
         for target, kind in (("platform_admin.services.whatsapp.send_buttons", "buttons"),
@@ -300,6 +304,49 @@ class HotLeadAlertDatabaseTests(unittest.TestCase):
         self.assertEqual(sent["buttons"], [{"id": hot_lead_takeover.button_id(c["conv"]), "title": "Take over"}])
         self.assertEqual(self.marker(c)["status"], "sent")
         self.assertIsNotNone(self.profile(c)["hot_alert_sent_at"])
+
+    def test_outside_the_staff_window_an_approved_template_is_sent_instead_of_the_button_message(self):
+        """T1071: free-form messages reach the staff phone only inside its 24-hour window."""
+        self.configure()
+        c = self.cold_lead()
+        self.make_hot(c)
+        approved = {"name": "staff_alert", "language": "en", "header_text": None, "body_text": "x"}
+        with patch("platform_admin.services.lead_alerts.staff_alerts.staff_window_open", return_value=False), \
+                patch("platform_admin.services.lead_alerts.starter_templates.staff_alert_template",
+                      return_value=approved), \
+                patch("platform_admin.services.staff_alerts.whatsapp_service.send_template",
+                      return_value="wamid.t1") as template:
+            result = self.send()
+        self.assertEqual(result.outcome, "sent", result)
+        self.assertEqual((len(self.buttons), len(self.texts)), (0, 0))
+        values = template.call_args.kwargs["values"]
+        self.assertTrue(values["customer_name"].startswith("Fictional Lead"))
+        self.assertIn("asked the price", values["reason"])
+        self.assertEqual(self.marker(c)["status"], "sent")
+
+    def test_outside_the_staff_window_with_no_template_yet_the_alert_is_still_tried_and_noted(self):
+        self.configure()
+        c = self.cold_lead()
+        self.make_hot(c)
+        with patch("platform_admin.services.lead_alerts.staff_alerts.staff_window_open", return_value=False), \
+                patch("platform_admin.services.lead_alerts.starter_templates.staff_alert_template",
+                      return_value=None), \
+                patch("platform_admin.services.lead_alerts.starter_templates."
+                      "ensure_staff_alert_in_background") as ensure:
+            result = self.send()
+        self.assertEqual(result.outcome, "sent", result)
+        self.assertEqual((len(self.buttons), len(self.texts)), (0, 1))   # plain text, no button outside the window
+        ensure.assert_called_once()
+        self.assertIn("may not deliver", self.marker(c)["reason"])
+
+    def test_inside_the_staff_window_the_button_message_goes_as_before(self):
+        self.configure()
+        c = self.cold_lead()
+        self.make_hot(c)
+        with patch("platform_admin.services.lead_alerts.staff_alerts.staff_window_open", return_value=True):
+            self.assertEqual(self.send().outcome, "sent")
+        self.assertEqual(len(self.buttons), 1)
+        self.assertNotIn("reason", self.marker(c))
 
     def test_the_message_has_reasons_need_and_link_but_never_the_full_number_or_message_text(self):
         self.configure()

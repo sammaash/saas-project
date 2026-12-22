@@ -25,7 +25,7 @@ never quotes a price or promises availability for these — staff confirm both.<
 {% for item in requests %}
 <section class="card config-section">
   <h3>{{ item.requested_product }}
-    <span class="badge {{ 'active' if item.status in ('notified', 'resolved') else 'draft' }}">{{ item.status | replace('_', ' ') }}</span>
+    <span class="badge {{ 'active' if item.status in ('notified', 'resolved') else 'draft' }}">{{ 'alert not delivered' if item.alert_undelivered else item.status | replace('_', ' ') }}</span>
   </h3>
   <p class="muted">
     Received {{ (item.created_at | string)[:16] }} &middot;
@@ -33,8 +33,14 @@ never quotes a price or promises availability for these — staff confirm both.<
     customer {{ item.wa_id }}{% if item.customer_name %} ({{ item.customer_name }}){% endif %}
   </p>
 
-  {% if item.details %}
-  <p>{% for key, value in item.details.items() %}<strong>{{ key | replace('_', ' ') }}</strong>: {{ value }}{% if not loop.last %} &middot; {% endif %}{% endfor %}</p>
+  {% if item.public_details %}
+  <p>{% for key, value in item.public_details.items() %}<strong>{{ key | replace('_', ' ') }}</strong>: {{ value }}{% if not loop.last %} &middot; {% endif %}{% endfor %}</p>
+  {% endif %}
+  {% if item.realerts %}
+  <p class="muted">Staff re-alerted {{ item.realerts }} time{{ '' if item.realerts == 1 else 's' }}; last alert {{ (item.last_alert_at | string)[:16] }}{% if item.alert_via == 'template' %} (sent with the staff alert template){% endif %}.</p>
+  {% endif %}
+  {% if item.resolved_by %}
+  <p class="muted">Resolved automatically: {{ item.resolved_by }}.</p>
   {% endif %}
 
   {% if item.notification_error %}
