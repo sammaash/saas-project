@@ -958,6 +958,24 @@ class BotResponseEngine:
             raw_text = text
             if not calls:
                 candidate = text.strip()[:MAX_RESPONSE_LENGTH]
+                # A bare "let me check" on a booking question is a lookup announcement (T1074/T1078), not a
+                # handover promise: it gets the booking retry below, not the handover one.
+                booking_lookup_announced = (
+                    bookings_on
+                    and not request.safe_test_mode
+                    and (
+                        output_safety.announces_booking_lookup(candidate, request.customer_message)
+                        or output_safety.offers_booking_times(candidate)
+                    )
+                    and output_safety.looks_like_booking_question(request.customer_message)
+                    and not _booking_lookup_backed(
+                        turn_results,
+                        availability_needed=output_safety.needs_availability_lookup(
+                            request.customer_message, candidate
+                        ),
+                    )
+                )
+                booking_retry_due = booking_lookup_announced and not booking_retry_used
                 # The model sometimes says "I've recorded your request, the team will follow up"
                 # without calling request_staff_handover: nothing is recorded, the output gate
                 # blocks the promise and the customer gets the fallback (real-model investigation
@@ -965,6 +983,7 @@ class BotResponseEngine:
                 # make the call, or to reply without the promise.
                 if (
                     not handover_retry_used
+                    and not booking_lookup_announced
                     and handover is None
                     and not handover_failed
                     and not request.safe_test_mode
@@ -984,22 +1003,7 @@ class BotResponseEngine:
                 # (or "let me show you the available times") with no TOOL_CALL, and the grounding guard then
                 # replaces the reply. Ask once for the lookup. Only for a booking question, so an off-topic
                 # message is never pushed toward times.
-                if (
-                    not booking_retry_used
-                    and bookings_on
-                    and not request.safe_test_mode
-                    and (
-                        output_safety.announces_booking_lookup(candidate)
-                        or output_safety.offers_booking_times(candidate)
-                    )
-                    and output_safety.looks_like_booking_question(request.customer_message)
-                    and not _booking_lookup_backed(
-                        turn_results,
-                        availability_needed=output_safety.needs_availability_lookup(
-                            request.customer_message, candidate
-                        ),
-                    )
-                ):
+                if booking_retry_due:
                     booking_retry_used = True
                     logger.info(
                         "Booking lookup announced but not made; asking the model once to make it tenant=%s channel=%s",

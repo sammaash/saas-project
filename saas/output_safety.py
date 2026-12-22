@@ -249,14 +249,41 @@ _LOOKUP_ANNOUNCEMENTS = (
 )
 
 
-def announces_booking_lookup(text: str | None) -> bool:
+# Bare check/confirm announcements with no booking word ("I'll check.", "Let me check for you.", "Checking
+# now.", "Nitaangalia.", "ngoja kidogo"). Too loose for ordinary replies, so they only count when the
+# customer's message is a booking question (T1078). "I'll check with the team" is a handover, never a lookup.
+_BARE_CHECK_ANNOUNCEMENTS = (
+    re.compile(r"\b(?:let\s+me|I\s+will|I'll|I\s+shall|I\s+am\s+going\s+to|I'm\s+going\s+to|"
+               r"give\s+me\s+(?:a|one)\s+(?:moment|minute|second)\s+to)\s+(?:just\s+|quickly\s+|first\s+)?"
+               r"(?:check|confirm|verify)\b(?!\s+(?:with|that|if|whether)\b)", re.I),
+    re.compile(r"\bone\s+(?:moment|second|minute)\b[^.!?\n]{0,20}\bchecking\b", re.I),
+    re.compile(r"^\W*(?:I'm\s+|I\s+am\s+)?checking(?:\s+(?:now|for\s+you|that|it|this))?\W*$", re.I),
+    re.compile(r"\bngoja\s+kidogo\b", re.I),
+    re.compile(r"\b(?:nitaangalia|nitakagua|nitahakikisha)\b(?!\s+na\b)", re.I),
+)
+
+
+def _announces_bare_check(text: str) -> bool:
+    for sentence in _SENTENCE_SPLIT_RE.split(text):
+        if any(pattern.search(sentence.strip()) for pattern in _BARE_CHECK_ANNOUNCEMENTS):
+            return True
+    return False
+
+
+def announces_booking_lookup(text: str | None, customer_message: str | None = None) -> bool:
     """True when ``text`` says the bot will check availability, times, services or prices, without doing it.
 
-    English plus common Swahili ("ngoja niangalie", "nitaangalia nafasi"). Narrow on purpose: it needs both an
-    announcement and a booking object (or a fixed Swahili phrase), so ordinary replies do not match.
+    English plus common Swahili ("ngoja niangalie", "nitaangalia nafasi"). The main rule is narrow on purpose:
+    an announcement verb AND a booking object (or a fixed Swahili phrase), so ordinary replies do not match.
+    Bare announcements without a booking word ("Let me check for you.", "Nitaangalia.") also count, but only
+    when ``customer_message`` is a booking question; with no message given they are not applied.
     """
     value = str(text or "")
-    return any(pattern.search(value) for pattern in _LOOKUP_ANNOUNCEMENTS)
+    if any(pattern.search(value) for pattern in _LOOKUP_ANNOUNCEMENTS):
+        return True
+    if customer_message is not None and looks_like_booking_question(customer_message):
+        return _announces_bare_check(value)
+    return False
 
 
 # A reply that states concrete appointment times as fact ("We have 10:00 and 11:00 available") is only
