@@ -1,0 +1,35 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1074",
+ "revision": 0,
+ "status": "completed",
+ "summary": "Free-text booking questions whose reply announces a lookup (\"I'll check now\", \"let me show you the available times\", \"ngoja niangalie\") without a TOOL_CALL now get one retry asking the model to make the lookup (or answer without claiming it will check). The retry follows the handover/length retry pattern in saas/bot.py: a constant BOOKING_LOOKUP_RETRY_NOTE, a booking_retry_used flag, an info log line, at most one extra provider call per turn, MAX_TOOL_CALLS untouched.\n\nThe retry runs only when bookings are enabled, not in safe test mode (same rule as the other retries), the customer message looks like a booking question (so off-topic messages such as politics are never pushed toward times), and no list_services/get_service_details/check_availability result exists yet this turn. If the model announces twice, the second reply goes through the normal output gates, grounding guard and slot guard.\n\nBOOKING_PROMPT now says the tools are only for booking questions, and that a question naming a day, date or time, free slots, opening days, or a service price or duration must be answered by calling list_services (if the id is unknown) and check_availability BEFORE replying, never announcing a check without the TOOL_CALL in the same reply. Existing read-only rules are unchanged. Detectors are two small tested helpers in saas/output_safety.py (announces_booking_lookup, looks_like_booking_question).",
+ "changes": [
+  "saas/bot.py",
+  "saas/output_safety.py",
+  "tests/test_booking_lookup_retry_t1074.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m pytest -q tests/test_booking_lookup_retry_t1074.py",
+   "passed": true,
+   "summary": "11 passed",
+   "output_tail": "...........  [100%]\n11 passed"
+  },
+  {
+   "command": "python -m pytest -q tests/test_bq_unit.py tests/test_booking_tools.py tests/test_booking_flow_evaluation.py tests/test_booking_lookup_retry_t1074.py",
+   "passed": true,
+   "summary": "202 passed, 12 skipped",
+   "output_tail": "202 passed, 12 skipped, 24 subtests passed in 1.30s"
+  },
+  {
+   "command": "python -m pytest -q -p no:cacheprovider (full suite)",
+   "passed": false,
+   "summary": "2640 passed, 39 failed, 118 errors, 2905 skipped. The same 157 failing/erroring test ids occur identically on the base commit without my change (diffed): they need a local PostgreSQL and initdb fails when run as root in this sandbox.",
+   "output_tail": "39 failed, 2640 passed, 2905 skipped, 118 errors, 1100 subtests passed in 94.95s"
+  }
+ ],
+ "findings_addressed": [],
+ "blocked_reason": "",
+ "notes": "No migration; no tenant data or Bot Studio versions changed. The full-suite failures are environmental (no usable Postgres as root) and identical before and after; they should be re-run in CI. The real-model evaluation (booking.closed_day, taken_slot, ask_prices) was not run here; the scenarios were not modified. The booking-question gate is keyword based (days, months, times, book, slot, price, Swahili basics); a booking question phrased without any of these would simply not be retried."
+}

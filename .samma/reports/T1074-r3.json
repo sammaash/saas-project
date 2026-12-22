@@ -1,0 +1,39 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1074",
+  "revision": 3,
+  "status": "completed",
+  "summary": "Fixed the review finding: looks_like_booking_question() let booking-like words or dates override the off-topic check, so messages such as 'political appointments' or 'church service cost' could get the booking-lookup retry. Off-topic detection now takes precedence in the retry gate, so such messages never trigger BOOKING_LOOKUP_RETRY_NOTE.\n\nAdded gate tests for political appointments, church service cost, election date/time and a religion+free-slot+day message, plus an end-to-end test that an announce-only reply to those messages gets no retry (one provider call).",
+  "changes": [
+    "saas/output_safety.py",
+    "tests/test_booking_lookup_retry_t1074.py"
+  ],
+  "tests": [
+    {
+      "command": "python -m pytest -q tests/test_booking_lookup_retry_t1074.py tests/test_saas_bot.py tests/test_booking_tools.py",
+      "passed": true,
+      "summary": "113 passed, 12 skipped, 3 subtests passed",
+      "output_tail": "113 passed, 12 skipped, 3 subtests passed in 1.11s"
+    },
+    {
+      "command": "python -m pytest -q (full suite)",
+      "passed": false,
+      "summary": "39 failed, 2649 passed, 2905 skipped, 118 errors - identical failures/errors exist without my change (2648 passed on the unmodified branch)",
+      "output_tail": "39 failed, 2649 passed, 2905 skipped, 118 errors, 1100 subtests passed in 107.11s. Failures are in test_plan_followups_t1049, test_plan_limit_pause_t1048 and test_migration_00xx_path, which need a real database that this sandbox does not have."
+    }
+  ],
+  "findings_addressed": [
+    {
+      "title": "Off-topic messages can still be classified as booking questions when they contain booking-like words or dates",
+      "action": "fixed",
+      "reason": "Off-topic match now returns False before the strong/dated checks; tests added for booking-worded and dated off-topic messages."
+    },
+    {
+      "title": "Independent review did not pass",
+      "action": "fixed",
+      "reason": "The one major functional finding is fixed as above."
+    }
+  ],
+  "blocked_reason": "",
+  "notes": "Full-suite failures/errors are environmental (no database) and identical to the baseline without this change; I could not run them green here. Trade-off: a genuine booking question that also mentions an off-topic word (e.g. 'church') will not get the nudge retry; the prompt rules still apply. No migration."
+}

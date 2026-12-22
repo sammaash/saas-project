@@ -63,6 +63,18 @@ LENGTH_RETRY_NOTE = (
     "request, give a short overview of the main points and ask what they would like to know more "
     "about. Keep every price, name and detail exactly as in the tenant data, and do not add anything new."
 )
+#: Booking tools whose result backs an answer about times, services or prices.
+BOOKING_LOOKUP_TOOLS = frozenset({"check_availability", "list_services", "get_service_details"})
+#: Sent to the model, once per turn, when a booking question's reply announces a lookup ("I'll check
+#: now") but makes no booking lookup (T1074).
+BOOKING_LOOKUP_RETRY_NOTE = (
+    "PLATFORM NOTE (not from the customer): your last reply was not sent. It says you will check "
+    "availability, times, services or prices, but it contains no TOOL_CALL, so nothing was checked. "
+    "If the customer asked about a day, date, time, free slots, a service price or duration, make the "
+    "lookup now: TOOL_CALL list_services first if you do not know the service id, then check_availability "
+    "for that date range, written exactly as in BOOKING TOOLS. Put the TOOL_CALL in this reply. "
+    "Otherwise write your reply again without saying that you will check or show anything."
+)
 _SENSITIVE_KEY_PARTS = (
     "access_key",
     "api_key",
@@ -91,6 +103,9 @@ _DIAGNOSTIC_SECRET_PATTERNS = (
 #: Policy text; the model can look things up but cannot make, change or cancel a booking.
 BOOKING_PROMPT = (
     "\n\nBOOKING TOOLS (READ ONLY)\n"
+    "Use these tools only when the customer's message is about booking: appointments, free slots, "
+    "opening days or times, or a service's price or duration. For any other message (other topics, "
+    "opinions, anything in avoid_topics) do not mention times or booking and follow the other rules.\n"
     "This business takes appointments. Look things up with these tools, written exactly like "
     "get_catalogue:\n"
     '    TOOL_CALL: {"name": "list_services", "arguments": {}}\n'
@@ -100,6 +115,11 @@ BOOKING_PROMPT = (
     '"date_from": "YYYY-MM-DD", "date_to": "YYYY-MM-DD"}}\n'
     '    TOOL_CALL: {"name": "get_my_bookings", "arguments": {"scope": "upcoming"}}\n'
     "Rules:\n"
+    "- When the customer names a day, date or time, or asks about free slots, whether you are open "
+    "on a day, or a service's price or duration: call list_services first if you do not know the "
+    "service id (get_service_details for price or duration), then call check_availability for that "
+    "date range, and only then reply from the results. Do this BEFORE replying. Never say you will "
+    "check, or that you will show times, without putting the TOOL_CALL in that same reply.\n"
     "- Offer appointment times only from a check_availability result in this conversation turn. "
     "Never state a date, time, price, duration or team member's name from memory, and never "
     "invent one. Copy times exactly as the tool returns them.\n"
@@ -522,6 +542,16 @@ class OpenAIChatProvider:
         return result
 
 
+def _booking_lookup_backed(turn_results: list[dict[str, Any]], *, availability_needed: bool) -> bool:
+    """True when this turn already has the lookup result that backs the answer (T1074).
+
+    Questions about a day, date, time, free slots or opening need a successful check_availability;
+    list_services / get_service_details back only a pure service, price or duration answer.
+    """
+    wanted = {"check_availability"} if availability_needed else BOOKING_LOOKUP_TOOLS
+    return any(entry.get("tool") in wanted and entry.get("ok") for entry in turn_results)
+
+
 class BotResponseEngine:
     """Generate grounded responses from tenant context and conversation history."""
 
@@ -908,6 +938,7 @@ class BotResponseEngine:
         raw_text = ""
         handover_retry_used = False
         length_retry_used = False
+        booking_retry_used = False
 
         provider_started = time.perf_counter()
         while tool_call_rounds <= _tools.MAX_TOOL_CALLS:
@@ -927,6 +958,24 @@ class BotResponseEngine:
             raw_text = text
             if not calls:
                 candidate = text.strip()[:MAX_RESPONSE_LENGTH]
+                # A bare "let me check" on a booking question is a lookup announcement (T1074/T1078), not a
+                # handover promise: it gets the booking retry below, not the handover one.
+                booking_lookup_announced = (
+                    bookings_on
+                    and not request.safe_test_mode
+                    and (
+                        output_safety.announces_booking_lookup(candidate, request.customer_message)
+                        or output_safety.offers_booking_times(candidate)
+                    )
+                    and output_safety.looks_like_booking_question(request.customer_message)
+                    and not _booking_lookup_backed(
+                        turn_results,
+                        availability_needed=output_safety.needs_availability_lookup(
+                            request.customer_message, candidate
+                        ),
+                    )
+                )
+                booking_retry_due = booking_lookup_announced and not booking_retry_used
                 # The model sometimes says "I've recorded your request, the team will follow up"
                 # without calling request_staff_handover: nothing is recorded, the output gate
                 # blocks the promise and the customer gets the fallback (real-model investigation
@@ -934,6 +983,7 @@ class BotResponseEngine:
                 # make the call, or to reply without the promise.
                 if (
                     not handover_retry_used
+                    and not booking_lookup_announced
                     and handover is None
                     and not handover_failed
                     and not request.safe_test_mode
@@ -948,6 +998,20 @@ class BotResponseEngine:
                     )
                     messages.append({"role": "assistant", "content": candidate})
                     messages.append({"role": "user", "content": HANDOVER_RETRY_NOTE})
+                    continue
+                # T1074: on a booking question the model sometimes says "I'll check the availability now"
+                # (or "let me show you the available times") with no TOOL_CALL, and the grounding guard then
+                # replaces the reply. Ask once for the lookup. Only for a booking question, so an off-topic
+                # message is never pushed toward times.
+                if booking_retry_due:
+                    booking_retry_used = True
+                    logger.info(
+                        "Booking lookup announced but not made; asking the model once to make it tenant=%s channel=%s",
+                        tenant_id_str,
+                        request.channel,
+                    )
+                    messages.append({"role": "assistant", "content": candidate})
+                    messages.append({"role": "user", "content": BOOKING_LOOKUP_RETRY_NOTE})
                     continue
                 # A very long reply is hard to read on WhatsApp ("tell me everything" got 1,400-1,600
                 # characters in 4 of 8 real-model runs, 2026-12-01). Ask once for a shorter one; if it
