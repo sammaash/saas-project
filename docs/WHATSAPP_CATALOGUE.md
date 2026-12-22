@@ -24,6 +24,8 @@ Catalogue > **WhatsApp catalogue** (owners only).
    4. Press **Check again**.
 3. Choose the catalogue and press **Link this catalogue**. Linking changes nothing in WhatsApp, and nothing is sent to Meta until you press **Sync now** for the first time.
 4. Press **Sync now**.
+
+If you later link a *different* catalogue, Samma treats it as a new link: product-card sending is switched off, every item is marked to be sent again, and background sync stays idle until you press **Sync now** (then turn sending back on). Linking the same catalogue again keeps its state.
 5. Turn on **product cards for customers** when you are happy with the result. Until then customers
    get the same text lists as before.
 6. **Show catalogue in WhatsApp** (the cart and catalogue button on your number) is changed only when

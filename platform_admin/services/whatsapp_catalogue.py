@@ -185,6 +185,16 @@ def overview(settings: Settings, tenant_id: str, channel: Mapping[str, Any]) -> 
     return result
 
 
+def _reset_items(cursor: Any, channel_id: str) -> None:
+    """Mark every pushed item pending again so the next sync re-sends it (app_backend has no DELETE
+    on the items table). Tombstones for deleted variants ('gone') are kept: they were never in
+    the new catalogue and must not be sent to it."""
+    cursor.execute("update public.whatsapp_catalogue_items set sync_status = 'pending', content_hash = null, "
+                   "last_error = null, last_synced_at = null "
+                   "where tenant_id = app.current_tenant_id() and channel_id = %s "
+                   "and content_hash is distinct from 'gone'", (channel_id,))
+
+
 def link_catalogue(settings: Settings, tenant_id: str, channel: Mapping[str, Any],
                    catalog_id: str, actor_user_id: str | None = None) -> dict[str, Any]:
     """Store the chosen catalogue id. It must be one Meta lists for this WABA (checked fresh).
@@ -201,11 +211,26 @@ def link_catalogue(settings: Settings, tenant_id: str, channel: Mapping[str, Any
         raise ServiceError("That catalogue is not connected to this WhatsApp account.", 409)
     try:
         with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+            cursor.execute("select catalog_id from public.whatsapp_catalogue_links "
+                           "where tenant_id = app.current_tenant_id() and channel_id = %s for update",
+                           (str(channel["id"]),))
+            existing = cursor.fetchone()
+            if existing is not None and str(existing[0]) == catalog_id:
+                # Same catalogue chosen again: keep its sync state, just ask for a fresh sync.
+                cursor.execute(
+                    "update public.whatsapp_catalogue_links set sync_status = 'pending', last_error = null, "
+                    "dirty_at = now() where tenant_id = app.current_tenant_id() and channel_id = %s "
+                    "returning *", (str(channel["id"]),))
+                return _row(cursor, cursor.fetchone())
+            # A different (or first) catalogue is a NEW link: nothing was ever pushed to it. Sending
+            # stays off and the background worker stays idle until the owner presses Sync now.
+            _reset_items(cursor, str(channel["id"]))
             cursor.execute(
                 "insert into public.whatsapp_catalogue_links (tenant_id, channel_id, catalog_id, "
                 "sync_status, dirty_at) values (app.current_tenant_id(), %s, %s, 'pending', now()) "
                 "on conflict (tenant_id, channel_id) do update set catalog_id = excluded.catalog_id, "
-                "sync_status = 'pending', last_error = null, dirty_at = now() returning *", (str(channel["id"]), catalog_id))
+                "send_enabled = false, last_synced_at = null, sync_status = 'pending', last_error = null, "
+                "dirty_at = now() returning *", (str(channel["id"]), catalog_id))
             return _row(cursor, cursor.fetchone())
     except Exception as error:  # noqa: BLE001
         if _missing_table(error):
@@ -217,8 +242,7 @@ def unlink_catalogue(settings: Settings, tenant_id: str, channel_id: str) -> Non
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
         cursor.execute("delete from public.whatsapp_catalogue_links "
                        "where tenant_id = app.current_tenant_id() and channel_id = %s", (str(channel_id),))
-        cursor.execute("delete from public.whatsapp_catalogue_items "
-                       "where tenant_id = app.current_tenant_id() and channel_id = %s", (str(channel_id),))
+        _reset_items(cursor, str(channel_id))
 
 
 def set_send_enabled(settings: Settings, tenant_id: str, channel_id: str, enabled: bool) -> bool:

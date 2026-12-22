@@ -691,6 +691,29 @@ class CatalogueDatabaseTests(SaasDatabaseTestCase):
         self.assertEqual(self.fake.urls("whatsapp_commerce_settings")[-1][0], "POST")
         self.assertTrue(self.fake.commerce["is_catalog_visible"])
 
+    def test_relinking_a_different_catalogue_resets_send_and_sync_state(self):
+        other = "5558888888888"
+        self.fake.catalogs = [{"id": CATALOG, "name": "Shop"}, {"id": other, "name": "Other"}]
+        self.link()
+        self.sync()
+        wc.set_send_enabled(self.settings, TENANT_TWO_ID, self.channel["id"], True)
+        self.assertIsNotNone(wc.sending_link(self.settings, TENANT_TWO_ID, self.channel["id"]))
+        # Choosing the same catalogue again keeps its state.
+        self.link()
+        self.assertTrue(wc.get_link(self.settings, TENANT_TWO_ID, self.channel["id"])["send_enabled"])
+        link = wc.link_catalogue(self.settings, TENANT_TWO_ID, self.channel, other)
+        self.assertEqual(link["catalog_id"], other)
+        self.assertFalse(link["send_enabled"])
+        self.assertIsNone(link["last_synced_at"])
+        self.assertIsNone(wc.sending_link(self.settings, TENANT_TWO_ID, self.channel["id"]))
+        # Background sync waits for the explicit first Sync now.
+        self.fake.batches.clear()
+        self.assertEqual(wc.run_due_sync(self.settings, TENANT_TWO_ID, now=1.0, sleep=lambda s: None), 0)
+        self.assertEqual(self.fake.batches, [])
+        # A normal (non-forced) sync re-sends everything: the new catalogue is empty.
+        self.sync()
+        self.assertEqual(self.pushed_ids(), [wc.retailer_id(self.v1)])
+
     def test_send_toggle(self):
         self.link()
         self.assertTrue(wc.set_send_enabled(self.settings, TENANT_TWO_ID, self.channel["id"], True))
