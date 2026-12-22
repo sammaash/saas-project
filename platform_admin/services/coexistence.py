@@ -14,8 +14,9 @@ to ``messages`` as usual, plus these; ``messages`` is handled by the normal webh
 * ``smb_app_state_sync`` (``value.state_sync``): the phone's contacts. Acknowledged and ignored;
   only a count is logged.
 * ``account_update`` (T1043): ``PARTNER_REMOVED`` / ``ACCOUNT_OFFBOARDED`` mark the channel
-  disconnected (nothing is sent on it, the reason is recorded and shown); ``ACCOUNT_RECONNECTED``
-  clears that. Any other event is acknowledged and only its name is logged.
+  disconnected (nothing is sent on it, the reason is recorded and shown); ``ACCOUNT_RECONNECTED``,
+  ``PARTNER_ADDED`` and ``PARTNER_APP_INSTALLED`` (T1079: what Meta sends when the owner reconnects through
+  Embedded Signup) clear that. Any other event is acknowledged and only its name is logged.
 
 History and contact sync only start after two once-only calls, ``POST /<phone_number_id>/smb_app_data``
 with ``sync_type`` ``smb_app_state_sync`` and then ``history`` (see :func:`request_syncs`).
@@ -67,6 +68,9 @@ FIELDS = (ECHO_FIELD, HISTORY_FIELD, STATE_SYNC_FIELD, ACCOUNT_FIELD)
 #: account_update events that end the link / restore it. Everything else is acknowledged only.
 DISCONNECT_EVENTS = ("PARTNER_REMOVED", "ACCOUNT_OFFBOARDED")
 RECONNECT_EVENT = "ACCOUNT_RECONNECTED"
+#: Meta sends PARTNER_ADDED / PARTNER_APP_INSTALLED (not ACCOUNT_RECONNECTED) when the owner
+#: reconnects through Embedded Signup after a disconnect: our app is installed on the account again.
+RECONNECT_EVENTS = (RECONNECT_EVENT, "PARTNER_ADDED", "PARTNER_APP_INSTALLED")
 #: Meta's documented ``disconnection_info.reason`` values (anything else is stored as OTHER).
 DISCONNECT_REASONS = {
     "ACCOUNT_DISCONNECTED": "You disconnected the number in the WhatsApp Business app.",
@@ -325,7 +329,8 @@ def parse_account_updates(payload: Any) -> list[dict[str, Any]]:
                 reason = None
             initiated = disconnection.get("initiated_by")
             out.append({"waba_id": waba, "event": event, "reason": reason,
-                        "initiated_by": initiated if initiated in INITIATED_BY else None})
+                        "initiated_by": initiated if initiated in INITIATED_BY else None,
+                        "at": _when(entry.get("time"))})
     return out
 
 
@@ -425,7 +430,7 @@ def handle_account_update(settings: Settings, update: dict[str, Any]) -> bool:
     was acknowledged on purpose (an event we do not act on, an account that is not a coexistence
     account of any tenant). Only the event name is logged."""
     event = update["event"]
-    if event not in DISCONNECT_EVENTS and event != RECONNECT_EVENT:
+    if event not in DISCONNECT_EVENTS and event not in RECONNECT_EVENTS:
         logger.info("WhatsApp account_update acknowledged event=%s", event)
         return False
     if update["waba_id"] is None:
@@ -443,37 +448,63 @@ def set_connection_state(settings: Settings, tenant_id: str, channel_id: str,
     """Mark a channel disconnected (reason kept, sends stop) or reconnected (state cleared)."""
     event = update["event"]
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        if event not in DISCONNECT_EVENTS:
+            clear_disconnected(cursor, channel_id, event, update.get("at"))
+            return
         _ensure_import_row(cursor, channel_id)
         cursor.execute(
             "select disconnected_at is not null from public.whatsapp_history_imports "
             "where channel_id = %s and tenant_id = app.current_tenant_id() for update",
             (channel_id,))
         was_disconnected = bool(cursor.fetchone()[0])
-        if event in DISCONNECT_EVENTS:
-            cursor.execute(
-                "update public.whatsapp_history_imports set "
-                "disconnected_at = coalesce(disconnected_at, now()), disconnect_event = %s, "
-                "disconnect_reason = coalesce(%s, disconnect_reason), "
-                "disconnect_initiated_by = coalesce(%s, disconnect_initiated_by), "
-                "updated_at = now() where channel_id = %s and tenant_id = app.current_tenant_id()",
-                (event, update["reason"], update["initiated_by"], channel_id))
-            action = None if was_disconnected else "whatsapp_coexistence.disconnected"
-        else:
-            cursor.execute(
-                "update public.whatsapp_history_imports set disconnected_at = null, "
-                "disconnect_event = null, disconnect_reason = null, disconnect_initiated_by = null, "
-                "updated_at = now() where channel_id = %s and tenant_id = app.current_tenant_id()",
-                (channel_id,))
-            action = "whatsapp_coexistence.reconnected" if was_disconnected else None
-        if action:
-            from psycopg.types.json import Jsonb  # noqa: PLC0415
+        cursor.execute(
+            "update public.whatsapp_history_imports set "
+            "disconnected_at = coalesce(disconnected_at, now()), disconnect_event = %s, "
+            "disconnect_reason = coalesce(%s, disconnect_reason), "
+            "disconnect_initiated_by = coalesce(%s, disconnect_initiated_by), "
+            "updated_at = now() where channel_id = %s and tenant_id = app.current_tenant_id()",
+            (event, update["reason"], update["initiated_by"], channel_id))
+        if not was_disconnected:
+            _audit_connection(cursor, channel_id, "whatsapp_coexistence.disconnected", event,
+                              update["reason"], update["initiated_by"])
 
-            cursor.execute(
-                "insert into public.audit_log (tenant_id, actor_user_id, actor_type, action, "
-                "entity_type, entity_id, metadata) values (app.current_tenant_id(), null, "
-                "'system', %s, 'whatsapp_channel', %s, %s)",
-                (action, channel_id, Jsonb({"event": event, "reason": update["reason"],
-                                            "initiated_by": update["initiated_by"]})))
+
+def _audit_connection(cursor: Any, channel_id: str, action: str, event: str,
+                      reason: str | None, initiated_by: str | None) -> None:
+    from psycopg.types.json import Jsonb  # noqa: PLC0415
+
+    cursor.execute(
+        "insert into public.audit_log (tenant_id, actor_user_id, actor_type, action, "
+        "entity_type, entity_id, metadata) values (app.current_tenant_id(), null, "
+        "'system', %s, 'whatsapp_channel', %s, %s)",
+        (action, channel_id, Jsonb({"event": event, "reason": reason,
+                                    "initiated_by": initiated_by})))
+
+
+def clear_disconnected(cursor: Any, channel_id: str, event: str,
+                       at: datetime | None = None) -> bool:
+    """Clear a channel's disconnected mark inside the caller's tenant transaction and write one
+    ``whatsapp_coexistence.reconnected`` audit row. True only when the state really changed: a
+    channel that was not disconnected (or has no import record) is left alone and gets no audit row.
+    ``at`` is Meta's event time when known: a reconnect older than the stored disconnect was
+    delivered out of order and is not applied. No timestamp means it is applied."""
+    cursor.execute(
+        "select disconnected_at from public.whatsapp_history_imports "
+        "where channel_id = %s and tenant_id = app.current_tenant_id() for update", (channel_id,))
+    row = cursor.fetchone()
+    if row is None or row[0] is None:
+        return False
+    if at is not None and at < row[0]:
+        logger.info("WhatsApp coexistence reconnect ignored as older than the disconnect event=%s",
+                    event)
+        return False
+    cursor.execute(
+        "update public.whatsapp_history_imports set disconnected_at = null, "
+        "disconnect_event = null, disconnect_reason = null, disconnect_initiated_by = null, "
+        "updated_at = now() where channel_id = %s and tenant_id = app.current_tenant_id()",
+        (channel_id,))
+    _audit_connection(cursor, channel_id, "whatsapp_coexistence.reconnected", event, None, None)
+    return True
 
 
 def is_disconnected(settings: Settings, tenant_id: str, phone_number_id: str) -> bool:

@@ -405,6 +405,7 @@ def _complete_claimed(settings: Settings, tenant_id: str, user_id: str,
             channel_id = str(cursor.fetchone()[0])
             if session["coexistence"]:
                 coexistence_service_pending(cursor, channel_id)
+                coexistence_clear_disconnected(cursor, channel_id)
             sealed = credential_vault.encrypt(token, channel_id=channel_id, kind="business_token")
             cursor.execute(
                 "select app.signup_store_credential(%s, 'business_token', %s, %s, %s, %s, %s, %s)",
@@ -467,6 +468,21 @@ def coexistence_service_pending(cursor: Any, channel_id: str) -> None:
         cursor.execute("release savepoint history_import_row")
     except Exception:  # noqa: BLE001
         cursor.execute("rollback to savepoint history_import_row")
+
+
+def coexistence_clear_disconnected(cursor: Any, channel_id: str) -> None:
+    """A completed Business-app signup means the number is connected again: clear a leftover
+    disconnected mark (and write one audit row) in the signup transaction, so a client who
+    reconnects is never left silently blocked. Behind a savepoint, so a database without
+    migration 0070 is unaffected; a no-op while WHATSAPP_COEXISTENCE_ENABLED is off."""
+    if not coexistence.enabled():
+        return
+    cursor.execute("savepoint coexistence_reconnect")
+    try:
+        coexistence.clear_disconnected(cursor, channel_id, "EMBEDDED_SIGNUP_COMPLETED")
+        cursor.execute("release savepoint coexistence_reconnect")
+    except Exception:  # noqa: BLE001
+        cursor.execute("rollback to savepoint coexistence_reconnect")
 
 
 def _e164(value: Any) -> str | None:
