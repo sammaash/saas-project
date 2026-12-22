@@ -1248,6 +1248,200 @@ def send_list(
     )
 
 
+# ---------------------------------------------------------------------------------------------
+# Catalogue messages and cart orders (T1055). Shapes per Meta's WhatsApp Cloud API "Sell products
+# and services" guides (interactive types ``product``, ``product_list``, ``catalog_message``; the
+# inbound ``order`` message). Checked against developers.facebook.com on 22 Dec 2026: the
+# ``catalog_message`` and ``product_list`` messages (text header required, up to 30 products in
+# total) and the order webhook (messages[].type == "order", order.product_items with
+# product_retailer_id, quantity, item_price, currency). NOT yet confirmed: the single ``product``
+# interactive message page, and the 10-section / 24-character section-title limits (kept
+# cautiously). A send failure falls back to today's text messages. Nothing here is sent unless the
+# tenant has linked a catalogue and turned sending on.
+# ---------------------------------------------------------------------------------------------
+MPM_MAX_ITEMS = 30
+MPM_MAX_SECTIONS = 10
+CATALOG_ID_RE = re.compile(r"^[0-9]{1,32}$")
+RETAILER_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,100}$")
+ORDER_MAX_LINES = 60
+
+
+def _commerce_payload(recipient: str, interactive: dict[str, Any],
+                      reply_to_row_id: str | None) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "messaging_product": "whatsapp", "to": recipient, "type": "interactive",
+        "interactive": interactive,
+    }
+    if reply_to_row_id:
+        payload["biz_opaque_callback_data"] = reply_to_row_id
+    return payload
+
+
+def _require_retailer(value: Any) -> str:
+    text = str(value or "")
+    if not RETAILER_ID_RE.fullmatch(text):
+        raise ValueError("A retailer id is not valid.")
+    return text
+
+
+def build_single_product_payload(*, recipient: str, catalog_id: str, retailer_id: str,
+                                 body: str | None = None, footer: str | None = None,
+                                 reply_to_row_id: str | None = None) -> dict[str, Any]:
+    """Single-product message (interactive ``product``)."""
+    if not CATALOG_ID_RE.fullmatch(str(catalog_id or "")):
+        raise ValueError("The catalogue id is not valid.")
+    interactive: dict[str, Any] = {
+        "type": "product",
+        "action": {"catalog_id": catalog_id, "product_retailer_id": _require_retailer(retailer_id)},
+    }
+    if body and body.strip():
+        interactive["body"] = {"text": body.strip()[:1024]}
+    if footer and footer.strip():
+        interactive["footer"] = {"text": footer.strip()[:60]}
+    return _commerce_payload(recipient, interactive, reply_to_row_id)
+
+
+def build_multi_product_payload(*, recipient: str, catalog_id: str, header: str, body: str,
+                                sections: list[dict[str, Any]], footer: str | None = None,
+                                reply_to_row_id: str | None = None) -> dict[str, Any]:
+    """Multi-product message (interactive ``product_list``): at most 30 items over at most 10
+    sections; a header, a body and a title on every section are required by Meta."""
+    if not CATALOG_ID_RE.fullmatch(str(catalog_id or "")):
+        raise ValueError("The catalogue id is not valid.")
+    if not (header or "").strip() or not (body or "").strip():
+        raise ValueError("A multi-product message needs a header and a body.")
+    if not sections or len(sections) > MPM_MAX_SECTIONS:
+        raise ValueError("A multi-product message takes between 1 and 10 sections.")
+    cleaned: list[dict[str, Any]] = []
+    total = 0
+    for section in sections:
+        title = str(section.get("title") or "").strip()
+        ids = [_require_retailer(i) for i in section.get("retailer_ids") or []]
+        if not title:
+            raise ValueError("Every section needs a title.")
+        if not ids:
+            continue
+        total += len(ids)
+        cleaned.append({"title": title[:24],
+                        "product_items": [{"product_retailer_id": i} for i in ids]})
+    if not cleaned or total > MPM_MAX_ITEMS:
+        raise ValueError("A multi-product message takes between 1 and 30 products.")
+    interactive: dict[str, Any] = {
+        "type": "product_list",
+        "header": {"type": "text", "text": header.strip()[:60]},
+        "body": {"text": body.strip()[:1024]},
+        "action": {"catalog_id": catalog_id, "sections": cleaned},
+    }
+    if footer and footer.strip():
+        interactive["footer"] = {"text": footer.strip()[:60]}
+    return _commerce_payload(recipient, interactive, reply_to_row_id)
+
+
+def build_catalog_message_payload(*, recipient: str, body: str,
+                                  thumbnail_retailer_id: str | None = None,
+                                  footer: str | None = None,
+                                  reply_to_row_id: str | None = None) -> dict[str, Any]:
+    """Catalogue message (interactive ``catalog_message``): opens the whole catalogue."""
+    if not (body or "").strip():
+        raise ValueError("A catalogue message needs a body.")
+    action: dict[str, Any] = {"name": "catalog_message"}
+    if thumbnail_retailer_id:
+        action["parameters"] = {"thumbnail_product_retailer_id": _require_retailer(thumbnail_retailer_id)}
+    interactive: dict[str, Any] = {"type": "catalog_message", "body": {"text": body.strip()[:1024]},
+                                   "action": action}
+    if footer and footer.strip():
+        interactive["footer"] = {"text": footer.strip()[:60]}
+    return _commerce_payload(recipient, interactive, reply_to_row_id)
+
+
+def _send_commerce(settings: Settings, *, phone_number_id: str, tenant_id: str,
+                   credentials_ref: str | None, payload: dict[str, Any]) -> str:
+    return _post_message(settings, phone_number_id=phone_number_id, tenant_id=tenant_id,
+                         credentials_ref=credentials_ref, payload=payload)
+
+
+def send_single_product(settings: Settings, *, phone_number_id: str, tenant_id: str,
+                        credentials_ref: str | None, **fields: Any) -> str:
+    return _send_commerce(settings, phone_number_id=phone_number_id, tenant_id=tenant_id,
+                          credentials_ref=credentials_ref,
+                          payload=build_single_product_payload(**fields))
+
+
+def send_multi_product(settings: Settings, *, phone_number_id: str, tenant_id: str,
+                       credentials_ref: str | None, **fields: Any) -> str:
+    return _send_commerce(settings, phone_number_id=phone_number_id, tenant_id=tenant_id,
+                          credentials_ref=credentials_ref,
+                          payload=build_multi_product_payload(**fields))
+
+
+def send_catalog_message(settings: Settings, *, phone_number_id: str, tenant_id: str,
+                         credentials_ref: str | None, **fields: Any) -> str:
+    return _send_commerce(settings, phone_number_id=phone_number_id, tenant_id=tenant_id,
+                          credentials_ref=credentials_ref,
+                          payload=build_catalog_message_payload(**fields))
+
+
+def parse_order_events(payload: Any) -> list[dict[str, Any]]:
+    """Every WhatsApp cart order (``messages[].type == "order"``) in a webhook, in order. Never raises.
+
+    Each event: phone_number_id, message_id, customer_key, catalog_id, note and ``items`` (retailer
+    id + quantity only). The cart's own prices are deliberately dropped: Samma recomputes every price
+    from its catalogue and never trusts what the cart says.
+    """
+    events: list[dict[str, Any]] = []
+    if not isinstance(payload, dict) or payload.get("object") != "whatsapp_business_account":
+        return events
+    for entry in payload.get("entry") or []:
+        for change in (entry.get("changes") or []) if isinstance(entry, dict) else []:
+            value = change.get("value") if isinstance(change, dict) else None
+            if not isinstance(value, dict):
+                continue
+            metadata = value.get("metadata")
+            messages = value.get("messages")
+            if not isinstance(metadata, dict) or not isinstance(messages, list):
+                continue
+            phone_number_id = metadata.get("phone_number_id")
+            if not isinstance(phone_number_id, str) or not PHONE_ID_RE.fullmatch(phone_number_id):
+                continue
+            for message in messages:
+                if not isinstance(message, dict) or message.get("type") != "order":
+                    continue
+                message_id = message.get("id")
+                sender = _sender_key(message)
+                order = message.get("order")
+                if not (isinstance(message_id, str) and MESSAGE_ID_RE.fullmatch(message_id)
+                        and sender is not None and isinstance(order, dict)):
+                    continue
+                catalog_id = str(order.get("catalog_id") or "")
+                if not CATALOG_ID_RE.fullmatch(catalog_id):
+                    continue
+                items: list[dict[str, Any]] = []
+                for raw in order.get("product_items") or []:
+                    if not isinstance(raw, dict):
+                        continue
+                    retailer = raw.get("product_retailer_id")
+                    try:
+                        quantity = int(raw.get("quantity"))
+                    except (TypeError, ValueError):
+                        quantity = 0
+                    items.append({
+                        "retailer_id": retailer if isinstance(retailer, str) else "",
+                        "quantity": quantity,
+                    })
+                note = order.get("text")
+                # ``from`` / ``wa_id`` may be omitted by Meta: the key above is BSUID aware, and the
+                # verified phone <-> BSUID pair is read exactly as for ordinary messages.
+                link = _link_evidence(message, value.get("contacts"))
+                events.append({
+                    "phone_number_id": phone_number_id, "message_id": message_id,
+                    "customer_key": sender, "catalog_id": catalog_id,
+                    "note": note[:500] if isinstance(note, str) else "",
+                    "items": items[:ORDER_MAX_LINES],
+                    "profile_name": _profile_name(value.get("contacts"), sender),
+                    **({"link": link} if link else {}),
+                })
+    return events
+
 def send_flow(
     settings: Settings,
     *,

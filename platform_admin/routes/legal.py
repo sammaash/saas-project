@@ -41,3 +41,21 @@ def terms():
 @legal_bp.get("/data-deletion")
 def data_deletion():
     return _render("legal/data_deletion.html", "Data deletion")
+
+
+@legal_bp.get("/b/<slug>")
+def business_page(slug: str):
+    """Public landing page behind a business's WhatsApp catalogue item links (T1076).
+
+    The catalogue sync uses ``/b/<slug>`` as the item link for products that have none of their own.
+    It reads no tenant data (so it cannot reveal whether a business exists) and shows no phone number:
+    it only tells the visitor to continue in WhatsApp. Slug shape is checked like tenants_slug_check.
+    """
+    import re  # noqa: PLC0415
+
+    from flask import abort  # noqa: PLC0415
+
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{2,39}", slug):
+        abort(404)
+    response = render_template("legal/business_page.html", title="Shop on WhatsApp")
+    return response, 200, {"X-Robots-Tag": "noindex"}

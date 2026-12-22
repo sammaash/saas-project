@@ -18,11 +18,10 @@ try:
 except ImportError:
     from saas_test_support import SaasDatabaseTestCase  # type: ignore[no-redef]
 
-#: Numbers deliberately left unused: 0075 is reserved for the in-flight WhatsApp catalogue task (T1055);
-#: 0074 is the product image / carousel migration and 0076 is this out-of-stock flow. A reserved number
-#: may be present or absent (its migration may land on the base branch at any time); any other gap or
-#: reuse fails the guard.
-RESERVED_UNUSED: frozenset[int] = frozenset({75})  # numbers reserved by in-flight tasks
+#: Numbers deliberately left unused: none below the newest migration (0074 is the product image /
+#: carousel migration, 0075 is T1055's WhatsApp catalogue sync, 0076 is the out-of-stock flow).
+#: Any gap or reuse fails the guard.
+RESERVED_UNUSED: frozenset[int] = frozenset()  # numbers reserved by in-flight tasks
 
 NAME = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql$")
 SIBLING_DIRS = (MIGRATIONS_DIR.parent / "local", MIGRATIONS_DIR.parent / "seeds")

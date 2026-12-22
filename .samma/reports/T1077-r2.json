@@ -1,0 +1,20 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1077",
+  "revision": 2,
+  "status": "completed",
+  "summary": "Fixed the one review finding without any schema change (migration 0075 untouched, no 0077, RESERVED_UNUSED still empty).\n\nThe content_hash column (free text) now holds a parseable send state: '<head>' or '<head>|<catalogue id>,<catalogue id>'. The head is the live content digest, 'unlinked' or 'gone'; the id list is every catalogue that may still hold the item as a real item. Old values (bare digest, 'unlinked:<id>', 'gone') are still read correctly.\n\nUnlink and relink keep that set instead of overwriting it, and a live sync adds the current catalogue to it. A deleted variant gets one out-of-stock tombstone only when the currently linked catalogue is in its set; sending it removes that catalogue from the set, so it is never sent twice, with or without force. Catalogues that still hold a live copy stay in the set, so sync A, relink B and sync, relink A, delete, forced sync sends exactly one tombstone to A, and linking B later sends B its one tombstone. Product-card eligibility ignores 'unlinked' and 'gone' states.",
+  "changes": ["platform_admin/services/whatsapp_catalogue.py", "tests/test_whatsapp_catalogue_t1055.py"],
+  "tests": [
+    {"command": "python -m unittest discover -s tests -p test_whatsapp_catalogue_t1055.py (local Postgres 16, migrations and seed applied)", "passed": true, "summary": "82 tests OK", "output_tail": "Ran 82 tests in 7.793s\nOK"},
+    {"command": "python -m unittest discover -s tests -p \"test_*catalogue*.py\"", "passed": true, "summary": "137 tests OK", "output_tail": "Ran 137 tests in 39.324s\nOK"},
+    {"command": "python -m unittest discover -s tests -p test_t1054_catalogue_image.py", "passed": true, "summary": "8 tests OK", "output_tail": "Ran 8 tests in 3.774s\nOK"},
+    {"command": "python -m unittest discover -s tests -p test_migration_numbering.py", "passed": true, "summary": "5 tests OK", "output_tail": "Ran 5 tests in 0.126s\nOK"}
+  ],
+  "findings_addressed": [
+    {"title": "Prior catalogue send state is lost after syncing to another catalogue", "action": "fixed", "reason": "Send state is now tracked per catalogue inside content_hash (digest or marker plus the set of catalogues that may hold the item). New regression test covers A sync, relink B and sync, relink A, delete variant, forced sync: exactly one tombstone to A, none on a later forced sync, and one to B when B is relinked."},
+    {"title": "Independent review did not pass", "action": "fixed", "reason": "The single major finding is fixed; tests run and reported."}
+  ],
+  "blocked_reason": "",
+  "notes": "No schema or migration change. Existing rows in the old formats are parsed correctly. The full test suite was not run, only the catalogue, T1054 image and migration numbering modules."
+}

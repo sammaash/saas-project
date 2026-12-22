@@ -251,6 +251,79 @@ def find_templates(version: str, token: str, waba_id: str, name: str) -> list[di
     return [row for row in data if isinstance(row, dict)] if isinstance(data, list) else []
 
 
+# --------------------------------------------------------------------------- catalogue (T1055)
+# Checked against developers.facebook.com by the owner's side on 22 Dec 2026 and confirmed as coded:
+# POST /<CATALOG_ID>/items_batch (item_type PRODUCT_ITEM, requests [{method, data}], at most 5,000
+# per request, Meta recommends under 3,000; UPDATE upserts; an empty "handles" array means nothing
+# was ingested), GET /<CATALOG_ID>/check_batch_request_status (handle, load_ids_of_invalid_requests),
+# and GET / POST /<PHONE_NUMBER_ID>/whatsapp_commerce_settings (is_cart_enabled, is_catalog_visible).
+# NOT yet confirmed from Meta's docs (kept cautious, failures give the owner an honest message):
+# GET /<WABA_ID>/product_catalogs and the ``catalog_management`` permission it needs. All calls use
+# the tenant's own channel token.
+CATALOGUE_BATCH_MAX = 5000  # Meta accepts up to 5,000 items per items_batch request.
+
+
+def waba_product_catalogs(version: str, token: str, waba_id: str) -> list[dict[str, Any]]:
+    """GET /<WABA_ID>/product_catalogs (read only): catalogues connected to the account."""
+    result = transport("GET", _url(version, f"{require_id(waba_id, 'Account')}/product_catalogs", {
+        "fields": "id,name",
+    }), token=token)
+    data = result.get("data")
+    return [row for row in data if isinstance(row, dict)] if isinstance(data, list) else []
+
+
+def commerce_settings(version: str, token: str, phone_number_id: str) -> dict[str, Any]:
+    """GET /<PHONE_NUMBER_ID>/whatsapp_commerce_settings (read only): cart and catalogue visibility."""
+    result = transport("GET", _url(
+        version, f"{require_id(phone_number_id, 'Phone number')}/whatsapp_commerce_settings"),
+        token=token)
+    data = result.get("data")
+    if isinstance(data, list) and data and isinstance(data[0], dict):
+        return data[0]
+    return result if isinstance(result, dict) else {}
+
+
+def set_commerce_settings(version: str, token: str, phone_number_id: str, *,
+                          cart_enabled: bool, catalog_visible: bool) -> None:
+    """POST /<PHONE_NUMBER_ID>/whatsapp_commerce_settings with is_cart_enabled / is_catalog_visible.
+    Only ever called from an explicit owner click."""
+    result = transport("POST", _url(
+        version, f"{require_id(phone_number_id, 'Phone number')}/whatsapp_commerce_settings", {
+            "is_cart_enabled": "true" if cart_enabled else "false",
+            "is_catalog_visible": "true" if catalog_visible else "false",
+        }), token=token)
+    if result.get("success") is False:
+        raise MetaGraphError("Meta did not confirm the catalogue visibility change.", 502)
+
+
+def items_batch(version: str, token: str, catalog_id: str,
+                requests: list[dict[str, Any]]) -> list[str]:
+    """POST /<CATALOG_ID>/items_batch (Catalog Batch API). Returns Meta's batch handles.
+
+    Meta returns an empty ``handles`` array when nothing was ingested (checked 22 Dec 2026); that is
+    returned as an empty list so the caller can tell the owner that no items were accepted."""
+    if not requests or len(requests) > CATALOGUE_BATCH_MAX:
+        raise ServiceError("A catalogue batch must hold between 1 and 5,000 items.", 500)
+    result = transport("POST", _url(version, f"{require_id(catalog_id, 'Catalogue')}/items_batch"),
+                       token=token, json_body={"item_type": "PRODUCT_ITEM", "requests": requests})
+    handles = result.get("handles")
+    if isinstance(handles, list) and not handles:
+        return []
+    if not isinstance(handles, list) or not all(isinstance(h, str) for h in handles):
+        raise MetaGraphError("Meta did not accept the catalogue update.", 502, ambiguous=True)
+    return handles
+
+
+def check_batch_request_status(version: str, token: str, catalog_id: str,
+                               handle: str) -> dict[str, Any]:
+    """GET /<CATALOG_ID>/check_batch_request_status?handle=: per-item errors of one batch."""
+    result = transport("GET", _url(
+        version, f"{require_id(catalog_id, 'Catalogue')}/check_batch_request_status",
+        {"handle": handle[:200], "load_ids_of_invalid_requests": "true"}), token=token)
+    data = result.get("data")
+    return data[0] if isinstance(data, list) and data and isinstance(data[0], dict) else {}
+
+
 # --------------------------------------------------------------------------- media (T1054)
 BinaryTransport = Callable[..., dict[str, Any]]
 #: Meta's real upload session ids look like ``upload:<base64 text>?sig=<token>``: base64 characters

@@ -1,0 +1,45 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1073",
+  "revision": 0,
+  "status": "completed",
+  "summary": "Continued T1055 on branch claude/samma-t1073. I merged origin/claude/samma-t1055 (11292ba) into a branch cut from the base commit 6c68916. It merged cleanly because the base already contains everything else. The diff against the base is the feature only (about 19 files). Migration 0075_whatsapp_catalogue_sync.sql is unchanged, 0074 and 0076 are untouched, and RESERVED_UNUSED in tests/test_migration_numbering.py is empty.\n\nI checked the work against the original brief. Linking, sync, the multi-product message for Browse, the single-product card in the menu, cart orders with recomputed prices and idempotency, the inbox label, the worker job and the docs page were all present. The one gap I could close without a migration was the single-product message for a grounded AI answer. When the model's plain reply names exactly one product that this turn's catalogue lookup returned, and that product has one active option that is synced, and the tenant is linked with sending on, the reply is now sent as a product card with the reply text as its body. Any definite send refusal falls back to the photo or text in the same turn. An ambiguous outcome is never resent, and a staff offer keeps its button. The grounding rule is shared with the AI photo logic in ai_photos.py. I also removed the stale T1055 report files from the branch.",
+  "changes": [
+    "platform_admin/services/ai_photos.py",
+    "platform_admin/services/whatsapp_catalogue.py",
+    "platform_admin/routes/__init__.py",
+    "tests/test_whatsapp_catalogue_t1055.py",
+    "docs/WHATSAPP_CATALOGUE.md",
+    ".samma/reports/T1055-r0.json (removed)",
+    ".samma/reports/T1055-r1.json (removed)"
+  ],
+  "tests": [
+    {
+      "command": "python db/run_migrations.py --include-local --seed (throwaway local PostgreSQL 16, migrations 0001-0076)",
+      "passed": true,
+      "summary": "migrations complete",
+      "output_tail": "migrations complete"
+    },
+    {
+      "command": "python -m pytest -q -p no:cacheprovider tests/test_whatsapp_catalogue_t1055.py tests/test_migration_numbering.py tests/test_plan_tiers.py tests/test_catalogue_workspace.py tests/test_saas_catalogue.py tests/test_menu_db.py tests/test_whatsapp_menu.py tests/test_message_templates.py tests/test_t1054_catalogue_image.py tests/test_t1054_photos_templates.py tests/test_out_of_stock_t1060.py tests/test_whatsapp_quotations.py tests/test_orders.py tests/test_broadcasts.py tests/test_menu_simulator.py tests/test_first_contact_menu_t1052.py tests/test_t1051_menu_booking.py",
+      "passed": true,
+      "summary": "684 passed",
+      "output_tail": "684 passed, 254 subtests passed in 102.21s"
+    },
+    {
+      "command": "python -m pytest -q -p no:cacheprovider tests/test_migration_0075_path.py (as non-root user)",
+      "passed": true,
+      "summary": "7 passed, 14 skipped (PG17 variants)",
+      "output_tail": "7 passed, 14 skipped"
+    },
+    {
+      "command": "python -m pytest -q -p no:cacheprovider on 25 webhook-related test files (as root)",
+      "passed": true,
+      "summary": "907 passed, 98 skipped, 8 errors; the errors are all tests/test_migration_0064_path.py, whose initdb refuses to run as root, not a code failure",
+      "output_tail": "907 passed, 98 skipped, 8 errors, 268 subtests passed"
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "1. NOT VERIFIED AGAINST META: developers.facebook.com does not resolve from this session (it has to be allowed in the network settings), so the Graph endpoints and payload shapes are still from memory, as in T1055 report r0, and are flagged in code comments. Re-check them before the owner links a real account. Most uncertain: the batch API price format (wc.format_price) and the check_batch_request_status error shape.\n2. NOT DONE: carousel / MPM templates in the promotion template editor and broadcasts. whatsapp_templates.template_type has a database CHECK limiting it to standard or carousel, and migration 0075 had to stay unchanged, so this needs a new migration (0077 or later). whatsapp_catalogue.mpm_template_components already builds the send components. It is documented as a follow-up.\n3. Catalogue edits are picked up by the periodic content-hash job (about once a minute), not by a hook in each edit path. Cart handling does not send a quotation PDF.\n4. Only a throwaway local PostgreSQL was used; nothing was sent to Meta or applied to a real database. The full test suite was not run; only the related suites listed."
+}

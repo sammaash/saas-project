@@ -1,0 +1,38 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1076",
+ "revision": 0,
+ "status": "completed",
+ "summary": "Continued T1073 (branch claude/samma-t1073 at 5acdf26, already containing platform-admin-dashboard at bab0641; no newer base commit). Migration 0075 is untouched, 0074/0076 untouched, 0077 not added, RESERVED_UNUSED stays empty, and the T1073 r1 fix (background sync only after the first explicit Sync now) is kept.\n\nMeta item fixes (build_item): link is now always sent (the product's own https link, else a stable per-business page <PLATFORM_PUBLIC_URL>/b/<tenant slug>; if neither exists the item shows 'Link missing' instead of being sent invalid); brand is the tenant's own business name (never 'Samma'; 'Business name missing' error if empty); title capped at 100; description at 5,000; photo sent as image [{url}] beside image_link. The per-item hash covers the whole payload, so already-synced items are re-sent once.\n\nOrder webhook: parse_order_events now carries the verified phone<->BSUID link evidence like ordinary messages, and the cart handler switches to the customer's canonical key (_canonical_event) before pricing and replying, so a username customer without wa_id resolves to the same customer.\n\nCaveats: 'written without network access' notes replaced with a 22 Dec 2026 'checked' note; cautious notes kept only for product_catalogs, catalog_management, single product message, 10-section/24-char limits. docs/WHATSAPP_CATALOGUE.md updated, including the MPM/carousel template follow-up (0077) as out of scope.",
+ "changes": [
+  "platform_admin/services/whatsapp_catalogue.py",
+  "platform_admin/services/meta_graph.py",
+  "platform_admin/services/whatsapp.py",
+  "platform_admin/routes/__init__.py",
+  "tests/test_whatsapp_catalogue_t1055.py",
+  "docs/WHATSAPP_CATALOGUE.md"
+ ],
+ "tests": [
+  {
+   "command": "python -m pytest -q tests/test_whatsapp_catalogue_t1055.py tests/test_migration_numbering.py (disposable local Postgres 16, migrations + seed applied)",
+   "passed": true,
+   "summary": "74 passed, 11 subtests passed",
+   "output_tail": "74 passed, 11 subtests passed in 2.13s"
+  },
+  {
+   "command": "python -m pytest -q tests --ignore-glob='tests/test_migration_00*_path.py' (same disposable database, run as root)",
+   "passed": true,
+   "summary": "5284 passed, 34 skipped; the only 4 failures were tests that start their own Postgres with initdb, which refuses root (re-run as a non-root user below, all pass)",
+   "output_tail": "4 failed, 5284 passed, 34 skipped, 3054 subtests passed in 824.01s"
+  },
+  {
+   "command": "python -m pytest -q tests/test_migration_0075_path.py tests/test_migration_0076_path.py tests/test_saas_migration_runner.py (as non-root user, PG16 spawned by the tests)",
+   "passed": true,
+   "summary": "52 passed, 33 skipped (PG17/PG18 binaries and the shared test database URL not configured for that run)",
+   "output_tail": "52 passed, 33 skipped, 39 subtests passed in 4.27s"
+  }
+ ],
+ "findings_addressed": [],
+ "blocked_reason": "",
+ "notes": "Migration 0075 is byte-identical to T1073's; its path tests pass on PG16 (PG17/18 variants skipped here, CI covers them). Other migration path tests (0058 etc.) were not re-run as non-root; they failed only on initdb-as-root in the root run. The fallback item link <public URL>/b/<slug> is only an address: no page is served there yet (documented as a follow-up); the owner may want a real public business page. PLATFORM_PUBLIC_URL must be set for items without their own link to sync. Nothing was sent to Meta, no migration was applied to any real database."
+}

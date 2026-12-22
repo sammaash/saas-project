@@ -66,6 +66,7 @@ from ..services import outbound_dispatch
 from ..services import playground as playground_service
 from ..services import booking_flow as booking_flow_service
 from ..services import quotation_flow
+from ..services import whatsapp_catalogue as whatsapp_catalogue_service
 from ..services import quotations as quotation_service
 from ..services import audit_export as audit_export_service
 from ..services import tenant_config
@@ -91,12 +92,29 @@ logger = logging.getLogger("platform_admin.playground")
 
 def _send_ai_reply(settings, *, channel: dict, phone_number_id: str, tenant_id: str,
                    recipient: str, text: str, image_url: str | None = None,
-                   menu_button: bool = False, staff_button: bool = False) -> str:
+                   menu_button: bool = False, staff_button: bool = False,
+                   product_card: dict | None = None) -> str:
     """The AI's reply as text (with the T1052 Menu button when ``menu_button``), or as a picture
     with the reply as its caption when a grounded product photo applies. A picture Meta definitely refuses falls back to the same text in the
     same turn; an ambiguous outcome is raised, never resent. Logs name only the image's host."""
     common = dict(phone_number_id=phone_number_id, tenant_id=tenant_id,
                   credentials_ref=channel.get("credentials_ref"), recipient=recipient)
+    if product_card and not staff_button:
+        # T1055: a WhatsApp single-product card (the reply is its body) for a grounded product of a
+        # linked, synced catalogue. A definite refusal falls through to the photo / text below in
+        # the same turn; an ambiguous outcome is raised, never resent.
+        try:
+            return whatsapp_catalogue_service.send_catalogue_reply(
+                settings, tenant_id, {**channel, "phone_number_id": phone_number_id}, recipient,
+                kind="spm", link=product_card["link"], retailer=product_card["retailer"], body=text)
+        except whatsapp_service.WhatsAppSendError as error:
+            if error.ambiguous:
+                raise
+            logger.warning("AI product card refused; sending text tenant=%s code=%s", tenant_id,
+                           error.provider_code or error.http_status)
+        except (ServiceError, ValueError) as error:
+            logger.warning("AI product card unavailable; sending text tenant=%s error=%s",
+                           tenant_id, type(error).__name__)
     if image_url and not staff_button:  # a T1056 staff offer needs its button, so no photo
         try:
             return whatsapp_service.send_image(settings, image_url=image_url, caption=text, **common)
@@ -188,10 +206,22 @@ def _send_menu_reply(
         # Meta (or our builder) refused the picture: carry on exactly as before photos
         # existed, in the same turn (the same buttons without the image, then text).
         reply = dataclasses.replace(reply, image_url=None)
-    interactive = reply.kind in ("list", "buttons") and len(body) <= 1024
+    interactive = reply.kind in ("list", "buttons", "mpm", "spm") and len(body) <= 1024
     if interactive:
         try:
-            if reply.kind == "list":
+            if reply.kind in ("mpm", "spm"):
+                # T1055: a WhatsApp catalogue message. Any definite rejection falls through to the
+                # text reply below (the same fallback the list shape has); an ambiguous outcome
+                # is never resent.
+                commerce = reply.commerce
+                if not commerce:
+                    raise ValueError("Catalogue message without its details.")
+                wamid = whatsapp_catalogue_service.send_catalogue_reply(
+                    settings, tenant_id, {**channel, "phone_number_id": phone_number_id}, recipient,
+                    kind=reply.kind, link=commerce["link"], header=commerce.get("header", ""),
+                    body=commerce.get("body", ""), sections=commerce.get("sections"),
+                    retailer=commerce.get("retailer"), footer=reply.footer)
+            elif reply.kind == "list":
                 wamid = whatsapp_service.send_list(
                     settings,
                     phone_number_id=phone_number_id,
@@ -368,7 +398,7 @@ def _record_menu_outbound(
     """
     if not conversation_id:
         return None, "unavailable"
-    message_type = "interactive" if reply.kind in ("list", "buttons", "flow") else "text"
+    message_type = "interactive" if reply.kind in ("list", "buttons", "flow", "mpm", "spm") else "text"
     if reply_to:
         inbound_message_id = reply_to
     common = {
@@ -507,6 +537,67 @@ def _dispatch_menu_reply(
         "menu_delivery_uncertain" if outcome.kind == "unknown" else (outcome.error_code or "menu_delivery_failed"),
     )
     return jsonify(ok=True, menu=True, delivery="uncertain" if outcome.kind == "unknown" else "failed")
+
+
+CART_ORDER_FAILED_TEXT = (
+    "Sorry, we couldn't process your cart just now. Nothing was charged. Please reply STAFF and "
+    "a person from our team will help you."
+)
+
+
+def _cart_order_turn(settings, cart: dict) -> bool:
+    """One WhatsApp cart order (T1055). True when it belonged to a linked catalogue (handled now or
+    already handled), False to let the delivery be ignored as before.
+
+    Idempotent on the WhatsApp message id: the event claim stops a redelivery, and the quotation /
+    order carry the same id as their own idempotency key. Prices are recomputed from Samma's
+    catalogue in ``whatsapp_catalogue.process_cart_order``; the cart's prices are never read.
+    """
+    channel = whatsapp_service.resolve_channel(settings, cart["phone_number_id"])
+    if channel is None:
+        return False
+    tenant_id = str(channel["tenant_id"])
+    channel_id = str(channel["channel_id"])
+    if whatsapp_catalogue_service.cart_link_for(settings, tenant_id, channel_id, cart["catalog_id"]) is None:
+        return False
+    if not whatsapp_service.claim_event(settings, tenant_id, channel_id, cart["message_id"],
+                                        cart["customer_key"]):
+        return True  # a redelivery: already handled
+    customer = customer_service.get_or_create_customer(
+        settings, tenant_id, channel_id, cart["customer_key"], **_identity_args(cart))
+    # The stored message keeps the key Meta sent; the order and the reply use the customer's
+    # canonical key (the phone once known), exactly as every other webhook message does.
+    cart = _canonical_event(cart, customer)
+    conversation = customer_service.get_or_create_conversation(
+        settings, tenant_id, customer["id"], channel_id)
+    count = sum(i.get("quantity") or 0 for i in cart["items"] if isinstance(i.get("quantity"), int))
+    customer_service.save_message(
+        settings, tenant_id, channel_id, str(conversation["id"]), direction="inbound",
+        sender_type="customer", provider_message_id=cart["message_id"], message_type="interactive",
+        body_text=f"{whatsapp_catalogue_service.ORDER_NOTE_TITLE}: {count} item(s)"
+                  + (f" - {cart['note']}" if cart.get("note") else ""),
+        payload={"cart_order": {"catalog_id": cart["catalog_id"], "lines": len(cart["items"])}})
+    document = menu_service.load_document(settings, tenant_id) or {}
+    try:
+        result = whatsapp_catalogue_service.process_cart_order(
+            settings, tenant_id, message_id=cart["message_id"], customer_wa_id=cart["customer_key"],
+            customer_name=(customer or {}).get("name") or cart.get("profile_name"),
+            items=cart["items"],
+            quotations_on=saas_quotations.quotations_enabled(document.get("configuration")))
+        text = result["text"]
+    except Exception as error:  # noqa: BLE001 - the customer still gets an honest answer
+        logger.error("Cart order processing failed tenant=%s type=%s", tenant_id, type(error).__name__)
+        text = CART_ORDER_FAILED_TEXT
+    reply = menu_service._text(text)
+    outbox_row, outbox_state = _record_menu_outbound(
+        settings, tenant_id, channel_id, str(conversation["id"]), cart["message_id"], reply)
+    if outbox_state in ("already_sent", "ambiguous"):
+        return True
+    _dispatch_menu_reply(
+        settings, channel=channel, phone_number_id=cart["phone_number_id"], tenant_id=tenant_id,
+        conversation=conversation, customer_key=cart["customer_key"], menu_reply=reply,
+        outbox_row=outbox_row, inbound_message_id=cart["message_id"])
+    return True
 
 
 QUOTATION_FAILED_TEXT = (
@@ -3024,6 +3115,18 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
     reactions = whatsapp_service.parse_reaction_events(payload)
     if reactions:
         feedback_service.capture(settings, reactions)
+    # WhatsApp cart orders (T1055). Only for a tenant that linked a catalogue and only for that
+    # catalogue's carts; anything else is acknowledged and ignored exactly as before. Parsed even
+    # when the same delivery also carries an ordinary message (T1076): Meta can batch both.
+    cart_orders = whatsapp_service.parse_order_events(payload)
+    handled_orders = 0
+    for cart in cart_orders:
+        try:
+            handled_orders += 1 if _cart_order_turn(settings, cart) else 0
+        except Exception as error:  # noqa: BLE001 - never fail the whole delivery on one cart
+            logger.error("Cart order failed type=%s", type(error).__name__)
+    if handled_orders:
+        co = {**co, "orders": handled_orders}
     if event is not None and not _batched_template_opt_outs(settings, payload, event):
         # Nothing of this delivery was accepted yet: Meta redelivers it all (fail closed).
         return jsonify(ok=False, error="Temporarily unavailable."), 503
@@ -3881,6 +3984,7 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
                     type(error).__name__,
                 )
         ai_photo = None
+        ai_card = None
         if not (handover_reply or isinstance(response.quotation, dict)
                 or response.quotation_failed is True or response.quotation_pdf):
             # A product photo (opt-in): only the model's own reply, about one catalogue product
@@ -3893,6 +3997,15 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
                     grounding=getattr(response, "grounding", None))
             except Exception:  # noqa: BLE001 - text only
                 ai_photo = None
+            try:
+                ai_card = whatsapp_catalogue_service.product_card_for_ai(
+                    settings, tenant_id, channel_id,
+                    ai_photos.variant_ids_for_reply(
+                        reply_text, response.tool_results,
+                        output_blocked=getattr(response, "output_blocked", None),
+                        grounding=getattr(response, "grounding", None)))
+            except Exception:  # noqa: BLE001 - text only
+                ai_card = None
         outcome = outbound_dispatch.dispatch_reply(
             settings,
             tenant_id=tenant_id,
@@ -3903,7 +4016,7 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
             send=lambda: _send_ai_reply(
                 settings, channel=channel, phone_number_id=event["phone_number_id"],
                 tenant_id=tenant_id, recipient=customer_key, text=reply_text,
-                image_url=ai_photo, menu_button=menu_button,
+                image_url=ai_photo, product_card=ai_card, menu_button=menu_button,
                 staff_button=getattr(response, "staff_offer", False) is True and not handover_reply),
         )
         if outcome.kind == "suppressed":

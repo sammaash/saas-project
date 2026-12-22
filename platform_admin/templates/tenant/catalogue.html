@@ -2,6 +2,7 @@
 {% block title %}Catalogue{% endblock %}
 {% block content %}
 <h1>Catalogue</h1>
+{% if g.get('tenant_role') == 'owner' %}<p class="muted"><a href="{{ url_for('tenant_dashboard.whatsapp_catalogue', tenant_id=g.tenant_id) }}">WhatsApp catalogue</a>: show these products as photo cards in WhatsApp.</p>{% endif %}
 {% if stockout and stockout.schema %}
 <div class="card" id="out-of-stock">
   <h2>When something is out of stock</h2>

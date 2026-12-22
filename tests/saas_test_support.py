@@ -186,6 +186,9 @@ TENANT_SCOPED_TABLES: tuple[tuple[str, str], ...] = (
     ("whatsapp_history_imports", "tenant_id"),
     # Migration 0070: staged history chunks waiting for the background importer (same grants).
     ("whatsapp_history_chunks", "tenant_id"),
+    # Migration 0075: the Meta catalogue linked to a channel and per-variant sync results (backend only).
+    ("whatsapp_catalogue_links", "tenant_id"),
+    ("whatsapp_catalogue_items", "tenant_id"),
 )
 
 # Tables that the `authenticated` dashboard role holds no grant on at all, so a dashboard
@@ -282,6 +285,9 @@ AUTHENTICATED_INACCESSIBLE_TABLES = frozenset(
         # 0070: app_backend only.
         "whatsapp_history_imports",
         "whatsapp_history_chunks",
+        # 0075: app_backend only.
+        "whatsapp_catalogue_links",
+        "whatsapp_catalogue_items",
     }
 )
 

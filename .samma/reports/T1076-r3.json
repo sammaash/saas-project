@@ -1,0 +1,52 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1076",
+  "revision": 3,
+  "status": "completed",
+  "summary": "Fixed the review finding: linking a different Meta catalogue is now treated as a new link. link_catalogue locks the existing link row; if the catalogue id differs (or there was no link) it sets send_enabled=false, clears last_synced_at, and marks every pushed item pending with a cleared content hash, so the background worker stays idle until the owner presses Sync now and a normal sync re-sends everything to the empty catalogue. Choosing the same catalogue again keeps its state. Tombstones for deleted variants are kept so they are not sent to a new catalogue.\n\nunlink_catalogue also used to DELETE item rows, but app_backend has no DELETE grant on the items table in migration 0075 (which stays untouched), so it now resets items the same way. A regression test relinks after a successful sync with sending enabled; it fails without the fix and passes with it. The docs page gained a short note on relinking.",
+  "changes": [
+    "platform_admin/services/whatsapp_catalogue.py",
+    "tests/test_whatsapp_catalogue_t1055.py",
+    "docs/WHATSAPP_CATALOGUE.md"
+  ],
+  "tests": [
+    {
+      "command": "python -m pytest -q tests/test_whatsapp_catalogue_t1055.py tests/test_migration_numbering.py (local throwaway Postgres 16, SAAS_TEST_DATABASE_URL set)",
+      "passed": true,
+      "summary": "79 passed",
+      "output_tail": "79 passed, 11 subtests passed in 3.10s"
+    },
+    {
+      "command": "python -m pytest -q tests/test_whatsapp_catalogue_t1055.py -k relinking (fix reverted, to prove the test catches the bug)",
+      "passed": false,
+      "summary": "1 failed without the fix, as intended; passes with it",
+      "output_tail": "1 failed, 73 deselected"
+    },
+    {
+      "command": "python -m pytest -q tests (local throwaway Postgres, run as root)",
+      "passed": false,
+      "summary": "5291 passed, 4 failed, 106 errors; all in tests/test_migration_*_path.py and test_saas_migration_runner.py, which start their own Postgres and cannot run as root",
+      "output_tail": "4 failed, 5291 passed, 368 skipped, 106 errors, 3058 subtests passed in 842.50s"
+    },
+    {
+      "command": "python -m pytest -q tests/test_migration_0075_path.py tests/test_saas_migration_runner.py (as non-root user)",
+      "passed": true,
+      "summary": "50 passed, 14 skipped",
+      "output_tail": "50 passed, 14 skipped, 39 subtests passed in 4.51s"
+    }
+  ],
+  "findings_addressed": [
+    {
+      "title": "Relinking to a different Meta catalogue preserves old send and sync state",
+      "action": "fixed",
+      "reason": "A changed catalogue id resets send_enabled, last_synced_at and item hashes/status (update, since app_backend cannot delete items); regression test added."
+    },
+    {
+      "title": "Independent review did not pass",
+      "action": "fixed",
+      "reason": "Only reason was the major finding above, now fixed."
+    }
+  ],
+  "blocked_reason": "",
+  "notes": "Migration 0075 untouched; no 0077. The root-run failures are environmental (same as r2); the 0075 path and runner tests pass as non-root. Other migration path tests were not re-run non-root and are unaffected by this change. Owners relinking a different catalogue must press Sync now and re-enable product-card sending."
+}

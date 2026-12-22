@@ -1,0 +1,50 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1073",
+  "revision": 1,
+  "status": "blocked",
+  "summary": "Merged origin/platform-admin-dashboard (bab0641) into claude/samma-t1073 cleanly; the diff against the base is the catalogue feature only (migration 0075 unchanged, 0074/0076 untouched, RESERVED_UNUSED empty).\n\nFixed the worker finding: run_due_sync now only syncs linked channels whose link has last_synced_at set, i.e. after the owner's first explicit Sync now has completed. Linking alone never pushes to Meta. Docs updated to say so; test_background_job now proves a freshly linked channel is not synced until Sync now.\n\nTwo findings are NOT resolved and need the owner: (1) Meta's developer docs are unreachable from this session (developers.facebook.com is blocked by the network policy), so the endpoints, batch price format and commerce settings could not be verified or cited; the caveat comments remain. (2) Promotion MPM/carousel-catalogue templates in the template editor and broadcasts need a new migration (0077, widening the template_type check from 0074) plus editor and broadcast UI; this is a sizeable separate change and I did not attempt it without owner acceptance of the split.",
+  "changes": [
+    "platform_admin/services/whatsapp_catalogue.py",
+    "docs/WHATSAPP_CATALOGUE.md",
+    "tests/test_whatsapp_catalogue_t1055.py"
+  ],
+  "tests": [
+    {
+      "command": "python -m pytest -q tests/test_whatsapp_catalogue_t1055.py tests/test_migration_numbering.py tests/test_plan_tiers.py",
+      "passed": true,
+      "summary": "54 passed (DB-gated tests skipped; no database)",
+      "output_tail": ""
+    },
+    {
+      "command": "python -m pytest -q tests -k 'catalogue or menu or template or stock or plan_tier or migration_numbering or promotion or broadcast' --deselect tests/test_migration_0075_path.py",
+      "passed": false,
+      "summary": "515 passed, 460 skipped, 3 errors: all in tests/test_migration_0064_path.py (and 0075 path tests) because initdb cannot run as root in this sandbox; environmental, the same tests are errors without my change. Not a code failure.",
+      "output_tail": ""
+    }
+  ],
+  "findings_addressed": [
+    {
+      "title": "Background worker can sync immediately after linking, despite owner flow saying linking changes nothing until Sync now",
+      "action": "fixed",
+      "reason": "run_due_sync requires last_synced_at is not null (first explicit sync done); docs and test updated."
+    },
+    {
+      "title": "Required promotion template/editor/broadcast support is explicitly not implemented",
+      "action": "partially_fixed",
+      "reason": "Only the mpm_template_components helper exists. Full support needs migration 0077 plus editor/broadcast UI; needs owner decision to split out or commission."
+    },
+    {
+      "title": "Meta endpoints and payload shapes were not verified as required",
+      "action": "partially_fixed",
+      "reason": "No access to developers.facebook.com from this session (blocked by network policy), so nothing could be verified or cited. Allow that host and re-run, or verify manually before live linking."
+    },
+    {
+      "title": "Independent review did not pass",
+      "action": "partially_fixed",
+      "reason": "One of three major findings fixed; two need owner action as above."
+    }
+  ],
+  "blocked_reason": "Owner decision/access needed: (a) allow developers.facebook.com in the session network settings so Meta endpoints can be verified and cited; (b) decide whether promotion MPM/catalogue templates in the editor and broadcasts (migration 0077 + UI) are done in this task or split to a follow-up.",
+  "notes": "Migration 0075 is unchanged and not applied. Do not link a real account until the Meta endpoints are verified."
+}
