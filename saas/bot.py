@@ -988,7 +988,10 @@ class BotResponseEngine:
                     not booking_retry_used
                     and bookings_on
                     and not request.safe_test_mode
-                    and output_safety.announces_booking_lookup(candidate)
+                    and (
+                        output_safety.announces_booking_lookup(candidate)
+                        or output_safety.offers_booking_times(candidate)
+                    )
                     and output_safety.looks_like_booking_question(request.customer_message)
                     and not _booking_lookup_backed(
                         turn_results,

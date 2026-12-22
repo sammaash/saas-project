@@ -41,6 +41,14 @@ class DetectorTests(unittest.TestCase):
         ):
             self.assertFalse(output_safety.announces_booking_lookup(text), text)
 
+    def test_offered_times_match(self):
+        for text in ("We have 10:00 and 11:00 available.", "Slots at 9am and 2pm are free.",
+                     "There is a slot at 10.30 on Monday."):
+            self.assertTrue(output_safety.offers_booking_times(text), text)
+        for text in ("", None, "We open at 09:00 on weekdays.", "The demo call takes 30 minutes.",
+                     "A haircut is KES 800.", "Sorry, we are closed that day."):
+            self.assertFalse(output_safety.offers_booking_times(text), text)
+
     def test_availability_needed(self):
         for text in (ASK, "Are you open tomorrow?", "Any free slots?", "Can I book?"):
             self.assertTrue(output_safety.needs_availability_lookup(text), text)
@@ -93,6 +101,32 @@ class RetryTests(unittest.TestCase):
         self.assertEqual(sandbox.log, [])
         # the second announcement goes through the output gates like any reply (never a loop)
         self.assertTrue(response.text)
+
+    def test_unbacked_time_offer_retries_once_then_uses_the_lookup(self):
+        t = booking_tools.SandboxTools(TODAY)
+        sid = service_id(t)
+        offer = "We have 10:00 and 11:00 available on that day."
+        provider = Script(offer, call("list_services"),
+                          call("check_availability", service_id=sid, date_from="2026-12-14",
+                               date_to="2026-12-14"),
+                          "Monday 14 December has times available.")
+        response, sandbox = self.respond(provider, "Is there a free haircut slot on Monday 14 December?")
+        self.assertEqual(provider.requests[1].messages[-1], {"role": "user", "content": BOOKING_LOOKUP_RETRY_NOTE})
+        self.assertEqual([e["tool"] for e in sandbox.log], ["list_services", "check_availability"])
+        self.assertEqual(response.text, "Monday 14 December has times available.")
+
+    def test_time_offer_twice_is_one_retry_only(self):
+        provider = Script("We have 10:00 and 11:00 available.")
+        self.respond(provider)
+        self.assertEqual(len(provider.requests), 2)
+
+    def test_time_offer_with_bookings_disabled_or_off_topic_has_no_retry(self):
+        provider = Script("We have 10:00 and 11:00 available.")
+        self.respond(provider, enabled=False)
+        self.assertEqual(len(provider.requests), 1)
+        provider = Script("We have 10:00 and 11:00 available.")
+        self.respond(provider, "What do you think about politics?")
+        self.assertEqual(len(provider.requests), 1)
 
     def test_bookings_disabled_has_no_retry(self):
         provider = Script(ANNOUNCE)

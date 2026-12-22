@@ -259,6 +259,25 @@ def announces_booking_lookup(text: str | None) -> bool:
     return any(pattern.search(value) for pattern in _LOOKUP_ANNOUNCEMENTS)
 
 
+# A reply that states concrete appointment times as fact ("We have 10:00 and 11:00 available") is only
+# trustworthy after a check_availability result. Needs a clock time AND an availability word in the same
+# sentence, so "We open at 09:00" or "The call takes 30 minutes" never match.
+_CLOCK_TIME_RE = re.compile(r"\b\d{1,2}[:.]\d{2}\b|\b\d{1,2}\s?(?:am|pm)\b", re.I)
+_TIME_OFFER_WORD_RE = re.compile(
+    r"\b(?:available|availability|free|slots?|openings?|we\s+have|there\s+(?:is|are)|"
+    r"unapatikana|zipo|nafasi|wazi)\b",
+    re.I,
+)
+
+
+def offers_booking_times(text: str | None) -> bool:
+    """True when ``text`` offers concrete appointment times or slots as available (needs a lookup behind it)."""
+    for sentence in _SENTENCE_SPLIT_RE.split(str(text or "")):
+        if _CLOCK_TIME_RE.search(sentence) and _TIME_OFFER_WORD_RE.search(sentence):
+            return True
+    return False
+
+
 _MONTHS = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|"
            r"oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)")
 _DAYS = (r"(?:mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:rs|rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|"
