@@ -19,6 +19,7 @@ import logging
 import os
 import threading
 import time
+from datetime import datetime
 from typing import Any
 
 from psycopg.types.json import Jsonb
@@ -727,6 +728,43 @@ def is_first_inbound(
             (inbound_provider_message_id, customer_id),
         )
         return cursor.fetchone() is not None
+
+
+def last_inbound_before(
+    settings: Settings, tenant_id: str, customer_id: str, inbound_provider_message_id: str
+) -> datetime | None:
+    """T1075: when did the customer's PREVIOUS inbound message arrive (None if there is none)?
+
+    Same scoping and ordering rules as ``is_first_inbound``: tenant by RLS, the customer record
+    (aliases and merges resolve to one customer row), inbound only (outbound-only history never
+    counts), and "previous" means anything stored before the given message by
+    ``(created_at, id)``, the message itself excluded. A redelivery of the same message id
+    therefore gets the same answer. Returns the previous message's ``created_at``.
+    """
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        cursor.execute(
+            """
+            select max(m.created_at)
+            from public.messages cur
+            join public.conversations cc
+              on cc.id = cur.conversation_id and cc.tenant_id = cur.tenant_id
+            join public.messages m
+              on m.tenant_id = cur.tenant_id
+             and m.direction = 'inbound'
+             and m.id <> cur.id
+             and (m.created_at, m.id) < (cur.created_at, cur.id)
+            join public.conversations c
+              on c.id = m.conversation_id and c.tenant_id = m.tenant_id
+             and c.customer_id = cc.customer_id
+            where cur.tenant_id = app.current_tenant_id()
+              and cur.direction = 'inbound'
+              and cur.provider_message_id = %s
+              and cc.customer_id = %s
+            """,
+            (inbound_provider_message_id, customer_id),
+        )
+        row = cursor.fetchone()
+        return row[0] if row else None
 
 
 def find_outbound_reply(

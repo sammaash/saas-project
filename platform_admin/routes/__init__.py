@@ -2797,6 +2797,21 @@ def _menu_button_from_response(response) -> bool:
     return menu_service.menu_button_enabled({"configuration": bot_settings.get("configuration")})
 
 
+# T1075: a returning customer whose previous inbound message is older than this gets the
+# greeting-only main menu for a bare "hi" (inside the gap the AI answers, as before).
+RETURNING_GREETING_GAP = timedelta(hours=12)
+
+
+def _returning_gap_elapsed(previous: Any) -> bool:
+    """True when ``previous`` (a datetime) is older than RETURNING_GREETING_GAP. Anything that
+    is not a datetime (no previous message, bad data) means False: today's behaviour."""
+    if not isinstance(previous, datetime):
+        return False
+    if previous.tzinfo is None:
+        previous = previous.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) - previous > RETURNING_GREETING_GAP
+
+
 def _note_first_contact(state: dict, settings, *, tenant_id: str, channel: dict, channel_id: str,
                         event: dict, customer: dict | None, conversation: dict | None) -> None:
     """Remember in ``state`` that this inbound text is the customer's first ever (T1052).
@@ -2813,13 +2828,29 @@ def _note_first_contact(state: dict, settings, *, tenant_id: str, channel: dict,
         logger.info("First-contact lookup failed tenant=%s error=%s", tenant_id,
                     type(error).__name__)
         return
-    if first is True:
-        state["first_contact"] = {
-            "tenant_id": tenant_id, "channel": channel, "channel_id": channel_id,
-            "message_id": event["message_id"], "phone_number_id": event["phone_number_id"],
-            "customer_key": event["customer_key"], "customer": customer,
-            "conversation": conversation, "main_menu_sent": False, "handled": False,
-        }
+    returning = False
+    if first is not True:
+        # T1075: a bare greeting from a customer who has been away gets the menu too. Only
+        # greetings are looked up, so ordinary messages cost no extra query.
+        if first is not False or not menu_service.is_greeting(event["text"]):
+            return
+        try:
+            previous = customer_service.last_inbound_before(
+                settings, tenant_id, str(customer["id"]), event["message_id"])
+        except Exception as error:  # noqa: BLE001 - treated as "not returning"
+            logger.info("Returning-customer lookup failed tenant=%s error=%s", tenant_id,
+                        type(error).__name__)
+            return
+        if not _returning_gap_elapsed(previous):
+            return
+        returning = True
+    state["first_contact"] = {
+        "tenant_id": tenant_id, "channel": channel, "channel_id": channel_id,
+        "message_id": event["message_id"], "phone_number_id": event["phone_number_id"],
+        "customer_key": event["customer_key"], "customer": customer,
+        "conversation": conversation, "main_menu_sent": False, "handled": False,
+        "returning": returning,
+    }
 
 
 def _first_contact_allowed(settings, tenant_id: str, conversation: dict):
@@ -2892,8 +2923,8 @@ def _first_contact_followup(settings, state: dict, first: dict) -> None:
     sent, and the conversation is still in AI mode. The outbox row is keyed
     ``<inbound id>:first_menu`` so a retry can never send it twice.
     """
-    if first.get("main_menu_sent"):
-        return
+    if first.get("main_menu_sent") or first.get("returning"):
+        return  # T1075: a returning customer's greeting is menu-only, never a second menu
     tenant_id = first["tenant_id"]
     conversation = first["conversation"]
     existing = customer_service.find_outbound_reply(
@@ -3460,6 +3491,8 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
             customer_key=customer_key, conversation=conversation)
         if handled is not None:
             return handled
+        if first.get("returning"):
+            first["handled"] = True  # a returning greeting never gets the follow-up menu
 
     # Explicit menu commands: "menu", "order <number>", a legacy option name, or a
     # possibly configured row label. Lowercase ordinary chat stays on the AI path
@@ -4441,7 +4474,9 @@ def _perform_playground_action(
     # T1052: the simulator behaves like the WhatsApp channel. A tenant with no history here is a
     # brand-new customer (Reset conversation clears it), so with "first_contact" on a greeting
     # gets the main menu alone, and any other first message is answered and then followed by the
-    # menu. "menu_button" adds the Menu button (or the hint line on a long reply). Defaults: off.
+    # menu. T1075: the playground has no clock, so it only covers the first-contact case (a
+    # greeting after Reset conversation); the returning-after-a-gap menu is WhatsApp-only.
+    # "menu_button" adds the Menu button (or the hint line on a long reply). Defaults: off.
     document = {"configuration": (context_data.get("settings") or {}).get("configuration")}
     first_contact = (not history) and menu_service.first_contact_enabled(document)
     if first_contact and menu_service.is_greeting(customer_message):
