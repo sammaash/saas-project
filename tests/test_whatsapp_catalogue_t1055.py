@@ -680,6 +680,11 @@ class CatalogueDatabaseTests(SaasDatabaseTestCase):
         wc._last_checked.clear()
         self.assertEqual(wc.run_due_sync(self.settings, TENANT_ONE_ID, now=1.0), 0)
         self.link()
+        # Linking alone never pushes: the worker waits for the owner's first explicit "Sync now".
+        wc._last_checked.clear()
+        self.assertEqual(wc.run_due_sync(self.settings, TENANT_TWO_ID, now=1.0, sleep=lambda s: None), 0)
+        self.assertEqual(self.fake.batches if hasattr(self.fake, "batches") else [], [])
+        self.sync()  # the explicit first sync
         wc._last_checked.clear()
         self.assertEqual(wc.run_due_sync(self.settings, TENANT_TWO_ID, now=1.0, sleep=lambda s: None), 1)
         self.assertEqual(wc.run_due_sync(self.settings, TENANT_TWO_ID, now=2.0), 0)  # debounced

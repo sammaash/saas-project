@@ -487,8 +487,9 @@ def run_due_sync(settings: Settings, tenant_id: str, *, now: float | None = None
     """Worker job (one tenant): sync every linked channel at most once per debounce window.
 
     Debounce: a tenant's catalogue is looked at once per ``SYNC_DEBOUNCE_SECONDS``, so a burst of
-    edits becomes one sync; unchanged items are not pushed again (content hash). A manual
-    "Sync now" sets ``dirty_at`` so it is picked up at once. Returns the number of channels synced.
+    edits becomes one sync; unchanged items are not pushed again (content hash). A channel is only
+    background-synced after the owner's first explicit "Sync now" has completed
+    (``last_synced_at`` is set); linking alone never pushes. Returns the number of channels synced.
     """
     clock = time.monotonic() if now is None else now
     if clock - _last_checked.get(tenant_id, -1e9) < SYNC_DEBOUNCE_SECONDS:
@@ -499,7 +500,10 @@ def run_due_sync(settings: Settings, tenant_id: str, *, now: float | None = None
             cursor.execute(
                 "select c.* from public.tenant_channels c join public.whatsapp_catalogue_links l "
                 "on l.channel_id = c.id and l.tenant_id = c.tenant_id "
-                "where c.tenant_id = app.current_tenant_id() and c.status = 'active'")
+                "where c.tenant_id = app.current_tenant_id() and c.status = 'active' "
+                # Only after the owner's explicit first "Sync now" has completed: linking alone
+                # must never push products to Meta.
+                "and l.last_synced_at is not null")
             channels = [_row(cursor, r) for r in cursor.fetchall()]
     except Exception as error:  # noqa: BLE001
         if _missing_table(error):

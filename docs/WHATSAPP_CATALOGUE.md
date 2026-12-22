@@ -22,7 +22,7 @@ Catalogue > **WhatsApp catalogue** (owners only).
    3. Make sure the WhatsApp connection has the `catalogue_management` permission; if not, reconnect
       WhatsApp on the WhatsApp page and approve it.
    4. Press **Check again**.
-3. Choose the catalogue and press **Link this catalogue**. Linking changes nothing in WhatsApp.
+3. Choose the catalogue and press **Link this catalogue**. Linking changes nothing in WhatsApp, and nothing is sent to Meta until you press **Sync now** for the first time.
 4. Press **Sync now**.
 5. Turn on **product cards for customers** when you are happy with the result. Until then customers
    get the same text lists as before.
@@ -37,7 +37,7 @@ or out of stock, photo, link if the product has one, category. The **retailer id
 
 * Shown, active, available options are "in stock". Hidden, deactivated or out-of-stock options, and
   options you delete, are marked **out of stock** in Meta. Nothing is deleted there.
-* Samma checks for changes in the background about once a minute and only sends what changed. **Sync
+* After your first **Sync now** has completed, Samma checks for changes in the background about once a minute and only sends what changed. **Sync
   now** resends everything. Large catalogues are sent in batches of 500 with automatic backoff if Meta
   says to slow down.
 * Per-item problems are shown on the WhatsApp catalogue page, e.g. **Missing image**, **Price
