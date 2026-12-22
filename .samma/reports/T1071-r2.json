@@ -1,0 +1,38 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1071",
+  "revision": 2,
+  "status": "completed",
+  "summary": "Revision 2 fixes the one major review finding. The staff-alert template lookup and setup (_alert_channel and ensure_staff_alert_in_background in starter_templates.py) now read the sending channel's id from either `id` or `channel_id` through a small helper, so an alert sent on a non-primary channel whose dict only has `channel_id` (as the handover and hot lead senders pass) looks up and sets up the template on that channel, never on the primary one. The background once-per-hour key uses the same helper.\n\nAdded a regression test with a second channel and a channel dict containing only `channel_id`: setup happens on that channel, approval is found there, and the primary channel borrows nothing.\n\nEarlier revisions' work (re-alert rule, auto-resolve, 24-hour window template, failed delivery tracking, docs) is unchanged.",
+  "changes": [
+    "docs/HUMAN_HANDOVER.md",
+    "platform_admin/services/lead_alerts.py",
+    "platform_admin/services/staff_alerts.py",
+    "platform_admin/services/starter_templates.py",
+    "tests/test_hot_lead_alert.py",
+    "tests/test_t1071_staff_alerts.py"
+  ],
+  "tests": [
+    {
+      "command": "python -m pytest tests/test_t1071_staff_alerts.py -q (local Postgres 16, migrated)",
+      "passed": true,
+      "summary": "34 passed",
+      "output_tail": "..................................\n34 passed"
+    },
+    {
+      "command": "python -m pytest -q (full suite, local Postgres 16, migrated, SAAS_TEST_DATABASE_URL set)",
+      "passed": false,
+      "summary": "5043 passed, 326 skipped; 4 failed + 85 errors, all in tests/test_migration_00NN_path.py and tests/test_saas_migration_runner.py",
+      "output_tail": "4 failed, 5043 passed, 326 skipped, 85 errors, 2951 subtests passed in 1033.45s. Failures are only in migration-path tests and migration-runner tests, which build their own Postgres clusters/roles that this sandbox does not provide. They also errored before this change (test_migration_0058_path errored in an earlier run without any T1071 change). No other test fails."
+    }
+  ],
+  "findings_addressed": [
+    {
+      "title": "Staff-alert template setup still ignores `channel_id` channel shape",
+      "action": "fixed",
+      "reason": "Added _channel_key() accepting `id` or `channel_id`; used in _alert_channel() and ensure_staff_alert_in_background(). New test covers a channel_id-only dict on a second channel."
+    }
+  ],
+  "blocked_reason": "",
+  "notes": "The full suite was run against a local migrated Postgres 16. The only failures are migration-path/migration-runner tests that need an environment this sandbox lacks (separate Postgres clusters, non-superuser runner); they do not touch this change, and CI is expected to run them. No migration added."
+}
