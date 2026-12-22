@@ -324,12 +324,18 @@ _staff_alert_checked: dict[str, float] = {}
 _STAFF_ALERT_RECHECK_SECONDS = 3600.0
 
 
+def _channel_key(channel: dict[str, Any] | None) -> str:
+    """The id of a channel dict, whichever shape it has (``id`` or ``channel_id``)."""
+    return str((channel or {}).get("id") or (channel or {}).get("channel_id") or "")
+
+
 def _alert_channel(settings: Settings, tenant_id: str, channel: dict[str, Any] | None) -> dict[str, Any] | None:
     """The channel the staff alert template belongs to: the SENDING channel when given (a template is
     only valid on the WhatsApp account that sends it), else the tenant's primary channel."""
-    if channel is not None and channel.get("id"):
+    wanted = _channel_key(channel)
+    if wanted:
         for candidate in templates.channels(settings, tenant_id):
-            if str(candidate["id"]) == str(channel["id"]) and re.fullmatch(
+            if str(candidate["id"]) == wanted and re.fullmatch(
                     r"[0-9]{1,32}", str(candidate.get("waba_id") or "")):
                 return candidate
         return None   # the sending channel has no usable account: never borrow another account's template
@@ -383,7 +389,7 @@ def ensure_staff_alert_in_background(settings: Settings, tenant_id: str,
     import time  # noqa: PLC0415
 
     now = time.monotonic()
-    key = f"{tenant_id}:{(channel or {}).get('id') or ''}"
+    key = f"{tenant_id}:{_channel_key(channel)}"
     last = _staff_alert_checked.get(key)
     if last is not None and now - last < _STAFF_ALERT_RECHECK_SECONDS:
         return False

@@ -443,6 +443,41 @@ class TemplateSetupTests(_AlertCase):
             cursor.execute("delete from public.tenant_channels where id = %s", (second,))
         conn.close()
 
+    def test_a_channel_dict_with_only_channel_id_still_selects_that_channel(self):
+        """Handover and hot lead senders pass ``{"channel_id": ...}``: the template is looked up and
+        set up on that channel, never on the primary one."""
+        conn = _connect()
+        with conn, conn.cursor() as cursor:
+            cursor.execute(
+                "insert into public.tenant_channels (tenant_id, phone_number_id, waba_id, status, "
+                "is_default) values (%s, %s, %s, 'active', false) returning id",
+                (TENANT_TWO_ID, "6" + self.suffix, "9" + self.waba))
+            second = str(cursor.fetchone()[0])
+        conn.close()
+        sending = {"credentials_ref": None, "channel_id": second}
+        try:
+            self.assertEqual(starter_templates.ensure_staff_alert(self.settings, TENANT_TWO_ID,
+                                                                  channel=sending)["outcome"], "submitted")
+            conn = _connect()
+            with conn, conn.cursor() as cursor:
+                cursor.execute("select channel_id::text from public.whatsapp_templates "
+                               "where tenant_id = %s and name = 'staff_alert'", (TENANT_TWO_ID,))
+                self.assertEqual([r[0] for r in cursor.fetchall()], [second])
+                cursor.execute("update public.whatsapp_templates set status = 'approved', "
+                               "meta_template_id = '5550003', meta_status = 'APPROVED', "
+                               "meta_category = 'UTILITY' where tenant_id = %s", (TENANT_TWO_ID,))
+            conn.close()
+            self.assertEqual(starter_templates.staff_alert_template(self.settings, TENANT_TWO_ID,
+                                                                    sending)["name"], "staff_alert")
+            self.assertIsNone(starter_templates.staff_alert_template(self.settings, TENANT_TWO_ID))
+        finally:
+            conn = _connect()
+            with conn, conn.cursor() as cursor:
+                cursor.execute("delete from public.whatsapp_template_events where tenant_id = %s", (TENANT_TWO_ID,))
+                cursor.execute("delete from public.whatsapp_templates where tenant_id = %s", (TENANT_TWO_ID,))
+                cursor.execute("delete from public.tenant_channels where id = %s", (second,))
+            conn.close()
+
     def test_the_background_check_runs_at_most_once_an_hour_per_tenant(self):
         with patch.object(starter_templates, "_spawn") as spawn:
             self.assertTrue(starter_templates.ensure_staff_alert_in_background(self.settings, TENANT_TWO_ID))
