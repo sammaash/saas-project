@@ -1987,7 +1987,7 @@ def _request_quote(ctx: MenuContext, prefill: dict[str, str] | None = None) -> M
     else:
         text = (
             "Sure — tell me what you'd like a quotation for. Include the item, the size "
-            "or option, and how many. For example: 2 vanilla cakes, 2kg each.\n\n"
+            "or option, and how many. For example: 2 of an item, with the size or option you want.\n\n"
             "You can also just describe it in your own words; I'll ask if anything is "
             "missing. The price comes from our saved catalogue."
         )
