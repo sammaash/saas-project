@@ -60,7 +60,17 @@ _PRE_SUBMIT = ("draft", "validated", "owner_approved")
 READINESS_LABELS = {"missing": "Template missing", "waiting": "Waiting for Meta", "ready": "Template ready"}
 
 
+#: The staff alert template is not an automation: it is never listed with ``STARTER_KINDS`` (so no
+#: automation page, plan check or "Set up starter templates" button sees it), but it is made by the
+#: same create -> validate -> approve -> submit steps below.
+STAFF_ALERT_KIND = "staff_alert"
+#: Recorded as the approver of the fixed staff alert wording (no person presses a button for it).
+SYSTEM_ACTOR = "00000000-0000-0000-0000-000000000000"
+
+
 def starter(kind: str) -> dict[str, Any]:
+    if kind == STAFF_ALERT_KIND:
+        return templates.STAFF_ALERT_STARTER
     return templates.STARTERS[STARTER_KINDS[kind]]
 
 
@@ -205,6 +215,8 @@ def _create(settings: Settings, tenant_id: str, channel_id: str, kind: str) -> s
 
 def _audit(settings: Settings, tenant_id: str, user_id: str | None, kind: str, event: str,
            template_id: str, source: str) -> None:
+    if kind == STAFF_ALERT_KIND:
+        return  # not an automation: the template's own event history records it
     try:
         with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
             automations.record_event(cursor, kind, event, subject_id=template_id, actor=user_id,
@@ -218,7 +230,8 @@ def _ensure(settings: Settings, tenant_id: str, user_id: str, channel: dict[str,
             source: str) -> dict[str, Any]:
     """Create (if missing) and submit one starter. Never touches a template that is already
     with Meta, rejected, paused, recategorised, archived or made by a person."""
-    out = {"kind": kind, "label": automations.KIND_LABELS[kind], "outcome": "exists", "message": None}
+    out = {"kind": kind, "label": automations.KIND_LABELS.get(kind, starter(kind)["label"]),
+           "outcome": "exists", "message": None}
     channel_id = str(channel["id"])
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
         existing = _find(cursor, channel_id, starter(kind)["name"])
@@ -302,6 +315,92 @@ def ensure_kind(settings: Settings, tenant_id: str, user_id: str, kind: str, *,
             assigned = False      # the automation already has a template: leave it alone
     return {"outcome": result["outcome"], "message": result.get("message"), "assigned": assigned,
             "template_id": str(template["id"]) if template else result.get("template_id")}
+
+
+# --------------------------------------------------------------------------- staff alerts
+#: Tenants whose staff alert template was looked at recently by this process, so an alert burst never
+#: becomes a burst of Meta calls (a rejected or failed submission waits for a person anyway).
+_staff_alert_checked: dict[str, float] = {}
+_STAFF_ALERT_RECHECK_SECONDS = 3600.0
+
+
+def _channel_key(channel: dict[str, Any] | None) -> str:
+    """The id of a channel dict, whichever shape it has (``id`` or ``channel_id``)."""
+    return str((channel or {}).get("id") or (channel or {}).get("channel_id") or "")
+
+
+def _alert_channel(settings: Settings, tenant_id: str, channel: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The channel the staff alert template belongs to: the SENDING channel when given (a template is
+    only valid on the WhatsApp account that sends it), else the tenant's primary channel."""
+    wanted = _channel_key(channel)
+    if wanted:
+        for candidate in templates.channels(settings, tenant_id):
+            if str(candidate["id"]) == wanted and re.fullmatch(
+                    r"[0-9]{1,32}", str(candidate.get("waba_id") or "")):
+                return candidate
+        return None   # the sending channel has no usable account: never borrow another account's template
+    return primary_channel(settings, tenant_id)
+
+
+def staff_alert_template(settings: Settings, tenant_id: str,
+                         channel: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """The tenant's APPROVED staff alert template (made by the platform, category as submitted), or None.
+
+    Reads only; never creates or submits anything. Any problem reading is "no template yet"."""
+    try:
+        channel = _alert_channel(settings, tenant_id, channel)
+        if channel is None:
+            return None
+        with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+            template = _find(cursor, str(channel["id"]), starter(STAFF_ALERT_KIND)["name"])
+            ours = template is not None and _is_starter(cursor, template, STAFF_ALERT_KIND)
+        if template is None or not ours or state_of(template) != "approved":
+            return None
+        return template
+    except Exception as error:  # noqa: BLE001 - an alert is still tried as text
+        logger.warning("staff alert template lookup failed tenant=%s error=%s", tenant_id,
+                       type(error).__name__)
+        return None
+
+
+def ensure_staff_alert(settings: Settings, tenant_id: str, *, source: str = "staff_alert",
+                       channel: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Make sure the staff alert template exists and is submitted to Meta (once per tenant).
+
+    Idempotent: an existing template (submitted, approved, rejected, paused ...) is never touched, and
+    nothing is resubmitted by itself. Approval needs no assignment: the sender finds the approved
+    template by its fixed name. Never raises; returns ``{"outcome": exists|submitted|failed|skipped}``.
+    """
+    try:
+        channel = _alert_channel(settings, tenant_id, channel)
+        if channel is None:
+            return {"outcome": "skipped", "message": "No WhatsApp account is connected yet."}
+        return _ensure(settings, tenant_id, SYSTEM_ACTOR, channel, STAFF_ALERT_KIND, source)
+    except Exception as error:  # noqa: BLE001
+        logger.warning("staff alert template not set up tenant=%s error=%s", tenant_id,
+                       type(error).__name__)
+        return {"outcome": "failed", "message": "The staff alert template could not be set up."}
+
+
+def ensure_staff_alert_in_background(settings: Settings, tenant_id: str,
+                                     channel: dict[str, Any] | None = None) -> bool:
+    """Start ``ensure_staff_alert`` off the request (a slow Meta never delays an alert). At most one
+    look per tenant per hour per process. Returns True when one was started."""
+    import time  # noqa: PLC0415
+
+    now = time.monotonic()
+    key = f"{tenant_id}:{_channel_key(channel)}"
+    last = _staff_alert_checked.get(key)
+    if last is not None and now - last < _STAFF_ALERT_RECHECK_SECONDS:
+        return False
+    _staff_alert_checked[key] = now
+    try:
+        _spawn(ensure_staff_alert, settings, tenant_id, channel=channel)
+        return True
+    except Exception as error:  # noqa: BLE001
+        logger.warning("staff alert template not started tenant=%s error=%s", tenant_id,
+                       type(error).__name__)
+        return False
 
 
 def summary_message(outcome: dict[str, Any]) -> tuple[str, str]:

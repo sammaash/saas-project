@@ -1,0 +1,42 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1071",
+ "revision": 1,
+ "status": "completed",
+ "summary": "Revision 1 fixes the two review findings.\n\nChannel threading: the staff alert template lookup and its background setup (staff_alert_template, ensure_staff_alert, ensure_staff_alert_in_background) now take the channel that actually sends the alert, and staff_alerts.send_alert passes it. The template is found or created on that channel's WhatsApp account, never borrowed from the tenant's primary channel; the once-an-hour recheck guard is per tenant and channel. Without a channel they behave as before. Added a test with two channels where the alert is sent on the non-primary one.\n\nHot lead alerts: when the staff window is closed they now always go through staff_alerts.send_alert: approved template if there is one, otherwise plain text with the honest 'may not deliver' note. No Take over button outside the window (kept inside the window or when the window cannot be read). The related test was updated and the hot lead test fixture opens the window by default. Docs updated.",
+ "changes": [
+  "platform_admin/services/starter_templates.py",
+  "platform_admin/services/staff_alerts.py",
+  "platform_admin/services/lead_alerts.py",
+  "tests/test_hot_lead_alert.py",
+  "tests/test_t1071_staff_alerts.py",
+  "docs/HUMAN_HANDOVER.md"
+ ],
+ "tests": [
+  {
+   "command": "python -m pytest -q tests/test_t1071_staff_alerts.py tests/test_hot_lead_alert.py tests/test_handover_flow.py tests/test_migration_numbering.py",
+   "passed": true,
+   "summary": "After the fixture fix, test_hot_lead_alert.py: 50 passed. The first run had 7 hot lead failures (window closed in the fixture), fixed; the other three files passed.",
+   "output_tail": "50 passed in 4.31s (tests/test_hot_lead_alert.py)"
+  },
+  {
+   "command": "python -m pytest -q -p no:cacheprovider tests  (first run, stopped at first failure with -x)",
+   "passed": false,
+   "summary": "2379 passed, 144 skipped, 1 error: tests/test_migration_0058_path.py could not start a throwaway Postgres (initdb refuses to run as root in this sandbox).",
+   "output_tail": "subprocess.CalledProcessError: initdb ... returned non-zero exit status 1"
+  },
+  {
+   "command": "python -m pytest -q -p no:cacheprovider tests  (second run, ignoring files that mention initdb)",
+   "passed": false,
+   "summary": "5042 passed, 314 skipped, 4 failed, 85 errors. Every failure/error is in test_migration_00NN_path.py or test_saas_migration_runner.py (variant tests), which start a throwaway Postgres with initdb as root and so cannot run in this sandbox. No other test failed. These were NOT run successfully here and need CI to confirm.",
+   "output_tail": "4 failed, 5042 passed, 314 skipped, 85 errors, 2951 subtests passed in 893.52s"
+  }
+ ],
+ "findings_addressed": [
+  {"title": "Staff-alert template lookup/setup ignores the actual sending channel", "action": "fixed", "reason": "Channel is threaded through staff_alert_template, ensure_staff_alert and ensure_staff_alert_in_background; new two-channel test."},
+  {"title": "Hot-lead closed-window/no-template fallback does not use the requested text/template logic", "action": "fixed", "reason": "A closed window always goes through send_alert (template, else text with the note); no button outside the window."},
+  {"title": "Independent review did not pass", "action": "fixed", "reason": "Both listed findings addressed."}
+ ],
+ "blocked_reason": "",
+ "notes": "The full suite did not run clean here: the migration-path and runner-variant tests need initdb as a non-root user, so they failed in this sandbox for environmental reasons and must be confirmed by CI. Everything else passed. Tests ran against a local throwaway Postgres only. No migrations added."
+}

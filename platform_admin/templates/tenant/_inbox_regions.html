@@ -171,6 +171,9 @@
     {% elif indicator == 'red' %}
     <p class="state-banner state-red">A person is handling this conversation. The AI will not reply to this customer until you resume it.</p>
     {% endif %}
+    {% if handover_alert_failed %}
+    <p class="state-banner state-orange" data-handover-alert-failed>Alert not delivered: the team was not told about this request ({{ handover_alert_failed }}). Check the staff contact number, or reply here yourself.</p>
+    {% endif %}
 {%- elif region == "log" and selected -%}
         {% if older %}
         <!--k--><a class="load-earlier" href="{{ url_for('tenant_dashboard.inbox_conversation', tenant_id=g.tenant_id, conversation_id=selected.id, q=search, status=status, view=view, before=older) }}">Load earlier messages</a>

@@ -1,0 +1,41 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1071",
+  "revision": 0,
+  "status": "completed",
+  "summary": "Cause: create_request returns the customer's older open request for the same product, and request_staff_assistance / handle_turn skipped the alert for any 'notified' request forever. Requests were never resolved automatically, so one open request silenced every later alert.\n\nRe-alert rule (platform_admin/services/handover.py should_alert_again, REALERT_INTERVAL = 30 minutes): a repeat request alerts staff again when the last alert is at least 30 minutes old, or the conversation was handed back to the AI (ai_resumed event) since that alert; inside the interval a double tap stays quiet. A pending or failed request is always retried. Used by the menu button, the AI handover path and the discount/quotation/booking handovers. Each alert is counted on the request (details._alert: alerts_sent, last_alert_at, message_id, via; notified_at is the last alert time) and the Handovers pages show the last alert, 'Re-alerted N times' and how it was sent. The customer wording says the team was alerted only when an alert went out or one went out within the interval.\n\nAuto-resolve: a sent staff reply (text or template) from the inbox, or resuming the AI from the inbox, resolves the customer's open requests for that conversation (also AI-tool requests that have no conversation id, matched by customer), recording who/what in details._resolved, shown on the Handovers page. Taking over alone does not resolve; manual resolve is unchanged.\n\n24-hour rule: new platform_admin/services/staff_alerts.py reads the staff phone's window from the inbound webhook log (last nine digits, 30 minute margin). Window open -> text; closed with an approved staff_alert template -> template; closed with none -> still text, recorded as 'may not deliver'; unreadable -> text as before. Handover alerts (deliver) and hot lead alerts share it. The staff_alert UTILITY template ('A customer {{customer_name}} asked for help: {{reason}}. Open Samma to reply.') is defined in message_templates.STAFF_ALERT_STARTER (not in the gallery or automation kinds) and created, approved as the platform and submitted once per tenant through starter_templates._ensure (ensure_staff_alert, background, at most hourly per tenant per process) when an alert is sent for a tenant with a staff contact.\n\nFailed deliveries: the wamid of the latest alert is stored on the request; a failed delivery status in _apply_delivery_statuses marks the request failed with Meta's code and message. The Handovers pages show 'alert not delivered' and the inbox shows an 'Alert not delivered' banner. Docs: docs/HUMAN_HANDOVER.md.",
+  "changes": [
+    "saas/handover.py",
+    "platform_admin/services/handover.py",
+    "platform_admin/services/staff_alerts.py",
+    "platform_admin/services/starter_templates.py",
+    "platform_admin/services/message_templates.py",
+    "platform_admin/services/lead_alerts.py",
+    "platform_admin/routes/__init__.py",
+    "platform_admin/routes/tenant_dashboard.py",
+    "platform_admin/templates/tenant/handovers.html",
+    "platform_admin/templates/tenant_handovers.html",
+    "platform_admin/templates/tenant/_inbox_regions.html",
+    "docs/HUMAN_HANDOVER.md",
+    "tests/test_t1071_staff_alerts.py",
+    "tests/test_hot_lead_alert.py",
+    "tests/test_handover_flow.py"
+  ],
+  "tests": [
+    {
+      "command": "python -m pytest -q tests/test_t1071_staff_alerts.py tests/test_hot_lead_alert.py",
+      "passed": true,
+      "summary": "82 passed (32 new T1071 tests, 3 new hot lead tests)",
+      "output_tail": "tests/test_t1071_staff_alerts.py 32 passed; tests/test_hot_lead_alert.py 50 passed"
+    },
+    {
+      "command": "python -m pytest -q -p no:cacheprovider tests --ignore-glob='tests/test_migration_00*_path.py'",
+      "passed": false,
+      "summary": "5041 passed, 4 failed, 34 skipped. The 4 failures are tests/test_saas_migration_runner.py variant tests that start a throwaway PostgreSQL with initdb, which refuses to run as root in this sandbox (subprocess.CalledProcessError on initdb); one of them was re-run on the untouched base commit and fails identically. They are unrelated to this change and should run in CI.",
+      "output_tail": "FAILED tests/test_saas_migration_runner.py::VariantAForwardMigrationTests::test_a_variant_a_database_applies_0037_and_records_its_checksum\nFAILED tests/test_saas_migration_runner.py::VariantAForwardMigrationTests::test_the_variant_a_plus_0037_database_reports_no_mismatch\nFAILED tests/test_saas_migration_runner.py::VariantBLedgerRejectionTests::test_variant_b_ledger_is_rejected_before_any_pending_migration_runs\nFAILED tests/test_saas_migration_runner.py::ZeroThirtySevenGuardTests::test_0037_refuses_a_preexisting_quotation_table\n4 failed, 5041 passed, 34 skipped, 2951 subtests passed in 1235.32s"
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "No migration and no new environment variables: alert bookkeeping lives in handover_requests.details (keys starting with an underscore, hidden from customer details and alert text); the webhook looks the request up by details->_alert->>message_id (no index; the table is small per tenant and tenant scoped - add an index in a later migration if it grows). tests/test_handover_flow.py was adjusted: it compared the whole details dict, which now also holds _alert, so it compares public_details. mark_notified now keeps in_progress/resolved statuses on a re-alert. The 4 failing tests and the tests/test_migration_00*_path.py tests need initdb as non-root and could not run in this sandbox; CI must run them. Hot lead alerts keep no request row, so a failed delivery status for a hot lead alert is still not tracked. The staff_alert template only works after Meta approves it (usually minutes to hours): until then alerts outside the staff window go as text and say so. Staff replying to any Samma message reopens their 24h window. The ai_resumed re-alert condition is read from conversation_control_events. Nothing was sent to real numbers; all sends were mocked and the local test database is a throwaway."
+}

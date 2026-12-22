@@ -30,6 +30,7 @@ from flask import (
 )
 
 from .. import csrf
+from saas import handover as handover_store
 from saas import usage
 from ..auth import AuthError
 from ..authz import admin_required, clear_admin_session, context
@@ -4045,6 +4046,25 @@ def _apply_delivery_statuses(settings, statuses: list[dict[str, str]]) -> None:
                 type(error).__name__,
             )
             continue
+        if not changed and item["status"] == "failed":
+            # Not a customer message: it may be a staff alert (handover) that Meta accepted but
+            # could not deliver, e.g. the staff phone's 24-hour window had closed. The request
+            # then says "alert not delivered" instead of "notified".
+            try:
+                reason = " ".join(
+                    part for part in (
+                        "WhatsApp reported the staff alert as not delivered.",
+                        str(item.get("error_code") or "").strip(),
+                        str(item.get("error_message") or "").strip(),
+                    ) if part
+                )
+                changed = handover_store.mark_alert_undelivered(
+                    str(channel["tenant_id"]), item["provider_message_id"], reason,
+                    settings.app_database_url,
+                )
+            except Exception as error:  # noqa: BLE001 - never fail a status webhook
+                logger.error("Staff alert status write failed tenant=%s error=%s",
+                             str(channel["tenant_id"]), type(error).__name__)
         if not changed:
             logger.info("Delivery status matched no message and was ignored.")
 

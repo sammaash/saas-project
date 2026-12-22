@@ -176,3 +176,87 @@ a catalogue product keeping the normal workflow, an invented price never reachin
 tenant isolation at both the storage and dashboard layers, missing staff configuration, and the
 pure target/detection/wording functions.
 
+
+## Staff alerts always reach the team (T1071)
+
+Production, 22 Dec 2026: a customer tapped the menu's **Talk to our team**, was told "I've let the team
+know", and no alert was sent. An older request from the same customer for the same thing was still open
+(requests are never resolved by themselves), so the new tap was treated as a repeat of it and nothing was
+sent. Three rules now make sure an alert is never silently skipped, and a fourth makes a failed delivery
+visible.
+
+### Re-alerts (the anti-spam rule, with an end)
+
+A repeat request for a customer's existing unresolved request pages staff again when **either**
+
+* the previous alert is at least `REALERT_INTERVAL` old (`platform_admin/services/handover.py`, a named
+  constant, **30 minutes**), **or**
+* the conversation was handed back to the AI (`ai_resumed` in the conversation audit trail) after that
+  alert.
+
+A double tap inside the interval while nothing changed does not page staff twice. The same rule
+(`should_alert_again`) applies to the menu button, the AI handover path, and the discount, quotation and
+booking handovers, because they all go through `create_request` and the same delivery step. A request
+whose alert never went out (`pending`) or failed is always tried again on the next tap.
+
+Each alert is counted on the request in `details._alert` (no migration; `details` is jsonb): `alerts_sent`
+(the first alert included), `last_alert_at`, the WhatsApp `message_id` of the latest alert and `via`
+(`text` or `template`). `notified_at` is the time of the last alert. The Handovers page shows the last
+alert time, "Re-alerted N times" and how the alert was sent. Keys starting with `_` are internal: they are
+not shown as customer details and never appear in the alert text.
+
+The customer's wording stays truthful: "I've let the team know" is said only when an alert really went out
+or one went out within the interval; when delivery failed the customer is told the request was recorded
+but the team could not be reached.
+
+### Auto-resolve
+
+Staff no longer have to close a request by hand when they have clearly dealt with it. The customer's open
+requests for the conversation (those recorded against it, plus AI-tool requests recorded without a
+conversation for the same customer) are marked **resolved** when
+
+* staff **reply from the inbox** (a text reply or a template message that was sent; taking over a chat
+  also happens with the reply), or
+* staff **resume the AI** from the inbox (this covers "take over, then resume" and "resume after a
+  handover").
+
+Who/what resolved it is stored in `details._resolved` (for example "staff replied in the inbox" or "AI
+resumed from the inbox") and shown on the Handovers page. Taking over without replying does not resolve.
+Manual status changes on the Handovers page work as before, and a resolved request lets a new tap create a
+fresh request that is alerted straight away.
+
+### The 24-hour rule for staff phones
+
+The staff contact is an ordinary WhatsApp number, so Meta delivers free-form text to it only while that
+number has messaged the business number in the last 24 hours. Outside that window Meta still *accepts* the
+send and the failure only arrives later as a status webhook. `platform_admin/services/staff_alerts.py`
+therefore decides per alert (handover alerts and the hot lead alert use the same code):
+
+| Staff phone's window | Alert is sent as |
+| --- | --- |
+| open (staff phone messaged this number in the last 24 h, less a 30 minute margin) | plain text, as before (hot lead alerts keep the "Take over" button, which only works inside the window) |
+| closed, approved `staff_alert` template exists | the template: `A customer {{customer_name}} asked for help: {{reason}}. Open Samma to reply.` The customer is named, or masked like the inbox; no phone number or message text |
+| closed, no approved template yet | still tried as text (hot lead alerts too, without the button); the request records "may not deliver" so the dashboard is honest |
+| cannot be read | text, as before |
+
+The window is read from the inbound webhook log (`whatsapp_webhook_events`), matching the staff number on its
+last nine digits. Replying to any Samma message from the staff phone reopens the window.
+
+The `staff_alert` template (UTILITY, English) is a standard starter made by the platform, not an
+automation starter, and is set up behind the scenes by `starter_templates.ensure_staff_alert`: when an
+alert is sent for a tenant that has a staff contact and no approved template, the template is created,
+validated, approved (as the platform) and submitted to Meta in the background, once per tenant (a template
+that already exists, in any state, is never touched or resubmitted, and a process looks at most once an
+hour). The template is looked up and created on the WhatsApp account of the channel that actually sends the alert, so a tenant with several numbers on different accounts never uses another account's template. Nothing needs assigning: the sender finds the approved template by its fixed name. A rejected or
+paused template waits for a person.
+
+### Failed deliveries are not lost
+
+The WhatsApp message id of the latest alert is kept on the request. When Meta reports a **failed** delivery
+status for it, the status webhook (`_apply_delivery_statuses`) marks the request `failed` with Meta's error
+code and message. The Handovers page then shows "alert not delivered" and the reason instead of
+"notified", and the inbox shows an "Alert not delivered" banner on that conversation. "Notify staff again"
+retries it. A status for an older alert, a resolved request or any other message changes nothing.
+
+Not covered: hot lead alerts keep no request row, so a failed delivery status for one is still not tracked;
+they only get the window/template choice above.

@@ -240,7 +240,10 @@ class UnlistedProductHandoverTests(_HandoverTestCase):
         self.assertEqual(record["status"], "notified")
         self.assertEqual(record["wa_id"], CUSTOMER)
         self.assertEqual(record["notification_target"], STAFF)
-        self.assertEqual(record["details"], {"size": "1kg", "quantity": "1"})
+        # Internal "_" keys (alert bookkeeping, T1071) are not customer details.
+        self.assertEqual(handover_store.public_details(record["details"]),
+                         {"size": "1kg", "quantity": "1"})
+        self.assertEqual(record["details"]["_alert"]["alerts_sent"], 1)
 
         self.assertEqual(send.call_count, 2, "one staff notification and one customer reply")
         customer = self.customer_text(send)

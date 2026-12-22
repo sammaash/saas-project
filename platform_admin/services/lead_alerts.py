@@ -5,9 +5,10 @@ This module sends it, inside the web process (the only process that holds the Wh
 from a small pump started by the production entry point like ``automation_pump``.
 
 * Goes to ``handover.staff_target`` (the human handover number, else the escalation WhatsApp number),
-  through the same channel lookup and the same ``handover._notify`` text send as handover alerts. The
-  handover path has no 24-hour template fallback, so none is added here: a send that fails is recorded
-  as ``failed`` with the reason and never retried (one alert per Hot transition, at most once).
+  through the same channel lookup as handover alerts and the same 24-hour rule (T1071): text while the
+  staff phone's window is open, the approved ``staff_alert`` template outside it (``staff_alerts``). A
+  send that fails is recorded as ``failed`` with the reason and never retried (one alert per Hot
+  transition, at most once).
 * One short message with a "Take over" reply button (``hot_lead_takeover`` handles the tap). If the
   interactive send is definitely rejected the same text goes as plain text; an ambiguous failure is
   recorded as ``unknown`` and never resent.
@@ -31,7 +32,7 @@ from saas import plans
 from saas.tenant_context import tenant_transaction
 
 from ..config import Settings
-from . import chat_view, handover, hot_lead_takeover
+from . import chat_view, handover, hot_lead_takeover, staff_alerts, starter_templates
 from . import tenants as tenant_service
 from . import whatsapp as whatsapp_service
 
@@ -179,6 +180,25 @@ def send_next(settings: Settings, tenant_id: str, *,
                      "title": hot_lead_takeover.BUTTON_TITLE}] if conversation_id else None)
         error = None
         sent = False
+        # Same rule as handover alerts (``staff_alerts.send_alert``): free-form text (and the Take over
+        # button) reaches the staff phone only while its 24-hour window is open. Outside it the approved
+        # staff alert template is sent, or with none yet plain text with an honest may-not-deliver note.
+        # No button outside the window: the link/inbox is the next step.
+        window = staff_alerts.staff_window_open(settings, tenant_id, channel, target)
+        if window is False:
+            result = staff_alerts.send_alert(
+                settings, tenant_id=tenant_id, channel=channel, phone_number_id=phone_number_id,
+                target=target, text=text, send_text=send_text, window=window,
+                values=staff_alerts.template_values(
+                    customer[0], customer[1],
+                    "hot lead: " + ("; ".join(plain_reasons(claim.get("reasons"))) or "ready to buy")))
+            if result.error is None:
+                settle(lq.ALERT_SENT, ("sent with the staff alert template" if result.via == "template"
+                                       else (result.note or "")[:190] or None))
+                return Result(customer_id, "sent")
+            settle(lq.ALERT_FAILED, result.error)
+            logger.error("Hot lead alert failed tenant=%s reason=%s", tenant_id, result.error)
+            return Result(customer_id, "failed", result.error)
         if buttons:
             try:
                 (send_buttons or whatsapp_service.send_buttons)(
