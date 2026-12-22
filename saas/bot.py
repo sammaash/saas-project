@@ -745,7 +745,7 @@ class BotResponseEngine:
                 "calculated separately based on the delivery location: never calculate or "
                 "estimate one. Never agree to a discount or special price. If the customer "
                 "wants a formal quotation document, tell them they can ask for a quote "
-                "(for example: \"quote for 2 vanilla cakes, 1kg each\"). Never say that you "
+                "(for example: \"quote for 2 of an item, with the size or option you want\"). Never say that you "
                 "are preparing, sending or finalising a quotation, order or document."
             )
         )
