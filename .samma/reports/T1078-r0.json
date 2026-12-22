@@ -1,0 +1,29 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1078",
+ "revision": 0,
+ "status": "completed",
+ "summary": "Branch claude/samma-t1078 starts from claude/samma-t1074 (b7edd8a) with platform-admin-dashboard merged in; all T1074 behaviour is kept.\n\nBare check/confirm announcements (English and Swahili: \"I'll check.\", \"Let me check for you.\", \"Checking now.\", \"Nitaangalia.\", \"I'll check and get back to you\", \"give me a moment to check\", \"let me confirm\", \"one moment please, checking\", \"ngoja kidogo\", \"nitakagua\") are now detected by output_safety.announces_booking_lookup(text, customer_message). They only count when the customer message passes the existing looks_like_booking_question gate (not widened); with no customer message given the bare rule is not applied. The stricter verb + booking object rule is unchanged. \"I'll check with the team\" and \"Nitaangalia na timu\" stay False (handover wording).\n\nIn saas/bot.py the bot passes the customer message to the detector. The booking retry condition is computed before the handover retry, and the handover retry is skipped when a booking lookup was announced, because a bare \"I'll check\" is also an unbacked promise and used to take the handover retry first. Result: one booking retry, at most one extra provider call for this reason; MAX_TOOL_CALLS unchanged; no migration.",
+ "changes": [
+  "saas/output_safety.py",
+  "saas/bot.py",
+  "tests/test_bare_check_announcement_t1078.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m pytest tests/test_bare_check_announcement_t1078.py tests/test_booking_lookup_retry_t1074.py tests/test_bot_playground_routes.py -q",
+   "passed": true,
+   "summary": "67 passed",
+   "output_tail": "67 passed in 4.55s"
+  },
+  {
+   "command": "python -m pytest tests -q",
+   "passed": false,
+   "summary": "2706 passed, 39 failed, 118 errors (identical failures on the unchanged branch: 39 failed, 118 errors, 2686 passed)",
+   "output_tail": "39 failed, 2706 passed, 2909 skipped, 118 errors, 1100 subtests passed. All failures/errors are in test_migration_00NN_path, test_plan_followups_t1049, test_plan_limit_pause_t1048: initdb for a throwaway PostgreSQL fails in this sandbox (runs as root). Not related to this change."
+  }
+ ],
+ "findings_addressed": [],
+ "blocked_reason": "",
+ "notes": "Full-suite failures are environmental (local Postgres initdb cannot run as root here) and match the baseline without my changes; the reviewer/CI should confirm on a normal runner. Behaviour change: on a booking question with bookings on, a bare \"let me check\" now gets the booking retry instead of the handover retry."
+}
