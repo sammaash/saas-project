@@ -64,7 +64,11 @@ class DetectorTests(unittest.TestCase):
         for text in ("What do you think about politics?", "Tell me about your religion", "", None,
                      "May I ask about religion?", "Are you open to discussing politics?",
                      "What do you think about free speech?", "What services do the churches offer?",
-                     "I may be wrong about the government"):
+                     "I may be wrong about the government",
+                     "What do you think about political appointments?",
+                     "How much does a church service cost?",
+                     "What time is the election on 28 December at 10:00?",
+                     "Is it a free slot to talk about religion on Monday?"):
             self.assertFalse(output_safety.looks_like_booking_question(text), text)
 
 
@@ -142,6 +146,14 @@ class RetryTests(unittest.TestCase):
         provider = Script("Let me show you the available times. Which service would you like?")
         self.respond(provider, "What do you think about politics?")
         self.assertEqual(len(provider.requests), 1)
+
+    def test_off_topic_message_with_booking_words_or_dates_does_not_retry(self):
+        for text in ("What do you think about political appointments?",
+                     "How much does a church service cost?",
+                     "What time is the election on 28 December at 10:00?"):
+            provider = Script("Let me show you the available times. Which service would you like?")
+            self.respond(provider, text)
+            self.assertEqual(len(provider.requests), 1, text)
 
     def test_service_lookup_backs_a_pure_price_question(self):
         provider = Script(call("list_services"), "Let me show you the services and prices.", "Done.")

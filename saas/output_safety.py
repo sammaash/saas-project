@@ -301,7 +301,7 @@ _DAY_RE = re.compile(r"\b" + _DAYS + r"\b", re.I)
 _BOOKING_WEAK_RE = re.compile(
     r"\b(?:free|open(?:ing)?|closed?|come|visit|call|demo|meeting|session|services?|huduma)\b", re.I
 )
-# Off-topic subjects (the usual avoid_topics): never a booking question unless a strong booking word is present.
+# Off-topic subjects (the usual avoid_topics): never a booking question, whatever other words appear.
 _OFF_TOPIC_RE = re.compile(
     r"\b(?:politic\w*|election\w*|president\w*|government|religio\w*|church|mosque|god|bible|quran|"
     r"vote|voting|speech|opinion|think\s+about)\b",
@@ -314,12 +314,13 @@ def looks_like_booking_question(message: str | None) -> bool:
 
     Gate for the booking-lookup retry. Ambiguous words ("free", "open", "may", "services") never qualify on
     their own, and an off-topic message ("what do you think about politics?", "may I ask about religion?")
-    is never pushed toward a booking lookup.
+    is never pushed toward a booking lookup, even if it also contains booking-like words or dates.
     """
     value = str(message or "")
     strong = bool(_BOOKING_STRONG_RE.search(value))
     dated = bool(_DATE_TIME_RE.search(value))
-    if _OFF_TOPIC_RE.search(value) and not (strong or dated):
+    if _OFF_TOPIC_RE.search(value):
+        # Off-topic wins, even with booking-like words or dates ("political appointments", "election date").
         return False
     if strong or dated:
         return True
