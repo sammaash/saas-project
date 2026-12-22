@@ -1,0 +1,32 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1075",
+ "revision": 0,
+ "status": "completed",
+ "summary": "A returning customer's bare greeting (hi, hello, habari, from menu_service.is_greeting, list unchanged) now gets the greeting-only main menu with no AI call when the tenant's menu is enabled and valid with first_contact on, and the customer's previous inbound message is older than 12 hours (module constant RETURNING_GREETING_GAP). Inside the gap, or for any non-greeting text, the AI answers as before.\n\nImplementation: new customer_service.last_inbound_before(...) next to is_first_inbound (same tenant RLS, customer scoping, inbound-only and (created_at, id) ordering; redelivery of the same message id gives the same answer). _note_first_contact looks it up only for greetings from non-first customers, and marks state['first_contact'] with returning=True. The existing _first_contact_greeting_turn is reused, so all guards (human takeover / paused AI, plan pause, sending off, outbox idempotency on redelivery) apply unchanged. A returning greeting never gets the follow-up second menu, and lookup failure means today's behaviour.\n\nThe quotation examples in platform_admin/services/menu.py and saas/bot.py now say '2 of an item, with the size or option you want'. The prompt hashes in tests/bookings_off_golden.json changed because the bot prompt text changed (only the two prompt_live hashes were updated; verified no other fingerprint field differs).\n\nPlayground: it has no clock, so it only covers the first-contact case (greeting after Reset conversation); documented in a code comment.",
+ "changes": [
+  "platform_admin/routes/__init__.py",
+  "platform_admin/services/customers.py",
+  "platform_admin/services/menu.py",
+  "saas/bot.py",
+  "tests/test_returning_greeting_t1075.py",
+  "tests/bookings_off_golden.json"
+ ],
+ "tests": [
+  {
+   "command": "python -m pytest -q tests/test_first_contact_menu_t1052.py tests/test_whatsapp_menu.py tests/test_returning_greeting_t1075.py tests/test_whatsapp_webhook.py tests/test_booking_tools.py tests/test_booking_flow_off.py",
+   "passed": true,
+   "summary": "282 passed, 31 skipped",
+   "output_tail": "282 passed, 31 skipped, 11 subtests passed in 12.44s"
+  },
+  {
+   "command": "python -m pytest -q",
+   "passed": false,
+   "summary": "2666 passed, 39 failed, 118 errors, 2909 skipped. The same 157 failures/errors occur on the untouched base commit (diff of failing test ids is empty); no new failures. They are environment related (no test database, missing services), not caused by this change.",
+   "output_tail": "39 failed, 2666 passed, 2909 skipped, 118 errors, 1100 subtests passed in 120.33s (0:02:00)"
+  }
+ ],
+ "findings_addressed": [],
+ "blocked_reason": "",
+ "notes": "No migration. The new DB-backed tests for last_inbound_before (tests/test_returning_greeting_t1075.py::LastInboundBeforeDbTests) were skipped here because no SAAS_TEST_DATABASE_URL is available; they should run in CI. The full suite is not green in this sandbox because of pre-existing DB-dependent failures; compare with CI. The 12-hour gap is a module constant, not a setting."
+}
