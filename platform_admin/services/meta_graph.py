@@ -16,6 +16,7 @@ API reference). See SAMMA_META_MISSION_20261201/EMBEDDED_SIGNUP/research_notes_*
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import urllib.error
@@ -25,6 +26,8 @@ from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 
 from .validation import ServiceError
+
+logger = logging.getLogger(__name__)
 
 GRAPH_HOST = "https://graph.facebook.com"
 TIMEOUT_SECONDS = 10
@@ -125,6 +128,8 @@ def _safe_message(value: Any) -> str:
 def _url(version: str, path: str, query: Mapping[str, str] | None = None) -> str:
     url = f"{GRAPH_HOST}/{version}/{path.lstrip('/')}"
     if query:
+        if "?" in path:  # a path that already carries its own query (an upload session id)
+            raise ServiceError("Internal error: a second query string.", 500)
         url += "?" + urllib.parse.urlencode(query)
     return url
 
@@ -248,7 +253,35 @@ def find_templates(version: str, token: str, waba_id: str, name: str) -> list[di
 
 # --------------------------------------------------------------------------- media (T1054)
 BinaryTransport = Callable[..., dict[str, Any]]
-_UPLOAD_ID_RE = re.compile(r"^upload:[A-Za-z0-9_=:.\-]{1,300}$")
+#: Meta's real upload session ids look like ``upload:<base64 text>?sig=<token>``: base64 characters
+#: (including ``+``, ``/`` and ``=``) plus an optional query part. Nothing else is allowed: no
+#: whitespace or control characters, no ``#``, no scheme/host (``//``) and no ``..`` segments.
+_UPLOAD_ID_RE = re.compile(r"^upload:[A-Za-z0-9_=:.+/%\-]{1,900}(\?[A-Za-z0-9_=:.+/%&~\-]{1,300})?$")
+_UPLOAD_ID_MAX = 1000
+
+
+class UploadSessionError(MetaGraphError):
+    """Step 1 of the upload gave no usable session id. A failure on our side of the exchange."""
+
+
+def valid_upload_id(value: Any) -> bool:
+    """Pure check of an upload session id before it is used as a URL path (no network)."""
+    if not isinstance(value, str) or len(value) > _UPLOAD_ID_MAX or not _UPLOAD_ID_RE.match(value):
+        return False
+    decoded = urllib.parse.unquote(value)
+    for text in (value, decoded):
+        if "//" in text or ".." in text or "#" in text or any(c.isspace() or ord(c) < 32 for c in text):
+            return False
+    return True
+
+
+def _describe_id(value: Any) -> str:
+    """A safe outline of a rejected id: its length and character classes, never its content."""
+    if not isinstance(value, str):
+        return f"type={type(value).__name__}"
+    classes = sorted({"upper" if c.isupper() else "lower" if c.islower() else "digit" if c.isdigit()
+                      else "space" if c.isspace() else "other" for c in value})
+    return f"len={len(value)} classes={','.join(classes) or 'none'}"
 
 
 def urllib_binary_transport(url: str, *, token: str, data: bytes, headers: Mapping[str, str]
@@ -278,14 +311,16 @@ binary_transport: BinaryTransport = urllib_binary_transport
 
 
 def upload_header_image(version: str, token: str, app_id: str, data: bytes, mime: str,
-                        filename: str = "header") -> str:
+                        filename: str = "header", *, context: str = "") -> str:
     """Resumable Upload API: create an upload session on the app, send the bytes, return the
     ``header_handle`` ("4::...") Meta wants in a template's ``example.header_handle``.
 
     Checked against Meta's Graph API Resumable Upload guide on 21 Dec 2026 (v27.0): POST
     /<APP_ID>/uploads?file_name&file_length&file_type -> {"id": "upload:..."}, then POST /<upload
     id> with header ``Authorization: OAuth <token>``, ``file_offset: 0`` and the raw bytes ->
-    {"h": "<handle>"}.
+    {"h": "<handle>"}. The real session id carries its own signature query
+    (``upload:<base64>?sig=...``); it is posted to exactly as returned. ``context`` is a safe
+    label (tenant/template ids) for the diagnostic log only.
     """
     app_id = require_id(app_id, "App")
     if mime not in ("image/jpeg", "image/png") or not data:
@@ -293,9 +328,13 @@ def upload_header_image(version: str, token: str, app_id: str, data: bytes, mime
     session = transport("POST", _url(version, f"{app_id}/uploads", {
         "file_length": str(len(data)), "file_type": mime,
         "file_name": re.sub(r"[^A-Za-z0-9_.-]", "_", filename)[:100] or "header"}), token=token)
-    upload_id = str(session.get("id") or "")
-    if not _UPLOAD_ID_RE.match(upload_id):
-        raise MetaGraphError("Meta returned no upload session.", 502, ambiguous=False)
+    raw_id = session.get("id") if isinstance(session, dict) else None
+    upload_id = raw_id if isinstance(raw_id, str) else ""
+    if not valid_upload_id(upload_id):
+        logger.warning("Meta upload step 1 returned no usable session id (%s; response keys=%s; id %s)",
+                       context or "-", sorted(str(k) for k in session)[:20] if isinstance(session, dict)
+                       else "n/a", _describe_id(raw_id))
+        raise UploadSessionError("The image upload step failed inside Samma.", 502, ambiguous=False)
     result = binary_transport(_url(version, upload_id), token=token, data=data,
                               headers={"file_offset": "0", "Content-Type": mime})
     handle = str(result.get("h") or "")

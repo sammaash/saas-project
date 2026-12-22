@@ -891,7 +891,8 @@ def _upload_media(settings: Settings, tenant_id: str, template_id: str, t: dict[
 
     def handle_for(url: Any, label: str) -> str:
         data, mime = product_images.fetch_image(str(url or ""))
-        return meta_graph.upload_header_image(version, token, cfg.app_id, data, mime, label)
+        return meta_graph.upload_header_image(version, token, cfg.app_id, data, mime, label,
+                                              context=f"tenant={tenant_id} template={template_id}")
 
     t = dict(t)
     if header_format(t) == "IMAGE":
@@ -927,7 +928,10 @@ def _submission_failed(settings: Settings, tenant_id: str, user_id: str, templat
         return {"status": "submit_unknown",
                 "message": "Meta did not confirm the submission. Use 'Check with Meta' before trying again."}
     _rollback_claim(settings, tenant_id, user_id, template_id, f"{error.code_label}: {error.message}")
-    if error.meta_subcode == 2388024:
+    if isinstance(error, meta_graph.UploadSessionError):
+        message = ("The image upload step failed inside Samma. Nothing was sent to Meta. "
+                   "Try again, or contact support if it keeps happening.")
+    elif error.meta_subcode == 2388024:
         message = "Meta already has a template with this name and language. Choose another name."
     else:
         message = f"Meta refused the template: {error.message}"
