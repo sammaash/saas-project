@@ -226,6 +226,61 @@ def _defers_work(value: str) -> bool:
     return False
 
 
+# Booking lookups the bot announces but does not make ("I need to check the availability... I'll do
+# that now", "Let me show you the available times", "ngoja niangalie"). Deliberately narrow: an
+# announcement verb AND a booking object in the same sentence, or a fixed Swahili phrase. Used once per
+# turn by the bot's booking-lookup retry (T1074); a normal reply never matches.
+_LOOKUP_OBJECT = (
+    r"(?:availability|available\s+(?:times?|slots?|dates?)|free\s+(?:times?|slots?)|"
+    r"(?:the\s+)?(?:open(?:ing)?\s+)?(?:times?|slots?|schedule|calendar)\b[^.!?\n]{0,30}\bavailable|"
+    r"(?:the\s+)?(?:services?|prices?|pricing|duration)\b)"
+)
+_LOOKUP_ANNOUNCEMENTS = (
+    re.compile(r"\b(?:let\s+me|I\s+(?:need|have|want)\s+to|I\s+will|I'll|I\s+shall|I\s+am\s+going\s+to|"
+               r"I'm\s+going\s+to|I'm\s+gonna)\s+(?:just\s+|quickly\s+|first\s+|now\s+)?"
+               r"(?:check|look\s+up|look\s+at|pull\s+up|get|find|see|show\s+you|fetch)\b[^.!?\n]{0,60}?"
+               + _LOOKUP_OBJECT, re.I),
+    re.compile(r"\b(?:I'm|I\s+am)\s+(?:now\s+|currently\s+|just\s+)?checking\b[^.!?\n]{0,60}?"
+               + _LOOKUP_OBJECT, re.I),
+    re.compile(r"\bchecking\s+(?:the\s+)?(?:availability|calendar|schedule)\b", re.I),
+    re.compile(r"\bngoja\s+niangalie\b", re.I),
+    re.compile(r"\bnitaangalia\b[^.!?\n]{0,40}?\b(?:nafasi|muda|saa|upatikanaji|ratiba|bei|huduma)\b", re.I),
+    re.compile(r"\bnitakagua\b[^.!?\n]{0,40}?\b(?:nafasi|muda|saa|upatikanaji|ratiba|bei|huduma)\b", re.I),
+)
+
+
+def announces_booking_lookup(text: str | None) -> bool:
+    """True when ``text`` says the bot will check availability, times, services or prices, without doing it.
+
+    English plus common Swahili ("ngoja niangalie", "nitaangalia nafasi"). Narrow on purpose: it needs both an
+    announcement and a booking object (or a fixed Swahili phrase), so ordinary replies do not match.
+    """
+    value = str(text or "")
+    return any(pattern.search(value) for pattern in _LOOKUP_ANNOUNCEMENTS)
+
+
+_BOOKING_QUESTION_RE = re.compile(
+    r"\b(?:book(?:ing|ed)?|appointments?|slots?|availab\w*|free|open(?:ing)?|closed?|"
+    r"mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:rs|rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|"
+    r"tomorrow|today|tonight|next\s+week|"
+    r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|"
+    r"oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|"
+    r"price|prices|cost|how\s+much|how\s+long|duration|services?|"
+    r"miadi|nafasi|weka|bei|huduma|kesho|leo|jumatatu|jumanne|jumatano|alhamisi|ijumaa|jumamosi|jumapili)\b"
+    r"|\b\d{1,2}[:.]\d{2}\b|\b\d{1,2}\s?(?:am|pm)\b|\b\d{4}-\d{2}-\d{2}\b",
+    re.I,
+)
+
+
+def looks_like_booking_question(message: str | None) -> bool:
+    """True when a customer message plausibly asks about appointments, days, times, services or prices.
+
+    Gate for the booking-lookup retry: an off-topic message ("what do you think about politics?") must never
+    be pushed toward a booking lookup.
+    """
+    return bool(_BOOKING_QUESTION_RE.search(str(message or "")))
+
+
 # The model can never send, attach or email a document (only the platform's quotation
 # workflow sends one, with its own wording), so a claim that it did is always false.
 _FALSE_COMPLETIONS = (
