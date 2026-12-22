@@ -1,0 +1,18 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1077",
+  "revision": 0,
+  "status": "completed",
+  "summary": "Branch claude/samma-t1077 starts from claude/samma-t1076 (29c7b6b) merged with the current platform-admin-dashboard (e98c055). Migration 0075 is unchanged, there is no 0077, and RESERVED_UNUSED is still empty.\n\nFix: sync_catalogue now never pushes a tombstone (a bare {id, availability: out of stock} upsert) that is already ('gone','ok'), with or without force. It also never pushes one for a variant that was not previously sent as a real item to the currently linked catalogue. Relink resets items to no hash, so after a relink a deleted variant is not tombstoned into the new catalogue. A variant that was sent as a real item and then deleted is tombstoned exactly once. A failed tombstone keeps the old real digest, so it is retried on the next sync.",
+  "changes": ["platform_admin/services/whatsapp_catalogue.py", "tests/test_whatsapp_catalogue_t1055.py"],
+  "tests": [
+    {"command": "python -m unittest discover -s tests -p test_whatsapp_catalogue_t1055.py (local throwaway Postgres 16, migrations and seed applied)", "passed": true, "summary": "78 tests OK", "output_tail": "Ran 78 tests in 5.099s\nOK"},
+    {"command": "python -m unittest discover -s tests -p test_t1054_catalogue_image.py", "passed": true, "summary": "8 tests OK", "output_tail": "Ran 8 tests in 3.463s\nOK"},
+    {"command": "python -m unittest discover -s tests -p test_migration_numbering.py", "passed": true, "summary": "5 tests OK", "output_tail": "Ran 5 tests in 0.113s\nOK"}
+  ],
+  "findings_addressed": [
+    {"title": "Forced Sync now pushes tombstones to a newly linked catalogue", "action": "fixed", "reason": "Tombstones are now skipped regardless of force unless the variant was previously sent as a real item and has not yet been tombstoned."}
+  ],
+  "blocked_reason": "",
+  "notes": "Tests added: relink then forced sync sends no tombstones; variant deleted after relink and before the first sync is not tombstoned; variant deleted after a sync is tombstoned once and not again on a later forced sync; forced sync still resends live items. The old test that expected a forced resend of a tombstone was changed to expect no resend. The full test suite was not run, only the three catalogue and migration test modules above. No migration changes."
+}
