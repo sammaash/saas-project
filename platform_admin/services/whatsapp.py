@@ -1251,8 +1251,13 @@ def send_list(
 # ---------------------------------------------------------------------------------------------
 # Catalogue messages and cart orders (T1055). Shapes per Meta's WhatsApp Cloud API "Sell products
 # and services" guides (interactive types ``product``, ``product_list``, ``catalog_message``; the
-# inbound ``order`` message). Written without network access to those pages: re-verify before a
-# live link. Nothing here is sent unless the tenant has linked a catalogue and turned sending on.
+# inbound ``order`` message). Checked against developers.facebook.com on 22 Dec 2026: the
+# ``catalog_message`` and ``product_list`` messages (text header required, up to 30 products in
+# total) and the order webhook (messages[].type == "order", order.product_items with
+# product_retailer_id, quantity, item_price, currency). NOT yet confirmed: the single ``product``
+# interactive message page, and the 10-section / 24-character section-title limits (kept
+# cautiously). A send failure falls back to today's text messages. Nothing here is sent unless the
+# tenant has linked a catalogue and turned sending on.
 # ---------------------------------------------------------------------------------------------
 MPM_MAX_ITEMS = 30
 MPM_MAX_SECTIONS = 10
@@ -1424,12 +1429,16 @@ def parse_order_events(payload: Any) -> list[dict[str, Any]]:
                         "quantity": quantity,
                     })
                 note = order.get("text")
+                # ``from`` / ``wa_id`` may be omitted by Meta: the key above is BSUID aware, and the
+                # verified phone <-> BSUID pair is read exactly as for ordinary messages.
+                link = _link_evidence(message, value.get("contacts"))
                 events.append({
                     "phone_number_id": phone_number_id, "message_id": message_id,
                     "customer_key": sender, "catalog_id": catalog_id,
                     "note": note[:500] if isinstance(note, str) else "",
                     "items": items[:ORDER_MAX_LINES],
                     "profile_name": _profile_name(value.get("contacts"), sender),
+                    **({"link": link} if link else {}),
                 })
     return events
 

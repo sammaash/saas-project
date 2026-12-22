@@ -252,13 +252,14 @@ def find_templates(version: str, token: str, waba_id: str, name: str) -> list[di
 
 
 # --------------------------------------------------------------------------- catalogue (T1055)
-# Endpoints as documented by Meta for the WhatsApp Business Platform commerce and Catalog Batch API
-# (developers.facebook.com/docs/whatsapp/cloud-api/guides/sell-products-and-services and
-# /docs/commerce-platform/catalog/batch-api). NOTE: written without network access to those pages
-# (the build sandbox could not reach developers.facebook.com); every path and field below must be
-# re-verified against the live docs before the owner links a real account. All calls use the
-# tenant's own channel token. Reading needs ``catalog_management`` (and ``business_management``)
-# permission on that token; writing commerce settings and items needs ``catalog_management``.
+# Checked against developers.facebook.com by the owner's side on 22 Dec 2026 and confirmed as coded:
+# POST /<CATALOG_ID>/items_batch (item_type PRODUCT_ITEM, requests [{method, data}], at most 5,000
+# per request, Meta recommends under 3,000; UPDATE upserts; an empty "handles" array means nothing
+# was ingested), GET /<CATALOG_ID>/check_batch_request_status (handle, load_ids_of_invalid_requests),
+# and GET / POST /<PHONE_NUMBER_ID>/whatsapp_commerce_settings (is_cart_enabled, is_catalog_visible).
+# NOT yet confirmed from Meta's docs (kept cautious, failures give the owner an honest message):
+# GET /<WABA_ID>/product_catalogs and the ``catalog_management`` permission it needs. All calls use
+# the tenant's own channel token.
 CATALOGUE_BATCH_MAX = 5000  # Meta accepts up to 5,000 items per items_batch request.
 
 

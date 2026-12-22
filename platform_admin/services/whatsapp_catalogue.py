@@ -19,8 +19,9 @@ Safety properties (each is tested):
 * Cart prices are never trusted: orders are priced from Samma's catalogue.
 * Coexistence: changes made in the WhatsApp Business app are NOT synced back; Samma is the source.
 
-Meta endpoints are in ``meta_graph`` (see the note there: they were written without network
-access to Meta's docs and must be re-verified before a live link).
+Meta endpoints are in ``meta_graph``. The batch API, item fields, commerce settings, catalog /
+product-list messages and the order webhook were checked against developers.facebook.com on 22 Dec
+2026 (see the note there); the few points still unconfirmed carry their own caveat comments.
 """
 
 from __future__ import annotations
@@ -277,17 +278,39 @@ def format_price(price: Decimal, currency: str) -> str:
     return f"{price:.2f} {currency}"
 
 
-def build_item(variant: Mapping[str, Any], product: Mapping[str, Any], currency: str) -> dict[str, Any]:
+TITLE_MAX = 100          # Meta: title at most 100 characters
+DESCRIPTION_MAX = 5000   # Meta: description at most 5,000 characters
+SKU_MAX = 100            # Meta: item id (our retailer id) at most 100 characters
+
+
+def business_page_url(settings: Settings, tenant: Mapping[str, Any]) -> str | None:
+    """A stable public https page for one business, used as the item ``link`` when a product has
+    none (Meta requires a link on every item). No public catalogue page exists in this codebase, so
+    this is a stable per-business URL on the platform's public domain; it never holds a phone number."""
+    base = str(getattr(settings, "public_url", None) or "").strip().rstrip("/")
+    slug = str(tenant.get("slug") or "").strip().lower()
+    if not base.startswith("https://") or not slug or not all(c.isalnum() or c == "-" for c in slug):
+        return None
+    return f"{base}/b/{slug}"
+
+
+def build_item(variant: Mapping[str, Any], product: Mapping[str, Any], currency: str, *,
+               brand: str = "", fallback_link: str | None = None) -> dict[str, Any]:
     """One catalogue entry: ``{"data": {...}, "available": bool, "error": str|None}``.
 
     A hidden / deactivated / out-of-stock item is sent as ``out of stock`` (never deleted). An item
-    Meta would reject (no usable price, no image) carries a plain ``error`` and is not pushed.
+    Meta would reject (no usable price, no image, no link, no brand) carries a plain ``error`` and
+    is not pushed. Field rules checked against Meta's Catalog Batch docs on 22 Dec 2026:
+    ``link`` and ``brand`` are required, ``title`` is at most 100 characters, ``image`` (a list of
+    ``{"url"}``) is sent beside ``image_link``.
     """
     live = (variant.get("is_active") is not False and product.get("is_active") is not False
             and variant.get("availability") != "OUT_OF_STOCK")
     price = _price_ok(variant.get("price"))
     image = _image(variant, product)
-    title = f"{product.get('name') or ''} - {variant.get('name') or ''}".strip(" -")
+    link = _link(variant, product) or fallback_link
+    brand = str(brand or "").strip()[:100]
+    title = f"{product.get('name') or ''} - {variant.get('name') or ''}".strip(" -")[:TITLE_MAX].strip()
     error = None
     if price is None:
         error = "Price invalid"
@@ -297,20 +320,22 @@ def build_item(variant: Mapping[str, Any], product: Mapping[str, Any], currency:
         error = "Missing image"
     elif not title:
         error = "Name missing"
+    elif not brand:
+        error = "Business name missing"
+    elif not link:
+        error = "Link missing"
     data: dict[str, Any] = {
         "id": retailer_id(variant["id"]),
-        "title": title[:150],
-        "description": (str(product.get("description") or title))[:5000] or title[:150],
+        "title": title,
+        "description": (str(product.get("description") or title))[:DESCRIPTION_MAX] or title,
         "availability": "in stock" if live else "out of stock",
         "condition": "new",
         "price": format_price(price, currency) if price is not None else "",
         "image_link": image or "",
-        "brand": "Samma",
+        "image": [{"url": image}] if image else [],
+        "brand": brand,
+        "link": link or "",
     }
-    link = _link(variant, product)
-    data["link"] = link or ""
-    if not link:
-        data.pop("link")
     if product.get("category"):
         data["product_type"] = str(product["category"])[:750]
     return {"data": data, "available": live, "error": error}
@@ -326,18 +351,21 @@ def _error_label(message: Any) -> str:
     for needle, label in (("image", "Image rejected by Meta"), ("price", "Price invalid"),
                           ("currency", "Currency not accepted"), ("title", "Name rejected by Meta"),
                           ("description", "Description rejected by Meta"),
-                          ("link", "Link rejected by Meta"), ("availability", "Availability rejected")):
+                          ("link", "Link rejected by Meta"), ("brand", "Brand rejected by Meta"), ("availability", "Availability rejected")):
         if needle in text:
             return label
     return "Rejected by Meta"
 
 
 # ----------------------------------------------------------------------------- sync
-def _read_catalogue(settings: Settings, tenant_id: str) -> tuple[list[dict[str, Any]], str]:
+def _read_catalogue(settings: Settings, tenant_id: str
+                    ) -> tuple[list[dict[str, Any]], str, dict[str, Any]]:
+    """(products, currency, tenant row with the business name and slug) for one tenant."""
     with tenant_admin(tenant_id, settings.app_database_url) as ta:
         products = ta.list_catalogue() or []
         tenant_settings = ta.get_settings() or {}
-    return products, str(tenant_settings.get("currency") or "").strip().upper()
+        tenant = ta.get_tenant() or {}
+    return products, str(tenant_settings.get("currency") or "").strip().upper(), tenant
 
 
 def _post_with_backoff(call: Callable[[], Any], sleep: Callable[[float], None]) -> Any:
@@ -371,7 +399,9 @@ def sync_catalogue(settings: Settings, tenant_id: str, channel: Mapping[str, Any
     _set_link_status(settings, tenant_id, channel_id, "syncing")
     summary = {"pushed": 0, "unchanged": 0, "errors": 0, "unavailable": 0}
     try:
-        products, currency = _read_catalogue(settings, tenant_id)
+        products, currency, tenant = _read_catalogue(settings, tenant_id)
+        brand = str(tenant.get("name") or "").strip()
+        fallback_link = business_page_url(settings, tenant)
         with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
             cursor.execute("select variant_id, content_hash, sync_status from public.whatsapp_catalogue_items "
                            "where tenant_id = app.current_tenant_id() and channel_id = %s", (channel_id,))
@@ -379,7 +409,8 @@ def sync_catalogue(settings: Settings, tenant_id: str, channel: Mapping[str, Any
         wanted: dict[str, dict[str, Any]] = {}
         for product in products:
             for variant in product.get("variants") or []:
-                wanted[str(variant["id"])] = build_item(variant, product, currency)
+                wanted[str(variant["id"])] = build_item(
+                    variant, product, currency, brand=brand, fallback_link=fallback_link)
         if len(wanted) > MAX_ITEMS:
             raise ServiceError("This catalogue has more than 5,000 options, which is more than one "
                                "WhatsApp catalogue sync handles.", 409)

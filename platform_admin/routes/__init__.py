@@ -565,6 +565,9 @@ def _cart_order_turn(settings, cart: dict) -> bool:
         return True  # a redelivery: already handled
     customer = customer_service.get_or_create_customer(
         settings, tenant_id, channel_id, cart["customer_key"], **_identity_args(cart))
+    # The stored message keeps the key Meta sent; the order and the reply use the customer's
+    # canonical key (the phone once known), exactly as every other webhook message does.
+    cart = _canonical_event(cart, customer)
     conversation = customer_service.get_or_create_conversation(
         settings, tenant_id, customer["id"], channel_id)
     count = sum(i.get("quantity") or 0 for i in cart["items"] if isinstance(i.get("quantity"), int))

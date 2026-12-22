@@ -31,8 +31,13 @@ Catalogue > **WhatsApp catalogue** (owners only).
 
 ## What syncs
 
-For every product option (variant): name (product - option), description, price and currency, in stock
-or out of stock, photo, link if the product has one, category. The **retailer id** Meta shows is
+For every product option (variant): name (product - option, at most 100 characters), description (at
+most 5,000), price and currency, in stock or out of stock, photo (sent as both `image` and
+`image_link`), a link, the brand and the category. Meta requires a **link** and a **brand** on every
+item: the brand is always your business name, and the link is the product's own link if it has one,
+otherwise a stable page address for your business on Samma's public domain
+(`<public URL>/b/<business slug>`; it never contains a phone number). If Samma has no public address
+configured and the product has no link, the item shows **Link missing** until one is set. The **retailer id** Meta shows is
 `samma-<option id>`; it never changes, so carts and cards keep working after edits.
 
 * Shown, active, available options are "in stock". Hidden, deactivated or out-of-stock options, and
@@ -57,9 +62,13 @@ or out of stock, photo, link if the product has one, category. The **retailer id
   single active option and it is synced, the reply is sent as a single-product card with the reply as its
   body. If it cannot be sent, the usual text (or photo) goes out.
 * **Promotion templates**: `whatsapp_catalogue.mpm_template_components` builds the send components for
-  an MPM template from retailer ids. The template editor and broadcast screens only know "standard" and
-  "carousel" templates (a database check allows nothing else), so MPM / catalogue templates there need a
-  further migration and are a follow-up.
+  an MPM template from retailer ids.
+  **Follow-up (out of scope here, owner decision 22 Dec):** promotion templates of the multi-product
+  (MPM) / carousel-catalogue kind, the migration they need (0077, widening the `template_type` check) and
+  their template-editor / broadcast screens. The template editor and broadcasts still know only
+  "standard" and "carousel" templates. Migration 0077 is not part of this work.
+* **The public business page** that the fallback item link points to (`/b/<slug>`) is an address
+  only: no page is served there yet. Product links set on a product are used first.
 * **Cart orders**: the customer's cart is read for items and quantities only. Prices always come from
   Samma's catalogue, never from the cart. With quotations on it becomes a quotation (request); otherwise
   the same draft order the assistant creates. The customer gets the usual summary. Items that are not
@@ -82,6 +91,13 @@ or out of stock, photo, link if the product has one, category. The **retailer id
   `whatsapp_catalogue_links` and `whatsapp_catalogue_items`, forced RLS, no token columns (tokens stay in
   the channel credential vault).
 * Worker job `j10_catalogue_sync` (add it to the worker's job list; no new service).
-* The Meta endpoints and field names are in `platform_admin/services/meta_graph.py`. They were written
-  **without access to Meta's documentation** and must be re-verified (especially the price format of the
-  Catalog Batch API and the commerce settings endpoint) before a live link.
+* The Meta endpoints and field names are in `platform_admin/services/meta_graph.py`. On **22 Dec 2026**
+  the owner's side checked these against developers.facebook.com and they are confirmed as coded: the
+  Catalog Batch API (`items_batch`, `check_batch_request_status`), the item fields and price format,
+  the commerce settings endpoint, the catalog / product-list messages and the order webhook.
+* **Still not confirmed from Meta's docs** (cautious comments stay in the code; a failure there gives
+  the owner an honest message instead of an error page): `GET /<WABA_ID>/product_catalogs`, the
+  `catalog_management` permission, the single `product` message page, and the 10-section /
+  24-character section-title limits.
+* Orders: the customer is identified exactly as for ordinary messages (phone number, or the business
+  scoped user id when Meta omits it), including linking a phone to its user id.

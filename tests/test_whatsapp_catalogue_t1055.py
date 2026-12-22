@@ -25,6 +25,8 @@ from platform_admin.worker import config as worker_config
 from tests.saas_test_support import (
     TENANT_ONE_ID,
     TENANT_TWO_ID,
+    TENANT_TWO_NAME,
+    TENANT_TWO_SLUG,
     SaasDatabaseTestCase,
     _connect,
     app_backend_test_url,
@@ -81,6 +83,13 @@ def product(**kw):
     return base
 
 
+def build(v, p, currency, **kw):
+    """build_item with the tenant's business name and a fallback page, as a sync passes them."""
+    kw.setdefault("brand", "Test Bakery")
+    kw.setdefault("fallback_link", "https://app.example.test/b/test-bakery")
+    return wc.build_item(v, p, currency, **kw)
+
+
 def variant(**kw):
     base = {"id": VID, "name": "1kg", "price": Decimal("1500"), "is_active": True,
             "availability": "IN_STOCK", "attributes": {"image_url": IMG}}
@@ -100,7 +109,7 @@ class IdentifierAndItemTests(unittest.TestCase):
             self.assertIsNone(wc.variant_id_from_retailer(value), value)
 
     def test_item_payload(self):
-        item = wc.build_item(variant(), product(link=None), "KES")
+        item = build(variant(), product(link=None), "KES")
         data = item["data"]
         self.assertIsNone(item["error"])
         self.assertEqual(data["id"], wc.retailer_id(VID))
@@ -108,30 +117,60 @@ class IdentifierAndItemTests(unittest.TestCase):
         self.assertEqual(data["price"], "1500.00 KES")
         self.assertEqual(data["image_link"], IMG)
         self.assertEqual(data["title"], "Cake - 1kg")
-        self.assertNotIn("link", data)
+
+    def test_meta_required_fields_are_always_sent(self):
+        data = build(variant(), product(link=None), "KES")["data"]
+        self.assertEqual(data["link"], "https://app.example.test/b/test-bakery")  # fallback page
+        self.assertEqual(data["brand"], "Test Bakery")  # the tenant's name, never "Samma"
+        self.assertEqual(data["image"], [{"url": IMG}])
+        self.assertEqual(data["image_link"], IMG)
+        self.assertNotIn("wa.me", data["link"])
+
+    def test_title_and_description_limits(self):
+        long_name = "N" * 300
+        item = build(variant(), product(name=long_name, description="D" * 6000), "KES")
+        self.assertEqual(len(item["data"]["title"]), 100)
+        self.assertEqual(len(item["data"]["description"]), 5000)
+
+    def test_missing_brand_or_link_is_an_owner_visible_error(self):
+        self.assertEqual(build(variant(), product(), "KES", brand="")["error"], "Business name missing")
+        self.assertEqual(build(variant(), product(), "KES", fallback_link=None)["error"], "Link missing")
+        own = build(variant(attributes={"image_url": IMG, "link": "https://example.test/c"}),
+                    product(), "KES", fallback_link=None)
+        self.assertIsNone(own["error"])
+
+    def test_business_page_url(self):
+        class S:
+            public_url = "https://app.example.test/"
+        self.assertEqual(wc.business_page_url(S(), {"slug": "Test-Bakery"}),
+                         "https://app.example.test/b/test-bakery")
+        self.assertIsNone(wc.business_page_url(S(), {"slug": "bad slug/../x"}))
+        self.assertIsNone(wc.business_page_url(S(), {}))
+        S.public_url = None
+        self.assertIsNone(wc.business_page_url(S(), {"slug": "x"}))
 
     def test_link_is_included_when_present(self):
-        item = wc.build_item(variant(attributes={"image_url": IMG, "link": "https://example.test/c"}),
+        item = build(variant(attributes={"image_url": IMG, "link": "https://example.test/c"}),
                              product(), "KES")
         self.assertEqual(item["data"]["link"], "https://example.test/c")
 
     def test_unavailable_variants_are_marked_not_dropped(self):
         for v, p in ((variant(is_active=False), product()), (variant(availability="OUT_OF_STOCK"), product()),
                      (variant(), product(is_active=False))):
-            item = wc.build_item(v, p, "KES")
+            item = build(v, p, "KES")
             self.assertEqual(item["data"]["availability"], "out of stock")
             self.assertFalse(item["available"])
 
     def test_made_to_order_counts_as_available(self):
-        self.assertEqual(wc.build_item(variant(availability="MADE_TO_ORDER"), product(), "KES")
+        self.assertEqual(build(variant(availability="MADE_TO_ORDER"), product(), "KES")
                          ["data"]["availability"], "in stock")
 
     def test_error_labels(self):
-        self.assertEqual(wc.build_item(variant(attributes={}), product(), "KES")["error"], "Missing image")
-        self.assertEqual(wc.build_item(variant(price=Decimal("0")), product(), "KES")["error"], "Price invalid")
-        self.assertEqual(wc.build_item(variant(price="abc"), product(), "KES")["error"], "Price invalid")
-        self.assertEqual(wc.build_item(variant(), product(), "")["error"], "Currency missing")
-        self.assertEqual(wc.build_item(variant(attributes={"image_url": "http://insecure.test/a.jpg"}),
+        self.assertEqual(build(variant(attributes={}), product(), "KES")["error"], "Missing image")
+        self.assertEqual(build(variant(price=Decimal("0")), product(), "KES")["error"], "Price invalid")
+        self.assertEqual(build(variant(price="abc"), product(), "KES")["error"], "Price invalid")
+        self.assertEqual(build(variant(), product(), "")["error"], "Currency missing")
+        self.assertEqual(build(variant(attributes={"image_url": "http://insecure.test/a.jpg"}),
                                        product(), "KES")["error"], "Missing image")
 
     def test_meta_error_text_maps_to_short_labels(self):
@@ -140,10 +179,10 @@ class IdentifierAndItemTests(unittest.TestCase):
         self.assertEqual(wc._error_label("who knows"), "Rejected by Meta")
 
     def test_content_hash_changes_with_the_content(self):
-        a = wc.build_item(variant(), product(), "KES")
-        b = wc.build_item(variant(price=Decimal("1600")), product(), "KES")
+        a = build(variant(), product(), "KES")
+        b = build(variant(price=Decimal("1600")), product(), "KES")
         self.assertNotEqual(wc.content_hash(a), wc.content_hash(b))
-        self.assertEqual(wc.content_hash(a), wc.content_hash(wc.build_item(variant(), product(), "KES")))
+        self.assertEqual(wc.content_hash(a), wc.content_hash(build(variant(), product(), "KES")))
 
 
 class PayloadShapeTests(unittest.TestCase):
@@ -212,6 +251,28 @@ def cart_payload(items, *, catalog=CATALOG, message_id="wamid.CART1"):
 
 
 class OrderWebhookParseTests(unittest.TestCase):
+    def test_username_customer_without_phone_uses_bsuid(self):
+        payload = cart_payload([{"product_retailer_id": wc.retailer_id(VID), "quantity": 1}])
+        value = payload["entry"][0]["changes"][0]["value"]
+        message = value["messages"][0]
+        del message["from"]
+        message["from_user_id"] = "KE.1234567890123"
+        value["contacts"] = [{"user_id": "KE.1234567890123", "profile": {"name": "Test Customer"}}]
+        events = whatsapp.parse_order_events(payload)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["customer_key"], "KE.1234567890123")
+        self.assertEqual(events[0]["profile_name"], "Test Customer")
+
+    def test_phone_and_bsuid_pair_is_passed_on_as_link_evidence(self):
+        payload = cart_payload([{"product_retailer_id": wc.retailer_id(VID), "quantity": 1}])
+        value = payload["entry"][0]["changes"][0]["value"]
+        value["messages"][0]["from_user_id"] = "KE.1234567890123"
+        value["contacts"] = [{"wa_id": "254700000001", "user_id": "KE.1234567890123",
+                              "profile": {"name": "Test Customer"}}]
+        event = whatsapp.parse_order_events(payload)[0]
+        self.assertEqual(event["customer_key"], "254700000001")
+        self.assertTrue(event.get("link"))
+
     def test_parses_and_drops_cart_prices(self):
         rid = wc.retailer_id(VID)
         events = whatsapp.parse_order_events(cart_payload(
@@ -501,7 +562,8 @@ def as_superuser():
 class CatalogueDatabaseTests(SaasDatabaseTestCase):
     def setUp(self):
         self.settings = Settings(secret_key="k" * 40, cookie_secure=False,
-                                 app_database_url=app_backend_test_url())
+                                 app_database_url=app_backend_test_url(),
+                                 public_url="https://app.example.test")
         self.fake = FakeMeta()
         for patcher in (patch.object(meta_graph, "transport", self.fake),
                         patch.dict(os.environ, {"WHATSAPP_ACCESS_TOKEN_" + TENANT_TWO_ID.replace("-", "_").upper(): TOKEN,
@@ -623,6 +685,16 @@ class CatalogueDatabaseTests(SaasDatabaseTestCase):
             cursor.execute("select count(*) from public.whatsapp_catalogue_links where "
                            "row_to_json(whatsapp_catalogue_links)::text like %s", (f"%{TOKEN}%",))
             self.assertEqual(cursor.fetchone()[0], 0)
+
+    def test_synced_payload_has_the_business_name_link_and_image(self):
+        self.link()
+        self.sync()
+        data = self.fake.batches[0][0]["data"]
+        self.assertEqual(data["brand"], TENANT_TWO_NAME)
+        self.assertEqual(data["link"], f"https://app.example.test/b/{TENANT_TWO_SLUG}")
+        self.assertEqual(data["image"], [{"url": data["image_link"]}])
+        self.assertNotEqual(data["brand"], "Samma")
+        self.assertLessEqual(len(data["title"]), 100)
 
     def test_second_sync_pushes_only_changes(self):
         self.link()
