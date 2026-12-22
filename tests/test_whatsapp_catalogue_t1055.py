@@ -799,9 +799,57 @@ class CatalogueDatabaseTests(SaasDatabaseTestCase):
         summary = self.sync()
         self.assertEqual(self.fake.batches, [])
         self.assertEqual(summary["pushed"], 0)
-        # a forced sync still re-sends it
+        # a forced Sync now does not send the tombstone again either
         self.sync(force=True)
-        self.assertTrue(any(r["data"]["id"] == wc.retailer_id(self.v1) for r in self.fake.batches[-1]))
+        self.assertFalse(any(r["data"]["id"] == wc.retailer_id(self.v1)
+                             for batch in self.fake.batches for r in batch))
+
+    def test_relink_then_sync_now_sends_no_tombstones(self):
+        other = "5558888888888"
+        self.fake.catalogs = [{"id": CATALOG, "name": "Shop"}, {"id": other, "name": "Other"}]
+        self.link()
+        self.sync()
+        with as_superuser() as cursor:
+            cursor.execute("delete from public.product_variants where id = %s", (self.v1,))
+        self.sync()  # tombstone sent once to the first catalogue
+        wc.link_catalogue(self.settings, TENANT_TWO_ID, self.channel, other)
+        self.fake.batches.clear()
+        self.sync(force=True)
+        self.assertNotIn(wc.retailer_id(self.v1), json.dumps(self.fake.batches))
+
+    def test_variant_deleted_after_relink_before_first_sync_is_not_tombstoned(self):
+        other = "5558888888888"
+        self.fake.catalogs = [{"id": CATALOG, "name": "Shop"}, {"id": other, "name": "Other"}]
+        self.link()
+        self.sync()
+        wc.link_catalogue(self.settings, TENANT_TWO_ID, self.channel, other)
+        with as_superuser() as cursor:
+            cursor.execute("delete from public.product_variants where id = %s", (self.v1,))
+        self.fake.batches.clear()
+        self.sync(force=True)
+        self.assertNotIn(wc.retailer_id(self.v1), json.dumps(self.fake.batches))
+
+    def test_variant_deleted_after_sync_is_tombstoned_once_even_with_force(self):
+        self.link()
+        self.sync()
+        with as_superuser() as cursor:
+            cursor.execute("delete from public.product_variants where id = %s", (self.v1,))
+        self.fake.batches.clear()
+        self.sync(force=True)
+        sent = [r for b in self.fake.batches for r in b if r["data"]["id"] == wc.retailer_id(self.v1)]
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0]["data"], {"id": wc.retailer_id(self.v1), "availability": "out of stock"})
+        self.fake.batches.clear()
+        self.sync(force=True)
+        self.assertNotIn(wc.retailer_id(self.v1), json.dumps(self.fake.batches))
+
+    def test_forced_sync_still_resends_live_items(self):
+        self.link()
+        self.sync()
+        self.fake.batches.clear()
+        summary = self.sync(force=True)
+        self.assertEqual(summary["pushed"], 1)
+        self.assertEqual(self.pushed_ids(), [wc.retailer_id(self.v1)])
 
     def test_meta_per_item_errors_are_mapped(self):
         self.link()

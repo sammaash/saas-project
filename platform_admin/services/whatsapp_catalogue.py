@@ -457,8 +457,13 @@ def sync_catalogue(settings: Settings, tenant_id: str, channel: Mapping[str, Any
             if not item["available"]:
                 summary["unavailable"] += 1
         for vid in gone:
-            if not force and known[vid] == ("gone", "ok"):
-                # Tombstone already sent: treat as unchanged so we do not re-send every sync.
+            digest_known = known[vid][0]
+            if digest_known == "gone" or not digest_known:
+                # A tombstone is an upsert of a bare {id, availability}; never push one (even with
+                # force) when it was already sent, or when the variant was never sent as a real item
+                # to the currently linked catalogue (relink resets items to no hash).
+                if digest_known != "gone" or known[vid][1] != "ok":
+                    results[vid] = ("ok", None, "gone")  # nothing to tell Meta; stop re-checking
                 summary["unchanged"] += 1
                 continue
             data = {"id": retailer_id(vid), "availability": "out of stock"}
