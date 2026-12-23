@@ -156,6 +156,22 @@ class RoutingTests(unittest.TestCase):
             self.assertNotIn(entry["t"], blob)
 
 
+class TypedTimeAfterAnyoneTests(unittest.TestCase):
+    def test_a_typed_time_after_anyone_never_names_a_specialist(self):
+        session = new_session()
+        book(session, "I want a haircut on Monday 14 December")
+        book(session, "tap:staff:any")
+        brief = session.store.load().brief
+        self.assertIsNone(brief.get("staff_id"))
+        step = session.run("2")
+        self.assertEqual(step.reply, "buttons")
+        self.assertEqual(len(step.buttons), 1)
+        self.assertTrue(step.body.startswith("We're free"), step.body)
+        for name in ("Amina", "Brian"):
+            self.assertNotIn(name, step.body)
+        self.assertEqual(session.backend.bookings, [])
+
+
 # ===================================================================================== dates
 class DateAndTimeTests(unittest.TestCase):
     def hint(self, text):
@@ -1200,6 +1216,17 @@ class OldConfirmStageTests(unittest.TestCase):
         step = session.tap(flow.CONFIRM_PREFIX + "A" * 22)
         self.assertEqual((step.kind, session.backend.bookings), ("ask", []))   # re-offered, not booked
         self.assertIn("expired", step.text)
+
+    def test_a_time_row_tapped_on_an_old_confirm_brief_never_books(self):
+        for stage in ("confirm", "confirming"):
+            session, token = self.legacy(stage=stage)
+            step = session.tap(flow.SLOT_PREFIX + flow._handle(token))
+            self.assertEqual(session.backend.bookings, [], stage)
+            # "confirm": the old Confirm message again; "confirming": busy (a tap is in flight)
+            self.assertEqual(step.kind, "confirm" if stage == "confirm" else "ask", stage)
+            if stage == "confirm":
+                self.assertEqual(session.tap(flow.CONFIRM_PREFIX + flow._handle(token)).kind, "done")
+                self.assertEqual(len(session.backend.bookings), 1)
 
     def test_a_row_of_an_old_list_still_books_and_an_old_brief_without_a_specialist_is_asked(self):
         session, token = self.legacy(stage="slots")

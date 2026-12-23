@@ -1258,7 +1258,8 @@ def _offer_single(ctx: FlowContext, st: _State, brief: dict[str, Any], entry: Ma
     ref = core.verify_slot_token(entry["t"], ctx.tenant_id, secret=ctx.secret, now=ctx.now)
     tz = _zone(_read(ctx, ctx.backend.basics, ctx.tenant_id)["timezone"])
     who = None
-    if ref.staff_id:
+    if ref.staff_id and brief.get("staff_id") and str(brief["staff_id"]) == str(ref.staff_id):
+        # only a specialist the customer chose is named; for Anyone the wording stays "We're free"
         for member in _read(ctx, ctx.backend.staff_for_service, ctx.tenant_id, str(ref.service_id)):
             if str(member["id"]) == str(ref.staff_id):
                 who = _clean(member["display_name"], 60)
@@ -1855,6 +1856,12 @@ def _slot_tap(ctx: FlowContext, st: _State, brief: dict[str, Any], action: Actio
         return _manage_action(ctx, st, brief, action)  # reschedule/cancel keep their Confirm step
     if _in_flight(ctx, brief):
         return _text_step("ask", BUSY_TEXT)
+    if brief.get("stage") in ("confirm", "confirming") and brief.get("times_shown") is None:
+        # A brief from before book-on-tap, waiting for its Confirm button: a time row never books
+        # it. The old confirmation is shown again (or fresh times if it can no longer be used).
+        service_row = _exact_by_id(_read(ctx, ctx.backend.services, ctx.tenant_id),
+                                   brief.get("service_id")) or service
+        return _resend_confirm(ctx, st, brief, service_row)
     entry = _tapped_entry(brief, action.arg) if brief.get("stage") in (
         "slots", "confirm", "confirming") else None
     if entry is None:
