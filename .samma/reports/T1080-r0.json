@@ -1,0 +1,42 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1080",
+  "revision": 0,
+  "status": "completed",
+  "summary": "New WhatsApp bookings now run: service -> specialist -> day -> time buttons -> a tap on a time books it. After the service is known the flow loads the staff who can do it. One (or none): the step is skipped as before. Two: one reply-buttons message 'Who would you like?' with both names plus Anyone. Three or more: an interactive list of names (max nine) plus Anyone. Ids are booking.v1.staff.<uuid> and booking.v1.staff.any, validated against the people stored in the brief (staff_offered) and re-checked against current staff; a forged, malformed, stale or never-offered id re-asks and never books. Typed names (case, accent and spacing tolerant, unambiguous), row numbers and anyone/any/no preference/yeyote also choose; unknown or ambiguous replies re-ask (three misses hand over). A specialist named in the first message skips the question. staff_id (null for Anyone) is passed to availability.\n\nTimes are sent as reply buttons: up to three slots give up to three time buttons; more than three give the two best (closest to the asked time, else earliest) plus a 'More times' button (booking.v1.more) that opens the existing list of up to ten. Body is '<Name> is free on Sat 26 Dec at:' ('We're free on ...' for Anyone, 'has these times' with the day on each button when they span days). The numbered text fallback is kept. A tap on a time button or on a row of the opened list now creates the booking immediately: the id carries only the digest, the token comes from the brief and only for a time this conversation was shown (times_shown / the list once opened), the brief is claimed (confirming) before create_booking, which re-validates token and slot under the staff lock with the inbound message id as idempotency key; repeated taps answer from the stored row; taken/expired/forged gives fresh times. Limits are re-checked at the tap. Typed text never books: a typed number or time ('2', '10am') is offered back as one button.\n\nReschedule and cancel are unchanged (list of times, then Confirm). Briefs already in the old 'confirm' stage still complete through their Confirm button, 'Change time' still re-offers times, and old briefs with no specialist step are asked who they want before new times. The evaluation sandbox, quality scenarios and checks were adapted to the new flow (new script items tap:staff:N, tap:more, tap:forged-slot, tap:old-slot), existing tests that assumed the Confirm step were updated, and docs/booking/BOOKING_AI_INTEGRATION.md has a new section 12.",
+  "changes": [
+    "docs/booking/BOOKING_AI_INTEGRATION.md",
+    "platform_admin/services/booking_flow.py",
+    "platform_admin/services/booking_flow_sandbox.py",
+    "saas/quality/checks.py",
+    "saas/quality/scenarios.py",
+    "tests/feedback_prompt_off_golden.json",
+    "tests/test_booking_flow_db.py",
+    "tests/test_booking_flow_evaluation.py",
+    "tests/test_booking_flow_startup_errors.py",
+    "tests/test_booking_flow_unit.py",
+    "tests/test_booking_flow_webhook.py",
+    "tests/test_booking_manage_unit.py",
+    "tests/test_feedback_prompt_golden.py",
+    "tests/test_t1033_booking_flow_fixes.py",
+    "tests/test_t1051_menu_booking.py",
+    "tests/test_t1056_evaluation_fixes.py"
+  ],
+  "tests": [
+    {
+      "command": "python -m pytest -q tests/test_booking_flow_unit.py tests/test_booking_flow_webhook.py tests/test_booking_flow_db.py tests/test_booking_flow_evaluation.py tests/test_booking_manage_unit.py tests/test_booking_manage_evaluation.py tests/test_t1033_booking_flow_fixes.py tests/test_t1051_menu_booking.py tests/test_feedback_prompt_golden.py tests/test_t1056_evaluation_fixes.py -p no:cacheprovider",
+      "passed": true,
+      "summary": "351 passed, 19 skipped (the 19 are the PostgreSQL-backed test_booking_flow_db.py tests: no database in this environment)",
+      "output_tail": "........................................................ssssssssssss [ 37%]\nsssssss................................................................. [ 57%]\n.................................................... [ 71%]\n..........................................................................................................                          [100%]\n351 passed, 19 skipped, 109 subtests passed in 7.83s"
+    },
+    {
+      "command": "python -m pytest -q tests -p no:cacheprovider",
+      "passed": false,
+      "summary": "40 failed, 2791 passed, 2971 skipped, 125 errors. NOT green, for environment reasons that predate this change: the base commit b96462a gives 39 failed, 125 errors on the same machine (no PostgreSQL / pg binaries). The failing/erroring test ids are identical to the base run except one timing test (test_chat_audit_leads Performance::test_a_six_month_export_of_20k_messages_stays_inside_the_budget) that failed once under load and passes alone (39 passed). No test that passes on the base commit fails now.",
+      "output_tail": "40 failed, 2791 passed, 2971 skipped, 125 errors, 1114 subtests passed in 163.33s (0:02:43)"
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "1) The PostgreSQL tests (tests/test_booking_flow_db.py) were updated for the new flow but could NOT be run here (no database); please run them in CI before relying on them. 2) No migration; RESERVED_UNUSED untouched. 3) Behaviour choices to review: reschedule keeps its list of up to ten times (buttons are for NEW bookings only); the typed-number fallback offers one button rather than booking; three unrecognised replies to 'Who would you like?' hand over with why=escalate; a first-name-only reply chooses someone only when exactly one offered person has that name; the text version of the time message begins 'Times for <service>.'. 4) Test pins changed on purpose: tests/feedback_prompt_off_golden.json (booking messages now time buttons and the confirmation; quotation text unchanged) and the salon-suite digest in tests/test_t1056_evaluation_fixes.py (booking_flow.* scenarios now pick a specialist and book on the tap; the bakery digest is unchanged). The booking_flow scenario objectives were reworded accordingly. 5) The brief gained fields (staff_done, staff_offered, staff_misses, times_shown, list_open, more_slots); older briefs without them keep working. Note the manage flow already uses 'shown' for its own digest, so the new field is deliberately called times_shown."
+}
