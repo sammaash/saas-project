@@ -1,0 +1,63 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1082",
+ "revision": 1,
+ "status": "completed",
+ "summary": "Revision 1 addresses the review. The catalogue-access sign-up now uses the channel the page was showing: the page passes data-channel, the start route accepts an optional channel (valid UUID, catalogue_access only), start() takes channel_id and looks up exactly that active channel of the tenant (400 if it is not one) to derive business-app/new-number mode, and the return URL keeps ?channel=. Without a channel it falls back to the default channel as before.\n\nThe launcher script now redirects back only after a finished sign-up (finished && purpose && returnUrl); a cancel or error stays on the page. The docs now name the permission catalog_management only.\n\nThe non-owner finding is rejected with a reason (see findings_addressed); a route-level test now proves the real route answers 403 for a non-owner and never sends the launcher.",
+ "changes": [
+  "platform_admin/services/embedded_signup.py",
+  "platform_admin/routes/tenant_dashboard.py",
+  "platform_admin/static/embedded_signup.js",
+  "platform_admin/templates/tenant/whatsapp_catalogue.html",
+  "docs/WHATSAPP_CATALOGUE.md",
+  "tests/test_whatsapp_catalogue_access_t1082.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m pytest tests/test_whatsapp_catalogue_access_t1082.py tests/test_whatsapp_catalogue_t1055.py -q",
+   "passed": true,
+   "summary": "68 passed, 34 skipped (skips are database tests; no test database here)",
+   "output_tail": "68 passed, 34 skipped, 9 subtests passed in 1.89s"
+  },
+  {
+   "command": "python -m pytest tests -q -p no:cacheprovider",
+   "passed": false,
+   "summary": "2776 passed, 39 failed, 125 errors. The same 164 failures/errors occur on the unmodified base commit b96462a (measured in r0): no SAAS_TEST_DATABASE_URL and initdb refuses to run as root in this sandbox. Passed rose from 2772 to 2776 (the new tests); no new failures.",
+   "output_tail": "39 failed, 2776 passed, 2970 skipped, 125 errors, 1114 subtests passed in 125.85s (0:02:05)"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Catalogue-access signup derives mode from an arbitrary active channel instead of the page\u2019s selected channel",
+   "action": "fixed",
+   "reason": "Page passes its channel id; route validates it as a UUID; start(channel_id=) checks it is an active WhatsApp channel of the tenant and derives the mode from it; return URL preserves ?channel=. Tests added for start, route and template."
+  },
+  {
+   "title": "Non-owner catalogue-access message may be unreachable despite being required",
+   "action": "rejected",
+   "reason": "The catalogue page and all its sync/link actions are deliberately owner-only (task header and docs: 'owners only'). Opening the page to non-owners would change existing behaviour and expose catalogue controls, which the task forbids ('do not change any other page'). The ask-the-owner text stays in the template as a defensive branch. Added a route-level test: a non-owner gets 403 and no launcher markup. If the owner wants staff to see this page, that needs a separate decision."
+  },
+  {
+   "title": "Catalogue page redirects after any ok complete response, not only successful completion",
+   "action": "fixed",
+   "reason": "Redirect now requires finished; otherwise the page reloads as before. A test checks the guard in the script."
+  },
+  {
+   "title": "Non-owner page test bypasses routing and authorization",
+   "action": "fixed",
+   "reason": "Added test_non_owner_cannot_reach_the_page_or_the_launcher using the real route with a staff role (403, no launcher). The template-level test is kept as defence in depth."
+  },
+  {
+   "title": "Documentation lists the wrong catalogue permission spelling first",
+   "action": "fixed",
+   "reason": "Docs list catalog_management only."
+  },
+  {
+   "title": "Independent review did not pass",
+   "action": "partially_fixed",
+   "reason": "Every listed finding is fixed except the non-owner one, which is rejected with a technical reason above."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "The full suite is not green here for environmental reasons only (same 164 failures/errors as the base commit; database and initdb tests); please rely on CI for the database-backed tests. The JS redirect guard is checked by a source assertion, not a browser run. No migration; no change to the normal Connect WhatsApp flow."
+}
