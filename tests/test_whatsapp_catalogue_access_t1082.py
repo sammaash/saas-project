@@ -272,7 +272,7 @@ class PageTests(unittest.TestCase):
         self.assertNotIn("Press the button", html)
 
     def test_non_owner_cannot_reach_the_page_or_the_launcher(self):
-        """The page is owner-only (like every catalogue sync control), so a non-owner gets 403 from the
+        """DECISION NEEDED FROM THE OWNER: the page is owner-only (like every catalogue sync control), so a non-owner gets 403 from the
         real route and never receives the launcher markup."""
         self.overview_data.update(error="Meta refused access (code 10).", permission_error=True)
         self.role = "staff"
@@ -281,9 +281,19 @@ class PageTests(unittest.TestCase):
         self.assertNotIn('data-purpose="catalogue_access"', response.get_data(as_text=True))
 
     def test_launcher_script_redirects_only_after_a_finished_signup(self):
-        script = open(os.path.join(os.path.dirname(__file__), "..", "platform_admin", "static",
-                                   "embedded_signup.js"), encoding="utf-8").read()
-        self.assertIn("else if (finished && purpose && returnUrl)", script)
+        """Runs the real launcher in node against a tiny DOM stub: only a FINISH event with purpose and
+        return url goes to the return url; a CANCEL reloads; a plain connect (no purpose) reloads."""
+        import shutil
+        import subprocess
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        script = os.path.join(os.path.dirname(__file__), "..", "platform_admin", "static",
+                              "embedded_signup.js")
+        harness = os.path.join(os.path.dirname(__file__), "js", "embedded_signup_redirect_harness.js")
+        result = subprocess.run([node, harness, script], capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def _render(self, *, is_owner, catalogue_access=True):
         from flask import render_template
