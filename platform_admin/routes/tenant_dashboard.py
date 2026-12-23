@@ -432,9 +432,12 @@ def _wa_catalogue_back():
 
 
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/catalogue/whatsapp")
-@owner_required
+@member_required
 def whatsapp_catalogue(tenant_id):
+    """Owners get the full page. Other members (staff) only learn, when Samma lacks catalogue
+    permission, that the business owner must give it; no catalogue data or controls are rendered."""
     settings = context().settings
+    is_owner = g.get("tenant_role", "owner") == "owner"
     channel = _wa_catalogue_channel(request.args.get("channel"))
     data, errors = None, {}
     catalogue_access = False
@@ -442,12 +445,17 @@ def whatsapp_catalogue(tenant_id):
         data = wa_catalogue_service.overview(settings, g.tenant_id, channel)
         enabled, _reason = embedded_signup.availability(settings)
         catalogue_access = bool(enabled and meta_graph.config().es_catalogue_config_id)
-        g.csp_allow_meta_sdk = catalogue_access  # Meta's sign-in script, only when the button can show
-        if data.get("link"):
-            errors = wa_catalogue_service.item_errors(settings, g.tenant_id, str(channel["id"]))
+        if not is_owner:
+            # Keep only the permission flag; nothing else from Meta reaches a non-owner.
+            data = {"error": None, "permission_error": bool(data.get("error") and data.get("permission_error")),
+                    "link": None, "state": None}
+            catalogue_access = catalogue_access and data["permission_error"]
+        else:
+            g.csp_allow_meta_sdk = catalogue_access  # Meta's sign-in script, only when the button can show
+            if data.get("link"):
+                errors = wa_catalogue_service.item_errors(settings, g.tenant_id, str(channel["id"]))
     return render_template("tenant/whatsapp_catalogue.html", channel=channel, data=data,
-                           item_errors=errors, catalogue_access=catalogue_access,
-                           is_owner=g.get("tenant_role", "owner") == "owner")
+                           item_errors=errors, catalogue_access=catalogue_access, is_owner=is_owner)
 
 
 def _wa_catalogue_action(work, done: str):

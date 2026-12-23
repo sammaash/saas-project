@@ -22,6 +22,16 @@ Changes made in the WhatsApp Business app are not copied back.</p>
 {% if channel is none %}
 <div class="card"><p>Connect a WhatsApp number first.
 <a href="{{ url_for('tenant_dashboard.whatsapp_connect', tenant_id=g.tenant_id) }}">WhatsApp page</a></p></div>
+{% elif not is_owner %}
+<div class="card">
+  {% if data.permission_error and catalogue_access %}
+  <h2>Catalogue access needed</h2>
+  <p>Samma needs permission to update your catalogue in WhatsApp.</p>
+  <p class="muted">Ask the business owner to give catalogue access.</p>
+  {% else %}
+  <p class="muted">Only the business owner can manage the WhatsApp catalogue.</p>
+  {% endif %}
+</div>
 {% elif data.error and data.permission_error and catalogue_access %}
 <div class="card">
   <h2>Catalogue access needed</h2>

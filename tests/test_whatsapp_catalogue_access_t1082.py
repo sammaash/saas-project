@@ -189,7 +189,7 @@ class PageTests(unittest.TestCase):
         self.started_with = []
         self.started_channels = []
         for target, value in {
-            "saas.tenant_membership.membership_for": lambda *a, **k: {"role": self.role},
+            "saas.tenant_membership.membership_for": lambda *a, **k: ({"role": self.role} if self.role else None),
             "platform_admin.plan_gate.gate": lambda *a, **k: None,
             "platform_admin.authz.plan_gate.gate": lambda *a, **k: None,
             "platform_admin.routes.tenant_dashboard._wa_catalogue_channel":
@@ -271,14 +271,34 @@ class PageTests(unittest.TestCase):
         self.assertNotIn('data-purpose="catalogue_access"', html)
         self.assertNotIn("Press the button", html)
 
-    def test_non_owner_cannot_reach_the_page_or_the_launcher(self):
-        """DECISION NEEDED FROM THE OWNER: the page is owner-only (like every catalogue sync control), so a non-owner gets 403 from the
-        real route and never receives the launcher markup."""
-        self.overview_data.update(error="Meta refused access (code 10).", permission_error=True)
+    def test_non_owner_route_shows_only_the_ask_the_owner_message(self):
+        """Staff can open the page; they see the ask-the-owner text and no launcher, controls or data."""
+        self.overview_data.update(error="Meta refused access (code 10).", permission_error=True,
+                                  link={"sync_status": "synced", "send_enabled": True, "last_synced_at": None,
+                                        "last_error": None})
         self.role = "staff"
         response = self.client.get(f"/t/{TENANT}/catalogue/whatsapp")
-        self.assertEqual(response.status_code, 403)
-        self.assertNotIn('data-purpose="catalogue_access"', response.get_data(as_text=True))
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        self.assertIn("Samma needs permission to update your catalogue in WhatsApp.", html)
+        self.assertIn("Ask the business owner to give catalogue access", html)
+        for hidden in ('data-purpose="catalogue_access"', "Give catalogue access", "embedded_signup.js",
+                       "Sync now", "Unlink catalogue", "Meta refused access", "Press the button"):
+            self.assertNotIn(hidden, html)
+
+    def test_non_owner_route_hides_everything_when_access_works(self):
+        self.overview_data.update(state="available", catalogs=[{"id": "5", "name": "Shop"}])
+        self.role = "staff"
+        response = self.client.get(f"/t/{TENANT}/catalogue/whatsapp")
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        self.assertIn("Only the business owner can manage the WhatsApp catalogue.", html)
+        for hidden in ("Shop", "Link this catalogue", "Refresh catalogue access", "embedded_signup.js"):
+            self.assertNotIn(hidden, html)
+
+    def test_non_member_still_gets_403(self):
+        self.role = None
+        self.assertEqual(self.client.get(f"/t/{TENANT}/catalogue/whatsapp").status_code, 403)
 
     def test_launcher_script_redirects_only_after_a_finished_signup(self):
         """Runs the real launcher in node against a tiny DOM stub: only a FINISH event with purpose and

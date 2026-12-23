@@ -55,9 +55,10 @@ Behaviour:
 * Variable set: when Meta refuses with a permission error (codes 10, 200, 190 or 100/33) the owner sees
   "Samma needs permission to update your catalogue in WhatsApp" and a **Give catalogue access** button.
   When access already works the owner sees a small **Refresh catalogue access** button to add another
-  catalogue later. The whole page is owner-only (non-owners get 403 and cannot press the button); the template
-  still carries an "Ask the business owner to give catalogue access" message for the day the page is opened
-  read-only to other roles, which needs an explicit decision.
+  catalogue later. Staff (non-owner members) can open the page, but when Samma lacks
+  permission they see only "Samma needs permission to update your catalogue in WhatsApp" and "Ask the business
+  owner to give catalogue access"; otherwise they see that only the owner can manage the catalogue. No
+  catalogue data, sync controls or launcher are rendered for them, and every action route stays owner-only.
 * The button is a normal reconnect of the same number: the sign-up needs an active WhatsApp channel and
   derives the business-app / new-number mode from it (a mode sent by the browser is ignored). Everything
   after the start (completion, token storage, coexistence handling) is the existing flow, and the new
