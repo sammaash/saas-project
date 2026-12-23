@@ -103,7 +103,8 @@ class TimeRowsCarryTheDayTests(unittest.TestCase):
 
 
 class BareCancelTests(unittest.TestCase):
-    BARE = ("cancel", "Cancel", "CANCEL!", "cancel please", "Cancel.", "ok cancel", "cancel pls?")
+    BARE = ("cancel", "Cancel", "CANCEL!", "cancel please", "Cancel.", "ok cancel", "cancel pls?",
+            "cancel it", "Cancel that.", "cancel the booking", "CANCEL THE BOOKING!", "cancel it please")
 
     def test_the_wording_is_only_a_bare_cancel(self):
         for text in self.BARE:
@@ -136,6 +137,36 @@ class BareCancelTests(unittest.TestCase):
         s.run("tap:cancel")
         self.assertEqual(s.last_step.kind, "done")
         self.assertEqual((own(s)["status"], s.backend.changes), ("cancelled", 2))
+
+    def test_required_phrases_take_the_same_path_for_one_several_and_no_bookings(self):
+        phrases = ("cancel it", "cancel that", "cancel please", "cancel the booking", "Cancel The Booking.")
+        for text in phrases:
+            s = session("event:seed", text)
+            self.assertEqual((s.last_step.kind, s.last_step.reply), ("confirm", "buttons"), text)
+            self.assertTrue(s.last_step.buttons[0]["id"].startswith(flow.CANCEL_PREFIX), text)
+            self.assertEqual((own(s)["status"], s.backend.changes), ("confirmed", 0), text)
+            self.assertNotIn("staff", [x["kind"] for x in s.steps], text)
+            none = session(text)
+            self.assertEqual(none.last_step.kind, "none_upcoming", text)
+            self.assertIsNone(none.last_step.reason, text)
+            many = sandbox.FlowSession(TODAY, configuration=ON)
+            many.run("event:seed")
+            base = own(many)
+            for n in range(2):
+                start = base["start_at"] + timedelta(days=n + 1)
+                many.backend.existing.append({**base, "id": f"00000000-0000-4000-8000-00000000009{n}",
+                                              "reference": f"BK-EXT0{n}", "start_at": start,
+                                              "end_at": start + timedelta(hours=1)})
+            step = many.run(text)
+            self.assertEqual((step.kind, step.reply), ("ask", "list"), text)
+            self.assertEqual(many.backend.changes, 0, text)
+
+    def test_cancel_it_inside_a_new_booking_flow_is_not_the_cancel_confirm(self):
+        # Inside a NEW-booking flow only the plain stop wording ends it (unchanged); "cancel it"
+        # must not start the cancel confirm of the existing booking.
+        s = session("event:seed", "I want to book a haircut", "cancel it")
+        self.assertNotEqual(s.last_step.kind, "confirm")
+        self.assertEqual((own(s)["status"], s.backend.changes), ("confirmed", 0))
 
     def test_bare_cancel_with_one_booking_never_cancels_without_the_button(self):
         s = session("event:seed", "cancel")

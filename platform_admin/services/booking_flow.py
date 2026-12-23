@@ -523,10 +523,11 @@ _FOLLOWUP_RE = re.compile(
     r"(?:\s+(?:please|pls))?\s*[.!?]*\s*$", re.I | re.S)
 
 
-#: The whole message is just "cancel" (optionally "ok", "please"): a bare cancel request. It is only
+#: The whole message is just "cancel" (optionally "ok", "please", "it", "that", "the booking"): a bare cancel request. It is only
 #: ever acted on when no booking flow is open (inside an open new-booking flow it stops the flow).
 _BARE_CANCEL_RE = re.compile(
-    r"^\s*(?:(?:ok|okay|hi|hello|please|pls)[\s,.!]+)*cancel(?:\s+(?:please|pls))?\s*[.!?]*\s*$", re.I)
+    r"^\s*(?:(?:ok|okay|hi|hello|please|pls)[\s,.!]+)*cancel"
+    r"(?:\s+(?:it|that|(?:the\s+)?booking))?(?:\s+(?:please|pls))?\s*[.!?]*\s*$", re.I)
 BARE_CANCEL_WINDOW = timedelta(minutes=30)
 
 
@@ -1586,14 +1587,14 @@ def _text_turn_inner(ctx: FlowContext, st: _State, brief: dict[str, Any] | None,
         return _manage_text(ctx, st, brief, text)
     if brief is None:
         text = _plain(text)
+        if bare_cancel(text):  # "cancel", "cancel it/that/the booking [please]": one deterministic path
+            return _bare_cancel_start(ctx, st, text)
         wanted = manage_intent(text)
         if wanted:
             return _manage_start(ctx, st, wanted, text)
         follow = followup_intent(text)
         if follow:
             return _followup_start(ctx, st, follow, text)
-        if bare_cancel(text):
-            return _bare_cancel_start(ctx, st, text)
         if ref_only_intent(text):
             return _manage_ref_start(ctx, st, text)
         if _CHANGE_EXISTING_RE.search(text) or not intent_in(text):
