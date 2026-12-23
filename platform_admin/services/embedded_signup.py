@@ -127,13 +127,17 @@ PURPOSE_CATALOGUE_ACCESS = "catalogue_access"
 PURPOSES = (PURPOSE_CONNECT, PURPOSE_CATALOGUE_ACCESS)
 
 
-def _catalogue_access_channel(cursor: Any, coexistence_on: bool) -> bool | None:
-    """For "Give catalogue access": None when the tenant has no active WhatsApp channel, else
-    whether that channel is a business app (coexistence) number. Tenant-scoped by RLS and filter."""
+def _catalogue_access_channel(cursor: Any, coexistence_on: bool,
+                              channel_id: str | None = None) -> bool | None:
+    """For "Give catalogue access": None when the tenant has no active WhatsApp channel (or the given
+    ``channel_id`` is not one of its active channels), else whether that channel is a business app
+    (coexistence) number. Without ``channel_id`` the default channel is used. Tenant-scoped by RLS and
+    filter."""
     cursor.execute(
         "select c.id from public.tenant_channels c where c.tenant_id = app.current_tenant_id() "
         "and c.channel_type = 'whatsapp' and c.status = 'active' "
-        "order by c.is_default desc, c.created_at limit 1")
+        "and (%s::uuid is null or c.id = %s::uuid) "
+        "order by c.is_default desc, c.created_at limit 1", (channel_id, channel_id))
     row = cursor.fetchone()
     if row is None:
         return None
@@ -147,14 +151,15 @@ def _catalogue_access_channel(cursor: Any, coexistence_on: bool) -> bool | None:
 
 
 def start(settings: Settings, tenant_id: str, user_id: str, mode: str | None = None,
-          *, purpose: str = PURPOSE_CONNECT) -> dict[str, Any]:
+          *, purpose: str = PURPOSE_CONNECT, channel_id: str | None = None) -> dict[str, Any]:
     """Start a signup. ``mode`` is the owner's connect choice; it only matters (and is only
     recorded) while WHATSAPP_COEXISTENCE_ENABLED is on. With the flag off the statement, the
     session and the response are exactly what they were before coexistence existed.
 
     ``purpose="catalogue_access"`` is the separate catalogue sign-up: it uses the catalogue
     configuration (``META_ES_CATALOGUE_CONFIG_ID``), needs an active WhatsApp channel, ignores
-    ``mode`` and derives it from that channel so the launch is a normal reconnect of the same number."""
+    ``mode`` and derives it from that channel (``channel_id``: the one the page was showing, which must
+    be an active channel of the tenant; default channel when omitted) so the launch is a normal reconnect of the same number."""
     if purpose not in PURPOSES:
         raise ServiceError("Unknown signup purpose.", 400)
     enabled, reason = availability(settings)
@@ -168,7 +173,7 @@ def start(settings: Settings, tenant_id: str, user_id: str, mode: str | None = N
     coexistence_on = coexistence.enabled()
     if catalogue_access:
         with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
-            business_app = _catalogue_access_channel(cursor, coexistence_on)
+            business_app = _catalogue_access_channel(cursor, coexistence_on, channel_id)
         if business_app is None:
             raise ServiceError("Connect a WhatsApp number first, then give catalogue access.", 400)
         mode = MODE_BUSINESS_APP if (coexistence_on and business_app) else MODE_NEW_NUMBER

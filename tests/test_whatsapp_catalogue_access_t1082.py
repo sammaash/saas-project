@@ -43,12 +43,14 @@ class FakeCursor:
         self.sql: list[str] = []
         self.params: list[tuple] = []
         self._next = None
+        self.channel_lookup = None
 
     def execute(self, sql, params=()):
         self.sql.append(" ".join(sql.split()))
         self.params.append(params)
         text = self.sql[-1]
         if "from public.tenant_channels" in text:
+            self.channel_lookup = params
             self._next = None if self.channel is None else ("chan-id",)
         elif text.startswith("select exists"):
             self._next = (self.channel == "app",)
@@ -154,6 +156,17 @@ class StartTests(unittest.TestCase):
         with patch.dict(os.environ, {"META_ES_CATALOGUE_CONFIG_ID": ""}):
             self.assertEqual(self.start()["config_id"], CONNECT_CONFIG)  # normal connect still works
 
+    def test_catalogue_access_uses_the_channel_the_page_showed(self):
+        other = "dddddddd-0000-4000-8000-0000000000d1"
+        self.start(purpose="catalogue_access", channel_id=other)
+        self.assertEqual(self.cursors[0].channel_lookup, (other, other))
+        self.start(purpose="catalogue_access")  # no channel given: default channel
+        self.assertEqual(self.cursors[-2].channel_lookup, (None, None))
+        self.channel = None  # a channel that is not the tenant's active one is refused
+        with self.assertRaises(ServiceError) as caught:
+            self.start(purpose="catalogue_access", channel_id=other)
+        self.assertEqual(caught.exception.status, 400)
+
     def test_catalogue_access_without_an_active_channel_is_400(self):
         self.channel = None
         with self.assertRaises(ServiceError) as caught:
@@ -174,6 +187,7 @@ class PageTests(unittest.TestCase):
                               "state": "unavailable", "error": None, "labels": wc.SYNC_STATUS_LABELS,
                               "permission_error": False}
         self.started_with = []
+        self.started_channels = []
         for target, value in {
             "saas.tenant_membership.membership_for": lambda *a, **k: {"role": self.role},
             "platform_admin.plan_gate.gate": lambda *a, **k: None,
@@ -195,8 +209,9 @@ class PageTests(unittest.TestCase):
             sess["t_exp"] = time.time() + 3600
             sess["csrf_token"] = "x" * 43
 
-    def _start(self, settings, tenant_id, user_id, mode=None, *, purpose="connect"):
+    def _start(self, settings, tenant_id, user_id, mode=None, *, purpose="connect", channel_id=None):
         self.started_with.append((mode, purpose))
+        self.started_channels.append(channel_id)
         return {"session_id": "s", "state": "st", "app_id": "1", "config_id": "c",
                 "graph_version": "v21.0", "es_version": "v5"}
 
@@ -221,6 +236,15 @@ class PageTests(unittest.TestCase):
             self.assertEqual(self.post_start({"purpose": bad}).status_code, 400, bad)
         self.assertEqual(len(self.started_with), before)
 
+    def test_route_passes_the_channel_only_for_catalogue_access(self):
+        self.assertEqual(self.post_start({"purpose": "catalogue_access", "channel": CHANNEL}).status_code, 200)
+        self.assertEqual(self.started_channels[-1], CHANNEL)
+        self.assertEqual(self.post_start({"purpose": "connect", "channel": CHANNEL}).status_code, 200)
+        self.assertIsNone(self.started_channels[-1])
+        before = len(self.started_with)
+        self.assertEqual(self.post_start({"purpose": "catalogue_access", "channel": "not-a-uuid"}).status_code, 400)
+        self.assertEqual(len(self.started_with), before)
+
     def test_route_keeps_csrf_and_owner_only(self):
         self.assertEqual(self.post_start({"purpose": "catalogue_access"}, csrf_ok=False).status_code, 400)
         self.role = "staff"
@@ -235,7 +259,8 @@ class PageTests(unittest.TestCase):
         self.assertIn("Press the button and choose your catalogue when Meta asks.", html)
         self.assertIn("Give catalogue access", html)
         self.assertIn('data-purpose="catalogue_access"', html)
-        self.assertIn(f'data-return-url="/t/{TENANT}/catalogue/whatsapp"', html)
+        self.assertIn(f'data-channel="{CHANNEL}"', html)
+        self.assertIn(f'data-return-url="/t/{TENANT}/catalogue/whatsapp?channel={CHANNEL}"', html)
         self.assertNotIn("catalogue_management", html)
 
     def test_non_owner_is_told_to_ask_the_owner(self):
@@ -245,6 +270,20 @@ class PageTests(unittest.TestCase):
         self.assertIn("Ask the business owner to give catalogue access", html)
         self.assertNotIn('data-purpose="catalogue_access"', html)
         self.assertNotIn("Press the button", html)
+
+    def test_non_owner_cannot_reach_the_page_or_the_launcher(self):
+        """The page is owner-only (like every catalogue sync control), so a non-owner gets 403 from the
+        real route and never receives the launcher markup."""
+        self.overview_data.update(error="Meta refused access (code 10).", permission_error=True)
+        self.role = "staff"
+        response = self.client.get(f"/t/{TENANT}/catalogue/whatsapp")
+        self.assertEqual(response.status_code, 403)
+        self.assertNotIn('data-purpose="catalogue_access"', response.get_data(as_text=True))
+
+    def test_launcher_script_redirects_only_after_a_finished_signup(self):
+        script = open(os.path.join(os.path.dirname(__file__), "..", "platform_admin", "static",
+                                   "embedded_signup.js"), encoding="utf-8").read()
+        self.assertIn("else if (finished && purpose && returnUrl)", script)
 
     def _render(self, *, is_owner, catalogue_access=True):
         from flask import render_template

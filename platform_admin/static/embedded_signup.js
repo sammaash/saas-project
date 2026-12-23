@@ -65,7 +65,7 @@
     say(finished ? "Finishing setup with Meta..." : "Recording what happened...");
     post(completeUrl, body).then(function (result) {
       if (!result.ok) { say(result.error || "Setup failed."); }
-      else if (purpose && returnUrl) { window.location.assign(returnUrl); }
+      else if (finished && purpose && returnUrl) { window.location.assign(returnUrl); }
       else { window.location.reload(); }
     }, function () { say("Could not reach Samma. Reload the page to see the status."); });
   }
@@ -137,7 +137,7 @@
     button.disabled = true;
     say("Starting...");
     var mode = chosenMode();
-    var startBody = purpose ? { purpose: purpose } : (mode ? { mode: mode } : {});
+    var startBody = purpose ? { purpose: purpose, channel: root.getAttribute("data-channel") || undefined } : (mode ? { mode: mode } : {});
     post(startUrl, startBody).then(function (result) {
       if (!result.ok) { say(result.error || "Could not start."); button.disabled = false; return; }
       session = result; info = null; code = null; reported = false;

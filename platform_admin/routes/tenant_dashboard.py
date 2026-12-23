@@ -1694,9 +1694,16 @@ def whatsapp_connect_start(tenant_id):
             else embedded_signup.PURPOSE_CONNECT
         if purpose not in embedded_signup.PURPOSES:  # also rejects non-strings
             return jsonify(ok=False, error="Unknown signup purpose."), 400
+        channel_id = None
+        if purpose == embedded_signup.PURPOSE_CATALOGUE_ACCESS and isinstance(body, dict) \
+                and body.get("channel") not in (None, ""):
+            try:  # the channel the catalogue page was showing; start() checks it is the tenant's
+                channel_id = str(uuid.UUID(str(body["channel"])))
+            except ValueError:
+                return jsonify(ok=False, error="Unknown WhatsApp number."), 400
         started = embedded_signup.start(context().settings, g.tenant_id, str(g.tenant_user_id),
                                         mode if isinstance(mode, str) else None,
-                                        purpose=purpose)
+                                        purpose=purpose, channel_id=channel_id)
     except ServiceError as error:
         return jsonify(ok=False, error=error.message), error.status
     # The state is returned once, to the owner's own page, over the same session.

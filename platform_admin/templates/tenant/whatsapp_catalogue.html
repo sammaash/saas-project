@@ -6,7 +6,8 @@
      data-purpose="catalogue_access"
      data-start-url="{{ url_for('tenant_dashboard.whatsapp_connect_start', tenant_id=g.tenant_id) }}"
      data-complete-url="{{ url_for('tenant_dashboard.whatsapp_connect_complete', tenant_id=g.tenant_id) }}"
-     data-return-url="{{ url_for('tenant_dashboard.whatsapp_catalogue', tenant_id=g.tenant_id) }}"
+     data-channel="{{ channel.id }}"
+     data-return-url="{{ url_for('tenant_dashboard.whatsapp_catalogue', tenant_id=g.tenant_id, channel=channel.id) }}"
      data-csrf="{{ csrf_token() }}">
   <button type="button" id="es-connect-button" class="{{ 'button' if label == 'Give catalogue access' else 'muted' }}">{{ label }}</button>
   <p id="es-connect-status" class="muted" role="status" aria-live="polite"></p>

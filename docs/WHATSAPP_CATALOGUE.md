@@ -45,7 +45,7 @@ Platform owner setup (once, in Meta):
 
 1. In the Meta app, create a second Facebook Login for Business / Embedded Signup configuration with the
    assets **WhatsApp accounts** and **Catalogs** and the permissions `whatsapp_business_management`,
-   `whatsapp_business_messaging` and `catalogue_management` (Meta spells it `catalog_management`).
+   `whatsapp_business_messaging` and `catalog_management`.
 2. Set its id in the environment variable **`META_ES_CATALOGUE_CONFIG_ID`** (digits only; optional).
 
 Behaviour:
