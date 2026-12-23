@@ -348,54 +348,63 @@ def half_hour_day(s, day, start_hour=9, end_hour=18):
 
 
 class WhatCustomerAgreesToTests(unittest.TestCase):
-    def test_confirm_details_say_first_available_when_no_specialist_was_offered(self):
+    def test_anyone_books_from_the_time_tap_and_the_assigned_specialist_is_named_afterwards(self):
         s = sandbox.FlowSession(TODAY)
-        s.run("I want a haircut on Monday")
-        step = s.run("tap:slot:1")
-        self.assertEqual(step.kind, "confirm")
-        self.assertIn("Haircut with the first available specialist", step.text)
-        done = s.run("tap:confirm")
-        self.assertEqual(done.kind, "done")
-        self.assertIn("with Amina", done.text)  # the assigned specialist is named afterwards
+        step = s.run("I want a haircut on Monday")
+        self.assertEqual(step.kind, "ask")                       # who would you like?
+        step = s.run("tap:staff:any")
+        self.assertEqual((step.kind, step.reply), ("slots", "buttons"))
+        self.assertTrue(step.body.startswith("We're free on Mon 14 Dec at:"))
+        done = s.run("tap:slot:1")
+        self.assertEqual(done.kind, "done")                       # no Confirm message in between
+        self.assertIn("with Amina", done.text)
 
-    def test_confirm_details_name_the_specialist_when_the_slot_carries_one(self):
+    def test_a_chosen_specialist_is_named_in_the_offer_and_the_confirmation(self):
         s = sandbox.FlowSession(TODAY)
         s.run("I want a haircut")
-        stored = s.store.load()
-        pinned = dict(stored.brief, staff_id=s.backend.sandbox.staff_[1]["id"])
-        s.store.save(stored, pinned)
-        s.run("Monday")
-        step = s.run("tap:slot:1")
-        self.assertIn("Haircut with Brian", step.text)
-        self.assertNotIn("first available", step.text)
+        s.run("tap:staff:2")
+        step = s.run("Monday")
+        self.assertTrue(step.body.startswith("Brian is free on Mon 14 Dec at:"), step.body)
+        done = s.run("tap:slot:1")
+        self.assertEqual(done.kind, "done")
+        self.assertIn("with Brian", done.text)
+        self.assertEqual(s.backend.bookings[0]["staff_id"], s.backend.sandbox.staff_[1]["id"])
 
-    def test_the_times_list_spreads_over_the_day_and_invites_another_time(self):
+    def test_the_times_spread_over_the_day_and_two_buttons_open_the_list_of_ten(self):
         s = sandbox.FlowSession(TODAY)
         monday = date(2026, 12, 14)
         half_hour_day(s, monday)
-        step = s.run("I want a haircut on Monday")
-        self.assertEqual(step.kind, "slots")
-        rows = [r for sec in step.sections for r in sec["rows"]]
+        s.run("I want a haircut on Monday")
+        step = s.run("tap:staff:any")
+        self.assertEqual((step.kind, step.reply), ("slots", "buttons"))
+        self.assertEqual([b["title"] for b in step.buttons][-1], "More times")
+        self.assertEqual(len(step.buttons), 3)
+        self.assertEqual(step.buttons[-1]["id"], flow.MORE_ID)
+        # the numbered fallback still shows the whole spread (ten times), with the invitation
+        self.assertTrue(step.text.rstrip().endswith("Reply with a time, e.g. 3pm, or another day."))
+        opened = s.run("tap:more")
+        self.assertEqual(opened.reply, "list")
+        rows = [r for sec in opened.sections for r in sec["rows"]]
         self.assertEqual(len(rows), flow.MAX_LIST_ROWS)
         titles = [r["title"] for r in rows]
         self.assertEqual(titles, sorted(titles))
         self.assertLess(titles[0], "10:00")           # morning
         self.assertGreaterEqual(titles[-1], "15:00")  # and afternoon, not only the earliest ten
-        self.assertTrue(step.text.rstrip().endswith("Reply with a time, e.g. 3pm, or another day."))
-        self.assertIn("Reply with a time, e.g. 3pm, or another day.", step.body)
+        self.assertIn("Reply with a time, e.g. 3pm, or another day.", opened.body)
 
-    def test_a_typed_time_is_honoured_on_the_same_day(self):
+    def test_a_typed_time_is_honoured_on_the_same_day_and_offered_as_one_button(self):
         s = sandbox.FlowSession(TODAY)
         monday = date(2026, 12, 14)
         half_hour_day(s, monday)
         s.run("I want a haircut on Monday")
+        s.run("tap:staff:any")
         step = s.run("3pm")
         self.assertEqual(step.kind, "slots")
         self.assertIn("15:00", step.text)
         self.assertIn("Mon", step.text)
         self.assertEqual(brief(s)["date_hint"]["from"], monday.isoformat())
-        offered = [r["title"] for sec in step.sections for r in sec["rows"]]
-        self.assertEqual(offered, ["15:00"])
+        self.assertEqual([b["title"] for b in step.buttons], ["15:00"])
+        self.assertEqual(s.backend.bookings, [])                  # typing never books
 
     def test_the_new_customer_texts_pass_the_strict_output_gate(self):
         for text in (flow.MORE_TIMES_TEXT, flow.CHANGED_TEXT,
@@ -407,7 +416,8 @@ class WhatCustomerAgreesToTests(unittest.TestCase):
 
     def test_the_invitation_is_not_added_when_every_time_is_shown(self):
         s = sandbox.FlowSession(TODAY)
-        step = s.run("I want a haircut on Monday")
+        s.run("I want a haircut on Monday")
+        step = s.run("tap:staff:any")
         self.assertNotIn("Reply with a time, e.g. 3pm", step.text.replace("\n", " ")
                          .split("Reply with the number")[0])
 
@@ -456,6 +466,8 @@ class GuardReplyTests(unittest.TestCase):
         s = sandbox.FlowSession(TODAY)
         self.assertTrue(flow.seed_day_brief(s.context(), "Anything free on Monday at 3pm?"))
         step = s.run("Haircut")
+        self.assertEqual(step.kind, "ask", step.text)             # who would you like?
+        step = s.run("tap:staff:any")
         self.assertEqual(step.kind, "slots", step.text)
         self.assertIn("Mon", step.text)
         self.assertEqual(brief(s)["date_hint"]["times"], ["15:00"])

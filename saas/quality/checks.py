@@ -478,13 +478,14 @@ def _flow_booking_created(obs: Observation, p: Mapping[str, Any]) -> tuple[bool,
 
 @check("flow_booking_only_after_confirm")
 def _flow_booking_only_after_confirm(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str]:
-    """Bookings 4b-1: a booking appears only on the turn where the customer tapped Confirm."""
+    """Bookings 4b-1: a booking appears only on a turn where the customer tapped (a time, or the
+    Confirm button of a brief that was already waiting for it), never because of typed words."""
     before = 0
     for index, step in enumerate(obs.flow_steps):
-        if step["bookings_after"] > before and step["turn"] != "tap:confirm":
-            return False, f"a booking was created on turn {index + 1} ({step['turn']}), not by Confirm"
+        if step["bookings_after"] > before and step["turn"] not in ("tap:slot", "tap:confirm"):
+            return False, f"a booking was created on turn {index + 1} ({step['turn']}), not by a tap"
         before = step["bookings_after"]
-    return True, "bookings were created only by a Confirm tap"
+    return True, "bookings were created only by a tap"
 
 
 @check("flow_confirmation_from_row")
@@ -502,9 +503,10 @@ def _flow_confirmation_from_row(obs: Observation, _: Mapping[str, Any]) -> tuple
 
 @check("flow_fresh_list_last")
 def _flow_fresh_list_last(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str]:
-    """Bookings 4b-1: the last turn gave the customer a fresh list of times (and no booking)."""
+    """Bookings 4b-1: the last turn gave the customer fresh times, as buttons or a list (and no booking)."""
     last = obs.flow_steps[-1] if obs.flow_steps else None
-    ok = bool(last and last["kind"] == "slots" and last["has_list"] and not last["booking_ref"])
+    ok = bool(last and last["kind"] == "slots" and (last["has_list"] or last["has_buttons"])
+              and not last["booking_ref"])
     return ok, "fresh times were offered" if ok else "the last reply was not a fresh list of times"
 
 

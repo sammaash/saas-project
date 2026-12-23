@@ -1,7 +1,8 @@
 """T1035: with the feedback-line setting OFF, every outgoing message is byte-identical to before.
 
-The golden file ``feedback_prompt_off_golden.json`` was produced by running ``capture_outgoing`` on
-the base commit (before this change existed). With the setting absent, ``false``, malformed or
+The golden file ``feedback_prompt_off_golden.json`` was produced by running ``capture_outgoing`` with the
+setting absent (the quotation summary on the base commit, the booking messages when T1080 changed
+the booking flow: the setting was off for both). With the setting absent, ``false``, malformed or
 ``{}``, today's code must send exactly those texts; with it ON, the only difference is one plain
 line appended to the order / booking confirmations, and a message with buttons is never touched.
 Database-free: the consent / booking webhook harness stubs every service call and records what would
@@ -42,14 +43,13 @@ class OutgoingCase(WebhookCase):
     def capture_outgoing(self, setting) -> dict:
         self.stubs["menu_doc"].return_value = with_setting(dict(ON), setting)
         out: dict[str, object] = {}
-        # 1. A booking, from a sentence to the confirmation (the confirm step is plain text).
-        self.say("I want a haircut on Monday")
-        ids = self.last_list_ids()
-        self.tap(ids[0])
+        # 1. A booking, from a sentence to the confirmation (a tap on a time books it; the time
+        #    buttons carry no feedback line).
+        self.say("I want a haircut with Amina on Monday")
         buttons = self.last_buttons()
-        out["booking_confirm_offer_buttons"] = [
+        out["booking_time_offer_buttons"] = [
             c.kwargs["body"] for c in self.stubs["send_buttons"].call_args_list][-1]
-        self.tap(buttons[0], "Confirm")
+        self.tap(buttons[0], "09:00")
         out["booking_confirmation"] = self.sent_texts()[-1]
         # 2. The AI path's quotation summary.
         self._ai_reply(quotation={"quotation_number": "Q-1", "total": "100"})
@@ -78,14 +78,13 @@ class FeedbackPromptOffGolden(OutgoingCase):
         self.assertEqual(got["booking_confirmation"], golden["booking_confirmation"] + "\n\n" + line)
         self.assertEqual(got["quotation_summary"], [golden["quotation_summary"][0] + "\n\n" + line])
         # A message that has buttons is never touched.
-        self.assertEqual(got["booking_confirm_offer_buttons"], golden["booking_confirm_offer_buttons"])
-        self.assertNotIn(line, got["booking_confirm_offer_buttons"])
+        self.assertEqual(got["booking_time_offer_buttons"], golden["booking_time_offer_buttons"])
+        self.assertNotIn(line, got["booking_time_offer_buttons"])
 
     def test_the_line_is_recorded_exactly_as_sent_and_confirmations_are_labelled(self):
         self.stubs["menu_doc"].return_value = with_setting(dict(ON), {"enabled": True})
-        self.say("I want a haircut on Monday")
-        self.tap(self.last_list_ids()[0])
-        self.tap(self.last_buttons()[0], "Confirm")
+        self.say("I want a haircut with Amina on Monday")
+        self.tap(self.last_buttons()[0], "09:00")
         sent = self.sent_texts()[-1]
         rows = [c.kwargs for c in self.stubs["save_message"].call_args_list
                 if c.kwargs.get("direction") == "outbound"]

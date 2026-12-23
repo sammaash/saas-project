@@ -9,9 +9,14 @@ The AI model never creates, confirms or claims a booking. Every write happens he
 customer tapped the platform's Confirm button, and every sentence that says a booking exists is
 written by :func:`confirmation_text` from the row ``create_booking`` returned.
 
-Steps (``FlowStep.kind``): ``ask`` (one question, maybe an interactive service list), ``slots`` (an
-interactive list of at most ten times), ``confirm`` (two buttons), ``done`` (the confirmation, from
-the created row), ``staff`` (hand over with reason ``booking_request``), ``unavailable``.
+Steps (``FlowStep.kind``): ``ask`` (one question, maybe an interactive service or specialist
+choice), ``slots`` (up to three time buttons, or two plus "More times" that opens an interactive list
+of at most ten times), ``confirm`` (two buttons; reschedule and cancel only, plus briefs that were
+already waiting for Confirm), ``done`` (the confirmation, from the created row), ``staff`` (hand over
+with reason ``booking_request``), ``unavailable``.
+
+A NEW booking runs: service -> specialist (skipped when at most one can do it) -> day -> times ->
+a tap on a time books it. Typed words never book.
 
 State is ``booking_brief`` inside ``conversation_state`` (the existing revisioned compare-and-set
 :class:`saas.conversation_state.ConversationStateManager`, at most 64 KiB):
@@ -26,7 +31,8 @@ Safety properties (each has a test):
   the slot itself under the staff lock. Expired, forged or taken -> a fresh list.
 * ``idempotency_key`` is the inbound WhatsApp message id; a tap on an already-completed brief
   answers again from the stored row and creates nothing.
-* Typed words ("yes", "just say it's booked") never create a booking; only the Confirm button does.
+* Typed words ("yes", "10am", "just say it's booked") never create a booking; only a tap on a time
+  this conversation was shown (or the Confirm button of reschedule, cancel and old briefs) does.
 * Every query is tenant-scoped (``saas.bookings``); the tenant and the customer come from the webhook,
   never from message text.
 """
@@ -38,9 +44,11 @@ import hashlib
 import json
 import logging
 import re
+import unicodedata
 import zoneinfo
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
+from types import SimpleNamespace
 from typing import Any, Mapping, Protocol, Sequence
 
 from saas import bookings as core
@@ -60,6 +68,9 @@ CONFIRM_PREFIX = PREFIX + "confirm."
 CHANGE_ID = PREFIX + "change"
 SLOT_PREFIX = PREFIX + "slot."
 SERVICE_PREFIX = PREFIX + "service."
+STAFF_PREFIX = PREFIX + "staff."  # the specialist choice: ``staff.<staff uuid>`` or ``staff.any``
+STAFF_ANY = STAFF_PREFIX + "any"
+MORE_ID = PREFIX + "more"  # the "More times" button: opens the list of up to ten times
 PICK_PREFIX = PREFIX + "pick."  # 4b-2: a row of the customer's own bookings
 RESCHEDULE_PREFIX = PREFIX + "reschedule."  # 4b-2: the confirm button of a reschedule
 CANCEL_PREFIX = PREFIX + "cancel."  # 4b-2: the confirm button of a cancel
@@ -70,8 +81,10 @@ BRIEF_TTL = timedelta(hours=6)
 CONFIRMING_STALE = timedelta(seconds=45)
 START_ERROR = "start_error"  # not an open stage: only counts consecutive startup failures
 START_ERROR_TTL = timedelta(minutes=10)
-OPEN_STAGES = ("service", "date", "slots", "confirm", "confirming", "booking", "action")
+OPEN_STAGES = ("service", "staff_pick", "date", "slots", "confirm", "confirming", "booking", "action")
 MAX_LIST_ROWS = 10
+MAX_TIME_BUTTONS = 3  # WhatsApp allows at most three reply buttons
+MAX_STAFF_CHOICES = MAX_LIST_ROWS - 1  # the list also carries "Anyone"
 MAX_PER_DAY = 5
 MAX_OPEN_PER_SERVICE = 3
 LOOKAHEAD_DAYS = 14
@@ -85,8 +98,11 @@ UNAVAILABLE_TEXT = ("I'm having trouble checking our calendar just now. Please t
                     "moment.")
 BOOKINGS_OFF_TEXT = "Booking through chat isn't available right now."
 EXPIRED_TEXT = "That choice has expired, so here are fresh times."
-NOT_ARRANGED_TEXT = ("Nothing is arranged yet. Please choose one of the times, then tap Confirm "
-                     "to finish.")
+NOT_ARRANGED_TEXT = "Nothing is arranged yet. Please tap one of the times to book it."
+STAFF_QUESTION = "Who would you like?"
+STAFF_EXPIRED_TEXT = "That choice has expired."
+STAFF_RETRY_TEXT = "I didn't catch which specialist you'd like. Please choose one."
+MAX_STAFF_MISSES = 3
 CONFIRM_REMINDER_TEXT = "To finish, please tap the Confirm button on the message above."
 BUSY_TEXT = "I'm still working on your last tap. Please wait a moment."
 STOPPED_TEXT = "No problem, I've stopped this request and nothing has been arranged."
@@ -148,7 +164,7 @@ class FlowStep:
 
 @dataclass(frozen=True)
 class Action:
-    kind: str  # confirm | slot | change | service | forged | pick | reschedule | cancel | keep
+    kind: str  # confirm | slot | change | service | staff | more | forged | pick | reschedule | cancel | keep
     arg: str | None = None
 
 
@@ -386,6 +402,44 @@ def _money(value: Any, currency: str) -> str | None:
         return None
 
 
+def _fold(text: Any) -> str:
+    """Lower case, accents dropped, punctuation to spaces ("Zoë-Ann!" -> "zoe ann")."""
+    plain = unicodedata.normalize("NFKD", str(text or "")).encode("ascii", "ignore").decode("ascii")
+    return _norm(plain)
+
+
+_ANYONE_RE = re.compile(
+    r"^(?:(?:any|anyone|anybody|any one|any specialist|any staff|whoever|yeyote|no preference|"
+    r"no pref|dont mind|don t mind|i dont mind|i don t mind|doesnt matter|doesn t matter|"
+    r"it doesnt matter|it doesn t matter)(?: is fine| is ok| is okay| will do| please| pls)?)$")
+
+
+def _is_anyone(text: Any) -> bool:
+    return bool(_ANYONE_RE.match(_fold(text)))
+
+
+def _match_staff(text: Any, people: Sequence[Mapping[str, Any]], *, whole: bool
+                 ) -> list[Mapping[str, Any]]:
+    """The offered people a message names (case, accents and spacing ignored). ``whole`` is for a
+    long first message: the full display name must appear in it. Otherwise (a short reply) the whole
+    reply may also be just the start of a name ("Amina" for "Amina K.") or the name with other
+    spacing ("Mary Ann" / "maryann")."""
+    words = _fold(text).split()
+    padded = f" {' '.join(words)} "
+    hits = []
+    for person in people:
+        name_words = _fold(person.get("display_name")).split()
+        if not name_words:
+            continue
+        name = " ".join(name_words)
+        if f" {name} " in padded:
+            hits.append(person)
+        elif not whole and words and (
+                "".join(words) == "".join(name_words) or name_words[:len(words)] == words):
+            hits.append(person)
+    return hits
+
+
 # --------------------------------------------------------------------------- intent and routing
 _INTENT_RE = re.compile(
     r"\b(?:book|booking|bookings|booked|appointment|appointments|appt|reserve|reservation|"
@@ -543,7 +597,7 @@ def applies(text: str, brief: Mapping[str, Any] | None, configuration: Any = Non
 
 #: The id families this flow owns. Other ``booking.v1.*`` ids belong to other handlers (the Phase 3a
 #: "Remind me" button is ``booking.v1.remind.<id>``) and are never ours to answer.
-_OWNED = ("confirm", "slot", "service", "change", "pick", "reschedule", "cancel", "keep")
+_OWNED = ("confirm", "slot", "service", "change", "pick", "reschedule", "cancel", "keep", "staff", "more")
 
 
 def parse_action(action_id: Any) -> Action | None:
@@ -559,6 +613,14 @@ def parse_action(action_id: Any) -> Action | None:
         return Action("change")
     if value == KEEP_ID:
         return Action("keep")
+    if value == MORE_ID:
+        return Action("more")
+    if value.startswith(STAFF_PREFIX):
+        rest = value[len(STAFF_PREFIX):]
+        if rest == "any":
+            return Action("staff", "any")
+        return Action("staff", rest.lower()) if re.fullmatch(r"[0-9a-fA-F-]{36}", rest) else Action(
+            "forged")
     for prefix, kind in ((CONFIRM_PREFIX, "confirm"), (SLOT_PREFIX, "slot"), (PICK_PREFIX, "pick"),
                          (RESCHEDULE_PREFIX, "reschedule"), (CANCEL_PREFIX, "cancel")):
         if value.startswith(prefix):
@@ -826,7 +888,8 @@ def _extract_fallback(ctx: FlowContext, text: str, today: date,
 def _new_brief(now: datetime) -> dict[str, Any]:
     return {"v": 1, "intent": "new", "stage": "service", "service_id": None, "staff_id": None,
             "date_hint": None, "chosen_slot_token": None, "candidates": [], "offered": [],
-            "asked_service": False, "asked_date": False, "unavail": 0, "errors": 0,
+            "asked_service": False, "asked_date": False, "staff_done": False,
+            "staff_offered": [], "staff_misses": 0, "times_shown": [], "unavail": 0, "errors": 0,
             "time_misses": 0, "result": None, "confirming": None,
             "started_at": now.isoformat(), "updated_at": now.isoformat()}
 
@@ -900,6 +963,123 @@ def _ask_service(ctx: FlowContext, st: _State, brief: dict[str, Any],
                  candidates=[str(r["id"]) for r in candidates][:MAX_LIST_ROWS])
     st.save(_touch(brief, ctx.now))
     return _service_list_step(candidates, intro)
+
+
+def _staff_gate(ctx: FlowContext, st: _State, brief: dict[str, Any], service: Mapping[str, Any], *,
+                text: str = "", intro: str | None = None) -> FlowStep | None:
+    """The specialist step of a NEW booking. None when it is settled (one person or nobody can do the
+    service, the customer's first message named one, or it was already answered); otherwise the
+    question. Nothing is saved when it returns None (the caller saves the brief)."""
+    if brief.get("intent") != "new" or brief.get("staff_done"):
+        return None
+    people = list(_read(ctx, ctx.backend.staff_for_service, ctx.tenant_id,
+                        str(service["id"])))[:MAX_STAFF_CHOICES]
+    if len(people) < 2:
+        brief.update(staff_done=True, staff_id=None, staff_offered=[])
+        return None
+    named = _match_staff(text, people, whole=True) if text else []
+    if len(named) == 1:
+        brief.update(staff_done=True, staff_id=str(named[0]["id"]),
+                     staff_offered=[str(m["id"]) for m in people])
+        return None
+    return _ask_staff(ctx, st, brief, people, intro)
+
+
+def _ask_staff(ctx: FlowContext, st: _State, brief: dict[str, Any], people: Sequence[Mapping[str, Any]],
+               intro: str | None = None) -> FlowStep:
+    """Two people: three reply buttons (both names and Anyone). More: a list with Anyone. The ids are
+    checked against ``staff_offered`` in the brief when they come back."""
+    brief.update(stage="staff_pick", staff_done=False, staff_id=None, offered=[], times_shown=[],
+                 list_open=False, chosen_slot_token=None, confirming=None,
+                 staff_offered=[str(m["id"]) for m in people])
+    st.save(_touch(brief, ctx.now))
+    question = f"{intro} {STAFF_QUESTION}" if intro else STAFF_QUESTION
+    names = [_clean(m["display_name"], 60) for m in people]
+    numbered = "\n".join(f"{i}) {n}" for i, n in enumerate([*names, "Anyone"], start=1))
+    text = f"{question}\n{numbered}\nReply with a name, or Anyone."
+    if len(people) == 2:
+        buttons = tuple({"id": STAFF_PREFIX + str(m["id"]), "title": _clean(n, 20)}
+                        for m, n in zip(people, names)) + ({"id": STAFF_ANY, "title": "Anyone"},)
+        return FlowStep("ask", text, reply="buttons", body=question[:1024], buttons=buttons)
+    rows = [{"id": STAFF_PREFIX + str(m["id"]), "title": _clean(n, 24)} for m, n in zip(people, names)]
+    rows.append({"id": STAFF_ANY, "title": "Anyone"})
+    return FlowStep("ask", text, reply="list", body=question[:1024], button_text="Choose specialist",
+                    sections=({"title": "Specialists", "rows": rows},))
+
+
+def _after_staff(ctx: FlowContext, st: _State, brief: dict[str, Any], service: Mapping[str, Any]
+                 ) -> FlowStep:
+    """The specialist is settled: times when the day is known, else ask the day."""
+    brief["staff_misses"] = 0
+    if brief.get("date_hint") and DateHint.from_json(brief["date_hint"]):
+        return _offer_slots(ctx, st, brief)
+    return _ask_date(ctx, st, brief, service)
+
+
+def _choose_staff(ctx: FlowContext, st: _State, brief: dict[str, Any], service: Mapping[str, Any],
+                  choice: str) -> FlowStep:
+    brief.update(staff_done=True, staff_id=None if choice == "any" else choice)
+    return _after_staff(ctx, st, brief, service)
+
+
+def _offered_people(ctx: FlowContext, brief: Mapping[str, Any], service: Mapping[str, Any]
+                    ) -> list[Mapping[str, Any]]:
+    """The people this conversation was asked about who can STILL do the service."""
+    offered = {str(i) for i in brief.get("staff_offered") or []}
+    return [m for m in _read(ctx, ctx.backend.staff_for_service, ctx.tenant_id, str(service["id"]))
+            if str(m["id"]) in offered]
+
+
+def _staff_text(ctx: FlowContext, st: _State, brief: dict[str, Any], service: Mapping[str, Any],
+                text: str) -> FlowStep | None:
+    """A typed reply while the specialist question is open: an offered name (or its number), or
+    Anyone. Anything else asks again; a typed word never books."""
+    people = _offered_people(ctx, brief, service)
+    if len(people) < 2:  # the choice went away: settle it again from the current staff
+        brief["staff_done"] = False
+        return _staff_gate(ctx, st, brief, service) or _after_staff(ctx, st, brief, service)
+    today = _local_today(ctx, _zone(_read(ctx, ctx.backend.basics, ctx.tenant_id)["timezone"]))
+    hint = _keep_day(brief, parse_date_hint(text, today))
+    number = _picked_number(text, len(people) + 1)
+    choice = None
+    if number is not None:
+        choice = "any" if number == len(people) + 1 else str(people[number - 1]["id"])
+    elif _is_anyone(text):
+        choice = "any"
+    else:
+        hits = _match_staff(text, people, whole=False) or _match_staff(text, people, whole=True)
+        if len(hits) == 1:
+            choice = str(hits[0]["id"])
+    if hint is not None:
+        brief["date_hint"] = hint.as_json()  # "Amina on Monday" gives both
+    if choice is not None:
+        return _choose_staff(ctx, st, brief, service, choice)
+    if hint is None and _off_topic(text):
+        return None
+    if hint is None:
+        brief["staff_misses"] = int(brief.get("staff_misses") or 0) + 1
+        if brief["staff_misses"] >= MAX_STAFF_MISSES:
+            return _staff_step(ctx, st, brief, "escalate", service.get("name"))
+    return _ask_staff(ctx, st, brief, people, None if hint is not None else STAFF_RETRY_TEXT)
+
+
+def _staff_tap(ctx: FlowContext, st: _State, brief: dict[str, Any], service: Mapping[str, Any],
+               action: Action) -> FlowStep:
+    """A specialist button or row. Valid only for a person this conversation was asked about (the brief
+    holds them); a forged or stale id gets the question again, never times and never a booking."""
+    if brief.get("stage") == "confirming" and _in_flight(ctx, brief):
+        return _text_step("ask", BUSY_TEXT)
+    arg = action.arg or ""
+    people = _offered_people(ctx, brief, service)
+    ids = {str(m["id"]) for m in people}
+    if brief.get("stage") == "staff_pick" and len(people) >= 2 and (arg == "any" or arg in ids):
+        return _choose_staff(ctx, st, brief, service, arg)
+    current = "any" if brief.get("staff_id") is None else str(brief["staff_id"])
+    if brief.get("staff_done") and arg == current and brief.get("stage") in ("slots", "date"):
+        return _after_staff(ctx, st, brief, service)  # a repeated tap of the choice already made
+    brief["staff_done"] = False
+    return _staff_gate(ctx, st, brief, service, intro=STAFF_EXPIRED_TEXT) or _after_staff(
+        ctx, st, brief, service)
 
 
 def _date_question(service_name: str) -> str:
@@ -985,15 +1165,125 @@ def _choose_slots(slots: Sequence[Any], tz: zoneinfo.ZoneInfo, hint: DateHint | 
     return sorted(picked, key=lambda s: (s.start_at, str(s.staff_id))), missed
 
 
+def _best_slots(chosen: Sequence[Any], tz: zoneinfo.ZoneInfo, hint: DateHint | None, missed: bool
+                ) -> list[Any]:
+    """The best ``MAX_TIME_BUTTONS - 1`` of the chosen times (the third button is "More times"): the
+    closest to the asked time when that exact time was not free, otherwise the earliest."""
+    count = MAX_TIME_BUTTONS - 1
+    ranked = list(chosen)
+    if missed and hint and hint.times:
+        target = min(int(t[:2]) * 60 + int(t[3:]) for t in hint.times)
+        ranked = sorted(ranked, key=lambda s: (abs(s.start_at.astimezone(tz).hour * 60
+                                                    + s.start_at.astimezone(tz).minute - target),
+                                               s.start_at))
+    return sorted(ranked[:count], key=lambda s: (s.start_at, str(s.staff_id)))
+
+
+def _times_body(shown: Sequence[Any], tz: zoneinfo.ZoneInfo, who: str | None) -> str:
+    """"Amina is free on Sat 26 Dec at:" ("We're free ..." for Anyone); several days -> "has these times"."""
+    days = {s.start_at.astimezone(tz).date() for s in shown}
+    if len(days) == 1:
+        local = shown[0].start_at.astimezone(tz)
+        return f"{who} is free on {local:%a} {local.day} {local:%b} at:" if who else (
+            f"We're free on {local:%a} {local.day} {local:%b} at:")
+    return f"{who} has these times:" if who else "We have these times:"
+
+
+def _time_label(slot: Any, tz: zoneinfo.ZoneInfo, with_day: bool) -> str:
+    local = slot.start_at.astimezone(tz)
+    return f"{local:%a} {local.day} {local:%H:%M}" if with_day else f"{local:%H:%M}"
+
+
+def _time_buttons_step(ctx: FlowContext, st: _State, brief: dict[str, Any], chosen: Sequence[Any],
+                       shown: Sequence[Any], offered: list[dict[str, Any]], numbered: str,
+                       tz: zoneinfo.ZoneInfo, staff_names: Mapping[str, str], intro: str | None,
+                       *, more_slots: bool = False, service_name: str = "") -> FlowStep:
+    """New bookings: up to three time buttons, or two plus "More times" (the list of up to ten).
+    A tap on a time books it; the digest is all a button id carries."""
+    handles = {id(c): offered[i]["h"] for i, c in enumerate(chosen)}
+    brief.update(stage="slots", offered=offered, chosen_slot_token=None, confirming=None,
+                 times_shown=[handles[id(s)] for s in shown], list_open=False, more_slots=more_slots)
+    st.save(_touch(brief, ctx.now))
+    ids = {s.staff_id for s in shown}
+    who = None  # "Anyone" (no staff_id in the brief) is worded "We're free...", never as a named offer
+    if brief.get("staff_id") and len(ids) == 1 and None not in ids:
+        who = staff_names.get(str(next(iter(ids))))
+    with_day = len({s.start_at.astimezone(tz).date() for s in shown}) > 1
+    buttons = [{"id": SLOT_PREFIX + handles[id(s)], "title": _time_label(s, tz, with_day)} for s in shown]
+    if len(chosen) > len(shown):
+        buttons.append({"id": MORE_ID, "title": "More times"})
+    body = _times_body(shown, tz, who)
+    body = f"{intro} {body}" if intro else body
+    text = (f"{body}\n{numbered}\nReply with the number of the time you'd like, and I'll offer it "
+            "to tap.")
+    if service_name:  # the text version (for clients without buttons) also says which service
+        text = f"Times for {service_name}.\n{text}"
+    if more_slots:
+        text += f"\n{MORE_TIMES_TEXT}"
+    return FlowStep("slots", text, reply="buttons", body=body[:1024], buttons=tuple(buttons))
+
+
+def _more_times(ctx: FlowContext, st: _State, brief: dict[str, Any], service: Mapping[str, Any]
+                ) -> FlowStep:
+    """"More times": the same offered times as an interactive list (nothing new is fetched, so a tap
+    on a row is still validated against what this conversation was shown)."""
+    entries = [e for e in brief.get("offered") or [] if isinstance(e, dict) and e.get("t")]
+    if brief.get("stage") != "slots" or not entries:
+        return _offer_slots(ctx, st, brief, intro=EXPIRED_TEXT)
+    slots = []
+    for entry in entries:
+        try:
+            ref = core.verify_slot_token(entry["t"], ctx.tenant_id, secret=ctx.secret, now=ctx.now)
+        except core.InvalidSlotToken:
+            return _offer_slots(ctx, st, brief, intro=EXPIRED_TEXT)
+        slots.append(SimpleNamespace(start_at=ref.start_at, staff_id=ref.staff_id, token=entry["t"]))
+    tz = _zone(_read(ctx, ctx.backend.basics, ctx.tenant_id)["timezone"])
+    names = {}
+    if any(s.staff_id for s in slots):
+        names = {str(m["id"]): _clean(m["display_name"], 60) for m in _read(
+            ctx, ctx.backend.staff_for_service, ctx.tenant_id, str(service["id"]))}
+    _, sections, numbered = _slot_rows(slots, tz, names, _clean(service["name"], 40))
+    brief.update(list_open=True)
+    st.save(_touch(brief, ctx.now))
+    lead = f"Here are more times for {_clean(service['name'])}."
+    invite = f" {MORE_TIMES_TEXT}" if brief.get("more_slots") else ""
+    return FlowStep("slots", f"{lead}\n{numbered}\nReply with the number of the time you'd like." + invite,
+                    reply="list", body=f"{lead} Tap View times to choose one.{invite}",
+                    button_text="View times", sections=sections)
+
+
+def _offer_single(ctx: FlowContext, st: _State, brief: dict[str, Any], entry: Mapping[str, Any]
+                  ) -> FlowStep:
+    """A typed choice of a time ("2", "10am"): offered back as ONE button. Typing never books."""
+    ref = core.verify_slot_token(entry["t"], ctx.tenant_id, secret=ctx.secret, now=ctx.now)
+    tz = _zone(_read(ctx, ctx.backend.basics, ctx.tenant_id)["timezone"])
+    who = None
+    if ref.staff_id and brief.get("staff_id") and str(brief["staff_id"]) == str(ref.staff_id):
+        # only a specialist the customer chose is named; for Anyone the wording stays "We're free"
+        for member in _read(ctx, ctx.backend.staff_for_service, ctx.tenant_id, str(ref.service_id)):
+            if str(member["id"]) == str(ref.staff_id):
+                who = _clean(member["display_name"], 60)
+    slot = SimpleNamespace(start_at=ref.start_at, staff_id=ref.staff_id)
+    body = _times_body([slot], tz, who)
+    brief["times_shown"] = list(dict.fromkeys([*(brief.get("times_shown") or []), entry["h"]]))
+    st.save(_touch(brief, ctx.now))
+    return FlowStep("slots", f"{body}\nTap the time to book it.", reply="buttons", body=body,
+                    buttons=({"id": SLOT_PREFIX + entry["h"], "title": _time_label(slot, tz, False)},))
+
+
 def _offer_slots(ctx: FlowContext, st: _State, brief: dict[str, Any], *, intro: str | None = None
                  ) -> FlowStep:
-    """Read availability and send an interactive list of at most ten times (platform-rendered)."""
+    """Read availability and offer times (platform-rendered): for a NEW booking up to three time
+    buttons (or two plus "More times"), for a reschedule an interactive list of at most ten."""
     services = _read(ctx, ctx.backend.services, ctx.tenant_id)
     service = _exact_by_id(services, brief["service_id"])
     if service is None and brief.get("intent") in MANAGE:
         return _staff_step(ctx, st, brief, "service_unavailable", brief.get("service_name"))
     if service is None:
         return _ask_service(ctx, st, brief, services, "Which service would you like?")
+    gate = _staff_gate(ctx, st, brief, service, intro=intro)
+    if gate is not None:
+        return gate
     basics = _read(ctx, ctx.backend.basics, ctx.tenant_id)
     tz = _zone(basics["timezone"])
     today = _local_today(ctx, tz)
@@ -1021,6 +1311,14 @@ def _offer_slots(ctx: FlowContext, st: _State, brief: dict[str, Any], *, intro: 
         return _ask_service(ctx, st, brief, [r for r in services if r["id"] != service["id"]],
                             "That service isn't available right now. Which other service would "
                             "you like?")
+    except core.StaffUnavailable:
+        if brief.get("intent") == "new" and brief.get("staff_id"):
+            # the chosen specialist can no longer do this service: ask again, never guess
+            brief.update(staff_done=False, staff_id=None)
+            gate = _staff_gate(ctx, st, brief, service, intro=STAFF_EXPIRED_TEXT)
+            if gate is not None:
+                return gate
+        raise
     brief["errors"] = 0
     if not slots:
         st.save(None)
@@ -1043,7 +1341,14 @@ def _offer_slots(ctx: FlowContext, st: _State, brief: dict[str, Any], *, intro: 
         except _BackendDown:
             staff_names = {}
     offered, sections, numbered = _slot_rows(chosen, tz, staff_names, _clean(service["name"], 40))
-    brief.update(stage="slots", offered=offered, chosen_slot_token=None, confirming=None)
+    if brief.get("intent") == "new":
+        shown = (chosen if len(chosen) <= MAX_TIME_BUTTONS
+                 else _best_slots(chosen, tz, None if ahead_mode else hint, missed))
+        return _time_buttons_step(ctx, st, brief, chosen, shown, offered, numbered, tz, staff_names,
+                                  text_intro, more_slots=len(slots) > len(chosen),
+                                  service_name=_clean(service["name"]))
+    brief.update(stage="slots", offered=offered, chosen_slot_token=None, confirming=None,
+                 times_shown=[e["h"] for e in offered], list_open=True)
     st.save(_touch(brief, ctx.now))
     lead = text_intro or f"Here are the times I have for {_clean(service['name'])}."
     more = len(slots) > len(chosen)
@@ -1315,10 +1620,15 @@ def _text_turn_inner(ctx: FlowContext, st: _State, brief: dict[str, Any] | None,
         if hint is not None:
             brief["date_hint"] = hint.as_json()
         return _offer_slots(ctx, st, brief)  # no readable day after being asked once: next few days
+    if stage == "staff_pick":
+        return _staff_text(ctx, st, brief, service, text)
     if stage in ("slots", "confirm", "confirming"):
         number = _picked_number(text, len(brief.get("offered") or [])) if stage == "slots" else None
         if number is not None:
-            return _present_confirm(ctx, st, brief, brief["offered"][number - 1]["t"], service)
+            try:
+                return _offer_single(ctx, st, brief, brief["offered"][number - 1])
+            except core.InvalidSlotToken:
+                return _offer_slots(ctx, st, brief, intro=EXPIRED_TEXT)
         tz = _zone(_read(ctx, ctx.backend.basics, ctx.tenant_id)["timezone"])
         hint = _keep_day(brief, parse_date_hint(text, _local_today(ctx, tz)))
         if hint is not None:
@@ -1328,7 +1638,9 @@ def _text_turn_inner(ctx: FlowContext, st: _State, brief: dict[str, Any] | None,
             return None
         if stage == "slots":
             return _resend_slots(ctx, st, brief)
-        return _resend_confirm(ctx, st, brief, service)
+        if stage == "confirming":
+            return _text_step("ask", BUSY_TEXT)  # a tap is being processed: touch nothing
+        return _resend_confirm(ctx, st, brief, service)  # a brief that was waiting for Confirm
     return None
 
 
@@ -1343,6 +1655,11 @@ def _begin_with_service(ctx: FlowContext, st: _State, brief: dict[str, Any],
     hint = parse_date_hint(text, _local_today(ctx, tz)) or _fallback_hint(ctx, text, services)
     if hint is not None:
         brief["date_hint"] = hint.as_json()
+    # New: who would you like (skipped for one specialist, or when the message already named one)
+    gate = _staff_gate(ctx, st, brief, service, text=text)
+    if gate is not None:
+        return gate
+    if hint is not None:
         return _offer_slots(ctx, st, brief)
     if brief.get("seeded") and brief.get("date_hint") and DateHint.from_json(brief["date_hint"]):
         return _offer_slots(ctx, st, brief)  # the day the customer already gave is kept
@@ -1476,7 +1793,7 @@ def _action_inner(ctx: FlowContext, st: _State, brief: dict[str, Any] | None, ac
                   ) -> FlowStep:
     # A tap on a brief that already finished: answer again from the stored row, create nothing.
     finished = st.brief if (st.brief or {}).get("stage") == "done" else None
-    if action.kind == "confirm" and finished is not None and finished.get("result"):
+    if action.kind in ("confirm", "slot") and finished is not None and finished.get("result"):
         if action.arg == finished["result"].get("h"):
             row = _read(ctx, ctx.backend.get_booking, ctx.tenant_id, finished["result"]["booking_id"])
             return _done_step(ctx, row)
@@ -1500,12 +1817,56 @@ def _action_inner(ctx: FlowContext, st: _State, brief: dict[str, Any] | None, ac
     service = _exact_by_id(services, brief.get("service_id") or "")
     if service is None:
         return _fresh_or_ask(ctx, st, brief, EXPIRED_TEXT)
+    if action.kind == "staff":
+        return _staff_tap(ctx, st, brief, service, action)
+    if action.kind == "more":
+        return _more_times(ctx, st, brief, service)
     if action.kind == "slot":
-        for entry in brief.get("offered") or []:
-            if entry.get("h") == action.arg:
-                return _present_confirm(ctx, st, brief, entry["t"], service)
-        return _offer_slots(ctx, st, brief, intro=EXPIRED_TEXT)
+        return _slot_tap(ctx, st, brief, action, service)
     return _confirm(ctx, st, brief, action, service)
+
+
+def _tapped_entry(brief: Mapping[str, Any], handle: str | None) -> dict[str, Any] | None:
+    """The offered time a tap names, only if THIS conversation showed it: a time button it sent, a row
+    of the list opened by "More times", or (a brief from before the buttons) a row of its old list."""
+    shown = brief.get("times_shown")
+    for entry in brief.get("offered") or []:
+        if isinstance(entry, dict) and entry.get("h") == handle and entry.get("t"):
+            if shown is None or handle in shown or brief.get("list_open"):
+                return entry
+    return None
+
+
+def _in_flight(ctx: FlowContext, brief: Mapping[str, Any]) -> bool:
+    """Another tap's booking is being created right now (claimed under another message id)."""
+    if brief.get("stage") != "confirming" or brief.get("confirming") == ctx.message_id:
+        return False
+    try:
+        age = ctx.now - datetime.fromisoformat(str(brief["updated_at"]))
+    except (TypeError, ValueError):
+        age = CONFIRMING_STALE
+    return age < CONFIRMING_STALE
+
+
+def _slot_tap(ctx: FlowContext, st: _State, brief: dict[str, Any], action: Action,
+              service: Mapping[str, Any]) -> FlowStep:
+    """A tap on a time (button or list row) of a NEW booking books it, with every protection of the
+    Confirm button: the token comes from the brief, not from the tap."""
+    if brief.get("intent") != "new":
+        return _manage_action(ctx, st, brief, action)  # reschedule/cancel keep their Confirm step
+    if _in_flight(ctx, brief):
+        return _text_step("ask", BUSY_TEXT)
+    if brief.get("stage") in ("confirm", "confirming") and brief.get("times_shown") is None:
+        # A brief from before book-on-tap, waiting for its Confirm button: a time row never books
+        # it. The old confirmation is shown again (or fresh times if it can no longer be used).
+        service_row = _exact_by_id(_read(ctx, ctx.backend.services, ctx.tenant_id),
+                                   brief.get("service_id")) or service
+        return _resend_confirm(ctx, st, brief, service_row)
+    entry = _tapped_entry(brief, action.arg) if brief.get("stage") in (
+        "slots", "confirm", "confirming") else None
+    if entry is None:
+        return _offer_slots(ctx, st, brief, intro=EXPIRED_TEXT)  # forged, stale or not shown: no booking
+    return _create(ctx, st, brief, entry["t"], str(action.arg), service, "slots")
 
 
 def _confirm(ctx: FlowContext, st: _State, brief: dict[str, Any], action: Action,
@@ -1513,13 +1874,15 @@ def _confirm(ctx: FlowContext, st: _State, brief: dict[str, Any], action: Action
     token = brief.get("chosen_slot_token")
     if brief.get("stage") not in ("confirm", "confirming") or not token or action.arg != _handle(token):
         return _offer_slots(ctx, st, brief, intro=EXPIRED_TEXT)  # forged or from an older list
-    if brief["stage"] == "confirming" and brief.get("confirming") != ctx.message_id:
-        try:
-            age = ctx.now - datetime.fromisoformat(str(brief["updated_at"]))
-        except (TypeError, ValueError):
-            age = CONFIRMING_STALE
-        if age < CONFIRMING_STALE:
-            return _text_step("ask", BUSY_TEXT)  # another tap is being processed right now
+    if _in_flight(ctx, brief):
+        return _text_step("ask", BUSY_TEXT)  # another tap is being processed right now
+    return _create(ctx, st, brief, token, str(action.arg), service, "confirm")
+
+
+def _create(ctx: FlowContext, st: _State, brief: dict[str, Any], token: str, handle: str,
+            service: Mapping[str, Any], restore_stage: str) -> FlowStep:
+    """Claim the tap (compare-and-set), then ``create_booking`` re-validates the token and the slot
+    under the staff lock. The idempotency key is the inbound message id."""
     over = _limit_exceeded(ctx, brief)
     if over:
         return _staff_step(ctx, st, brief, over, service.get("name"))
@@ -1527,7 +1890,7 @@ def _confirm(ctx: FlowContext, st: _State, brief: dict[str, Any], action: Action
     if customer_id is None:
         raise _BackendDown
     # Claim the confirmation first (compare-and-set): a second tap racing this one stops here.
-    brief.update(stage="confirming", confirming=ctx.message_id)
+    brief.update(stage="confirming", confirming=ctx.message_id, chosen_slot_token=token)
     st.save(_touch(brief, ctx.now))
     try:
         row = ctx.backend.create(ctx.tenant_id, customer_id, token, ctx.message_id,
@@ -1550,12 +1913,12 @@ def _confirm(ctx: FlowContext, st: _State, brief: dict[str, Any], action: Action
     except Exception as error:  # noqa: BLE001 - Busy, a lost connection, a refused key ...
         logger.warning("Booking create failed tenant=%s error=%s", ctx.tenant_id,
                        type(error).__name__)
-        brief["stage"], brief["confirming"] = "confirm", None
+        brief["stage"], brief["confirming"] = restore_stage, None
         return _backend_failed(ctx, st, brief)
-    brief.update(stage="done", offered=[], chosen_slot_token=None, confirming=None, unavail=0,
-                 errors=0, time_misses=0,
+    brief.update(stage="done", offered=[], times_shown=[], list_open=False, chosen_slot_token=None,
+                 confirming=None, unavail=0, errors=0, time_misses=0,
                  result={"booking_id": str(row["id"]), "reference": row.get("reference"),
-                         "h": action.arg})
+                         "h": handle})
     try:
         st.save(_touch(brief, ctx.now))
     except StaleRevisionError:

@@ -1,5 +1,5 @@
 {
-  "booking_confirm_offer_buttons": "Please check these details:\nHaircut with the first available specialist\nMonday 14 December at 09:00 (60 min, KES 800.00)\n\nTap Confirm to finish, or Change time to pick another.",
+  "booking_time_offer_buttons": "Amina is free on Mon 14 Dec at:",
   "booking_confirmation": "Your Haircut appointment is confirmed for Monday 14 December at 09:00 with Amina. Reference: BK-SBX01. Price: KES 800.00.",
   "quotation_summary": [
     "Quotation Q-1\nTotal: KSh 100\nValid for 7 days."

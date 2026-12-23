@@ -92,32 +92,45 @@ class FlowDbCase(BookingsDbCase):
         return self.rows("select count(*) from public.bookings where tenant_id = %s", (self.TENANT,))[0][0]
 
     def first_slot_id(self, step):
+        """The first time on offer: a time button (new bookings) or a list row (reschedule/cancel)."""
+        for x in step.buttons or []:
+            if x["id"].startswith(flow.SLOT_PREFIX):
+                return x["id"]
         return step.sections[0]["rows"][0]["id"]
 
-    def start_booking(self, *, tap_slot=True):
+    def offer(self, who=None):
+        """The sentence, the specialist (Anyone unless ``who`` is a staff id) and the time buttons."""
         step = self.say(f"I want a haircut on {self.when}")
-        self.assertEqual(step.kind, "slots", step.text)
+        self.assertEqual((step.kind, step.reply), ("ask", "buttons"), step.text)   # who would you like?
+        self.assertEqual([x["title"] for x in step.buttons], ["Sam", "Tina", "Anyone"])
+        step = self.tap(flow.STAFF_PREFIX + who if who else flow.STAFF_ANY)
+        self.assertEqual((step.kind, step.reply), ("slots", "buttons"), step.text)
+        return step
+
+    def start_booking(self, *, tap_slot=True, who=None):
+        """With ``tap_slot`` the tap on the first time (which books it); otherwise just the offer."""
+        step = self.offer(who)
         if not tap_slot:
             return step
-        confirm = self.tap(self.first_slot_id(step))
-        self.assertEqual(confirm.kind, "confirm", confirm.text)
-        return confirm
-
-    def confirm_id(self, step):
-        return next(x["id"] for x in step.buttons if x["id"].startswith(flow.CONFIRM_PREFIX))
+        done = self.tap(self.first_slot_id(step))
+        self.assertEqual(done.kind, "done", done.text)
+        return done
 
 
 class EndToEndDbTests(FlowDbCase):
-    def test_a_sentence_to_a_real_booking_row_created_by_the_confirm_tap_only(self):
-        confirm = self.start_booking()
-        self.assertEqual(self.booking_count(), 0)             # nothing before Confirm
-        done = self.tap(self.confirm_id(confirm))
+    def test_a_sentence_to_a_real_booking_row_created_by_the_time_tap_only(self):
+        step = self.start_booking(tap_slot=False, who=self.s2)
+        self.assertEqual(self.booking_count(), 0)             # nothing before the tap
+        done = self.tap(self.first_slot_id(step))
         self.assertEqual(done.kind, "done", done.text)
+        self.assertEqual([s.kind for s in self.steps if s], ["ask", "slots", "done"])   # no Confirm message
         [row] = self.rows("select id, reference, status, source, customer_id, conversation_id, "
-                          "service_name, start_at, idempotency_key from public.bookings "
+                          "service_name, start_at, idempotency_key, staff_id from public.bookings "
                           "where tenant_id = %s", (self.TENANT,))
         self.assertEqual((row[2], row[3], str(row[4]), str(row[5]), row[6]),
                          ("confirmed", "whatsapp_ai", self.cust, self.conv, "Haircut"))
+        self.assertEqual(str(row[9]), self.s2)                 # the specialist the customer chose
+        self.assertIn("with Tina", done.text)
         self.assertIn(row[1], done.text)                       # the text is written from the row
         self.assertTrue(done.allow_booking_claims)
         local = row[7].astimezone(timezone(timedelta(hours=3)))
@@ -129,17 +142,17 @@ class EndToEndDbTests(FlowDbCase):
         self.assertEqual(self.brief()["stage"], "done")        # finished: no longer an open brief
         self.assertFalse(flow.is_open(self.brief(), self.now))
 
-    def test_repeating_the_confirm_tap_creates_one_booking(self):
-        confirm = self.start_booking()
-        button = self.confirm_id(confirm)
+    def test_repeating_the_time_tap_creates_one_booking(self):
+        step = self.start_booking(tap_slot=False)
+        button = self.first_slot_id(step)
         steps = [self.tap(button) for _ in range(3)]
         self.assertEqual([s.kind for s in steps], ["done"] * 3)
-        self.assertEqual(steps[0].text, steps[2].text)
         self.assertEqual(self.booking_count(), 1)
+        self.assertEqual(steps[0].text, steps[2].text)
 
     def test_the_same_inbound_message_twice_replays_the_same_booking(self):
-        self.start_booking()
-        token = self.brief()["chosen_slot_token"]
+        self.start_booking(tap_slot=False)
+        token = self.brief()["offered"][0]["t"]
         backend = flow.DatabaseBackend(url(), secret=SECRET)
         first = backend.create(self.TENANT, self.cust, token, "wamid.redelivered-0001", self.conv, self.now)
         again = backend.create(self.TENANT, self.cust, token, "wamid.redelivered-0001", self.conv, self.now)
@@ -147,39 +160,53 @@ class EndToEndDbTests(FlowDbCase):
         self.assertEqual(first["id"], again["id"])
         self.assertEqual(self.booking_count(), 1)
 
-    def test_a_slot_taken_between_the_list_and_confirm_gives_fresh_times(self):
-        confirm = self.start_booking()
-        token = self.brief()["chosen_slot_token"]
+    def test_a_slot_taken_between_the_offer_and_the_tap_gives_fresh_times(self):
+        step = self.start_booking(tap_slot=False)
+        token = self.brief()["offered"][0]["t"]
         ref = b.verify_slot_token(token, self.TENANT, secret=SECRET, now=self.now)
         # Another customer takes it first (the dashboard).
         self.book(ref.start_at, staff=self.s1, customer=self.customer2, key="rival-key-0001",
                   now=self.now)
         self.book(ref.start_at, staff=self.s2, customer=self.customer2, key="rival-key-0002",
                   now=self.now)
-        step = self.tap(self.confirm_id(confirm))
+        step = self.tap(self.first_slot_id(step))
         self.assertEqual(step.kind, "slots")
         self.assertIn("just taken", step.text)
         self.assertEqual(self.rows("select count(*) from public.bookings where tenant_id = %s and "
                                    "customer_id = %s", (self.TENANT, self.cust))[0][0], 0)
-        offered = {r["title"] for s in step.sections for r in s["rows"]}
+        offered = {x["title"] for x in step.buttons}
         self.assertNotIn(ref.start_at.astimezone(timezone(timedelta(hours=3))).strftime("%H:%M"), offered)
 
     def test_an_expired_token_gives_fresh_times_and_no_booking(self):
-        confirm = self.start_booking()
-        step = self.tap(self.confirm_id(confirm), now=self.now + timedelta(minutes=11))
+        step = self.start_booking(tap_slot=False)
+        step = self.tap(self.first_slot_id(step), now=self.now + timedelta(minutes=11))
         self.assertEqual(step.kind, "slots")
         self.assertEqual(self.booking_count(), 0)
 
-    def test_a_forged_confirm_button_gives_fresh_times_and_no_booking(self):
-        self.start_booking()
-        step = self.tap(flow.CONFIRM_PREFIX + "Zm9yZ2VkLWZvcmdlZC1mb3I")
-        self.assertEqual(step.kind, "slots")
-        self.assertEqual(self.booking_count(), 0)
+    def test_a_forged_time_or_confirm_button_gives_fresh_times_and_no_booking(self):
+        self.start_booking(tap_slot=False)
+        for forged in (flow.SLOT_PREFIX + "Zm9yZ2VkLWZvcmdlZC1mb3I",
+                       flow.CONFIRM_PREFIX + "Zm9yZ2VkLWZvcmdlZC1mb3I"):
+            step = self.tap(forged)
+            self.assertEqual(step.kind, "slots")
+            self.assertEqual(self.booking_count(), 0)
 
-    def test_a_confirm_tap_with_no_open_request_never_books(self):
-        step = self.tap(flow.CONFIRM_PREFIX + "Zm9yZ2VkLWZvcmdlZC1mb3I")
-        self.assertEqual(step.kind, "ask")
+    def test_a_forged_specialist_button_asks_again_and_a_chosen_one_is_used_for_availability(self):
+        self.say(f"I want a haircut on {self.when}")
+        step = self.tap(flow.STAFF_PREFIX + "00000000-0000-4000-8000-0000000000ee")
+        self.assertEqual((step.kind, step.reply), ("ask", "buttons"))
         self.assertEqual(self.booking_count(), 0)
+        step = self.tap(flow.STAFF_PREFIX + self.s1)
+        self.assertTrue(step.body.startswith("Sam is free on "), step.body)
+        ref = b.verify_slot_token(self.brief()["offered"][0]["t"], self.TENANT, secret=SECRET, now=self.now)
+        self.assertEqual(str(ref.staff_id), self.s1)
+
+    def test_a_time_tap_with_no_open_request_never_books(self):
+        for action in (flow.CONFIRM_PREFIX + "Zm9yZ2VkLWZvcmdlZC1mb3I",
+                       flow.SLOT_PREFIX + "Zm9yZ2VkLWZvcmdlZC1mb3I"):
+            step = self.tap(action)
+            self.assertEqual(step.kind, "ask")
+            self.assertEqual(self.booking_count(), 0)
 
     def test_the_state_document_keeps_other_keys_and_stays_revisioned(self):
         manager = ConversationStateManager(self.TENANT, self.conv, url())
@@ -210,7 +237,7 @@ class LimitsDbTests(FlowDbCase):
 
     def test_two_open_bookings_are_still_fine(self):
         self.make_bookings(2)
-        self.assertEqual(self.say(f"I want a haircut on {self.when}").kind, "slots")
+        self.assertEqual(self.say(f"I want a haircut with Sam on {self.when}").kind, "slots")
 
     def test_five_creations_today_hand_over_even_when_cancelled_or_past(self):
         self.make_bookings(5)
@@ -230,7 +257,7 @@ class LimitsDbTests(FlowDbCase):
         for index in range(5):
             self.book(start.replace(tzinfo=UTC) + timedelta(hours=index), staff="s1",
                       customer=self.customer2, key=f"other-key-{uuid.uuid4().hex[:8]}", now=self.now)
-        self.assertEqual(self.say(f"I want a haircut on {self.when}").kind, "slots")
+        self.assertEqual(self.say(f"I want a haircut with Sam on {self.when}").kind, "slots")
 
 
 class TenantIsolationDbTests(FlowDbCase):
@@ -262,12 +289,13 @@ class TenantIsolationDbTests(FlowDbCase):
         with self.assertRaises(b.InvalidSlotToken):
             backend.create(self.TENANT, self.cust, slots[0].token, "iso-key-00000001", self.conv, self.now)
         # ... and a forged brief that carries it still only gets fresh times.
-        confirm = self.start_booking()
+        self.start_booking(tap_slot=False)
         store = flow.StateStore(self.TENANT, self.conv, url())
         stored = store.load()
-        brief = dict(stored.brief, chosen_slot_token=slots[0].token)
+        handle = flow._handle(slots[0].token)
+        brief = dict(stored.brief, offered=[{"h": handle, "t": slots[0].token}], times_shown=[handle])
         store.save(stored, brief)
-        step = self.tap(flow.CONFIRM_PREFIX + flow._handle(slots[0].token))
+        step = self.tap(flow.SLOT_PREFIX + handle)
         self.assertEqual(step.kind, "slots")
         self.assertEqual(self.rows("select count(*) from public.bookings where tenant_id in (%s, %s)",
                                    (self.TENANT, self.OTHER))[0][0], 0)

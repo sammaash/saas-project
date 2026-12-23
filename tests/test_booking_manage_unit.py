@@ -473,7 +473,7 @@ class HandoverAndSafetyTests(unittest.TestCase):
         self.assertEqual((s.last_step.kind, s.last_step.details["why"]), ("staff", "busy"))
 
     def test_the_new_booking_flow_is_unchanged_by_the_manage_flow(self):
-        s = session("I'd like to book a haircut on " + MONDAY, "tap:slot:1", "tap:confirm")
+        s = session("I'd like to book a haircut with Amina on " + MONDAY, "tap:slot:1")
         self.assertEqual((s.last_step.kind, len(s.backend.bookings), s.backend.changes), ("done", 1, 0))
 
 
