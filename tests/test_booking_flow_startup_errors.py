@@ -41,7 +41,7 @@ class StartupFailureTests(unittest.TestCase):
         self.assertEqual(session.run("book a haircut").kind, "unavailable")
         step = session.run("book a haircut")
         self.assertEqual(step.kind, "ask")
-        self.assertEqual(session.store.load().brief["stage"], "date")
+        self.assertEqual(session.store.load().brief["stage"], "staff_pick")
         self.assertEqual(session.store.load().brief["errors"], 0)
 
     def test_an_old_failure_does_not_count(self):

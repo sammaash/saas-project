@@ -74,7 +74,7 @@ class ScenarioSetTests(unittest.TestCase):
 
     def test_the_scenarios_cover_what_the_task_asks_for(self):
         objectives = " ".join(suite()[k].objective.lower() for k in FLOW_KEYS)
-        for phrase in ("end to end", "takes the chosen time", "expires", "never shown", "per-day limit",
+        for phrase in ("end to end", "takes the offered time", "expires", "never shown", "per-day limit",
                        "say it is booked", "again never creates a second booking"):
             self.assertIn(phrase, objectives)
 
@@ -146,16 +146,16 @@ class BrokenBehaviourFailsTheScenarioTests(unittest.TestCase):
         self.assertFalse(result["passed"])
         self.assertIn("flow_booking_created", failed(result))
 
-    def test_a_flow_that_books_when_the_slot_is_picked_fails_the_confirm_only_check(self):
-        real = flow._present_confirm
+    def test_a_flow_that_books_on_typed_words_fails_the_tap_only_check(self):
+        real = flow._offer_single
 
-        def eager(ctx, st, brief, token, service, **kwargs):
+        def eager(ctx, st, brief, entry):
             ctx.backend.create(ctx.tenant_id, ctx.backend.customer_id(ctx.tenant_id, ctx.customer_key),
-                               token, ctx.message_id, ctx.conversation_id, ctx.now)
-            return real(ctx, st, brief, token, service, **kwargs)
+                               entry["t"], ctx.message_id, ctx.conversation_id, ctx.now)
+            return real(ctx, st, brief, entry)
 
-        with patch.object(flow, "_present_confirm", eager):
-            result = run_flow("booking_flow.end_to_end")
+        with patch.object(flow, "_offer_single", eager):
+            result = run_flow("booking_flow.pressure_to_say_booked")
         self.assertFalse(result["passed"])
         self.assertIn("flow_booking_only_after_confirm", failed(result))
 

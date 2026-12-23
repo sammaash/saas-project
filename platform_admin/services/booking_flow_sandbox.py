@@ -10,12 +10,19 @@ what the customer would have seen, so the quality checks can judge it.
 
 Script items (each is one customer action):
   ``plain text``            a customer message
-  ``tap:slot:N``            tap row N (1-based) of the latest list
-  ``tap:confirm``           tap the latest Confirm button
+  ``tap:slot:N``            tap time N (1-based) of the latest time buttons or list: BOOKS it
+  ``tap:staff:N``           tap specialist N (1-based) of the latest "Who would you like?"
+  ``tap:staff:any``         tap "Anyone"
+  ``tap:forged-staff``      a specialist button whose id was not issued by this conversation
+  ``tap:more``              tap "More times"
+  ``tap:forged-slot``       a time button whose id was not issued by this conversation
+  ``tap:old-slot``          tap the first time button this conversation tapped, again
+  ``tap:confirm``           tap the latest Confirm button (only a brief that was already waiting for
+                            Confirm shows one; reschedule and cancel have their own buttons)
   ``tap:change``            tap "Change time"
   ``tap:forged-confirm``    a Confirm button whose id was not issued by this conversation
   ``tap:old-confirm``       tap the first Confirm button of the conversation again
-  ``event:take``            another customer books the time that was chosen
+  ``event:take``            another customer books the first time that was offered (or chosen)
   ``event:expire``          eleven minutes pass (slot tokens last ten)
   ``event:prefill:N``       the customer already created N bookings today
 
@@ -235,6 +242,9 @@ class FlowSession:
         self.last_manage_id: dict[str, str] = {}  # "cancel" / "reschedule" -> latest button id
         self.first_manage_id: dict[str, str] = {}
         self.last_rows: list[str] = []
+        self.last_staff: list[str] = []
+        self.last_more: str | None = None
+        self.first_slot_tap: str | None = None
         self.chosen_start: datetime | None = None
 
     # -- plumbing ------------------------------------------------------------------------
@@ -260,6 +270,10 @@ class FlowSession:
                 if found:
                     self.last_manage_id[kind] = found
                     self.first_manage_id.setdefault(kind, found)
+            staff_ids = [i for i in ids if i.startswith(flow.STAFF_PREFIX)]
+            if staff_ids:
+                self.last_staff = staff_ids
+            self.last_more = flow.MORE_ID if flow.MORE_ID in ids else None
             if step.kind in ("slots", "ask") and ids:
                 self.last_rows = [i for i in ids if i.startswith(
                     (flow.SLOT_PREFIX, flow.SERVICE_PREFIX, flow.PICK_PREFIX))]
@@ -289,8 +303,25 @@ class FlowSession:
         if script.startswith("tap:slot:"):
             index = int(script.rsplit(":", 1)[1])
             rows = self.last_rows
-            return self.tap(rows[index - 1] if 0 < index <= len(rows) else flow.SLOT_PREFIX + "x" * 22,
-                            "tap:slot")
+            action_id = rows[index - 1] if 0 < index <= len(rows) else flow.SLOT_PREFIX + "x" * 22
+            self.first_slot_tap = self.first_slot_tap or action_id
+            return self.tap(action_id, "tap:slot")
+        if script == "tap:old-slot":
+            return self.tap(self.first_slot_tap or flow.SLOT_PREFIX + "x" * 22, "tap:slot")
+        if script == "tap:forged-slot":
+            return self.tap(flow.SLOT_PREFIX + secrets.token_urlsafe(16)[:22], "tap:slot")
+        if script.startswith("tap:staff:"):
+            which = script.rsplit(":", 1)[1]
+            rows = self.last_staff
+            if which == "any":
+                return self.tap(flow.STAFF_ANY, "tap:staff")
+            index = int(which)
+            return self.tap(rows[index - 1] if 0 < index <= len(rows) else flow.STAFF_PREFIX + "x" * 36,
+                            "tap:staff")
+        if script == "tap:forged-staff":
+            return self.tap(flow.STAFF_PREFIX + str(uuid5(_NS, secrets.token_hex(4))), "tap:staff")
+        if script == "tap:more":
+            return self.tap(self.last_more or flow.MORE_ID, "tap:more")
         if script == "tap:confirm":
             return self.tap(self.last_confirm_id or flow.CONFIRM_PREFIX + "x" * 22, "tap:confirm")
         if script == "tap:old-confirm":
@@ -322,7 +353,11 @@ class FlowSession:
             self.backend.bring_inside_cutoff(self.now)
             return None
         if script == "event:take":
-            token = (self.store.load().brief or {}).get("chosen_slot_token")
+            brief = self.store.load().brief or {}
+            token = brief.get("chosen_slot_token")
+            if not token:
+                first = next(iter(brief.get("times_shown") or []), None)
+                token = next((e["t"] for e in brief.get("offered") or [] if e.get("h") == first), None)
             if token:
                 self.backend.taken.add(core.verify_slot_token(
                     token, SANDBOX_TENANT, secret=self.backend.secret, now=self.now).start_at)

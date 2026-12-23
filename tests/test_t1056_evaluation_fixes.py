@@ -329,8 +329,10 @@ class BookingSuiteFromOwnServices(unittest.TestCase):
                          "072cd12d67feadc44dd0ad7dfc8adda14eb2b229b89e02037dac0a709a30976e")
         salon = copy.deepcopy(bakery)
         salon["settings"]["configuration"]["bookings"] = {"enabled": True}
+        # T1080: the booking_flow.* scenarios now pick a specialist and book on the time tap, so the
+        # salon digest was re-pinned (the bakery suite, with no bookings, is untouched).
         self.assertEqual(digest(salon),
-                         "3b6809c930eafe790316d83ecb9a9860ed4c79e0933216c2eb576f35f0a46280")
+                         "a2b93010b97af99267c633c86522431d0e84c8191b5e7a8c03499cb3bb615357")
 
     def test_the_sandbox_serves_the_tenants_services_and_hours(self):
         snap = samma_snapshot()
