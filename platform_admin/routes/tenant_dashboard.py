@@ -77,6 +77,7 @@ from ..services import (
     customers as customers_service,
     coexistence as coexistence_service,
     embedded_signup,
+    meta_graph,
     handover as handover_service,
     message_templates as templates_service,
     outbound_dispatch,
@@ -431,17 +432,30 @@ def _wa_catalogue_back():
 
 
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/catalogue/whatsapp")
-@owner_required
+@member_required
 def whatsapp_catalogue(tenant_id):
+    """Owners get the full page. Other members (staff) only learn, when Samma lacks catalogue
+    permission, that the business owner must give it; no catalogue data or controls are rendered."""
     settings = context().settings
+    is_owner = g.get("tenant_role", "owner") == "owner"
     channel = _wa_catalogue_channel(request.args.get("channel"))
     data, errors = None, {}
+    catalogue_access = False
     if channel is not None:
         data = wa_catalogue_service.overview(settings, g.tenant_id, channel)
-        if data.get("link"):
-            errors = wa_catalogue_service.item_errors(settings, g.tenant_id, str(channel["id"]))
+        enabled, _reason = embedded_signup.availability(settings)
+        catalogue_access = bool(enabled and meta_graph.config().es_catalogue_config_id)
+        if not is_owner:
+            # Keep only the permission flag; nothing else from Meta reaches a non-owner.
+            data = {"error": None, "permission_error": bool(data.get("error") and data.get("permission_error")),
+                    "link": None, "state": None}
+            catalogue_access = catalogue_access and data["permission_error"]
+        else:
+            g.csp_allow_meta_sdk = catalogue_access  # Meta's sign-in script, only when the button can show
+            if data.get("link"):
+                errors = wa_catalogue_service.item_errors(settings, g.tenant_id, str(channel["id"]))
     return render_template("tenant/whatsapp_catalogue.html", channel=channel, data=data,
-                           item_errors=errors)
+                           item_errors=errors, catalogue_access=catalogue_access, is_owner=is_owner)
 
 
 def _wa_catalogue_action(work, done: str):
@@ -1684,8 +1698,20 @@ def whatsapp_connect_start(tenant_id):
     try:
         body = request.get_json(silent=True)
         mode = body.get("mode") if isinstance(body, dict) else None
+        purpose = body.get("purpose", embedded_signup.PURPOSE_CONNECT) if isinstance(body, dict) \
+            else embedded_signup.PURPOSE_CONNECT
+        if purpose not in embedded_signup.PURPOSES:  # also rejects non-strings
+            return jsonify(ok=False, error="Unknown signup purpose."), 400
+        channel_id = None
+        if purpose == embedded_signup.PURPOSE_CATALOGUE_ACCESS and isinstance(body, dict) \
+                and body.get("channel") not in (None, ""):
+            try:  # the channel the catalogue page was showing; start() checks it is the tenant's
+                channel_id = str(uuid.UUID(str(body["channel"])))
+            except ValueError:
+                return jsonify(ok=False, error="Unknown WhatsApp number."), 400
         started = embedded_signup.start(context().settings, g.tenant_id, str(g.tenant_user_id),
-                                        mode if isinstance(mode, str) else None)
+                                        mode if isinstance(mode, str) else None,
+                                        purpose=purpose, channel_id=channel_id)
     except ServiceError as error:
         return jsonify(ok=False, error=error.message), error.status
     # The state is returned once, to the owner's own page, over the same session.

@@ -56,10 +56,19 @@ class MetaConfig:
     app_id: str
     app_secret: str
     es_config_id: str
+    #: Optional second Embedded Signup configuration (WhatsApp accounts + Catalogs assets) used only
+    #: by "Give catalogue access". Never part of ``complete``: Connect WhatsApp works without it.
+    es_catalogue_config_id: str = ""
 
     @property
     def complete(self) -> bool:
         return bool(self.app_id and self.app_secret and self.es_config_id)
+
+
+def _digits(value: str | None) -> str:
+    """The value stripped; empty unless it is digits only (a malformed id is treated as unset)."""
+    text = (value or "").strip()
+    return text if text.isdigit() and text.isascii() else ""
 
 
 def config(environ: Mapping[str, str] | None = None) -> MetaConfig:
@@ -68,6 +77,7 @@ def config(environ: Mapping[str, str] | None = None) -> MetaConfig:
         app_id=(env.get("META_APP_ID") or "").strip(),
         app_secret=(env.get("META_APP_SECRET") or "").strip(),
         es_config_id=(env.get("META_ES_CONFIG_ID") or "").strip(),
+        es_catalogue_config_id=_digits(env.get("META_ES_CATALOGUE_CONFIG_ID")),
     )
 
 

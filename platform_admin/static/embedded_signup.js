@@ -11,6 +11,10 @@
   var startUrl = root.getAttribute("data-start-url");
   var completeUrl = root.getAttribute("data-complete-url");
   var csrf = root.getAttribute("data-csrf");
+  // "catalogue_access" is the separate catalogue sign-up (WhatsApp catalogue page); empty means the
+  // normal Connect WhatsApp flow. After it finishes the browser goes to data-return-url.
+  var purpose = root.getAttribute("data-purpose") || "";
+  var returnUrl = root.getAttribute("data-return-url") || "";
   var session = null;      // {state, app_id, config_id, graph_version, es_version}
   var info = null;         // session-info event from Meta
   var code = null;         // exchangeable code from FB.login
@@ -61,6 +65,7 @@
     say(finished ? "Finishing setup with Meta..." : "Recording what happened...");
     post(completeUrl, body).then(function (result) {
       if (!result.ok) { say(result.error || "Setup failed."); }
+      else if (finished && purpose && returnUrl) { window.location.assign(returnUrl); }
       else { window.location.reload(); }
     }, function () { say("Could not reach Samma. Reload the page to see the status."); });
   }
@@ -132,7 +137,8 @@
     button.disabled = true;
     say("Starting...");
     var mode = chosenMode();
-    post(startUrl, mode ? { mode: mode } : {}).then(function (result) {
+    var startBody = purpose ? { purpose: purpose, channel: root.getAttribute("data-channel") || undefined } : (mode ? { mode: mode } : {});
+    post(startUrl, startBody).then(function (result) {
       if (!result.ok) { say(result.error || "Could not start."); button.disabled = false; return; }
       session = result; info = null; code = null; reported = false;
       loadSdk(launch);

@@ -65,8 +65,9 @@ OWNER_STEPS = (
     "(choose \"Ecommerce\" and \"Upload product info\"). Samma fills it for you, so it can start empty.",
     "In Commerce Manager open Settings > WhatsApp (or Business Settings > Accounts > WhatsApp "
     "accounts) and connect that catalogue to the WhatsApp Business account you use with Samma.",
-    "Make sure the access you gave Samma includes the catalogue_management permission. If it does "
-    "not, reconnect WhatsApp on the WhatsApp page and approve the catalogue permission.",
+    "Make sure the access you gave Samma includes permission to manage your catalogue. If it does "
+    "not, press \"Give catalogue access\" on this page (or reconnect WhatsApp on the WhatsApp page) "
+    "and approve the catalogue permission.",
     "Come back here and press \"Check again\". Samma never creates a catalogue for you.",
 )
 
@@ -142,12 +143,17 @@ def _credentials(settings: Settings, tenant_id: str, channel: Mapping[str, Any])
     return token, waba_id
 
 
+def is_permission_error(error: meta_graph.MetaGraphError) -> bool:
+    """True when Meta refused for lack of permission (the cases ``_meta_error`` explains)."""
+    return error.meta_code in (10, 200, 190) or error.meta_code == 100 and error.meta_subcode in (33,)
+
+
 def _meta_error(error: meta_graph.MetaGraphError) -> str:
     """A short, token-free label for an owner-facing message."""
     code = error.code_label
-    if error.meta_code in (10, 200, 190) or error.meta_code == 100 and error.meta_subcode in (33,):
-        return (f"Meta refused access (code {code}). The WhatsApp connection probably lacks the "
-                "catalogue_management permission.")
+    if is_permission_error(error):
+        return (f"Meta refused access (code {code}). The WhatsApp connection probably lacks "
+                "permission to manage your catalogue.")
     return f"Meta answered with an error (code {code})."
 
 
@@ -156,7 +162,7 @@ def overview(settings: Settings, tenant_id: str, channel: Mapping[str, Any]) -> 
     link = get_link(settings, tenant_id, str(channel["id"]))
     result: dict[str, Any] = {
         "link": link, "catalogs": [], "commerce": None, "steps": [], "state": "unavailable",
-        "error": None, "labels": SYNC_STATUS_LABELS,
+        "error": None, "labels": SYNC_STATUS_LABELS, "permission_error": False,
     }
     try:
         token, waba_id = _credentials(settings, tenant_id, channel)
@@ -176,6 +182,7 @@ def overview(settings: Settings, tenant_id: str, channel: Mapping[str, Any]) -> 
         return result
     except meta_graph.MetaGraphError as error:
         result["error"] = _meta_error(error)
+        result["permission_error"] = is_permission_error(error)
         return result
     if result["catalogs"]:
         result["state"] = "linked" if link else "available"

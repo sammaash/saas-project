@@ -1,0 +1,51 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1082",
+ "revision": 2,
+ "status": "completed",
+ "summary": "Revision 2 addresses the two review findings. The minor one (JS redirect only string-asserted) is fixed: a node harness (tests/js/embedded_signup_redirect_harness.js) now runs the real embedded_signup.js against a small DOM stub and checks that a finished catalogue sign-up goes to the return URL, while a cancel and a plain Connect WhatsApp both reload. The Python test runs it (skips if node is absent).\n\nThe major finding (non-owner message unreachable) is not changed in code: the WhatsApp catalogue page, including its GET, has always been owner-only, and opening it to other roles would loosen authorisation on a page that reads the business's Meta catalogue list. The task also says owner-only and 'do not change any other page', so I did not do that unilaterally. I made the docs honest instead: they now say the page is owner-only and that the non-owner message is a defensive template branch pending an owner decision.",
+ "changes": [
+  "tests/test_whatsapp_catalogue_access_t1082.py",
+  "tests/js/embedded_signup_redirect_harness.js",
+  "docs/WHATSAPP_CATALOGUE.md"
+ ],
+ "tests": [
+  {
+   "command": "python -m pytest -q -p no:cacheprovider tests/test_whatsapp_catalogue_access_t1082.py tests/test_whatsapp_catalogue_t1055.py",
+   "passed": true,
+   "summary": "68 passed, 34 skipped",
+   "output_tail": "68 passed, 34 skipped, 9 subtests passed in 2.52s"
+  },
+  {
+   "command": "node tests/js/embedded_signup_redirect_harness.js platform_admin/static/embedded_signup.js",
+   "passed": true,
+   "summary": "ok",
+   "output_tail": "ok"
+  },
+  {
+   "command": "python -m pytest -q -p no:cacheprovider (full suite)",
+   "passed": false,
+   "summary": "40 failed, 2775 passed, 2970 skipped, 125 errors. Every failure/error is a database test needing SAAS_TEST_DATABASE_URL (no Postgres in this sandbox): test_plan_followups_t1049, test_plan_limit_pause_t1048, test_migration_00xx_path. None are in files touched by this task.",
+   "output_tail": "40 failed, 2775 passed, 2970 skipped, 125 errors, 1114 subtests passed in 163.93s (0:02:43); causes: TestDatabaseConfigurationError: SAAS_TEST_DATABASE_URL is required for database tests"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Required non-owner catalogue-access UX is still unreachable",
+   "action": "rejected",
+   "reason": "The page is owner-only by design (owner_required on the GET, like every catalogue sync control); showing it to non-owners changes authorisation and needs an explicit owner decision. Kept the defensive non-owner template message and the 403 test, and corrected the docs so they no longer claim non-owners see it. If the owner wants a read-only page for staff, that is a separate decision."
+  },
+  {
+   "title": "JS redirect behaviour is tested only by source-string assertion",
+   "action": "fixed",
+   "reason": "Replaced the string assertion with a node-run behavioural harness exercising finish, cancel and plain-connect paths."
+  },
+  {
+   "title": "Independent review did not pass",
+   "action": "partially_fixed",
+   "reason": "Minor finding fixed; major finding rejected with reason above, pending owner decision."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "Owner decision needed: should non-owners be able to open the WhatsApp catalogue page read-only? Full suite could not be run green here because DB tests need a Postgres SAAS_TEST_DATABASE_URL; failures are environmental and outside this change. No migration."
+}
