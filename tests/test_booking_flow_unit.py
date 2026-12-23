@@ -1178,6 +1178,21 @@ class TenOrMoreSpecialistsTests(unittest.TestCase):
         self.assertEqual(step.body, "Kofi is free on Mon 14 Dec at:")
         self.assertEqual(session.backend.bookings, [])
 
+    def test_a_first_message_needs_the_full_name_but_a_typed_first_name_selects(self):
+        session = self.twelve("Cara", "Dina", "Elif", "Fola", "Gita", "Hana", "Ivo", "Jada", "Kofi",
+                              "Lena", "Joy Wanjiku", "Brian")
+        step = session.run("book a haircut with Joy on Monday")     # first name only: not matched
+        self.assertEqual((step.kind, step.reply), ("ask", "list"))
+        step = session.run("Joy")                                   # typed at the staff step: selects
+        self.assertEqual(step.kind, "slots")
+        joy = next(m["id"] for m in session.backend.sandbox.staff_ if m["display_name"] == "Joy Wanjiku")
+        self.assertEqual(session.store.load().brief["staff_id"], joy)
+        session = self.twelve("Cara", "Dina", "Elif", "Fola", "Gita", "Hana", "Ivo", "Jada", "Kofi",
+                              "Lena", "Joy Wanjiku", "Brian")
+        step = session.run("book a haircut with Joy Wanjiku on Monday")   # full name: skips the question
+        self.assertEqual(step.kind, "slots")
+        self.assertEqual(session.store.load().brief["staff_id"], next(m['id'] for m in session.backend.sandbox.staff_ if m['display_name'] == 'Joy Wanjiku'))
+
     def test_a_forged_tap_for_a_person_outside_the_rows_is_still_refused(self):
         session = self.twelve()
         session.run("book a haircut on Monday")
