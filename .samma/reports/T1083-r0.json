@@ -1,0 +1,33 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1083",
+ "revision": 0,
+ "status": "completed",
+ "summary": "1) Time rows: when offered times span more than one day, every list row title and time button title now includes the short day (e.g. 'Mon 28 Dec 09:00', 16 chars max, within the 24/20 limits). Single-day offers keep the short '09:00'. Applies to new-booking buttons, More times and reschedule lists.\n\n2) Bare Cancel: with no booking flow open, a message that is only 'cancel' (any case, 'please', 'ok', punctuation) now starts the existing cancel path instead of reaching the AI/staff. No upcoming booking -> 'You have no upcoming booking to cancel.' (no handover). One -> the existing cancel confirm with its Cancel booking button. Several -> the booking booked/rescheduled/shown in the last 30 minutes, else the existing pick list. Nothing is cancelled without the button tap. Inside an open new-booking flow 'cancel' still stops the flow.\n\n3) _spawn now accepts and forwards **kwargs to the thread, so ensure_staff_alert_in_background(channel=...) no longer raises TypeError. The other _spawn call (autosubmit) is positional and unaffected. Existing inline test patches updated to forward kwargs.\n\n4) Root cause: booking_flow's text turn returned None when no service name matched, even for a generic request like \"I'd like to book an appointment\", so the AI answered. A request that contains only booking/filler words now starts the same service-choice step as the Menu Book button (days, times or other words still go to the normal bot). Markdown **x** is converted to WhatsApp *x* (stray ** removed) in _send_ai_reply, the single outbound AI path.",
+ "changes": [
+  "platform_admin/services/booking_flow.py",
+  "platform_admin/services/starter_templates.py",
+  "platform_admin/services/whatsapp.py",
+  "platform_admin/routes/__init__.py",
+  "tests/test_t1083_booking_fixes.py",
+  "tests/test_booking_flow_unit.py",
+  "tests/test_starter_templates.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m unittest tests.test_t1083_booking_fixes tests.test_booking_flow_unit tests.test_booking_manage_unit tests.test_starter_templates",
+   "passed": true,
+   "summary": "Ran 188 tests, OK (skipped=5, DB-only)",
+   "output_tail": "Ran 188 tests in 0.295s\n\nOK (skipped=5)"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p \"test_*.py\"",
+   "passed": false,
+   "summary": "Ran 3006 tests: 0 failures, 88 errors, 580 skipped. The 88 errors are identical to the baseline run on base commit 3978df1 (2986 tests, same 88 errors): setUpClass errors because no PostgreSQL / SAAS_TEST_DATABASE_URL exists in this sandbox. No test related to this change fails.",
+   "output_tail": "Ran 3006 tests in 117.016s\n\nFAILED (errors=88, skipped=580)"
+  }
+ ],
+ "findings_addressed": [],
+ "blocked_reason": "",
+ "notes": "No migration. The full suite could not run its PostgreSQL-backed tests here (no database available); the 88 errors and 580 skips are the same set as on the unmodified base commit, so please rely on CI for those. New tests are database-free. Behaviour note: bare 'cancel it'/'cancel that' keep their existing follow-up handling (24h window)."
+}
