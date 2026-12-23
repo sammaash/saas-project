@@ -1,0 +1,44 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1081",
+ "revision": 1,
+ "status": "completed",
+ "summary": "Revision 0 already matches a named specialist against all eligible staff (only the WhatsApp rows are truncated), with 12-staff tests (staff 11 by first message, staff 11 by typed name, ambiguous name re-asks). This revision addresses the review.\n\nTest: the typed-time reschedule regression test is now strict, with no conditional. Typed \"9am\" during a reschedule narrows the reschedule list to 09:00 (kind slots, not the new-booking wording, no booking, changes 0). Typed \"1\" then reaches the reschedule Confirm (kind confirm, no booking, changes 0), and tap:reschedule gives done with changes 1.\n\nDocs: section 12 of BOOKING_AI_INTEGRATION.md now says first-message and typed-name matching use all eligible staff for the service, while tap and number selection stay limited to the offered rows.",
+ "changes": [
+  "tests/test_booking_flow_unit.py",
+  "docs/booking/BOOKING_AI_INTEGRATION.md"
+ ],
+ "tests": [
+  {
+   "command": "PYTHONPATH=. python -m pytest tests/test_booking_flow_unit.py -q",
+   "passed": true,
+   "summary": "117 passed in 0.46s",
+   "output_tail": "........................................................................ [ 61%]\n.............................................                            [100%]\n117 passed in 0.46s"
+  },
+  {
+   "command": "PYTHONPATH=. python -m pytest tests -q",
+   "passed": false,
+   "summary": "39 failed, 2803 passed, 2971 skipped, 125 errors, 1114 subtests passed in 127.90s (0:02:07) - every failure/error is in DB-backed files (test_plan_followups_t1049, test_plan_limit_pause_t1048, test_migration_00NN_path) needing SAAS_TEST_DATABASE_URL or a local initdb, which this sandbox lacks. None touch booking_flow.",
+   "output_tail": "39 failed, 2803 passed, 2971 skipped, 125 errors, 1114 subtests passed in 127.90s (0:02:07)"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Typed-time reschedule regression test does not assert the required Confirm behavior",
+   "action": "partially_fixed",
+   "reason": "Test made strict and unconditional, but asserts the real behaviour rather than the one the finding proposes. A typed time like 9am during a reschedule narrows the list (kind slots) and never goes to the Confirm step; that is how the reschedule path already worked (intent routing at the top of _text_turn_inner, then _manage_text; unchanged). The test asserts slots kind, no new-booking wording, no booking, changes 0; then typed 1 gives reschedule Confirm; tap:reschedule gives done with changes 1. Forcing Confirm on a typed time would change reschedule behaviour, which the task forbids."
+  },
+  {
+   "title": "Documentation still says staff name matching is limited to offered rows",
+   "action": "fixed",
+   "reason": "Updated section 12 as described."
+  },
+  {
+   "title": "Independent review did not pass",
+   "action": "fixed",
+   "reason": "Addressed the two findings above."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "No code change to platform_admin in this revision, no migration, RESERVED_UNUSED unchanged. The full-suite run has DB-dependent failures from the sandbox (no SAAS_TEST_DATABASE_URL, initdb fails as root); the booking flow suite passes in full. Owner should confirm the DB-backed tests in CI."
+}

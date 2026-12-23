@@ -1241,13 +1241,20 @@ class ManageStillConfirmsTests(unittest.TestCase):
         step = session.run("I need to reschedule my appointment to Monday 14 December")
         self.assertEqual(step.reply, "list")
         step = session.run("9am")
-        self.assertNotEqual(step.text, "")
+        # Unchanged reschedule behaviour: a typed time narrows the reschedule list to that time (the
+        # manage path in _text_turn_inner, never the new-booking _offer_single path). Nothing is booked.
+        self.assertEqual(step.kind, "slots")
+        self.assertIn("09:00", step.text)
+        self.assertNotIn("Tap the time to book it", step.text)     # not the new-booking wording
         self.assertEqual(session.backend.bookings, [])
         self.assertEqual(session.backend.changes, 0)
-        if step.kind == "confirm":
-            self.assertNotIn("Tap the time to book it", step.text)
-            self.assertEqual(session.run("tap:reschedule").kind, "done")
-            self.assertEqual(session.backend.changes, 1)
+        step = session.run("1")                                    # picking that time reaches Confirm
+        self.assertEqual(step.kind, "confirm")
+        self.assertNotIn("Tap the time to book it", step.text)
+        self.assertEqual(session.backend.bookings, [])
+        self.assertEqual(session.backend.changes, 0)
+        self.assertEqual(session.run("tap:reschedule").kind, "done")
+        self.assertEqual(session.backend.changes, 1)
 
     def test_a_cancel_needs_the_cancel_button(self):
         session = self.seeded()
