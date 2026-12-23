@@ -1,0 +1,39 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1081",
+ "revision": 0,
+ "status": "completed",
+ "summary": "Branch started from base b96462a with claude/samma-t1080 merged (the base was already contained). All T1080 behaviour and tests are kept.\n\nFix: _staff_gate now reads all eligible staff for the service and matches a specialist named in the first message against ALL of them; only the people offered as WhatsApp rows (and recorded in staff_offered) are truncated to MAX_STAFF_CHOICES. _staff_text (typed reply at the staff step) likewise matches typed names against all eligible staff, so staff number 11 of 12 can be chosen by typed name. Numbers and taps still only work for the offered rows, so a forged tap for a person outside the rows is still refused. Ambiguous names re-ask.\n\nReschedule: the claimed false positive is confirmed unchanged. Briefs with intent in MANAGE are routed to _manage_text at the top of _text_turn_inner, which calls _present_reschedule_confirm, so a typed number or time never reaches the new-booking _offer_single path. No behaviour was changed; regression tests added in ManageStillConfirmsTests.",
+ "changes": [
+  "platform_admin/services/booking_flow.py",
+  "tests/test_booking_flow_unit.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m pytest tests/test_booking_flow_unit.py -q",
+   "passed": true,
+   "summary": "117 passed",
+   "output_tail": "117 passed in 0.81s"
+  },
+  {
+   "command": "python -m pytest -q -rfE (full suite)",
+   "passed": false,
+   "summary": "2803 passed, 2971 skipped, 39 failed, 125 errors. Every failure/error is environmental and in files unrelated to booking: tests/test_plan_followups_t1049.py, tests/test_plan_limit_pause_t1048.py (need SAAS_TEST_DATABASE_URL, no database in this sandbox) and tests/test_migration_00xx_path.py (initdb fails when run as root). No booking test failed or errored.",
+   "output_tail": "39 failed, 2803 passed, 2971 skipped, 125 errors, 1114 subtests passed in 175.50s (0:02:55)"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Named specialist outside the first 9 not detected with 10+ staff",
+   "action": "fixed",
+   "reason": "Matching uses all eligible staff in _staff_gate and _staff_text; only WhatsApp rows are truncated. Tests with 12 staff: first-message name of staff 11 skips the question and books on tap with them; typed name at the staff step selects them; ambiguous name re-asks (first message and typed); forged tap outside rows refused."
+  },
+  {
+   "title": "Typed slot number during reschedule goes through new-booking path",
+   "action": "rejected",
+   "reason": "False positive: MANAGE intents are routed to _manage_text first, calling _present_reschedule_confirm. Regression tests added for typed '1' and typed '9am'; no booking created, no change until tap:reschedule."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "No migration; RESERVED_UNUSED unchanged. The full suite could not be fully green in this sandbox: the DB-backed and migration-path tests need a Postgres (SAAS_TEST_DATABASE_URL) and a non-root initdb, so they error before touching any code in this change. Please confirm them on CI/owner side."
+}
