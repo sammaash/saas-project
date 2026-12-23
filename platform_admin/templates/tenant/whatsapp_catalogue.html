@@ -1,6 +1,18 @@
 {% extends "tenant/base.html" %}
 {% block title %}WhatsApp catalogue{% endblock %}
 {% block content %}
+{% macro access_launcher(label) %}
+<div id="es-connect"
+     data-purpose="catalogue_access"
+     data-start-url="{{ url_for('tenant_dashboard.whatsapp_connect_start', tenant_id=g.tenant_id) }}"
+     data-complete-url="{{ url_for('tenant_dashboard.whatsapp_connect_complete', tenant_id=g.tenant_id) }}"
+     data-return-url="{{ url_for('tenant_dashboard.whatsapp_catalogue', tenant_id=g.tenant_id) }}"
+     data-csrf="{{ csrf_token() }}">
+  <button type="button" id="es-connect-button" class="{{ 'button' if label == 'Give catalogue access' else 'muted' }}">{{ label }}</button>
+  <p id="es-connect-status" class="muted" role="status" aria-live="polite"></p>
+</div>
+<script src="{{ url_for('static', filename='embedded_signup.js') }}"></script>
+{% endmacro %}
 <h1>WhatsApp catalogue</h1>
 <p class="muted"><a href="{{ url_for('tenant_dashboard.catalogue', tenant_id=g.tenant_id) }}">Back to Catalogue</a>.
 Samma's catalogue is the source of truth: it is copied one way into your WhatsApp catalogue.
@@ -9,6 +21,15 @@ Changes made in the WhatsApp Business app are not copied back.</p>
 {% if channel is none %}
 <div class="card"><p>Connect a WhatsApp number first.
 <a href="{{ url_for('tenant_dashboard.whatsapp_connect', tenant_id=g.tenant_id) }}">WhatsApp page</a></p></div>
+{% elif data.error and data.permission_error and catalogue_access %}
+<div class="card">
+  <h2>Catalogue access needed</h2>
+  <p>Samma needs permission to update your catalogue in WhatsApp.
+  {% if is_owner %}Press the button and choose your catalogue when Meta asks.{% endif %}</p>
+  {% if is_owner %}{{ access_launcher('Give catalogue access') }}
+  {% else %}<p class="muted">Ask the business owner to give catalogue access.</p>{% endif %}
+  <form method="get"><button class="button" type="submit">Check again</button></form>
+</div>
 {% elif data.error %}
 <div class="card"><p>{{ data.error }}</p>
 <form method="get"><button class="button" type="submit">Check again</button></form></div>
@@ -89,5 +110,12 @@ Changes made in the WhatsApp Business app are not copied back.</p>
   <input type="hidden" name="channel" value="{{ channel.id }}">
   <button type="submit">Unlink catalogue</button>
 </form>
+{% endif %}
+
+{% if channel is not none and catalogue_access and is_owner and not data.error %}
+<div class="card">
+  <p class="muted">Added another catalogue in Meta? Refresh access and choose it when Meta asks.</p>
+  {{ access_launcher('Refresh catalogue access') }}
+</div>
 {% endif %}
 {% endblock %}

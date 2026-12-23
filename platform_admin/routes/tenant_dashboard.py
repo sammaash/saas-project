@@ -77,6 +77,7 @@ from ..services import (
     customers as customers_service,
     coexistence as coexistence_service,
     embedded_signup,
+    meta_graph,
     handover as handover_service,
     message_templates as templates_service,
     outbound_dispatch,
@@ -436,12 +437,17 @@ def whatsapp_catalogue(tenant_id):
     settings = context().settings
     channel = _wa_catalogue_channel(request.args.get("channel"))
     data, errors = None, {}
+    catalogue_access = False
     if channel is not None:
         data = wa_catalogue_service.overview(settings, g.tenant_id, channel)
+        enabled, _reason = embedded_signup.availability(settings)
+        catalogue_access = bool(enabled and meta_graph.config().es_catalogue_config_id)
+        g.csp_allow_meta_sdk = catalogue_access  # Meta's sign-in script, only when the button can show
         if data.get("link"):
             errors = wa_catalogue_service.item_errors(settings, g.tenant_id, str(channel["id"]))
     return render_template("tenant/whatsapp_catalogue.html", channel=channel, data=data,
-                           item_errors=errors)
+                           item_errors=errors, catalogue_access=catalogue_access,
+                           is_owner=g.get("tenant_role", "owner") == "owner")
 
 
 def _wa_catalogue_action(work, done: str):
@@ -1684,8 +1690,13 @@ def whatsapp_connect_start(tenant_id):
     try:
         body = request.get_json(silent=True)
         mode = body.get("mode") if isinstance(body, dict) else None
+        purpose = body.get("purpose", embedded_signup.PURPOSE_CONNECT) if isinstance(body, dict) \
+            else embedded_signup.PURPOSE_CONNECT
+        if purpose not in embedded_signup.PURPOSES:  # also rejects non-strings
+            return jsonify(ok=False, error="Unknown signup purpose."), 400
         started = embedded_signup.start(context().settings, g.tenant_id, str(g.tenant_user_id),
-                                        mode if isinstance(mode, str) else None)
+                                        mode if isinstance(mode, str) else None,
+                                        purpose=purpose)
     except ServiceError as error:
         return jsonify(ok=False, error=error.message), error.status
     # The state is returned once, to the owner's own page, over the same session.

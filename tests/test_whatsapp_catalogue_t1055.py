@@ -384,7 +384,8 @@ class MetaCallTests(unittest.TestCase):
     def test_meta_error_message_never_contains_the_token(self):
         text = wc._meta_error(meta_graph.MetaGraphError("EAAB" + "x" * 30, 400, meta_code=190))
         self.assertNotIn("EAAB", text)
-        self.assertIn("catalogue_management", text)
+        self.assertIn("permission to manage your catalogue", text)
+        self.assertNotIn("catalogue_management", text)
 
 
 class FallbackTests(unittest.TestCase):
@@ -660,7 +661,7 @@ class CatalogueDatabaseTests(SaasDatabaseTestCase):
         data = wc.overview(self.settings, TENANT_TWO_ID, self.channel)
         self.assertEqual(data["state"], "none")
         self.assertEqual(len(data["steps"]), 4)
-        self.assertIn("catalogue_management", " ".join(data["steps"]))
+        self.assertIn("permission to manage your catalogue", " ".join(data["steps"]))
         self.assertEqual([c for c in self.fake.calls if c[0] == "POST"], [])  # never creates one
 
     def test_link_status_and_defaults_are_off(self):
@@ -683,7 +684,8 @@ class CatalogueDatabaseTests(SaasDatabaseTestCase):
     def test_permission_error_is_explained(self):
         self.fake.fail = [meta_graph.MetaGraphError("denied", 400, meta_code=200)]
         data = wc.overview(self.settings, TENANT_TWO_ID, self.channel)
-        self.assertIn("catalogue_management", data["error"])
+        self.assertIn("permission to manage your catalogue", data["error"])
+        self.assertTrue(data["permission_error"])
 
     def test_commerce_visibility_only_on_explicit_call(self):
         self.link()

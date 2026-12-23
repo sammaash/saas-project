@@ -19,8 +19,9 @@ Catalogue > **WhatsApp catalogue** (owners only).
    1. Create a catalogue in Commerce Manager (it can be empty; Samma fills it).
    2. Connect it to your WhatsApp Business account (Commerce Manager settings, or Business Settings >
       WhatsApp accounts).
-   3. Make sure the WhatsApp connection has the `catalogue_management` permission; if not, reconnect
-      WhatsApp on the WhatsApp page and approve it.
+   3. Make sure the WhatsApp connection has permission to manage your catalogue; if not, press
+      **Give catalogue access** on the page (see "Catalogue access" below) and choose your catalogue
+      when Meta asks.
    4. Press **Check again**.
 3. Choose the catalogue and press **Link this catalogue**. Linking changes nothing in WhatsApp, and nothing is sent to Meta until you press **Sync now** for the first time.
 4. Press **Sync now**.
@@ -30,6 +31,36 @@ If you later link a *different* catalogue, Samma treats it as a new link: produc
    get the same text lists as before.
 6. **Show catalogue in WhatsApp** (the cart and catalogue button on your number) is changed only when
    you press that button (and **Hide it** reverses it). Samma never changes it by itself.
+
+## Catalogue access (second Embedded Signup configuration)
+
+The normal **Connect WhatsApp** sign-up only gives Samma access to the WhatsApp account, not to the
+business's catalogue, so Meta answers error code 10 when Samma lists the catalogues. Catalogue access
+is granted only when the sign-up configuration asks for the **Catalogs** asset, and Meta makes every
+ticked asset **required**. Adding it to the normal configuration would stop businesses that have no
+catalogue from connecting. So there is a **second, separate configuration** used only by the
+**Give catalogue access** button on the WhatsApp catalogue page.
+
+Platform owner setup (once, in Meta):
+
+1. In the Meta app, create a second Facebook Login for Business / Embedded Signup configuration with the
+   assets **WhatsApp accounts** and **Catalogs** and the permissions `whatsapp_business_management`,
+   `whatsapp_business_messaging` and `catalogue_management` (Meta spells it `catalog_management`).
+2. Set its id in the environment variable **`META_ES_CATALOGUE_CONFIG_ID`** (digits only; optional).
+
+Behaviour:
+
+* Variable unset: nothing changes except the wording of the permission message; no button is shown and
+  Connect WhatsApp is unaffected. The start call for this purpose answers 503.
+* Variable set: when Meta refuses with a permission error (codes 10, 200, 190 or 100/33) the owner sees
+  "Samma needs permission to update your catalogue in WhatsApp" and a **Give catalogue access** button.
+  When access already works the owner sees a small **Refresh catalogue access** button to add another
+  catalogue later. Non-owners are told to ask the business owner.
+* The button is a normal reconnect of the same number: the sign-up needs an active WhatsApp channel and
+  derives the business-app / new-number mode from it (a mode sent by the browser is ignored). Everything
+  after the start (completion, token storage, coexistence handling) is the existing flow, and the new
+  business token replaces the old one. The audit entry `whatsapp_signup.started` records
+  `purpose: catalogue_access`. No migration.
 
 ## What syncs
 

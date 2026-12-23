@@ -122,15 +122,57 @@ BUSINESS_APP_FEATURE = "whatsapp_business_app_onboarding"
 _EVENT_MODE = {"FINISH": MODE_NEW_NUMBER, "FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING": MODE_BUSINESS_APP}
 
 
-def start(settings: Settings, tenant_id: str, user_id: str, mode: str | None = None) -> dict[str, Any]:
+PURPOSE_CONNECT = "connect"
+PURPOSE_CATALOGUE_ACCESS = "catalogue_access"
+PURPOSES = (PURPOSE_CONNECT, PURPOSE_CATALOGUE_ACCESS)
+
+
+def _catalogue_access_channel(cursor: Any, coexistence_on: bool) -> bool | None:
+    """For "Give catalogue access": None when the tenant has no active WhatsApp channel, else
+    whether that channel is a business app (coexistence) number. Tenant-scoped by RLS and filter."""
+    cursor.execute(
+        "select c.id from public.tenant_channels c where c.tenant_id = app.current_tenant_id() "
+        "and c.channel_type = 'whatsapp' and c.status = 'active' "
+        "order by c.is_default desc, c.created_at limit 1")
+    row = cursor.fetchone()
+    if row is None:
+        return None
+    if not coexistence_on:
+        return False
+    cursor.execute(
+        "select exists (select 1 from public.whatsapp_signup_sessions s "
+        "where s.channel_id = %s and s.tenant_id = app.current_tenant_id() and s.coexistence)",
+        (row[0],))
+    return bool(cursor.fetchone()[0])
+
+
+def start(settings: Settings, tenant_id: str, user_id: str, mode: str | None = None,
+          *, purpose: str = PURPOSE_CONNECT) -> dict[str, Any]:
     """Start a signup. ``mode`` is the owner's connect choice; it only matters (and is only
     recorded) while WHATSAPP_COEXISTENCE_ENABLED is on. With the flag off the statement, the
-    session and the response are exactly what they were before coexistence existed."""
+    session and the response are exactly what they were before coexistence existed.
+
+    ``purpose="catalogue_access"`` is the separate catalogue sign-up: it uses the catalogue
+    configuration (``META_ES_CATALOGUE_CONFIG_ID``), needs an active WhatsApp channel, ignores
+    ``mode`` and derives it from that channel so the launch is a normal reconnect of the same number."""
+    if purpose not in PURPOSES:
+        raise ServiceError("Unknown signup purpose.", 400)
     enabled, reason = availability(settings)
     if not enabled:
         raise ServiceError(reason, 503)
+    cfg = meta_graph.config()
+    catalogue_access = purpose == PURPOSE_CATALOGUE_ACCESS
+    if catalogue_access and not cfg.es_catalogue_config_id:
+        raise ServiceError("Catalogue access is not set up on this server yet. "
+                           "Ask your platform administrator.", 503)
     coexistence_on = coexistence.enabled()
-    if coexistence_on:
+    if catalogue_access:
+        with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+            business_app = _catalogue_access_channel(cursor, coexistence_on)
+        if business_app is None:
+            raise ServiceError("Connect a WhatsApp number first, then give catalogue access.", 400)
+        mode = MODE_BUSINESS_APP if (coexistence_on and business_app) else MODE_NEW_NUMBER
+    elif coexistence_on:
         mode = mode or MODE_NEW_NUMBER
         if mode not in (MODE_NEW_NUMBER, MODE_BUSINESS_APP):
             raise ServiceError("Choose how your WhatsApp number is set up.", 400)
@@ -150,13 +192,13 @@ def start(settings: Settings, tenant_id: str, user_id: str, mode: str | None = N
                 (user_id, _hash(state), SESSION_MINUTES),
             )
         session_id = str(cursor.fetchone()[0])
-        _audit(cursor, user_id, "whatsapp_signup.started", session_id, {})
-    cfg = meta_graph.config()
+        _audit(cursor, user_id, "whatsapp_signup.started", session_id,
+               {"purpose": purpose} if catalogue_access else {})
     started = {
         "session_id": session_id,
         "state": state,
         "app_id": cfg.app_id,
-        "config_id": cfg.es_config_id,
+        "config_id": cfg.es_catalogue_config_id if catalogue_access else cfg.es_config_id,
         "graph_version": settings.whatsapp_graph_api_version,
         "es_version": ES_VERSION,
     }
