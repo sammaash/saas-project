@@ -1,0 +1,35 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1082",
+ "revision": 0,
+ "status": "completed",
+ "summary": "Added a second, optional Embedded Signup configuration used only by a new \"Give catalogue access\" button on the WhatsApp catalogue page. meta_graph.config() reads META_ES_CATALOGUE_CONFIG_ID (stripped, digits only, empty when unset) into es_catalogue_config_id; availability/is_configured are unchanged.\n\nembedded_signup.start() has a keyword-only purpose (\"connect\" default, output and audit unchanged; \"catalogue_access\"). catalogue_access returns 503 when the variable is unset, 400 without an active WhatsApp channel, ignores the browser mode and derives it from that channel (coexistence/business-app channel -> business_app when the coexistence flag is on, else new_number), returns the catalogue config id, and records purpose in the whatsapp_signup.started audit metadata. complete/_continue/token storage are untouched. The start route validates purpose against an allow-list (else 400); owner_required and CSRF are unchanged.\n\nThe WhatsApp catalogue page shows the permission message plus a primary \"Give catalogue access\" button for owners on a Meta permission error (codes 10, 200, 190, 100/33) when the variable is set, an \"Ask the business owner...\" line for non-owners, the reworded plain message when unset (no \"catalogue_management\"), and a secondary \"Refresh catalogue access\" for owners when access works. The existing embedded_signup.js launcher takes data-purpose / data-return-url parameters rather than being copied. docs/WHATSAPP_CATALOGUE.md documents the second configuration.",
+ "changes": [
+  "platform_admin/services/meta_graph.py",
+  "platform_admin/services/embedded_signup.py",
+  "platform_admin/services/whatsapp_catalogue.py",
+  "platform_admin/routes/tenant_dashboard.py",
+  "platform_admin/static/embedded_signup.js",
+  "platform_admin/templates/tenant/whatsapp_catalogue.html",
+  "docs/WHATSAPP_CATALOGUE.md",
+  "tests/test_whatsapp_catalogue_access_t1082.py",
+  "tests/test_whatsapp_catalogue_t1055.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m pytest tests/test_whatsapp_catalogue_access_t1082.py tests/test_whatsapp_catalogue_t1055.py -q",
+   "passed": true,
+   "summary": "64 passed, 34 skipped (skips are database tests; no test database in this sandbox)",
+   "output_tail": "64 passed, 34 skipped, 9 subtests passed in 1.63s"
+  },
+  {
+   "command": "python -m pytest tests -q (full suite)",
+   "passed": false,
+   "summary": "2772 passed, 2970 skipped, 39 failed, 125 errors. The identical 164 failing/erroring test ids fail on the unmodified base commit b96462a (verified by stashing my changes and re-running); they are environmental: no SAAS_TEST_DATABASE_URL, and initdb refuses to run as root in this sandbox. No new failures.",
+   "output_tail": "39 failed, 2772 passed, 2970 skipped, 125 errors, 1114 subtests passed in 119.04s (0:01:59)"
+  }
+ ],
+ "findings_addressed": [],
+ "blocked_reason": "",
+ "notes": "1) The full suite could not be fully green here: the 164 failures/errors are identical before and after my change (database tests need a real test database; migration path tests need initdb as non-root). Database-backed embedded-signup tests (test_meta_embedded_signup, coexistence) were skipped here, so please rely on CI for them. start()'s connect path was checked by unit tests with a fake cursor.\n2) Three existing assertions in tests/test_whatsapp_catalogue_t1055.py checked for the literal 'catalogue_management' in owner-facing text; the task requires rewording, so they now check the plain wording (and the permission_error flag).\n3) The connect-path audit metadata stays {} (purpose is recorded only for catalogue_access) to keep the default byte-for-byte unchanged.\n4) The catalogue page is owner_required, so non-owners cannot reach it today; the non-owner text is in the template (is_owner) and tested by rendering. A malformed META_ES_CATALOGUE_CONFIG_ID (non-digits) is treated as unset.\n5) Owner-side step: create the Meta configuration (assets WhatsApp accounts + Catalogs; permissions whatsapp_business_management, whatsapp_business_messaging, catalog_management) and set META_ES_CATALOGUE_CONFIG_ID in Railway. No migration."
+}
