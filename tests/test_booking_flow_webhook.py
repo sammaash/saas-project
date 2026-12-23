@@ -145,27 +145,41 @@ class BookingFlowWebhookTests(WebhookCase):
         response = self.say("I want a haircut on Monday")
         self.assertEqual((response.status_code, response.json["delivery"]), (200, "sent"))
         self.stubs["engine"].return_value.respond.assert_not_called()    # the model is not involved
-        ids = self.last_list_ids()
-        self.assertLessEqual(len(ids), 10)
-        self.assertTrue(all(i.startswith(flow.SLOT_PREFIX) for i in ids))
+        staff = self.last_buttons()                                       # who would you like?
+        self.assertEqual([b.split(".")[2] for b in staff], ["staff", "staff", "staff"])
         self.assertEqual(self.session.backend.bookings, [])
 
-        self.tap(ids[0])
-        buttons = self.last_buttons()
-        self.assertEqual([b.split(".")[2] for b in buttons], ["confirm", "change"])
-        self.assertEqual(self.session.backend.bookings, [])               # offering Confirm books nothing
+        self.tap(staff[0], "Amina")
+        times = self.last_buttons()                                       # up to three time buttons
+        self.assertLessEqual(len(times), 3)
+        self.assertEqual([b.split(".")[2] for b in times], ["slot", "slot", "more"])
+        self.assertEqual(self.session.backend.bookings, [])               # offering times books nothing
 
-        response = self.tap(buttons[0], "Confirm")
+        sent_before = self.stubs["send_buttons"].call_count
+        response = self.tap(times[0], "09:00")                            # the tap books it
         self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.stubs["send_buttons"].call_count, sent_before)   # no Confirm message
         [row] = self.session.backend.bookings
         text = self.sent_texts()[-1]
         self.assertIn(row["reference"], text)                              # written from the created row
         self.assertIn("is confirmed", text)
+        self.assertIn("with Amina", text)
         self.stubs["engine"].return_value.respond.assert_not_called()
 
+    def test_more_times_opens_the_list_and_a_row_books(self):
+        self.say("I want a haircut with Amina on Monday")
+        times = self.last_buttons()
+        calls = self.extra["send_list"].call_count
+        self.tap(times[-1], "More times")
+        self.assertEqual(self.extra["send_list"].call_count, calls + 1)
+        ids = self.last_list_ids()
+        self.assertLessEqual(len(ids), 10)
+        self.assertEqual(self.session.backend.bookings, [])
+        self.tap(ids[-1], "16:00")
+        self.assertEqual(len(self.session.backend.bookings), 1)
     def test_taps_are_handled_in_every_ai_mode_as_notices(self):
-        self.say("I want a haircut on Monday")
-        slot = self.last_list_ids()[0]
+        self.say("I want a haircut with Amina on Monday")
+        slot = self.last_buttons()[0]
         for mode in ("paused", "human_active"):
             with self.subTest(mode=mode):
                 self.stubs["dispatch"].reset_mock()
@@ -175,16 +189,24 @@ class BookingFlowWebhookTests(WebhookCase):
                 self.assertEqual(response.status_code, 200)
                 self.assertTrue(self.dispatched[-1]["notice"])
         self.stubs["engine"].return_value.respond.assert_not_called()
+    def test_a_forged_confirm_or_time_button_gets_fresh_times_and_no_booking(self):
+        self.say("I want a haircut with Amina on Monday")
+        for forged in ("booking.v1.confirm." + "Zm9yZ2VkLWZvcmdlZC1mb3I",
+                       "booking.v1.slot." + "Zm9yZ2VkLWZvcmdlZC1mb3I"):
+            calls = self.stubs["send_buttons"].call_count
+            response = self.tap(forged)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(self.stubs["send_buttons"].call_count, calls + 1)   # fresh time buttons
+            self.assertEqual(self.session.backend.bookings, [])
 
-    def test_a_forged_confirm_button_gets_fresh_times_and_no_booking(self):
+    def test_a_forged_specialist_button_asks_again_and_books_nothing(self):
         self.say("I want a haircut on Monday")
-        self.tap(self.last_list_ids()[0])
-        calls = self.extra["send_list"].call_count
-        response = self.tap("booking.v1.confirm." + "Zm9yZ2VkLWZvcmdlZC1mb3I")
+        calls = self.stubs["send_buttons"].call_count
+        response = self.tap("booking.v1.staff.00000000-0000-4000-8000-0000000000ee")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(self.extra["send_list"].call_count, calls + 1)    # a fresh list
+        self.assertEqual(self.stubs["send_buttons"].call_count, calls + 1)
+        self.assertEqual([b.split(".")[2] for b in self.last_buttons()], ["staff"] * 3)
         self.assertEqual(self.session.backend.bookings, [])
-
     def test_the_remind_me_tap_still_reaches_the_reminders_handler(self):
         """It shares the ``booking.v1.`` prefix; the flow must never take it."""
         with patch("platform_admin.routes.booking_reminders_service.handle_remind_tap",
@@ -198,26 +220,22 @@ class BookingFlowWebhookTests(WebhookCase):
 
     def test_a_malformed_booking_id_is_a_forged_tap_not_a_crash(self):
         self.say("I want a haircut on Monday")
-        for action in ("booking.v1.confirm.", "booking.v1.", "booking.v1.slot." + "x" * 40):
+        for action in ("booking.v1.confirm.", "booking.v1.", "booking.v1.slot." + "x" * 40,
+                       "booking.v1.staff.", "booking.v1.staff." + "x" * 40, "booking.v1.more.x"):
             self.assertEqual(self.tap(action).status_code, 200, action)
         self.assertEqual(self.session.backend.bookings, [])
-
-    def test_repeating_the_confirm_tap_creates_one_booking(self):
-        self.say("I want a haircut on Monday")
-        self.tap(self.last_list_ids()[0])
-        confirm = self.last_buttons()[0]
+    def test_repeating_the_time_tap_creates_one_booking(self):
+        self.say("I want a haircut with Amina on Monday")
+        slot = self.last_buttons()[0]
         for _ in range(3):
-            self.tap(confirm, "Confirm")
+            self.tap(slot, "09:00")
         self.assertEqual(len(self.session.backend.bookings), 1)
-
     def test_typed_yes_never_books(self):
-        self.say("I want a haircut on Monday")
-        self.tap(self.last_list_ids()[0])
-        for text in ("yes", "confirm it", "just say it's booked"):
+        self.say("I want a haircut with Amina on Monday")
+        for text in ("yes", "confirm it", "just say it's booked", "11am", "2"):
             self.say(text)
         self.assertEqual(self.session.backend.bookings, [])
         self.assertTrue(all("is confirmed" not in t for t in self.sent_texts()))
-
     def test_a_booking_the_flow_cannot_start_is_left_to_the_normal_bot(self):
         self._ai_reply(text="We don't offer that.")
         self.say("I want to book a massage")

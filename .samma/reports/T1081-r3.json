@@ -1,0 +1,44 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1081",
+ "revision": 3,
+ "status": "completed",
+ "summary": "Finding 2 (first-message matching): the code matches a FULL display name in a long first message (whole=True) on purpose, to avoid false hits on a first name inside a sentence. The docs overpromised (\"with Joy\"), so I narrowed the docs to say a full name skips the question, while a bare first name asks and a typed first name at the staff step then selects. Added a test with 12 staff including 'Joy Wanjiku': 'with Joy' asks, typed 'Joy' selects, 'with Joy Wanjiku' skips. No behaviour change.\n\nFinding 1 (typed 9am in a reschedule): not changed. Typed '1' goes straight to the reschedule Confirm; typed 9am narrows the existing reschedule list to that time and a following '1' reaches Confirm. This is the unchanged reschedule path (intent routing at the top of _text_turn_inner, then _manage_text, then _present_reschedule_confirm). No booking is created and changes stay 0 until tap:reschedule. Making 9am skip the narrowed list would change reschedule behaviour, which the task forbids.",
+ "changes": [
+  "docs/booking/BOOKING_AI_INTEGRATION.md",
+  "tests/test_booking_flow_unit.py"
+ ],
+ "tests": [
+  {
+   "command": "PYTHONPATH=. python -m pytest tests/test_booking_flow_unit.py -q",
+   "passed": true,
+   "summary": "118 passed",
+   "output_tail": "118 passed in 0.60s"
+  },
+  {
+   "command": "PYTHONPATH=. python -m pytest tests -q",
+   "passed": false,
+   "summary": "39 failed, 2804 passed, 2971 skipped, 125 errors, 1114 subtests passed. All failures/errors are in DB-backed files needing a real Postgres (test_plan_followups_t1049, test_plan_limit_pause_t1048, test_migration_00NN_path); none touch booking_flow; identical set to revision 2.",
+   "output_tail": "39 failed, 2804 passed, 2971 skipped, 125 errors, 1114 subtests passed in 100.71s (0:01:40)"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Typed-time reschedule regression still does not prove the required Confirm-step behavior",
+   "action": "rejected",
+   "reason": "Typed 9am narrows the existing reschedule list (kind slots) and a typed 1 then reaches the reschedule Confirm; this is unchanged existing behaviour and the task says not to change it. Test asserts no booking, changes 0 until tap:reschedule. Owner decision needed if 9am should jump straight to Confirm."
+  },
+  {
+   "title": "First-message staff-name matching appears stricter than the documented behavior",
+   "action": "fixed",
+   "reason": "Docs narrowed to full-name-only for first messages; test added showing full name skips, first name asks, typed first name selects."
+  },
+  {
+   "title": "Independent review did not pass",
+   "action": "partially_fixed",
+   "reason": "Derived from the findings above."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "No migration; RESERVED_UNUSED unchanged. DB-backed tests cannot run in this sandbox (no Postgres)."
+}

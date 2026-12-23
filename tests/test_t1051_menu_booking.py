@@ -262,14 +262,14 @@ class FlowStartTests(unittest.TestCase):
         ids = [r["id"] for s in step.sections for r in s["rows"]]
         self.assertTrue(ids and all(i.startswith(flow.SERVICE_PREFIX) for i in ids))
 
-    def test_tapping_a_service_then_a_time_still_needs_confirm_to_book(self):
+    def test_tapping_a_service_then_a_specialist_then_a_time_books_on_the_time_tap(self):
         step = flow.start_new(self.session.context())
         self.session.tap(step.sections[0]["rows"][0]["id"])
         self.session.say("next Monday afternoon")
+        self.assertEqual(self.session.backend.bookings, [])      # the specialist question comes first
+        self.session.run("tap:staff:any")
         self.assertEqual(self.session.backend.bookings, [])
         self.session.run("tap:slot:1")
-        self.assertEqual(self.session.backend.bookings, [])
-        self.session.run("tap:confirm")
         self.assertEqual(len(self.session.backend.bookings), 1)
 
     def test_a_forged_confirm_after_the_menu_start_never_books(self):

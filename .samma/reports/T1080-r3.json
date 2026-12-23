@@ -1,0 +1,44 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1080",
+ "revision": 3,
+ "status": "completed",
+ "summary": "Revision 3 fixes the two review findings.\n\n1) A brief still in the old pre-T1080 confirm/confirming stage (no times_shown) no longer books when a booking.v1.slot row is tapped. _slot_tap now re-sends the old Confirm message (or fresh times if the token is unusable); a fresh in-flight tap still gets the busy reply. The old Confirm button still completes.\n\n2) _offer_single (typed time such as '2' or '10am') only names a specialist when the brief's staff_id is set and matches the slot; after Anyone it says \"We're free ...\".",
+ "changes": [
+  "platform_admin/services/booking_flow.py",
+  "tests/test_booking_flow_unit.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m pytest -q tests/test_booking_flow_unit.py tests/test_booking_flow_webhook.py tests/test_booking_flow_db.py",
+   "passed": true,
+   "summary": "132 passed, 19 skipped, 4 subtests passed (DB tests skip without a database)",
+   "output_tail": "132 passed, 19 skipped, 4 subtests passed in 3.81s"
+  },
+  {
+   "command": "python -m pytest -q (full suite)",
+   "passed": false,
+   "summary": "2796 passed, 39 failed, 125 errors, 2971 skipped. The same 39 failures and 125 errors occur on the unchanged branch (stash test: 2794 passed, 39 failed, 125 errors); all are in test_migration_00xx_path (initdb refuses to run as root in this container), test_plan_followups_t1049, test_plan_limit_pause_t1048, test_chat_audit_leads. None touch booking flow.",
+   "output_tail": "39 failed, 2796 passed, 2971 skipped, 125 errors, 1114 subtests passed in 146.11s (0:02:26)"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Old `confirm`-stage briefs can book from an old slot row instead of Confirm",
+   "action": "fixed",
+   "reason": "_slot_tap re-sends the old Confirm (via _resend_confirm) for confirm/confirming briefs without times_shown; test added."
+  },
+  {
+   "title": "Typed single-time offer can name a specialist after Anyone",
+   "action": "fixed",
+   "reason": "_offer_single names a specialist only when brief staff_id matches; test added."
+  },
+  {
+   "title": "Independent review did not pass",
+   "action": "fixed",
+   "reason": "Both listed findings addressed."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "No migration. The full-suite failures are environmental (Postgres initdb as root, unavailable DB) and identical on the base branch; DB-backed booking tests were skipped here, so CI with a database should confirm them."
+}
