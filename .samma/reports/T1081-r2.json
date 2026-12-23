@@ -1,0 +1,36 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1081",
+ "revision": 2,
+ "status": "completed",
+ "summary": "No code change this revision. The named-specialist fix (match against all eligible staff; only the WhatsApp rows truncated) and the 12-staff tests were delivered in revision 0, and the strict reschedule regression tests in revision 1.\n\nThe remaining finding asks that a typed time like 9am during a reschedule reach the Confirm step directly. I checked the real behaviour on this branch: after the reschedule list is shown, typing 9am narrows the list to the single 09:00 option (kind slots) and asks for the number; typing 1 then reaches the reschedule Confirm. This is the existing reschedule path (intent routing at the top of _text_turn_inner, then _manage_text, then _present_reschedule_confirm), which is unchanged. The task says not to change existing behaviour, so I kept the test asserting what really happens (no new-booking wording, no booking created, changes 0 until tap:reschedule, then changes 1).",
+ "changes": [],
+ "tests": [
+  {
+   "command": "PYTHONPATH=. python -m pytest tests/test_booking_flow_unit.py -q",
+   "passed": true,
+   "summary": "117 passed",
+   "output_tail": "117 passed"
+  },
+  {
+   "command": "PYTHONPATH=. python -m pytest tests -q",
+   "passed": false,
+   "summary": "39 failed, 2803 passed, 2971 skipped, 125 errors, 1114 subtests passed in 135.65s. All failures/errors are in DB-backed files (test_plan_followups_t1049, test_plan_limit_pause_t1048, test_migration_00NN_path) that need a real Postgres, unavailable in this sandbox. None touch booking_flow; identical to revision 1.",
+   "output_tail": "39 failed, 2803 passed, 2971 skipped, 125 errors, 1114 subtests passed in 135.65s (0:02:15)"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Typed-time reschedule regression still does not prove the required Confirm-step behavior",
+   "action": "rejected",
+   "reason": "Verified on this branch: typed 9am during a reschedule narrows the list to one time (kind slots) and a following typed 1 reaches the reschedule Confirm. That is the unchanged existing behaviour; making 9am jump straight to Confirm would change the reschedule flow, which the task forbids. The test proves the path stays in the reschedule flow, never uses new-booking wording and never creates a booking. If the owner wants 9am to go straight to Confirm, that is a separate behaviour change needing their decision."
+  },
+  {
+   "title": "Independent review did not pass",
+   "action": "partially_fixed",
+   "reason": "Derived from the finding above; no other open issue."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "Owner decision needed only if typed 9am during a reschedule should skip the narrowed list straight to Confirm (behaviour change). No migration; RESERVED_UNUSED unchanged. DB-backed tests could not run here."
+}
