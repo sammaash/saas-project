@@ -1,0 +1,44 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1080",
+ "revision": 2,
+ "status": "completed",
+ "summary": "Revision 2 addresses the review. (1) Reschedule/cancel tap: in the existing flow every manage-intent brief is already routed to _manage_action before _slot_tap is reached (_action_inner checks the stored brief intent), so a reschedule time tap presents the Confirm step and never calls create. To remove any doubt _slot_tap now also hard-guards: if brief intent is not 'new' it hands over to _manage_action. A new unit test taps two reschedule times and asserts no booking is created and no change is made before Confirm. (2) Anyone wording: _time_buttons_step now names a specialist only when the brief holds a chosen staff_id; after Anyone the body is always \"We're free on ...\" even if every shown slot belongs to one person. New unit test covers it.",
+ "changes": [
+  "platform_admin/services/booking_flow.py",
+  "tests/test_booking_flow_unit.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m unittest tests.test_booking_flow_unit tests.test_booking_flow_webhook tests.test_booking_flow_db",
+   "passed": true,
+   "summary": "Ran 130 tests, OK (skipped=3: DB tests need SAAS_TEST_DATABASE_URL)",
+   "output_tail": "Ran 130 tests in 2.548s\n\nOK (skipped=3)"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p \"test_*.py\"",
+   "passed": false,
+   "summary": "Ran 2976 tests, errors=88, skipped=580. All 88 errors are environmental: no PostgreSQL test database (SAAS_TEST_DATABASE_URL / SAAS_DATABASE_URL unset) or initdb refusing to run as root in this sandbox. No assertion failures in any booking test; CI with a database is needed to run the DB-backed tests.",
+   "output_tail": "Ran 2976 tests in 112.322s\n\nFAILED (errors=88, skipped=580)"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Slot taps appear to create bookings for reschedule/cancel flows too",
+   "action": "fixed",
+   "reason": "Manage briefs were already routed to _manage_action earlier in _action_inner; added an explicit intent != 'new' guard in _slot_tap and a regression test proving a reschedule slot tap creates no booking before Confirm."
+  },
+  {
+   "title": "Anyone choice can be worded as a named specialist offer",
+   "action": "fixed",
+   "reason": "Body names a specialist only when brief staff_id is set; test added."
+  },
+  {
+   "title": "Independent review did not pass",
+   "action": "fixed",
+   "reason": "Both listed findings addressed."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "No migration. The full-suite run could not use a database here, so the 88 errors (all DB-config/initdb) are not code failures, but DB-backed tests were not exercised locally; please rely on CI for them."
+}
