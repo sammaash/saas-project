@@ -92,7 +92,11 @@ class FlowDbCase(BookingsDbCase):
         return self.rows("select count(*) from public.bookings where tenant_id = %s", (self.TENANT,))[0][0]
 
     def first_slot_id(self, step):
-        return next(x["id"] for x in step.buttons if x["id"].startswith(flow.SLOT_PREFIX))
+        """The first time on offer: a time button (new bookings) or a list row (reschedule/cancel)."""
+        for x in step.buttons or []:
+            if x["id"].startswith(flow.SLOT_PREFIX):
+                return x["id"]
+        return step.sections[0]["rows"][0]["id"]
 
     def offer(self, who=None):
         """The sentence, the specialist (Anyone unless ``who`` is a staff id) and the time buttons."""
