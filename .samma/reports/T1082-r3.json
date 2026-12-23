@@ -1,0 +1,41 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1082",
+ "revision": 3,
+ "status": "completed",
+ "summary": "The WhatsApp catalogue page route now allows any active member (member_required) instead of owner only. Owners see the full page exactly as before. Non-owner members get a minimal render: when Samma lacks catalogue permission (and the catalogue config id is set) they see 'Samma needs permission to update your catalogue in WhatsApp.' and 'Ask the business owner to give catalogue access.'; otherwise they see 'Only the business owner can manage the WhatsApp catalogue.' The route strips the Meta overview down to a permission flag for non-owners, so no catalogue data, error text, launcher script or sync controls reach them. All action routes (link, unlink, sync, sending, visibility, signup start/complete) stay owner-only and CSRF-protected.\n\nTests: the old 'non-owner gets 403' test was replaced by real-route tests for staff (message shown, no button/controls/data/script), staff when access works, and non-members still getting 403. Docs updated.",
+ "changes": [
+  "platform_admin/routes/tenant_dashboard.py",
+  "platform_admin/templates/tenant/whatsapp_catalogue.html",
+  "tests/test_whatsapp_catalogue_access_t1082.py",
+  "docs/WHATSAPP_CATALOGUE.md"
+ ],
+ "tests": [
+  {
+   "command": "python -m pytest -q tests/test_chat_audit_leads.py tests/test_whatsapp_catalogue_access_t1082.py tests/test_whatsapp_catalogue_t1055.py",
+   "passed": true,
+   "summary": "109 passed, 34 skipped",
+   "output_tail": "109 passed, 34 skipped, 9 subtests passed in 7.66s"
+  },
+  {
+   "command": "python -m pytest -q (full suite)",
+   "passed": false,
+   "summary": "2778 passed, 2970 skipped, 39 failed, 125 errors (full run 1). The failures/errors are database tests needing SAAS_TEST_DATABASE_URL, which this environment lacks; the identical set fails on the branch without my change (164 vs 165 lines, the extra one being a timing-budget test, test_a_six_month_export_of_20k_messages_stays_inside_the_budget, which passes when re-run).",
+   "output_tail": "39 failed, 2778 passed, 2970 skipped, 125 errors, 1114 subtests passed in 156.11s"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Required non-owner catalogue-access UX remains unreachable",
+   "action": "fixed",
+   "reason": "Page route opened to members; non-owners get a read-only render with only the ask-the-owner message and no data or controls; real-route tests added."
+  },
+  {
+   "title": "Independent review did not pass",
+   "action": "fixed",
+   "reason": "The one major finding is fixed."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "Behaviour change: staff can now GET the catalogue page (owner-only before) but see no catalogue data. The full suite cannot be green here because database tests need a Postgres URL; please confirm in CI. Non-owners still cannot post any action."
+}
