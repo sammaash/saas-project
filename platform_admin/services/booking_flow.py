@@ -1205,7 +1205,9 @@ def _time_buttons_step(ctx: FlowContext, st: _State, brief: dict[str, Any], chos
                  times_shown=[handles[id(s)] for s in shown], list_open=False, more_slots=more_slots)
     st.save(_touch(brief, ctx.now))
     ids = {s.staff_id for s in shown}
-    who = staff_names.get(str(next(iter(ids)))) if len(ids) == 1 and None not in ids else None
+    who = None  # "Anyone" (no staff_id in the brief) is worded "We're free...", never as a named offer
+    if brief.get("staff_id") and len(ids) == 1 and None not in ids:
+        who = staff_names.get(str(next(iter(ids))))
     with_day = len({s.start_at.astimezone(tz).date() for s in shown}) > 1
     buttons = [{"id": SLOT_PREFIX + handles[id(s)], "title": _time_label(s, tz, with_day)} for s in shown]
     if len(chosen) > len(shown):
@@ -1849,6 +1851,8 @@ def _slot_tap(ctx: FlowContext, st: _State, brief: dict[str, Any], action: Actio
               service: Mapping[str, Any]) -> FlowStep:
     """A tap on a time (button or list row) of a NEW booking books it, with every protection of the
     Confirm button: the token comes from the brief, not from the tap."""
+    if brief.get("intent") != "new":
+        return _manage_action(ctx, st, brief, action)  # reschedule/cancel keep their Confirm step
     if _in_flight(ctx, brief):
         return _text_step("ask", BUSY_TEXT)
     entry = _tapped_entry(brief, action.arg) if brief.get("stage") in (

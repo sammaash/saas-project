@@ -1020,6 +1020,21 @@ class TimeButtonTests(unittest.TestCase):
         self.assertEqual(len({b["title"] for b in step.buttons}), 2)
         self.assertRegex(step.buttons[0]["title"], r"^\w{3} \d{1,2} \d\d:\d\d$")
 
+    def test_anyone_is_never_worded_as_a_named_specialist_even_when_all_times_are_one_persons(self):
+        session = new_session()
+        real = session.backend.availability
+
+        def one_person(tenant_id, service_id, date_from, date_to, staff_id, now):
+            slots = real(tenant_id, service_id, date_from, date_to, staff_id, now)
+            first = slots[0].staff_id
+            return [s for s in slots if s.staff_id == first][:3]
+
+        session.backend.availability = one_person
+        session.run("book a haircut on Monday")
+        step = session.run("tap:staff:any")
+        self.assertTrue(step.body.startswith("We're free on "), step.body)
+        self.assertNotIn("Amina is free", step.body)
+
     def test_a_tap_on_a_time_creates_exactly_one_booking_with_no_confirm_message(self):
         session = new_session()
         book(session, "Can I book a haircut on Monday?", "tap:staff:1")
@@ -1120,6 +1135,17 @@ class ManageStillConfirmsTests(unittest.TestCase):
         self.assertEqual(session.run("tap:reschedule").kind, "done")
         self.assertEqual(session.backend.changes, 1)
         self.assertEqual(session.backend.bookings, [])             # nothing new was created
+
+    def test_a_slot_tap_on_a_reschedule_brief_never_creates_a_booking(self):
+        session = self.seeded()
+        session.run("I need to reschedule my appointment to Monday 14 December")
+        step = session.run("tap:slot:1")
+        self.assertEqual(step.kind, "confirm")
+        self.assertEqual(session.backend.bookings, [])
+        step = session.run("tap:slot:2")                           # another tap before Confirm
+        self.assertEqual(step.kind, "confirm")
+        self.assertEqual(session.backend.bookings, [])
+        self.assertEqual(session.backend.changes, 0)
 
     def test_a_cancel_needs_the_cancel_button(self):
         session = self.seeded()
