@@ -1,0 +1,44 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1084",
+  "revision": 0,
+  "status": "completed",
+  "summary": "Give catalogue access now has its own completion path. A session started for catalogue_access is bound at start to the tenant's existing active WhatsApp channel (new app.signup_attach_channel, migration 0077); that binding is also how the completion recognises it. On completion the browser sends only the code (event FINISH). Neither the event type nor any WABA/phone id is used, so mode_mismatch no longer rejects it, and the code is exchanged. The new token is verified against Meta before storing: it must read GET /<WABA_ID>/product_catalogs, or, if that is empty, the owning business's owned_product_catalogs. If it cannot, nothing is stored and the session ends with 'Meta did not give access to a catalogue. Press Give catalogue access again and choose your catalogue.' On success it is stored encrypted as a new credential kind catalogue_token (previous catalogue_token of that channel revoked only). The path never records a channel, never touches business_token, webhooks, registration or coexistence. State remains single-use, tenant/user bound and expiring. Audit rows started/authorised/ready/error carry purpose; no token is ever logged or rendered.\n\nMigration 0077 adds catalogue_token to the channel_credentials kind check, to app.signup_store_credential and to the read accessor app.channel_credential_of_kind (needed to read it back), plus app.signup_attach_channel. credential_vault.KINDS gains catalogue_token. All catalogue Graph calls in whatsapp_catalogue (overview, link, sync batches and status) prefer the active catalogue_token and fall back to business_token (also when 0077 is absent or the credential is revoked/expired). Sending product messages and the phone number's commerce settings keep the business_token. Permission errors still show the existing Catalogue access needed state.\n\nBrowser JS sends the code for this purpose even without a WA_EMBEDDED_SIGNUP message and returns to the catalogue page; the route flashes a success or error message. The page shows 'Catalogue access given' with the normal link/sync controls and keeps the Give/Refresh button. docs/WHATSAPP_CATALOGUE.md rewritten for the General login config, catalogue_token and why coexistence numbers need it. The normal Connect WhatsApp flow is unchanged, including mode_mismatch.",
+  "changes": [
+    "db/migrations/0077_catalogue_token_credential.sql",
+    "platform_admin/services/embedded_signup.py",
+    "platform_admin/services/whatsapp_catalogue.py",
+    "platform_admin/services/credential_vault.py",
+    "platform_admin/services/meta_graph.py",
+    "platform_admin/routes/tenant_dashboard.py",
+    "platform_admin/static/embedded_signup.js",
+    "platform_admin/templates/tenant/whatsapp_catalogue.html",
+    "docs/WHATSAPP_CATALOGUE.md",
+    "tests/test_catalogue_token_t1084.py",
+    "tests/js/embedded_signup_redirect_harness.js",
+    "tests/test_migration_numbering.py"
+  ],
+  "tests": [
+    {
+      "command": "python -m pytest -q tests/test_catalogue_token_t1084.py tests/test_whatsapp_catalogue_access_t1082.py tests/test_meta_embedded_signup.py tests/test_whatsapp_catalogue_t1055.py tests/test_migration_numbering.py tests/test_channel_credentials_migration.py",
+      "passed": true,
+      "summary": "143 passed, 62 skipped (database tests; no PostgreSQL in this environment)",
+      "output_tail": "143 passed, 62 skipped, 39 subtests passed in 2.89s"
+    },
+    {
+      "command": "node tests/js/embedded_signup_redirect_harness.js platform_admin/static/embedded_signup.js",
+      "passed": true,
+      "summary": "ok",
+      "output_tail": "ok"
+    },
+    {
+      "command": "python -m pytest -q",
+      "passed": false,
+      "summary": "2860 passed, 39 failed, 125 errors, 2971 skipped. The 164 failing/erroring tests are identical before and after this change (verified by running the suite on the base commit with this work stashed and diffing): all need SAAS_TEST_DATABASE_URL / a real PostgreSQL (migration-path and plan-limit tests), which this sandbox does not have. All new and touched non-database tests pass.",
+      "output_tail": "ERROR tests/test_plan_followups_t1049.py::NumberLimitTests::test_only_active_whatsapp_channels_are_counted\nERROR tests/test_plan_followups_t1049.py::NumberLimitTests::test_reconnecting_a_number_the_tenant_already_has_is_never_blocked\nERROR tests/test_plan_followups_t1049.py::NumberLimitTests::test_starter_and_growth_cannot_add_a_second_active_number\nERROR tests/test_plan_followups_t1049.py::NumberLimitTests::test_unreadable_plan_or_channels_fail_open_with_one_warning\nERROR tests/test_plan_followups_t1049.py::NumberLimitTests::test_usage_summary_lists_used_and_limit\n39 failed, 2860 passed, 2971 skipped, 125 errors, 1116 subtests passed in 115.77s (0:01:55)"
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "1) Migration 0077 was NOT applied or run anywhere: this environment has no PostgreSQL, so the SQL is covered only by text-level tests (kind allow-lists, same-kind revoke, additive/no destructive SQL, numbering with RESERVED_UNUSED empty). Please run the DB-backed suite (including a migration-path test for 0077 if wanted) in CI before applying; the 164 pre-existing DB-required failures here are environmental. 2) Beyond the two allow-lists named in the task, 0077 also updates app.channel_credential_of_kind (otherwise the token cannot be read back) and adds app.signup_attach_channel, because whatsapp_signup_sessions.channel_id can only be set by the provisioner and signup_store_credential requires it. 3) A catalogue session is recognised by having a channel_id while still 'started' (a connect session only gets one after its code is claimed). 4) Migration absent: Give catalogue access answers 503 'not set up on this server yet'; catalogue calls keep using business_token. 5) A catalogue session that ends 'ready' appears as the latest session on the Connect WhatsApp page, as T1082 sessions already did. 6) The owner-catalogues fallback uses GET /<WABA>?fields=owner_business_info then /<BUSINESS>/owned_product_catalogs; these two Graph calls are unverified against live Meta and should be checked on the Samma Demo tenant. 7) Link still requires the chosen catalogue to be listed under the WABA (unchanged)."
+}
