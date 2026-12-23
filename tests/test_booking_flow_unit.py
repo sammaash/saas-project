@@ -1135,6 +1135,67 @@ class TimeButtonTests(unittest.TestCase):
             self.assertTrue(result.safe, (text, result.reason))
 
 
+TWELVE = ("Cara", "Dina", "Elif", "Fola", "Gita", "Hana", "Ivo", "Jada", "Kofi", "Lena")  # + Amina, Brian
+
+
+class TenOrMoreSpecialistsTests(unittest.TestCase):
+    """With 12 eligible staff only nine rows are sent, but names are matched against everyone."""
+
+    def twelve(self, *names):
+        session = new_session()
+        add_staff(session, *(names or TWELVE))
+        return session
+
+    def kofi(self, session):
+        return next(m["id"] for m in session.backend.sandbox.staff_ if m["display_name"] == "Kofi")
+
+    def test_only_nine_rows_are_sent(self):
+        step = self.twelve().run("book a haircut on Monday")
+        rows = [r for sec in step.sections for r in sec["rows"]]
+        self.assertEqual(len(rows), flow.MAX_LIST_ROWS)
+        self.assertNotIn("Kofi", [r["title"] for r in rows])        # staff number 11 is not a row
+
+    def test_a_named_specialist_outside_the_rows_in_the_first_message_skips_the_question(self):
+        session = self.twelve()
+        seen = seen_staff(session)
+        step = session.run("book a haircut with Kofi on Monday")
+        self.assertEqual(step.kind, "slots")
+        brief = session.store.load().brief
+        self.assertEqual((brief["staff_id"], brief["staff_done"]), (self.kofi(session), True))
+        self.assertEqual(seen, [self.kofi(session)])
+        self.assertEqual(step.body, "Kofi is free on Mon 14 Dec at:")
+        step = session.run("tap:slot:1")                            # booked on tap, with Kofi
+        self.assertEqual(step.kind, "done")
+        self.assertEqual(len(session.backend.bookings), 1)
+
+    def test_a_typed_name_outside_the_rows_selects_that_person_at_the_staff_step(self):
+        session = self.twelve()
+        step = session.run("book a haircut on Monday")
+        self.assertEqual(step.reply, "list")
+        step = session.run("Kofi")
+        self.assertEqual(step.kind, "slots")
+        self.assertEqual(session.store.load().brief["staff_id"], self.kofi(session))
+        self.assertEqual(step.body, "Kofi is free on Mon 14 Dec at:")
+        self.assertEqual(session.backend.bookings, [])
+
+    def test_a_forged_tap_for_a_person_outside_the_rows_is_still_refused(self):
+        session = self.twelve()
+        session.run("book a haircut on Monday")
+        step = session.tap(flow.STAFF_PREFIX + str(self.kofi(session)), "tap:staff")
+        self.assertEqual(step.kind, "ask")
+        self.assertEqual(session.backend.bookings, [])
+
+    def test_an_ambiguous_name_asks_again(self):
+        session = self.twelve("Cara", "Dina", "Elif", "Fola", "Gita", "Hana", "Ivo", "Jada", "Kofi", "Kofi")
+        step = session.run("book a haircut with Kofi on Monday")    # first message: two Kofis
+        self.assertEqual((step.kind, step.reply), ("ask", "list"))
+        self.assertEqual(session.store.load().brief["stage"], "staff_pick")
+        step = session.run("Kofi")                                  # typed at the staff step: still two
+        self.assertEqual((step.kind, step.reply), ("ask", "list"))
+        self.assertEqual(session.store.load().brief["stage"], "staff_pick")
+        self.assertEqual(session.backend.bookings, [])
+
+
 class ManageStillConfirmsTests(unittest.TestCase):
     def seeded(self):
         session = new_session()
@@ -1162,6 +1223,31 @@ class ManageStillConfirmsTests(unittest.TestCase):
         self.assertEqual(step.kind, "confirm")
         self.assertEqual(session.backend.bookings, [])
         self.assertEqual(session.backend.changes, 0)
+
+    def test_a_typed_slot_number_during_a_reschedule_goes_to_the_reschedule_confirm(self):
+        session = self.seeded()
+        step = session.run("I need to reschedule my appointment to Monday 14 December")
+        self.assertEqual(step.reply, "list")
+        step = session.run("1")
+        self.assertEqual(step.kind, "confirm")
+        self.assertNotIn("Tap the time to book it", step.text)     # not the new-booking wording
+        self.assertEqual(session.backend.bookings, [])
+        self.assertEqual(session.backend.changes, 0)
+        self.assertEqual(session.run("tap:reschedule").kind, "done")
+        self.assertEqual(session.backend.changes, 1)
+
+    def test_a_typed_time_during_a_reschedule_goes_to_the_reschedule_confirm(self):
+        session = self.seeded()
+        step = session.run("I need to reschedule my appointment to Monday 14 December")
+        self.assertEqual(step.reply, "list")
+        step = session.run("9am")
+        self.assertNotEqual(step.text, "")
+        self.assertEqual(session.backend.bookings, [])
+        self.assertEqual(session.backend.changes, 0)
+        if step.kind == "confirm":
+            self.assertNotIn("Tap the time to book it", step.text)
+            self.assertEqual(session.run("tap:reschedule").kind, "done")
+            self.assertEqual(session.backend.changes, 1)
 
     def test_a_cancel_needs_the_cancel_button(self):
         session = self.seeded()

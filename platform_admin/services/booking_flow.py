@@ -972,12 +972,12 @@ def _staff_gate(ctx: FlowContext, st: _State, brief: dict[str, Any], service: Ma
     question. Nothing is saved when it returns None (the caller saves the brief)."""
     if brief.get("intent") != "new" or brief.get("staff_done"):
         return None
-    people = list(_read(ctx, ctx.backend.staff_for_service, ctx.tenant_id,
-                        str(service["id"])))[:MAX_STAFF_CHOICES]
-    if len(people) < 2:
+    everyone = list(_read(ctx, ctx.backend.staff_for_service, ctx.tenant_id, str(service["id"])))
+    if len(everyone) < 2:
         brief.update(staff_done=True, staff_id=None, staff_offered=[])
         return None
-    named = _match_staff(text, people, whole=True) if text else []
+    people = everyone[:MAX_STAFF_CHOICES]  # only the rows sent to WhatsApp are truncated
+    named = _match_staff(text, everyone, whole=True) if text else []  # ...a name is matched against ALL
     if len(named) == 1:
         brief.update(staff_done=True, staff_id=str(named[0]["id"]),
                      staff_offered=[str(m["id"]) for m in people])
@@ -1047,7 +1047,9 @@ def _staff_text(ctx: FlowContext, st: _State, brief: dict[str, Any], service: Ma
     elif _is_anyone(text):
         choice = "any"
     else:
-        hits = _match_staff(text, people, whole=False) or _match_staff(text, people, whole=True)
+        # a typed name is matched against every eligible person, not only the rows shown
+        everyone = list(_read(ctx, ctx.backend.staff_for_service, ctx.tenant_id, str(service["id"])))
+        hits = _match_staff(text, everyone, whole=False) or _match_staff(text, everyone, whole=True)
         if len(hits) == 1:
             choice = str(hits[0]["id"])
     if hint is not None:
