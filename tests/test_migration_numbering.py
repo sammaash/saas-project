@@ -19,7 +19,7 @@ except ImportError:
     from saas_test_support import SaasDatabaseTestCase  # type: ignore[no-redef]
 
 #: Numbers deliberately left unused: none below the newest migration (0074 is the product image /
-#: carousel migration, 0075 is T1055's WhatsApp catalogue sync, 0076 is the out-of-stock flow).
+#: carousel migration, 0075 is T1055's WhatsApp catalogue sync, 0076 is the out-of-stock flow, 0077 is the catalogue_token credential).
 #: Any gap or reuse fails the guard.
 RESERVED_UNUSED: frozenset[int] = frozenset()  # numbers reserved by in-flight tasks
 

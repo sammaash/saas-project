@@ -13,6 +13,11 @@ Flow and security properties: SAMMA_META_MISSION_20261201/EMBEDDED_SIGNUP/DESIGN
   ``app.signup_store_credential``. Tokens never reach HTML, logs or audit rows.
 * Every step after the code exchange is recorded as a stage and is safe to repeat, so an
   interrupted signup resumes from where it stopped without re-using the one-time code.
+* T1084: ``purpose="catalogue_access"`` sessions (Give catalogue access) have their OWN completion path
+  (``_complete_catalogue``). They are bound at start to the tenant's existing channel
+  (``app.signup_attach_channel``, migration 0077); the browser's ids and Meta's event type are not used,
+  and the new token is verified against Meta before it is stored as the channel's ``catalogue_token``.
+  Nothing about the channel, the business_token, webhooks or registration is touched.
 """
 
 from __future__ import annotations
@@ -129,6 +134,12 @@ PURPOSES = (PURPOSE_CONNECT, PURPOSE_CATALOGUE_ACCESS)
 
 def _catalogue_access_channel(cursor: Any, coexistence_on: bool,
                               channel_id: str | None = None) -> bool | None:
+    found = _catalogue_channel(cursor, coexistence_on, channel_id)
+    return None if found is None else found[1]
+
+
+def _catalogue_channel(cursor: Any, coexistence_on: bool,
+                       channel_id: str | None = None) -> tuple[str, bool] | None:
     """For "Give catalogue access": None when the tenant has no active WhatsApp channel (or the given
     ``channel_id`` is not one of its active channels), else whether that channel is a business app
     (coexistence) number. Without ``channel_id`` the default channel is used. Tenant-scoped by RLS and
@@ -142,12 +153,12 @@ def _catalogue_access_channel(cursor: Any, coexistence_on: bool,
     if row is None:
         return None
     if not coexistence_on:
-        return False
+        return str(row[0]), False
     cursor.execute(
         "select exists (select 1 from public.whatsapp_signup_sessions s "
         "where s.channel_id = %s and s.tenant_id = app.current_tenant_id() and s.coexistence)",
         (row[0],))
-    return bool(cursor.fetchone()[0])
+    return str(row[0]), bool(cursor.fetchone()[0])
 
 
 def start(settings: Settings, tenant_id: str, user_id: str, mode: str | None = None,
@@ -171,17 +182,47 @@ def start(settings: Settings, tenant_id: str, user_id: str, mode: str | None = N
         raise ServiceError("Catalogue access is not set up on this server yet. "
                            "Ask your platform administrator.", 503)
     coexistence_on = coexistence.enabled()
+    target_channel: str | None = None
     if catalogue_access:
         with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
-            business_app = _catalogue_access_channel(cursor, coexistence_on, channel_id)
-        if business_app is None:
+            found = _catalogue_channel(cursor, coexistence_on, channel_id)
+        if found is None:
             raise ServiceError("Connect a WhatsApp number first, then give catalogue access.", 400)
+        target_channel, business_app = found
         mode = MODE_BUSINESS_APP if (coexistence_on and business_app) else MODE_NEW_NUMBER
     elif coexistence_on:
         mode = mode or MODE_NEW_NUMBER
         if mode not in (MODE_NEW_NUMBER, MODE_BUSINESS_APP):
             raise ServiceError("Choose how your WhatsApp number is set up.", 400)
     state = secrets.token_urlsafe(32)
+    try:
+        session_id = _insert_session(settings, tenant_id, user_id, state, coexistence_on, mode,
+                                     purpose, target_channel)
+    except Exception as error:  # noqa: BLE001
+        if catalogue_access and getattr(error, "sqlstate", None) in ("42883", "42501", "55000"):
+            # 0077 absent (no app.signup_attach_channel) or the channel is no longer usable.
+            raise ServiceError("Catalogue access is not set up on this server yet. "
+                               "Ask your platform administrator.", 503) from None
+        raise
+    started = {
+        "session_id": session_id,
+        "state": state,
+        "app_id": cfg.app_id,
+        "config_id": cfg.es_catalogue_config_id if catalogue_access else cfg.es_config_id,
+        "graph_version": settings.whatsapp_graph_api_version,
+        "es_version": ES_VERSION,
+    }
+    # v5: coexistence is on unless the launch opts out. Only the Business-app choice with the flag on
+    # may leave it enabled; flag off or "New number" always carries the opt-out.
+    if not (coexistence_on and mode == MODE_BUSINESS_APP):
+        started["features"] = [{"name": BUSINESS_APP_FEATURE, "enabled": False}]
+    return started
+
+
+def _insert_session(settings: Settings, tenant_id: str, user_id: str, state: str,
+                    coexistence_on: bool, mode: str | None, purpose: str,
+                    target_channel: str | None) -> str:
+    catalogue_access = purpose == PURPOSE_CATALOGUE_ACCESS
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
         if coexistence_on:
             cursor.execute(
@@ -197,21 +238,14 @@ def start(settings: Settings, tenant_id: str, user_id: str, mode: str | None = N
                 (user_id, _hash(state), SESSION_MINUTES),
             )
         session_id = str(cursor.fetchone()[0])
+        if catalogue_access and target_channel:
+            # The session is bound to the tenant's existing channel now; this is also what marks it as
+            # a catalogue session when the browser reports back (a connect session only gets a channel
+            # AFTER its code was claimed).
+            cursor.execute("select app.signup_attach_channel(%s, %s)", (session_id, target_channel))
         _audit(cursor, user_id, "whatsapp_signup.started", session_id,
                {"purpose": purpose} if catalogue_access else {})
-    started = {
-        "session_id": session_id,
-        "state": state,
-        "app_id": cfg.app_id,
-        "config_id": cfg.es_catalogue_config_id if catalogue_access else cfg.es_config_id,
-        "graph_version": settings.whatsapp_graph_api_version,
-        "es_version": ES_VERSION,
-    }
-    # v5: coexistence is on unless the launch opts out. Only the Business-app choice with the flag on
-    # may leave it enabled; flag off or "New number" always carries the opt-out.
-    if not (coexistence_on and mode == MODE_BUSINESS_APP):
-        started["features"] = [{"name": BUSINESS_APP_FEATURE, "enabled": False}]
-    return started
+    return session_id
 
 
 def _audit(cursor: Any, user_id: str | None, action: str, session_id: str,
@@ -246,6 +280,9 @@ def _claim(settings: Settings, tenant_id: str, user_id: str, state: str,
             raise ServiceError("This signup link is not valid. Start again.", 400)
         if session["status"] != "started":
             raise ServiceError("This signup was already completed or closed. Start again.", 409)
+        # A session that was bound to a channel at start is a catalogue sign-up (see start()).
+        catalogue = session["channel_id"] is not None
+        session["purpose"] = PURPOSE_CATALOGUE_ACCESS if catalogue else PURPOSE_CONNECT
         if session["expires_at"] <= _now():
             # Recorded here and returned; complete() raises the refusal after this
             # transaction has committed, so the 'expired' status is kept.
@@ -264,8 +301,18 @@ def _claim(settings: Settings, tenant_id: str, user_id: str, state: str,
             )
             _audit(cursor, user_id, f"whatsapp_signup.{event.lower()}", str(session["id"]),
                    {"current_step": _short(data.get("current_step"), 100),
-                    "error_code": _short(data.get("error_code"), 100)})
+                    "error_code": _short(data.get("error_code"), 100),
+                    **({"purpose": PURPOSE_CATALOGUE_ACCESS} if catalogue else {})})
             session["status"] = "cancelled" if event == "CANCEL" else "error"
+            return session
+        if catalogue:
+            # Separate path: no mode check (a General login finishes with a plain FINISH), and neither
+            # the browser's ids nor Meta's event type are used or recorded as a WhatsApp number.
+            cursor.execute("update public.whatsapp_signup_sessions set status = 'authorised', "
+                           "meta_event = %s where id = %s", (event, session["id"]))
+            _audit(cursor, user_id, "whatsapp_signup.authorised", str(session["id"]),
+                   {"purpose": PURPOSE_CATALOGUE_ACCESS, "event": event})
+            session.update(status="authorised", meta_event=event)
             return session
         if coexistence.enabled():
             cursor.execute("select requested_mode from public.whatsapp_signup_sessions "
@@ -354,16 +401,107 @@ def complete(settings: Settings, tenant_id: str, user_id: str,
                            "chose, so nothing was connected. Start again.", 409)
     # From here the state and the one-time code are spent: ANY failure is recorded on the
     # session ('error', never left looking in progress) before it is surfaced.
+    catalogue = session.get("purpose") == PURPOSE_CATALOGUE_ACCESS
     try:
+        if catalogue:
+            return _complete_catalogue(settings, tenant_id, user_id, session, code)
         return _complete_claimed(settings, tenant_id, user_id, session, code)
     except Exception as error:
-        detail = error.message if isinstance(error, ServiceError) else "Connecting the number failed."
+        detail = error.message if isinstance(error, ServiceError) else (
+            "Giving catalogue access failed." if catalogue else "Connecting the number failed.")
         try:
             _fail(settings, tenant_id, session_id, f"unexpected:{type(error).__name__}"[:100],
                   f"{detail} Start the signup again."[:500])
+            if catalogue:
+                _audit_session(settings, tenant_id, user_id, "whatsapp_signup.error", session_id,
+                               {"purpose": PURPOSE_CATALOGUE_ACCESS,
+                                "error_code": f"unexpected:{type(error).__name__}"[:100]})
         except Exception:  # noqa: BLE001,S110 - the database may be the thing that failed
             pass
         raise
+
+
+CATALOGUE_NO_ACCESS = ("Meta did not give access to a catalogue. "
+                       "Press Give catalogue access again and choose your catalogue.")
+
+
+def _audit_session(settings: Settings, tenant_id: str, user_id: str | None, action: str,
+                   session_id: str, metadata: dict[str, Any]) -> None:
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        _audit(cursor, user_id, action, session_id, metadata)
+
+
+def _token_reads_catalogues(version: str, token: str, waba_id: str) -> bool:
+    """True when the token can read at least one catalogue: those connected to the WABA, or, when
+    there are none, the owning business's own catalogues. Any Meta refusal means "cannot read"."""
+    try:
+        if meta_graph.waba_product_catalogs(version, token, waba_id):
+            return True
+    except meta_graph.MetaGraphError:
+        return False
+    try:
+        business_id = meta_graph.waba_owner_business_id(version, token, waba_id)
+        return bool(business_id and meta_graph.business_owned_catalogs(version, token, business_id))
+    except meta_graph.MetaGraphError:
+        return False
+
+
+def _complete_catalogue(settings: Settings, tenant_id: str, user_id: str,
+                        session: dict[str, Any], code: str) -> dict[str, Any]:
+    """T1084: finish "Give catalogue access". Exchanges the code, checks the new token against Meta and
+    stores it as the channel's ``catalogue_token``. Never records a channel, never touches the
+    business_token, webhooks, registration or coexistence."""
+    session_id = str(session["id"])
+    channel_id = str(session["channel_id"])
+    version = settings.whatsapp_graph_api_version
+    purpose = {"purpose": PURPOSE_CATALOGUE_ACCESS}
+
+    def failed(code_label: str, message: str) -> dict[str, Any]:
+        result = _fail(settings, tenant_id, session_id, code_label, message)
+        try:
+            _audit_session(settings, tenant_id, user_id, "whatsapp_signup.error", session_id,
+                           {**purpose, "error_code": code_label[:100]})
+        except Exception:  # noqa: BLE001,S110 - the failure itself is already recorded
+            pass
+        return {**result, "session_id": session_id, "purpose": PURPOSE_CATALOGUE_ACCESS}
+
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        cursor.execute("select waba_id from public.tenant_channels where id = %s "
+                       "and tenant_id = app.current_tenant_id() and channel_type = 'whatsapp'",
+                       (channel_id,))
+        row = cursor.fetchone()
+    waba_id = str(row[0]) if row and row[0] else ""
+    if not waba_id:
+        return failed("catalogue:no_channel", "This WhatsApp number has no business account yet. "
+                                              "Connect WhatsApp first.")
+    try:
+        exchanged = meta_graph.exchange_code(version, meta_graph.config(), code)
+    except meta_graph.MetaGraphError as error:
+        return failed(f"exchange:{error.code_label}", "Meta did not accept the authorisation. "
+                                                      "Press Give catalogue access again.")
+    token = exchanged["access_token"]
+    expires_at = None
+    if isinstance(exchanged.get("expires_in"), int) and exchanged["expires_in"] > 0:
+        expires_at = _now() + timedelta(seconds=exchanged["expires_in"])
+    if not _token_reads_catalogues(version, token, waba_id):
+        return failed("catalogue:no_access", CATALOGUE_NO_ACCESS)
+    try:
+        with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+            sealed = credential_vault.encrypt(token, channel_id=channel_id, kind="catalogue_token")
+            cursor.execute(
+                "select app.signup_store_credential(%s, 'catalogue_token', %s, %s, %s, %s, %s, %s)",
+                (session_id, sealed.ciphertext, sealed.nonce, credential_vault.ALGORITHM,
+                 sealed.key_ref, sealed.fingerprint, expires_at))
+    except Exception as error:  # noqa: BLE001
+        if getattr(error, "sqlstate", None) == "22023":  # kind not allowed: 0077 not applied
+            return failed("catalogue:not_set_up", "Catalogue access is not set up on this server yet. "
+                                                  "Ask your platform administrator.")
+        raise
+    _set(settings, tenant_id, session_id, status="ready", completed_at=_now(),
+         last_error_code=None, last_error_message=None)
+    _audit_session(settings, tenant_id, user_id, "whatsapp_signup.ready", session_id,
+                   {**purpose, "channel_id": channel_id})
+    return {"status": "ready", "session_id": session_id, "purpose": PURPOSE_CATALOGUE_ACCESS}
 
 
 def _complete_claimed(settings: Settings, tenant_id: str, user_id: str,

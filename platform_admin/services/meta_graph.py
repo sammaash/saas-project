@@ -282,6 +282,24 @@ def waba_product_catalogs(version: str, token: str, waba_id: str) -> list[dict[s
     return [row for row in data if isinstance(row, dict)] if isinstance(data, list) else []
 
 
+def waba_owner_business_id(version: str, token: str, waba_id: str) -> str | None:
+    """GET /<WABA_ID>?fields=owner_business_info (read only): the id of the business that owns the
+    account, or None when Meta does not say."""
+    result = transport("GET", _url(version, require_id(waba_id, "Account"), {
+        "fields": "owner_business_info"}), token=token)
+    info = result.get("owner_business_info")
+    value = info.get("id") if isinstance(info, dict) else None
+    return str(value) if value and str(value).isdigit() else None
+
+
+def business_owned_catalogs(version: str, token: str, business_id: str) -> list[dict[str, Any]]:
+    """GET /<BUSINESS_ID>/owned_product_catalogs (read only): the business's own catalogues."""
+    result = transport("GET", _url(version, f"{require_id(business_id, 'Business')}/owned_product_catalogs", {
+        "fields": "id,name"}), token=token)
+    data = result.get("data")
+    return [row for row in data if isinstance(row, dict)] if isinstance(data, list) else []
+
+
 def commerce_settings(version: str, token: str, phone_number_id: str) -> dict[str, Any]:
     """GET /<PHONE_NUMBER_ID>/whatsapp_commerce_settings (read only): cart and catalogue visibility."""
     result = transport("GET", _url(

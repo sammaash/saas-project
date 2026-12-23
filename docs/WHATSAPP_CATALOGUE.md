@@ -32,38 +32,54 @@ If you later link a *different* catalogue, Samma treats it as a new link: produc
 6. **Show catalogue in WhatsApp** (the cart and catalogue button on your number) is changed only when
    you press that button (and **Hide it** reverses it). Samma never changes it by itself.
 
-## Catalogue access (second Embedded Signup configuration)
+## Catalogue access (General login and the `catalogue_token`, T1084)
 
 The normal **Connect WhatsApp** sign-up only gives Samma access to the WhatsApp account, not to the
-business's catalogue, so Meta answers error code 10 when Samma lists the catalogues. Catalogue access
-is granted only when the sign-up configuration asks for the **Catalogs** asset, and Meta makes every
-ticked asset **required**. Adding it to the normal configuration would stop businesses that have no
-catalogue from connecting. So there is a **second, separate configuration** used only by the
-**Give catalogue access** button on the WhatsApp catalogue page.
+business's catalogue, so Meta answers error code 10 when Samma lists the catalogues.
+
+**Why coexistence numbers need a separate login.** For a number that runs on the WhatsApp Business app
+(coexistence), Meta's short Embedded Signup flow never shows a catalogue step, so that token never
+receives catalogue access, whatever the configuration asks for. The earlier approach (T1082, a second
+Embedded Signup configuration) therefore could not work for these numbers.
+
+**What it is now.** The **Give catalogue access** button on the WhatsApp catalogue page runs a **General
+Facebook Login for Business configuration** (not an Embedded Signup one). Meta shows the catalogue picker,
+sends the authorisation code and no WhatsApp session message. Samma exchanges the code, checks the new token
+against Meta, and stores it as its own credential kind, **`catalogue_token`**, for that channel (migration
+0077). It never replaces or touches the WhatsApp `business_token`, the channel, webhooks, registration or
+coexistence.
 
 Platform owner setup (once, in Meta):
 
-1. In the Meta app, create a second Facebook Login for Business / Embedded Signup configuration with the
-   assets **WhatsApp accounts** and **Catalogs** and the permissions `whatsapp_business_management`,
-   `whatsapp_business_messaging` and `catalog_management`.
+1. In the Meta app create a **general** Facebook Login for Business configuration: token type **system-user
+   token (never expires)**, asset **Catalogs** (required), permissions `catalog_management`,
+   `whatsapp_business_management` and `whatsapp_business_messaging`.
 2. Set its id in the environment variable **`META_ES_CATALOGUE_CONFIG_ID`** (digits only; optional).
+3. Apply migration **0077** (it allows the `catalogue_token` kind and adds `app.signup_attach_channel`).
 
 Behaviour:
 
 * Variable unset: nothing changes except the wording of the permission message; no button is shown and
-  Connect WhatsApp is unaffected. The start call for this purpose answers 503.
-* Variable set: when Meta refuses with a permission error (codes 10, 200, 190 or 100/33) the owner sees
-  "Samma needs permission to update your catalogue in WhatsApp" and a **Give catalogue access** button.
-  When access already works the owner sees a small **Refresh catalogue access** button to add another
-  catalogue later. Staff (non-owner members) can open the page, but when Samma lacks
-  permission they see only "Samma needs permission to update your catalogue in WhatsApp" and "Ask the business
-  owner to give catalogue access"; otherwise they see that only the owner can manage the catalogue. No
-  catalogue data, sync controls or launcher are rendered for them, and every action route stays owner-only.
-* The button is a normal reconnect of the same number: the sign-up needs an active WhatsApp channel and
-  derives the business-app / new-number mode from it (a mode sent by the browser is ignored). Everything
-  after the start (completion, token storage, coexistence handling) is the existing flow, and the new
-  business token replaces the old one. The audit entry `whatsapp_signup.started` records
-  `purpose: catalogue_access`. No migration.
+  Connect WhatsApp is unaffected. The start call for this purpose answers 503. Migration 0077 missing: the
+  same 503 ("not set up on this server yet"); catalogue calls keep using the `business_token`.
+* The start binds the session to the tenant's existing active WhatsApp channel. On completion the browser
+  sends only the code (event `FINISH`); Meta's event type and any WABA / phone ids are **not used**, so the
+  connect flow's `mode_mismatch` check does not apply here (it still applies to Connect WhatsApp). State
+  stays single-use, bound to tenant and user, with the 30-minute expiry.
+* **Verification before storing.** The new token must read the catalogues connected to the channel's WABA
+  (`GET /<WABA_ID>/product_catalogs`) or, when that is empty, the owning business's own catalogues
+  (`GET /<BUSINESS_ID>/owned_product_catalogs`). If it cannot read any, it is **not stored** and the owner
+  sees "Meta did not give access to a catalogue. Press Give catalogue access again and choose your
+  catalogue." Storing a new `catalogue_token` revokes only the previous `catalogue_token` of that channel.
+* **Which token is used.** Every catalogue Graph call (listing, linking, item batches and their status)
+  uses the channel's active `catalogue_token`, otherwise the `business_token` (the earlier behaviour).
+  Sending product messages and the commerce settings of the phone number always use the `business_token`.
+  A permission error from a catalogue call shows the existing "Catalogue access needed" state.
+* **Page.** After a successful login the owner is returned to the catalogue page with a success message and
+  the page shows **Catalogue access given** with the normal Link / Sync controls. The **Give / Refresh
+  catalogue access** button stays. Owners only; staff see the ask-the-owner text as before.
+* **Audit.** `whatsapp_signup.started`, `.authorised`, `.ready` and `.error` rows carry
+  `purpose: catalogue_access`. Tokens are never logged, rendered or put in audit rows.
 
 ## What syncs
 

@@ -30,7 +30,7 @@ from typing import Any, Mapping
 from .validation import ServiceError
 
 ALGORITHM = "aes-256-gcm"
-KINDS = ("business_token", "system_user_token", "registration_pin")
+KINDS = ("business_token", "system_user_token", "registration_pin", "catalogue_token")
 _KEY_REF_OK = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-")
 
 
