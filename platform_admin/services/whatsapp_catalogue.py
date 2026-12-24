@@ -163,9 +163,9 @@ def has_catalogue_token(settings: Settings, tenant_id: str, channel: Mapping[str
         return False
 
 
-def _credentials(settings: Settings, tenant_id: str, channel: Mapping[str, Any], *,
-                 messaging: bool = False) -> tuple[str, str]:
-    """(token, waba_id) for a channel. The token is returned to the caller only, never stored.
+def _credentials_with_source(settings: Settings, tenant_id: str, channel: Mapping[str, Any], *,
+                             messaging: bool = False) -> tuple[str, str, bool]:
+    """(token, waba_id, used_catalogue_token). The token is returned to the caller only, never stored.
 
     Catalogue calls (the default) use the ``catalogue_token`` when the channel has one; ``messaging=True``
     (commerce settings of the phone number, anything sent to a customer) always uses the business_token."""
@@ -175,12 +175,18 @@ def _credentials(settings: Settings, tenant_id: str, channel: Mapping[str, Any],
     if not messaging:
         catalogue_token = _catalogue_token(settings, tenant_id, channel)
         if catalogue_token is not None:
-            return catalogue_token, waba_id
+            return catalogue_token, waba_id, True
     try:
         token = whatsapp.access_token(settings, tenant_id, channel.get("credentials_ref"),
                                       channel.get("phone_number_id"))
     except ServiceError as error:
         raise CatalogueSyncUnavailable(error.message, 409) from None
+    return token, waba_id, False
+
+
+def _credentials(settings: Settings, tenant_id: str, channel: Mapping[str, Any], *,
+                 messaging: bool = False) -> tuple[str, str]:
+    token, waba_id, _used = _credentials_with_source(settings, tenant_id, channel, messaging=messaging)
     return token, waba_id
 
 
@@ -207,10 +213,12 @@ def overview(settings: Settings, tenant_id: str, channel: Mapping[str, Any]) -> 
         "catalogue_access_given": False,
     }
     try:
-        token, waba_id = _credentials(settings, tenant_id, channel)
-        result["catalogue_access_given"] = has_catalogue_token(settings, tenant_id, channel)
+        token, waba_id, used_catalogue_token = _credentials_with_source(settings, tenant_id, channel)
         version = settings.whatsapp_graph_api_version
         catalogs = meta_graph.waba_product_catalogs(version, token, waba_id)
+        # Only after the catalogue-token-backed read succeeded: a stored token that Meta now refuses
+        # must not read as "access given".
+        result["catalogue_access_given"] = used_catalogue_token
         result["catalogs"] = [{"id": str(c.get("id")), "name": str(c.get("name") or "")[:100]}
                               for c in catalogs if str(c.get("id") or "").isdigit()]
         if link:

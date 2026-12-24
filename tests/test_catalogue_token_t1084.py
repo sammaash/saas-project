@@ -451,6 +451,26 @@ class TokenSelectionTests(unittest.TestCase):
             data = wc.overview(self.settings, TENANT, self.channel)
         self.assertTrue(data["permission_error"])
         self.assertEqual(data["state"], "unavailable")
+        self.assertFalse(data["catalogue_access_given"])  # a refused token is not "access given"
+
+    def test_access_given_is_false_when_only_the_business_token_is_used(self):
+        self.catalogue_row = None
+        with patch.object(wc, "get_link", lambda *a: None), \
+                patch.object(meta_graph, "waba_product_catalogs", lambda v, token, waba: [{"id": "555", "name": "S"}]):
+            data = wc.overview(self.settings, TENANT, self.channel)
+        self.assertFalse(data["catalogue_access_given"])
+
+    def test_overview_reads_the_catalogue_token_once(self):
+        reads = []
+        real = credential_vault.read_row
+
+        def counting(cursor, channel_id, kind):
+            reads.append(kind)
+            return real(cursor, channel_id, kind)
+        with patch.object(credential_vault, "read_row", counting), patch.object(wc, "get_link", lambda *a: None), \
+                patch.object(meta_graph, "waba_product_catalogs", lambda v, token, waba: [{"id": "555"}]):
+            wc.overview(self.settings, TENANT, self.channel)
+        self.assertEqual(reads, ["catalogue_token"])
 
 
 class MigrationAndVaultTests(unittest.TestCase):
@@ -522,6 +542,10 @@ class PageAndScriptTests(unittest.TestCase):
         self.assertIn("Unlink catalogue", html)
         self.assertIn("Refresh catalogue access", html)
         self.assertNotIn(SECRET_TOKEN, html)
+
+    def test_access_given_is_hidden_in_the_permission_error_state(self):
+        html = self.render(catalogue_access_given=True, permission_error=True, error="Meta refused access")
+        self.assertNotIn("Catalogue access given", html)
 
     def test_state_is_not_claimed_when_there_is_no_catalogue_token(self):
         html = self.render(catalogue_access_given=False)
