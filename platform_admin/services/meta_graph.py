@@ -300,6 +300,49 @@ def business_owned_catalogs(version: str, token: str, business_id: str) -> list[
     return [row for row in data if isinstance(row, dict)] if isinstance(data, list) else []
 
 
+def debug_token(version: str, cfg: MetaConfig, input_token: str) -> dict[str, Any]:
+    """GET /debug_token?input_token=...: what Meta says about a token (T1085). Authenticated with the
+    app access token ``<app_id>|<app_secret>`` built here; neither token is ever logged. Returns the
+    response's ``data`` object; any failure is a MetaGraphError."""
+    if not cfg.app_id or not cfg.app_secret:
+        raise ServiceError("WhatsApp signup is not configured on this server.", 503)
+    input_token = str(input_token or "").strip()
+    if not input_token:
+        raise MetaGraphError("Meta could not check the access token.", 400)
+    result = transport("GET", _url(version, "debug_token", {
+        "input_token": input_token, "access_token": f"{cfg.app_id}|{cfg.app_secret}",
+    }))
+    data = result.get("data")
+    if not isinstance(data, dict):
+        raise MetaGraphError("Meta did not describe the access token.", 502)
+    return data
+
+
+def granted_catalog_ids(debug_result: Mapping[str, Any] | None) -> list[str]:
+    """The digit-only ``target_ids`` of the ``catalog_management`` entry of a debug_token result's
+    ``granular_scopes`` (the catalogues the owner chose). Empty when absent or malformed."""
+    scopes = debug_result.get("granular_scopes") if isinstance(debug_result, Mapping) else None
+    ids: list[str] = []
+    for entry in scopes if isinstance(scopes, list) else []:
+        if not isinstance(entry, Mapping) or entry.get("scope") != "catalog_management":
+            continue
+        targets = entry.get("target_ids")
+        for target in targets if isinstance(targets, list) else []:
+            text = str(target).strip() if isinstance(target, (str, int)) and not isinstance(target, bool) else ""
+            if _ID_RE.match(text) and text not in ids:
+                ids.append(text)
+    return ids
+
+
+def product_catalog(version: str, token: str, catalog_id: str) -> dict[str, Any]:
+    """GET /<CATALOG_ID>?fields=id,name (read only): one catalogue the token can read."""
+    result = transport("GET", _url(version, require_id(catalog_id, "Catalogue"), {"fields": "id,name"}),
+                       token=token)
+    if not _ID_RE.match(str(result.get("id") or "")):
+        raise MetaGraphError("Meta did not return the catalogue.", 502)
+    return result
+
+
 def commerce_settings(version: str, token: str, phone_number_id: str) -> dict[str, Any]:
     """GET /<PHONE_NUMBER_ID>/whatsapp_commerce_settings (read only): cart and catalogue visibility."""
     result = transport("GET", _url(

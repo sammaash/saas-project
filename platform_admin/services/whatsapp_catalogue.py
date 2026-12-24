@@ -204,6 +204,86 @@ def _meta_error(error: meta_graph.MetaGraphError) -> str:
     return f"Meta answered with an error (code {code})."
 
 
+def _clean_catalogs(rows: Any) -> list[dict[str, str]]:
+    return [{"id": str(c.get("id")), "name": str(c.get("name") or "")[:100]}
+            for c in rows if isinstance(c, Mapping) and str(c.get("id") or "").isdigit()]
+
+
+def _granted_catalogues(settings: Settings, catalogue_token: str) -> list[dict[str, str]]:
+    """Source (b): the catalogues the owner granted to the catalogue_token, per debug_token's
+    ``catalog_management`` target ids, each read with that token. Ids Meta refuses are skipped.
+    debug_token is called once per listing (the memo is this call's own local state; nothing is stored).
+    Raises MetaGraphError only when debug_token itself fails or describes an unusable token."""
+    cfg = meta_graph.config()
+    info = meta_graph.debug_token(settings.whatsapp_graph_api_version, cfg, catalogue_token)
+    if info.get("is_valid") is not True or not cfg.app_id or str(info.get("app_id") or "") != cfg.app_id:
+        raise meta_graph.MetaGraphError("Meta does not accept the catalogue access token.", 400,
+                                        meta_code=190)
+    found: list[dict[str, str]] = []
+    for catalog_id in meta_graph.granted_catalog_ids(info):
+        try:
+            row = meta_graph.product_catalog(settings.whatsapp_graph_api_version, catalogue_token, catalog_id)
+        except (meta_graph.MetaGraphError, ServiceError):
+            continue
+        found.extend(_clean_catalogs([row]))
+    return found
+
+
+def list_catalogues(settings: Settings, tenant_id: str, channel: Mapping[str, Any]
+                    ) -> tuple[list[dict[str, Any]], bool]:
+    """T1085: (catalogues, catalogue_access_given). The union, deduplicated by id, of (a) the
+    catalogues connected to the WABA (read with the catalogue_token first and, when Meta refuses it
+    for permission, with the business_token) and (b) the catalogues granted to the catalogue_token.
+    Each entry has ``connected_to_whatsapp`` (source a). One source failing never hides the other;
+    only when nothing is listed and a source failed is that failure raised (MetaGraphError)."""
+    waba_id = str(channel.get("waba_id") or "")
+    if not waba_id:
+        raise CatalogueSyncUnavailable("This WhatsApp number has no business account id yet.", 409)
+    version = settings.whatsapp_graph_api_version
+    catalogue_token = _catalogue_token(settings, tenant_id, channel)
+    errors: list[Exception] = []
+
+    connected: list[dict[str, str]] = []
+    read_a = False
+    if catalogue_token is not None:
+        try:
+            connected = _clean_catalogs(meta_graph.waba_product_catalogs(version, catalogue_token, waba_id))
+            # An empty answer is not authoritative: a catalogue-only token may simply not see the WABA's
+            # catalogues, so the business_token is tried as well.
+            read_a = bool(connected)
+        except meta_graph.MetaGraphError as error:
+            if not is_permission_error(error):
+                errors.append(error)
+    if not read_a and (catalogue_token is None or not errors):
+        try:
+            business_token, _w = _credentials(settings, tenant_id, channel, messaging=True)
+            connected = _clean_catalogs(meta_graph.waba_product_catalogs(version, business_token, waba_id))
+        except CatalogueSyncUnavailable as error:
+            if catalogue_token is None:
+                raise
+            errors.append(error)
+        except meta_graph.MetaGraphError as error:
+            errors.append(error)
+
+    granted: list[dict[str, str]] = []
+    if catalogue_token is not None:
+        try:
+            granted = _granted_catalogues(settings, catalogue_token)
+        except (meta_graph.MetaGraphError, ServiceError) as error:
+            errors.append(error)
+
+    connected_ids = {c["id"] for c in connected}
+    merged = [{**c, "connected_to_whatsapp": True} for c in connected]
+    seen = set(connected_ids)
+    for c in granted:
+        if c["id"] not in seen:
+            seen.add(c["id"])
+            merged.append({**c, "connected_to_whatsapp": False})
+    if not merged and errors:
+        raise errors[0]
+    return merged, bool(granted)
+
+
 def overview(settings: Settings, tenant_id: str, channel: Mapping[str, Any]) -> dict[str, Any]:
     """What the owner sees on Catalogue > WhatsApp catalogue. Reads Meta; changes nothing."""
     link = get_link(settings, tenant_id, str(channel["id"]))
@@ -213,14 +293,12 @@ def overview(settings: Settings, tenant_id: str, channel: Mapping[str, Any]) -> 
         "catalogue_access_given": False,
     }
     try:
-        token, waba_id, used_catalogue_token = _credentials_with_source(settings, tenant_id, channel)
         version = settings.whatsapp_graph_api_version
-        catalogs = meta_graph.waba_product_catalogs(version, token, waba_id)
-        # Only after the catalogue-token-backed read succeeded: a stored token that Meta now refuses
-        # must not read as "access given".
-        result["catalogue_access_given"] = used_catalogue_token
-        result["catalogs"] = [{"id": str(c.get("id")), "name": str(c.get("name") or "")[:100]}
-                              for c in catalogs if str(c.get("id") or "").isdigit()]
+        catalogs, access_given = list_catalogues(settings, tenant_id, channel)
+        # Only after a catalogue_token-backed read of a granted catalogue succeeded: a stored token that
+        # Meta now refuses must not read as "access given".
+        result["catalogue_access_given"] = access_given
+        result["catalogs"] = catalogs
         if link:
             try:
                 business_token, _w = _credentials(settings, tenant_id, channel, messaging=True)
@@ -307,13 +385,12 @@ def link_catalogue(settings: Settings, tenant_id: str, channel: Mapping[str, Any
     catalog_id = str(catalog_id or "").strip()
     if not whatsapp.CATALOG_ID_RE.fullmatch(catalog_id):
         raise ServiceError("Choose one of the catalogues listed.", 400)
-    token, waba_id = _credentials(settings, tenant_id, channel)
     try:
-        catalogs = meta_graph.waba_product_catalogs(settings.whatsapp_graph_api_version, token, waba_id)
+        catalogs, _given = list_catalogues(settings, tenant_id, channel)
     except meta_graph.MetaGraphError as error:
         raise CatalogueSyncUnavailable(_meta_error(error), 502) from None
     if catalog_id not in {str(c.get("id")) for c in catalogs}:
-        raise ServiceError("That catalogue is not connected to this WhatsApp account.", 409)
+        raise ServiceError("That catalogue is not available to this WhatsApp account.", 409)
     try:
         with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
             cursor.execute("select catalog_id from public.whatsapp_catalogue_links "

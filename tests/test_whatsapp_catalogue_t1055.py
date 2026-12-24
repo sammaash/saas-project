@@ -666,7 +666,7 @@ class CatalogueDatabaseTests(SaasDatabaseTestCase):
 
     def test_link_status_and_defaults_are_off(self):
         data = wc.overview(self.settings, TENANT_TWO_ID, self.channel)
-        self.assertEqual((data["state"], data["catalogs"]), ("available", [{"id": CATALOG, "name": "Shop"}]))
+        self.assertEqual((data["state"], data["catalogs"]), ("available", [{"id": CATALOG, "name": "Shop", "connected_to_whatsapp": True}]))
         link = self.link()
         self.assertEqual(link["catalog_id"], CATALOG)
         self.assertFalse(link["send_enabled"])
