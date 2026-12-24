@@ -34,7 +34,8 @@ def refused_with(code, sub=None, http=400):
 
 class Harness:
     def __init__(self, *, waba=None, business="777", owned=None, info=None, info_error=None,
-                 catalog_error=None):
+                 catalog_error=None, assigned=None):
+        self.assigned = assigned  # T1087: what assigned_product_catalogs returns / raises
         self.waba, self.business, self.owned = waba, business, owned
         self.info, self.info_error, self.catalog_error = info, info_error, catalog_error
 
@@ -55,6 +56,7 @@ class Harness:
                 patch.object(meta_graph, "waba_owner_business_id", lambda *a: self._val(self.business)),
                 patch.object(meta_graph, "business_owned_catalogs", lambda *a: self._val(self.owned)),
                 patch.object(meta_graph, "debug_token", dbg),
+                patch.object(meta_graph, "assigned_product_catalogs", lambda *a: self._val(self.assigned)),
                 patch.object(meta_graph, "product_catalog", pc)]
 
     def check(self):
@@ -82,7 +84,8 @@ class DiagnosisStepTests(EnvCase):
         # owner_business refused, so owned_catalogs is skipped (never called)
         self.assertEqual(outcomes(check), [("waba_catalogs", "refused"), ("owner_business", "refused"),
                                            ("owned_catalogs", "skipped"), ("debug_token", "ok"),
-                                           ("granted_ids", "empty"), ("product_catalog", "skipped")])
+                                           ("granted_ids", "empty"), ("assigned_catalogs", "empty"),
+                                           ("product_catalog", "skipped")])
         order = list(embedded_signup.CATALOGUE_STEPS)
         self.assertEqual([e["step"] for e in check.steps], order)
 
@@ -94,6 +97,7 @@ class DiagnosisStepTests(EnvCase):
         by = dict(outcomes(check))
         self.assertEqual(by["debug_token"], "ok")
         self.assertEqual(by["granted_ids"], "refused")
+        self.assertEqual(by["assigned_catalogs"], "skipped")
         self.assertEqual(by["product_catalog"], "skipped")
         self.assertEqual([e["step"] for e in check.steps], list(embedded_signup.CATALOGUE_STEPS))
         # a refused read of the granted ids is not "Meta attached no catalogue"
