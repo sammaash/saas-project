@@ -441,6 +441,8 @@ def _audit_session(settings: Settings, tenant_id: str, user_id: str | None, acti
 CATALOGUE_NONE_ATTACHED = ("Meta did not attach a catalogue to this access. "
                            "Press Give catalogue access again and tick your catalogue when Meta asks.")
 _DIAG_MAX = 600
+CATALOGUE_STEPS = ("waba_catalogs", "owner_business", "owned_catalogs", "debug_token", "granted_ids",
+                   "product_catalog")
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 
 
@@ -476,7 +478,13 @@ class CatalogueCheck:
         return self.ok
 
     def step(self, name: str, outcome: str, **detail: Any) -> None:
-        self.steps.append({"step": name, "outcome": outcome, **detail})
+        """Record a step at its natural position, so ``steps`` is always in ``CATALOGUE_STEPS`` order
+        (repeated steps, such as one product_catalog per granted id, keep their call order)."""
+        rank = CATALOGUE_STEPS.index(name)
+        at = len(self.steps)
+        while at > 0 and CATALOGUE_STEPS.index(self.steps[at - 1]["step"]) > rank:
+            at -= 1
+        self.steps.insert(at, {"step": name, "outcome": outcome, **detail})
 
     def refused(self, name: str, error: ServiceError) -> None:
         self.step(name, "refused", **_refusal(error))
@@ -535,8 +543,7 @@ def _token_reads_catalogues(version: str, token: str, waba_id: str) -> Catalogue
 
     T1086: the result also records, token-free, what each step did (see ``CatalogueCheck``)."""
     check = CatalogueCheck()
-    pending = ["waba_catalogs", "owner_business", "owned_catalogs", "debug_token", "granted_ids",
-               "product_catalog"]
+    pending = CATALOGUE_STEPS
 
     def skip_rest() -> None:
         done = {e["step"] for e in check.steps}
@@ -569,14 +576,16 @@ def _token_reads_catalogues(version: str, token: str, waba_id: str) -> Catalogue
     cfg = meta_graph.config()
     try:
         info = meta_graph.debug_token(version, cfg, token)
+        app_match = bool(cfg.app_id) and str(info.get("app_id") or "") == cfg.app_id
+        valid = info.get("is_valid") is True and app_match
+        # Computed once, inside the guard, exactly as in T1085: a Meta/service error means "cannot read".
+        granted = meta_graph.granted_catalog_ids(info)
     except (meta_graph.MetaGraphError, ServiceError) as error:
         check.refused("debug_token", error)
         skip_rest()
         return check
-    app_match = bool(cfg.app_id) and str(info.get("app_id") or "") == cfg.app_id
-    granted = meta_graph.granted_catalog_ids(info) if info.get("is_valid") is True and app_match else []
-    check.debug = _debug_summary(info, app_match, meta_graph.granted_catalog_ids(info))
-    if info.get("is_valid") is not True or not app_match:
+    check.debug = _debug_summary(info, app_match, granted)
+    if not valid:
         check.step("debug_token", "refused")
         skip_rest()
         return check

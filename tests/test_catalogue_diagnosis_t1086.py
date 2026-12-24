@@ -81,8 +81,18 @@ class DiagnosisStepTests(EnvCase):
         self.assertFalse(check)
         # owner_business refused, so owned_catalogs is skipped (never called)
         self.assertEqual(outcomes(check), [("waba_catalogs", "refused"), ("owner_business", "refused"),
-                                           ("debug_token", "ok"), ("granted_ids", "empty"),
-                                           ("owned_catalogs", "skipped"), ("product_catalog", "skipped")])
+                                           ("owned_catalogs", "skipped"), ("debug_token", "ok"),
+                                           ("granted_ids", "empty"), ("product_catalog", "skipped")])
+        order = list(embedded_signup.CATALOGUE_STEPS)
+        self.assertEqual([e["step"] for e in check.steps], order)
+
+    def test_granted_ids_error_is_swallowed_like_t1085(self):
+        harness = Harness(waba=[], business=None, info=debug(("555",)))
+        with patch.object(meta_graph, "granted_catalog_ids", side_effect=refused_with(100)):
+            check = harness.check()
+        self.assertFalse(check)
+        self.assertEqual(dict(outcomes(check))["debug_token"], "refused")
+        self.assertEqual([e["step"] for e in check.steps], list(embedded_signup.CATALOGUE_STEPS))
 
     def test_empty_waba_and_empty_owner_business(self):
         check = Harness(waba=[], business=None, info=debug(())).check()
