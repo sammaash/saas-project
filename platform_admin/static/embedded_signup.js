@@ -39,7 +39,20 @@
     }).then(function (r) { return r.json().then(function (j) { j.httpStatus = r.status; return j; }); });
   }
 
+  // "Give catalogue access" uses a General Facebook Login for Business configuration. Meta sends no
+  // WA_EMBEDDED_SIGNUP message for it, so the code alone is reported (event FINISH). The server uses
+  // neither the event nor any id for this purpose.
+  function reportCatalogue() {
+    if (reported || !session || !code) { return; }
+    reported = true;
+    say("Finishing with Meta...");
+    post(completeUrl, { state: session.state, event: "FINISH", code: code, purpose: purpose })
+      .then(function () { if (returnUrl) { window.location.assign(returnUrl); } else { window.location.reload(); } },
+            function () { say("Could not reach Samma. Reload the page to see the status."); });
+  }
+
   function report() {
+    if (purpose === "catalogue_access" && !info) { reportCatalogue(); return; }
     // Report once, when we know how the flow ended (and have the code on success).
     if (reported || !session || !info) { return; }
     var finished = info.event === "FINISH" || info.event === "FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING";
@@ -77,6 +90,8 @@
     catch (e) { return; }
     if (!data || data.type !== "WA_EMBEDDED_SIGNUP") { return; }
     if (["FINISH", "FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING", "CANCEL", "ERROR"].indexOf(data.event) < 0) { return; }
+    // Catalogue access completes on the code alone; only a cancel or an error message is reported.
+    if (purpose === "catalogue_access" && data.event.indexOf("FINISH") === 0) { return; }
     info = data;
     report();
   });
@@ -105,6 +120,7 @@
         report();
       } else if (!info) {
         say("The Meta window was closed before setup finished.");
+        button.disabled = false;
       }
     }, {
       config_id: session.config_id,

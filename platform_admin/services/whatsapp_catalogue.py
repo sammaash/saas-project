@@ -13,6 +13,9 @@ Safety properties (each is tested):
   tables have forced RLS.
 * The channel token comes from the existing credential vault (``whatsapp.access_token``) and is
   never stored, logged or put in an error message here.
+* T1084: every catalogue Graph call prefers the channel's active ``catalogue_token`` (the separate
+  General-login credential, migration 0077) and otherwise uses the ``business_token`` exactly as
+  before. Messaging and the commerce settings of the phone number always use the ``business_token``.
 * Nothing in Meta is changed except by an explicit owner click ("Sync now", "Show catalogue in
   WhatsApp", linking) or by the background sync that pushes items into the linked catalogue.
   No Meta app, WABA or Commerce setting is touched by code paths that run on their own.
@@ -38,7 +41,7 @@ from saas.tenant_admin import tenant_admin
 from saas.tenant_context import tenant_transaction
 
 from ..config import Settings
-from . import meta_graph, whatsapp
+from . import credential_vault, meta_graph, whatsapp
 from .validation import ServiceError
 
 logger = logging.getLogger("platform_admin.whatsapp_catalogue")
@@ -130,16 +133,60 @@ def sending_link(settings: Settings, tenant_id: str, channel_id: str | None) -> 
     return link if link and link.get("send_enabled") is True else None
 
 
-def _credentials(settings: Settings, tenant_id: str, channel: Mapping[str, Any]) -> tuple[str, str]:
-    """(token, waba_id) for a channel. The token is returned to the caller only, never stored."""
+def _catalogue_token(settings: Settings, tenant_id: str, channel: Mapping[str, Any]) -> str | None:
+    """The channel's live ``catalogue_token``, or None when it has none (also when migration 0077 is not
+    applied, or the credential is revoked or expired): callers then use the business_token."""
+    channel_id = str(channel.get("id") or "")
+    if not channel_id:
+        return None
+    try:
+        with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+            row = credential_vault.read_row(cursor, channel_id, "catalogue_token")
+    except Exception as error:  # noqa: BLE001
+        if getattr(error, "sqlstate", None) in ("42883", "22023", "42P01"):  # 0054 / 0077 not applied
+            return None
+        raise
+    if row is None:
+        return None
+    try:
+        return credential_vault.decrypt(row, channel_id=channel_id, kind="catalogue_token")
+    except credential_vault.VaultError as error:
+        if row.get("revoked_at") is not None or error.status == 409:
+            return None  # revoked or expired: the owner presses Give catalogue access again
+        raise CatalogueSyncUnavailable(error.message, error.status) from None
+
+
+def has_catalogue_token(settings: Settings, tenant_id: str, channel: Mapping[str, Any]) -> bool:
+    try:
+        return _catalogue_token(settings, tenant_id, channel) is not None
+    except ServiceError:
+        return False
+
+
+def _credentials_with_source(settings: Settings, tenant_id: str, channel: Mapping[str, Any], *,
+                             messaging: bool = False) -> tuple[str, str, bool]:
+    """(token, waba_id, used_catalogue_token). The token is returned to the caller only, never stored.
+
+    Catalogue calls (the default) use the ``catalogue_token`` when the channel has one; ``messaging=True``
+    (commerce settings of the phone number, anything sent to a customer) always uses the business_token."""
     waba_id = str(channel.get("waba_id") or "")
     if not waba_id:
         raise CatalogueSyncUnavailable("This WhatsApp number has no business account id yet.", 409)
+    if not messaging:
+        catalogue_token = _catalogue_token(settings, tenant_id, channel)
+        if catalogue_token is not None:
+            return catalogue_token, waba_id, True
     try:
         token = whatsapp.access_token(settings, tenant_id, channel.get("credentials_ref"),
                                       channel.get("phone_number_id"))
     except ServiceError as error:
         raise CatalogueSyncUnavailable(error.message, 409) from None
+    return token, waba_id, False
+
+
+def _credentials(settings: Settings, tenant_id: str, channel: Mapping[str, Any], *,
+                 messaging: bool = False) -> tuple[str, str]:
+    token, waba_id, _used = _credentials_with_source(settings, tenant_id, channel, messaging=messaging)
     return token, waba_id
 
 
@@ -163,16 +210,22 @@ def overview(settings: Settings, tenant_id: str, channel: Mapping[str, Any]) -> 
     result: dict[str, Any] = {
         "link": link, "catalogs": [], "commerce": None, "steps": [], "state": "unavailable",
         "error": None, "labels": SYNC_STATUS_LABELS, "permission_error": False,
+        "catalogue_access_given": False,
     }
     try:
-        token, waba_id = _credentials(settings, tenant_id, channel)
+        token, waba_id, used_catalogue_token = _credentials_with_source(settings, tenant_id, channel)
         version = settings.whatsapp_graph_api_version
         catalogs = meta_graph.waba_product_catalogs(version, token, waba_id)
+        # Only after the catalogue-token-backed read succeeded: a stored token that Meta now refuses
+        # must not read as "access given".
+        result["catalogue_access_given"] = used_catalogue_token
         result["catalogs"] = [{"id": str(c.get("id")), "name": str(c.get("name") or "")[:100]}
                               for c in catalogs if str(c.get("id") or "").isdigit()]
         if link:
             try:
-                commerce = meta_graph.commerce_settings(version, token, str(channel["phone_number_id"]))
+                business_token, _w = _credentials(settings, tenant_id, channel, messaging=True)
+                commerce = meta_graph.commerce_settings(version, business_token,
+                                                        str(channel["phone_number_id"]))
                 result["commerce"] = {"cart": bool(commerce.get("is_cart_enabled")),
                                       "visible": bool(commerce.get("is_catalog_visible"))}
             except meta_graph.MetaGraphError as error:
@@ -314,7 +367,7 @@ def set_catalogue_visible(settings: Settings, tenant_id: str, channel: Mapping[s
     Meta's commerce settings endpoint. Called only from an explicit owner click."""
     if get_link(settings, tenant_id, str(channel["id"])) is None:
         raise ServiceError("Link a catalogue first.", 409)
-    token, _waba = _credentials(settings, tenant_id, channel)
+    token, _waba = _credentials(settings, tenant_id, channel, messaging=True)
     try:
         meta_graph.set_commerce_settings(settings.whatsapp_graph_api_version, token,
                                          str(channel["phone_number_id"]),

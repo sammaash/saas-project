@@ -1727,12 +1727,22 @@ def whatsapp_connect_complete(tenant_id):
     form = {key: payload.get(key) for key in (
         "state", "event", "code", "waba_id", "phone_number_id", "business_id",
         "current_step", "error_code", "error_message")}
+    # Only decides whether the owner gets a flash message on the catalogue page; the server
+    # tells a catalogue sign-up from a connect by the session itself, never by this hint.
+    catalogue_page = payload.get("purpose") == embedded_signup.PURPOSE_CATALOGUE_ACCESS
     try:
         result = embedded_signup.complete(
             context().settings, g.tenant_id, str(g.tenant_user_id), form
         )
     except ServiceError as error:
+        if catalogue_page:
+            flash(error.message, "error")
         return jsonify(ok=False, error=error.message), error.status
+    if catalogue_page:
+        if result.get("status") == "ready":
+            flash("Catalogue access given. Choose your catalogue below.", "success")
+        elif result.get("status") != "cancelled":
+            flash(result.get("message") or embedded_signup.CATALOGUE_NO_ACCESS, "error")
     return jsonify(ok=True, status=result.get("status"), message=result.get("message"))
 
 

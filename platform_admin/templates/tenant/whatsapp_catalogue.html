@@ -125,6 +125,7 @@ Changes made in the WhatsApp Business app are not copied back.</p>
 
 {% if channel is not none and catalogue_access and is_owner and not data.error %}
 <div class="card">
+  {% if data.catalogue_access_given and not data.permission_error %}<p id="catalogue-access-given"><strong>Catalogue access given</strong></p>{% endif %}
   <p class="muted">Added another catalogue in Meta? Refresh access and choose it when Meta asks.</p>
   {{ access_launcher('Refresh catalogue access') }}
 </div>
