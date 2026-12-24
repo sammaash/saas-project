@@ -91,8 +91,13 @@ class DiagnosisStepTests(EnvCase):
         with patch.object(meta_graph, "granted_catalog_ids", side_effect=refused_with(100)):
             check = harness.check()
         self.assertFalse(check)
-        self.assertEqual(dict(outcomes(check))["debug_token"], "refused")
+        by = dict(outcomes(check))
+        self.assertEqual(by["debug_token"], "ok")
+        self.assertEqual(by["granted_ids"], "refused")
+        self.assertEqual(by["product_catalog"], "skipped")
         self.assertEqual([e["step"] for e in check.steps], list(embedded_signup.CATALOGUE_STEPS))
+        # a refused read of the granted ids is not "Meta attached no catalogue"
+        self.assertEqual(check.owner_message, embedded_signup.CATALOGUE_NO_ACCESS)
 
     def test_empty_waba_and_empty_owner_business(self):
         check = Harness(waba=[], business=None, info=debug(())).check()

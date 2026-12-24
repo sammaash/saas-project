@@ -493,7 +493,8 @@ class CatalogueCheck:
     def no_catalogue_granted(self) -> bool:
         """debug_token was valid for this app and listed no catalogue target id."""
         return bool(self.debug and self.debug.get("is_valid") and self.debug.get("app_match")
-                    and not self.debug.get("catalogue_ids"))
+                    and not self.debug.get("catalogue_ids")
+                    and not any(e["step"] == "granted_ids" and e["outcome"] == "refused" for e in self.steps))
 
     @property
     def owner_message(self) -> str:
@@ -577,19 +578,29 @@ def _token_reads_catalogues(version: str, token: str, waba_id: str) -> Catalogue
     try:
         info = meta_graph.debug_token(version, cfg, token)
         app_match = bool(cfg.app_id) and str(info.get("app_id") or "") == cfg.app_id
-        valid = info.get("is_valid") is True and app_match
-        # Computed once, inside the guard, exactly as in T1085: a Meta/service error means "cannot read".
-        granted = meta_graph.granted_catalog_ids(info)
     except (meta_graph.MetaGraphError, ServiceError) as error:
         check.refused("debug_token", error)
         skip_rest()
         return check
+    valid = info.get("is_valid") is True and app_match
+    granted: list[str] = []
+    granted_error: ServiceError | None = None
+    if valid:
+        # Same guard as T1085: a Meta/service error while reading the granted ids means "cannot read".
+        try:
+            granted = meta_graph.granted_catalog_ids(info)
+        except (meta_graph.MetaGraphError, ServiceError) as error:
+            granted_error = error
     check.debug = _debug_summary(info, app_match, granted)
     if not valid:
         check.step("debug_token", "refused")
         skip_rest()
         return check
     check.step("debug_token", "ok")
+    if granted_error is not None:
+        check.refused("granted_ids", granted_error)
+        skip_rest()
+        return check
     check.step("granted_ids", "ok" if granted else "empty", **({"count": len(granted)} if granted else {}))
     if not granted:
         skip_rest()
