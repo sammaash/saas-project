@@ -247,8 +247,10 @@ def list_catalogues(settings: Settings, tenant_id: str, channel: Mapping[str, An
     read_a = False
     if catalogue_token is not None:
         try:
-            connected, read_a = _clean_catalogs(
-                meta_graph.waba_product_catalogs(version, catalogue_token, waba_id)), True
+            connected = _clean_catalogs(meta_graph.waba_product_catalogs(version, catalogue_token, waba_id))
+            # An empty answer is not authoritative: a catalogue-only token may simply not see the WABA's
+            # catalogues, so the business_token is tried as well.
+            read_a = bool(connected)
         except meta_graph.MetaGraphError as error:
             if not is_permission_error(error):
                 errors.append(error)

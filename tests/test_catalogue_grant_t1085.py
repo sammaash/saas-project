@@ -183,6 +183,13 @@ class ListingTests(unittest.TestCase):
         self.assertTrue(rows[0]["connected_to_whatsapp"])
         self.assertIn(("waba", BIZ), self.calls)
 
+    def test_empty_catalogue_token_waba_read_falls_back_to_business_token(self):
+        self.waba = {CAT: [], BIZ: [{"id": "555", "name": "Connected"}]}
+        rows, given = self.listing()
+        self.assertIn(("waba", BIZ), self.calls)
+        self.assertEqual([(r["id"], r["connected_to_whatsapp"]) for r in rows], [("555", True), ("111", False)])
+        self.assertTrue(given)
+
     def test_debug_token_failure_does_not_hide_waba_catalogues(self):
         self.info = meta_graph.MetaGraphError("boom", 502)
         rows, given = self.listing()
