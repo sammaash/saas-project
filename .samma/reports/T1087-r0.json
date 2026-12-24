@@ -1,0 +1,22 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1087",
+  "revision": 0,
+  "status": "completed",
+  "summary": "Added meta_graph.assigned_product_catalogs (GET /me/assigned_product_catalogs?fields=id,name&limit=100, digit-only deduped ids, capped at 100; if Meta refuses /me it falls back to GET /me?fields=id and then /<user id>/assigned_product_catalogs; the user id is only used as a path and never logged; any failure is a MetaGraphError).\n\nembedded_signup._token_reads_catalogues now has a new step assigned_catalogs (between granted_ids and product_catalog). It runs only when granted_ids is empty, lists the token's assigned catalogues and reads each with product_catalog, stopping at the first success. The diagnosis records ok/empty/refused (http/code/subcode) and count; no tokens, secrets or user ids. When assigned_catalogs is refused with Meta code 10 or 200 the owner sees: \"Meta has not yet approved Samma to manage catalogues for this business. This usually clears after Meta's review.\" Other cases keep the existing messages (a refused assigned listing with another code now gives the generic no-access message rather than 'none attached', since the read was refused, not empty).\n\nwhatsapp_catalogue listing source (b) uses granted ids if any, else the assigned catalogues, each confirmed with product_catalog; the union, dedupe and connected_to_whatsapp flag are unchanged, so link_catalogue accepts these ids.\n\nNo migration, no new env vars; connect flow, business_token, webhooks, registration, coexistence and sync batching untouched.",
+  "changes": [
+    "platform_admin/services/meta_graph.py",
+    "platform_admin/services/embedded_signup.py",
+    "platform_admin/services/whatsapp_catalogue.py",
+    "tests/test_catalogue_assigned_t1087.py",
+    "tests/test_catalogue_grant_t1085.py",
+    "tests/test_catalogue_diagnosis_t1086.py"
+  ],
+  "tests": [
+    {"command": "python -m pytest tests/test_catalogue_assigned_t1087.py tests/test_catalogue_grant_t1085.py tests/test_catalogue_diagnosis_t1086.py tests/test_catalogue_token_t1084.py -q", "passed": true, "summary": "90 passed", "output_tail": "90 passed in 1.74s"},
+    {"command": "python -m pytest tests -q (with change)", "passed": true, "summary": "2938 passed, 2971 skipped, 39 failed, 125 errors; the failures/errors are identical to the baseline run on base commit 81050ae (2924 passed, 39 failed, 125 errors): they need a PostgreSQL database that this sandbox lacks. The 14 extra passes are the new T1087 tests.", "output_tail": "39 failed, 2938 passed, 2971 skipped, 125 errors, 1116 subtests passed in 93.50s (0:01:33)"}
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "The full suite cannot be fully green here: 39 failures and 125 errors occur identically on the unchanged base commit (no PostgreSQL in the sandbox); please rely on CI for those. Existing T1085/T1086 test harnesses were updated only to stub the new assigned_product_catalogs call and to expect the new assigned_catalogs step in the step order. The /me/assigned_product_catalogs endpoint behaviour for system users is as described in the task and was not verified against live Meta."
+}
