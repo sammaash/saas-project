@@ -24,7 +24,10 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 import secrets
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -372,11 +375,15 @@ def _set(settings: Settings, tenant_id: str, session_id: str, **fields: Any) -> 
 
 
 def _fail(settings: Settings, tenant_id: str, session_id: str, code: str, message: str,
-          *, status: str = "error") -> dict[str, Any]:
+          *, status: str = "error", diagnosis: str = "") -> dict[str, Any]:
     _set(settings, tenant_id, session_id, status=status, last_error_code=code[:100],
          last_error_message=message[:500])
-    logger.warning("WhatsApp signup step failed tenant=%s session=%s code=%s",
-                   tenant_id, session_id, code)
+    if diagnosis:  # T1086: token-free step diagnosis, one compact key=value string
+        logger.warning("WhatsApp signup step failed tenant=%s session=%s code=%s diagnosis=%s",
+                       tenant_id, session_id, code, diagnosis[:_DIAG_MAX])
+    else:
+        logger.warning("WhatsApp signup step failed tenant=%s session=%s code=%s",
+                       tenant_id, session_id, code)
     return {"status": status, "error_code": code, "message": message}
 
 
@@ -431,37 +438,182 @@ def _audit_session(settings: Settings, tenant_id: str, user_id: str | None, acti
         _audit(cursor, user_id, action, session_id, metadata)
 
 
-def _token_reads_catalogues(version: str, token: str, waba_id: str) -> bool:
-    """True when the token can read at least one catalogue: those connected to the WABA, or the owning
+CATALOGUE_NONE_ATTACHED = ("Meta did not attach a catalogue to this access. "
+                           "Press Give catalogue access again and tick your catalogue when Meta asks.")
+_DIAG_MAX = 600
+CATALOGUE_STEPS = ("waba_catalogs", "owner_business", "owned_catalogs", "debug_token", "granted_ids",
+                   "product_catalog")
+_SAFE_NAME = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+
+
+def _safe_name(value: Any) -> str:
+    """A Meta-supplied label (scope name, token type) kept only when it looks like a plain identifier."""
+    text = value if isinstance(value, str) else ""
+    return text if _SAFE_NAME.match(text) else "?"
+
+
+def _refusal(error: ServiceError) -> dict[str, Any]:
+    """Only Meta's numeric code / subcode and the http status of a refusal; never its message."""
+    out: dict[str, Any] = {"http": error.status}
+    code = getattr(error, "meta_code", None)
+    sub = getattr(error, "meta_subcode", None)
+    if isinstance(code, int):
+        out["code"] = code
+    if isinstance(sub, int):
+        out["subcode"] = sub
+    return out
+
+
+@dataclass
+class CatalogueCheck:
+    """Token-free diagnosis of ``_token_reads_catalogues``. Truthy exactly when the token can read a
+    catalogue, so it can be used wherever the T1085 boolean was. Holds step names, outcomes, Meta's
+    numeric error codes, scope NAMES and target counts only: never a token, secret, user id or URL."""
+
+    ok: bool = False
+    steps: list[dict[str, Any]] = field(default_factory=list)
+    debug: dict[str, Any] | None = None
+
+    def __bool__(self) -> bool:
+        return self.ok
+
+    def step(self, name: str, outcome: str, **detail: Any) -> None:
+        """Record a step at its natural position, so ``steps`` is always in ``CATALOGUE_STEPS`` order
+        (repeated steps, such as one product_catalog per granted id, keep their call order)."""
+        rank = CATALOGUE_STEPS.index(name)
+        at = len(self.steps)
+        while at > 0 and CATALOGUE_STEPS.index(self.steps[at - 1]["step"]) > rank:
+            at -= 1
+        self.steps.insert(at, {"step": name, "outcome": outcome, **detail})
+
+    def refused(self, name: str, error: ServiceError) -> None:
+        self.step(name, "refused", **_refusal(error))
+
+    @property
+    def no_catalogue_granted(self) -> bool:
+        """debug_token was valid for this app and listed no catalogue target id."""
+        return bool(self.debug and self.debug.get("is_valid") and self.debug.get("app_match")
+                    and not self.debug.get("catalogue_ids")
+                    and not any(e["step"] == "granted_ids" and e["outcome"] == "refused" for e in self.steps))
+
+    @property
+    def owner_message(self) -> str:
+        return CATALOGUE_NONE_ATTACHED if self.no_catalogue_granted else CATALOGUE_NO_ACCESS
+
+    def as_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"ok": self.ok, "steps": self.steps}
+        if self.debug is not None:
+            out["debug_token"] = self.debug
+        return out
+
+    def compact(self) -> str:
+        """One key=value line, at most ~600 characters."""
+        parts = [f"ok={int(self.ok)}"]
+        for entry in self.steps:
+            text = f"{entry['step']}={entry['outcome']}"
+            extra = [f"{k}={entry[k]}" for k in ("http", "code", "subcode", "id", "count") if k in entry]
+            parts.append(text + (f"({','.join(extra)})" if extra else ""))
+        if self.debug is not None:
+            d = self.debug
+            parts.append(f"valid={int(bool(d.get('is_valid')))} app_match={int(bool(d.get('app_match')))} "
+                         f"type={d.get('type', '?')} scopes={','.join(d.get('scopes', [])) or '-'} "
+                         f"granular={','.join(f'{k}:{v}' for k, v in d.get('granular', {}).items()) or '-'} "
+                         f"catalogue_ids={','.join(d.get('catalogue_ids', [])) or '-'}")
+        return " ".join(parts)[:_DIAG_MAX]
+
+
+def _debug_summary(info: Mapping[str, Any], app_match: bool, catalogue_ids: list[str]) -> dict[str, Any]:
+    scopes = info.get("scopes")
+    granular: dict[str, int] = {}
+    for entry in info.get("granular_scopes") if isinstance(info.get("granular_scopes"), list) else []:
+        if isinstance(entry, Mapping):
+            targets = entry.get("target_ids")
+            name = _safe_name(entry.get("scope"))
+            granular[name] = granular.get(name, 0) + (len(targets) if isinstance(targets, list) else 0)
+    return {"is_valid": info.get("is_valid") is True, "app_match": app_match,
+            "type": _safe_name(info.get("type")),
+            "scopes": [_safe_name(x) for x in scopes][:30] if isinstance(scopes, list) else [],
+            "granular": dict(list(granular.items())[:30]), "catalogue_ids": catalogue_ids[:20]}
+
+
+def _token_reads_catalogues(version: str, token: str, waba_id: str) -> CatalogueCheck:
+    """Truthy when the token can read at least one catalogue: those connected to the WABA, or the owning
     business's own catalogues, or (T1085) a catalogue the owner granted to this token, which
     debug_token lists and product_catalog can read. A catalogue-only grant has no WABA asset, so the
-    first reads may be refused. Any Meta refusal means "cannot read"."""
+    first reads may be refused. Any Meta refusal means "cannot read".
+
+    T1086: the result also records, token-free, what each step did (see ``CatalogueCheck``)."""
+    check = CatalogueCheck()
+    pending = CATALOGUE_STEPS
+
+    def skip_rest() -> None:
+        done = {e["step"] for e in check.steps}
+        for name in pending:
+            if name not in done:
+                check.step(name, "skipped")
+
     try:
-        if meta_graph.waba_product_catalogs(version, token, waba_id):
-            return True
-    except meta_graph.MetaGraphError:
-        pass
+        found = meta_graph.waba_product_catalogs(version, token, waba_id)
+        check.step("waba_catalogs", "ok" if found else "empty", **({"count": len(found)} if found else {}))
+        if found:
+            check.ok = True
+            skip_rest()
+            return check
+    except meta_graph.MetaGraphError as error:
+        check.refused("waba_catalogs", error)
     try:
         business_id = meta_graph.waba_owner_business_id(version, token, waba_id)
-        if business_id and meta_graph.business_owned_catalogs(version, token, business_id):
-            return True
-    except meta_graph.MetaGraphError:
-        pass
+        check.step("owner_business", "ok" if business_id else "empty")
+        if business_id:
+            owned = meta_graph.business_owned_catalogs(version, token, business_id)
+            check.step("owned_catalogs", "ok" if owned else "empty", **({"count": len(owned)} if owned else {}))
+            if owned:
+                check.ok = True
+                skip_rest()
+                return check
+    except meta_graph.MetaGraphError as error:
+        done = {e["step"] for e in check.steps}
+        check.refused("owned_catalogs" if "owner_business" in done else "owner_business", error)
     cfg = meta_graph.config()
     try:
         info = meta_graph.debug_token(version, cfg, token)
-        if info.get("is_valid") is not True or not cfg.app_id or str(info.get("app_id") or "") != cfg.app_id:
-            return False
-        granted = meta_graph.granted_catalog_ids(info)
-    except (meta_graph.MetaGraphError, ServiceError):
-        return False
+        app_match = bool(cfg.app_id) and str(info.get("app_id") or "") == cfg.app_id
+    except (meta_graph.MetaGraphError, ServiceError) as error:
+        check.refused("debug_token", error)
+        skip_rest()
+        return check
+    valid = info.get("is_valid") is True and app_match
+    granted: list[str] = []
+    granted_error: ServiceError | None = None
+    if valid:
+        # Same guard as T1085: a Meta/service error while reading the granted ids means "cannot read".
+        try:
+            granted = meta_graph.granted_catalog_ids(info)
+        except (meta_graph.MetaGraphError, ServiceError) as error:
+            granted_error = error
+    check.debug = _debug_summary(info, app_match, granted)
+    if not valid:
+        check.step("debug_token", "refused")
+        skip_rest()
+        return check
+    check.step("debug_token", "ok")
+    if granted_error is not None:
+        check.refused("granted_ids", granted_error)
+        skip_rest()
+        return check
+    check.step("granted_ids", "ok" if granted else "empty", **({"count": len(granted)} if granted else {}))
+    if not granted:
+        skip_rest()
+        return check
     for catalog_id in granted:
         try:
             meta_graph.product_catalog(version, token, catalog_id)
-            return True
-        except (meta_graph.MetaGraphError, ServiceError):
-            continue
-    return False
+            check.step("product_catalog", "ok", id=catalog_id)
+            check.ok = True
+            return check
+        except (meta_graph.MetaGraphError, ServiceError) as error:
+            check.step("product_catalog", "refused", id=catalog_id, **_refusal(error))
+    return check
 
 
 def _complete_catalogue(settings: Settings, tenant_id: str, user_id: str,
@@ -474,11 +626,13 @@ def _complete_catalogue(settings: Settings, tenant_id: str, user_id: str,
     version = settings.whatsapp_graph_api_version
     purpose = {"purpose": PURPOSE_CATALOGUE_ACCESS}
 
-    def failed(code_label: str, message: str) -> dict[str, Any]:
-        result = _fail(settings, tenant_id, session_id, code_label, message)
+    def failed(code_label: str, message: str, check: CatalogueCheck | None = None) -> dict[str, Any]:
+        result = _fail(settings, tenant_id, session_id, code_label, message,
+                       diagnosis=check.compact() if check is not None else "")
         try:
             _audit_session(settings, tenant_id, user_id, "whatsapp_signup.error", session_id,
-                           {**purpose, "error_code": code_label[:100]})
+                           {**purpose, "error_code": code_label[:100],
+                            **({"diagnosis": check.as_dict()} if check is not None else {})})
         except Exception:  # noqa: BLE001,S110 - the failure itself is already recorded
             pass
         return {**result, "session_id": session_id, "purpose": PURPOSE_CATALOGUE_ACCESS}
@@ -501,8 +655,11 @@ def _complete_catalogue(settings: Settings, tenant_id: str, user_id: str,
     expires_at = None
     if isinstance(exchanged.get("expires_in"), int) and exchanged["expires_in"] > 0:
         expires_at = _now() + timedelta(seconds=exchanged["expires_in"])
-    if not _token_reads_catalogues(version, token, waba_id):
-        return failed("catalogue:no_access", CATALOGUE_NO_ACCESS)
+    check = _token_reads_catalogues(version, token, waba_id)
+    if not check:
+        return failed("catalogue:no_access", check.owner_message, check)
+    logger.info("Catalogue access verified tenant=%s session=%s diagnosis=%s",
+                tenant_id, session_id, check.compact())
     try:
         with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
             sealed = credential_vault.encrypt(token, channel_id=channel_id, kind="catalogue_token")

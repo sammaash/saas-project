@@ -1,0 +1,34 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1086",
+  "revision": 0,
+  "status": "completed",
+  "summary": "_token_reads_catalogues now returns a CatalogueCheck object that is truthy exactly when the old boolean was True, so the pass/fail decision is unchanged (all T1084/T1085 tests pass untouched). It records, in order, each step (waba_catalogs, owner_business, owned_catalogs, debug_token, granted_ids, product_catalog) with outcome ok/empty/refused/skipped, and for refusals only Meta's numeric code, subcode and http status (never the message). From debug_token it keeps is_valid, app_match (boolean), type, scope names (top-level and granular), target_ids COUNT per scope, and the catalogue ids. Names are only kept if they look like plain identifiers. User id, non-catalogue ids, tokens, secrets and URLs are never recorded.\n\nOn catalogue:no_access the diagnosis goes into the WARN line as one compact key=value string (capped at 600 chars) and into the whatsapp_signup.error audit metadata under 'diagnosis'. The success path adds one INFO line with the same compact diagnosis. When debug_token was valid for this app and listed no catalogue target ids, the owner sees 'Meta did not attach a catalogue to this access. Press Give catalogue access again and tick your catalogue when Meta asks.'; otherwise CATALOGUE_NO_ACCESS as before.\n\nNew tests (tests/test_catalogue_diagnosis_t1086.py, 14 tests) cover per-step outcomes, refused codes, debug_token details, decision parity with T1085, message choice, and absence of the token, app secret, 'access_token' and the app|secret token in log capture, audit metadata and returned message.",
+  "changes": [
+    "platform_admin/services/embedded_signup.py",
+    "tests/test_catalogue_diagnosis_t1086.py"
+  ],
+  "tests": [
+    {
+      "command": "python -m pytest tests/test_catalogue_diagnosis_t1086.py tests/test_catalogue_grant_t1085.py tests/test_catalogue_token_t1084.py -q",
+      "passed": true,
+      "summary": "75 passed",
+      "output_tail": "75 passed in 1.75s"
+    },
+    {
+      "command": "ruff check tests/test_catalogue_diagnosis_t1086.py",
+      "passed": true,
+      "summary": "All checks passed",
+      "output_tail": "All checks passed!"
+    },
+    {
+      "command": "python -m pytest tests -q",
+      "passed": false,
+      "summary": "39 failed, 2923 passed, 2971 skipped, 125 errors (same 164 failing/erroring test ids before and after this change)",
+      "output_tail": "39 failed, 2923 passed, 2971 skipped, 125 errors, 1116 subtests passed in 95.90s. The failures/errors are in DB-backed tests (test_plan_followups_t1049, test_migration_00xx_path, test_plan_limit_pause_t1048, ...) which need a PostgreSQL database that this sandbox does not have. I ran the full suite on the base commit eeb2409 with my changes stashed and got the identical set of 164 failing ids (diff empty)."
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "The full suite is NOT green in this sandbox: 164 DB-dependent tests fail or error identically on the unmodified base commit (no PostgreSQL available). All tests that can run here pass, including every catalogue test. Please rely on CI (with a database) for the full-suite result. No migration, no new env vars. ruff reports 9 pre-existing errors in embedded_signup.py on the base commit; the count is unchanged by this change. The catalogue ids in the diagnosis are digit-only ids from debug_token's catalog_management scope (not secret per the task)."
+}

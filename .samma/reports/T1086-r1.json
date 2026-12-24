@@ -1,0 +1,44 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1086",
+  "revision": 1,
+  "status": "completed",
+  "summary": "Addressed both review findings. granted_catalog_ids is now called once, inside the same try/except as debug_token (MetaGraphError/ServiceError), so an error there records debug_token=refused and returns a falsey CatalogueCheck exactly like T1085 instead of propagating; the second call outside the guard is gone. CatalogueCheck.step() now inserts each step at its natural position per the fixed order (waba_catalogs, owner_business, owned_catalogs, debug_token, granted_ids, product_catalog), so skipped steps appear in order.",
+  "changes": [
+    "platform_admin/services/embedded_signup.py",
+    "tests/test_catalogue_diagnosis_t1086.py"
+  ],
+  "tests": [
+    {
+      "command": "python -m pytest -q tests -k \"catalogue or T1084 or t1084 or t1085 or t1086\"",
+      "passed": false,
+      "summary": "188 passed, 111 skipped, 1 error (test_migration_0064_path needs initdb, unavailable in sandbox)",
+      "output_tail": "188 passed, 111 skipped, 5740 deselected, 1 error, 42 subtests passed in 6.16s"
+    },
+    {
+      "command": "python -m pytest -q",
+      "passed": false,
+      "summary": "39 failed, 2924 passed, 2971 skipped, 125 errors; all failures/errors are environmental: SAAS_TEST_DATABASE_URL not set / initdb cannot run as root (plan_followups_t1049, plan_limit_pause_t1048, migration_*_path); none touch catalogue code",
+      "output_tail": "39 failed, 2924 passed, 2971 skipped, 125 errors, 1116 subtests passed in 114.59s (0:01:54)"
+    }
+  ],
+  "findings_addressed": [
+    {
+      "title": "granted_catalog_ids is no longer protected by the old error-swallowing block",
+      "action": "fixed",
+      "reason": "Computed once inside the debug_token try/except; errors give debug_token=refused and a falsey result. New test test_granted_ids_error_is_swallowed_like_t1085."
+    },
+    {
+      "title": "Step records are not always in the required fixed order",
+      "action": "fixed",
+      "reason": "step() inserts by CATALOGUE_STEPS rank; test now asserts the fixed order."
+    },
+    {
+      "title": "Independent review did not pass",
+      "action": "fixed",
+      "reason": "Reasons above addressed."
+    }
+  ],
+  "blocked_reason": "",
+  "notes": "The full suite could not be run green in this sandbox: database-backed tests need SAAS_TEST_DATABASE_URL / a working PostgreSQL initdb, which are unavailable here, so they error or fail independent of this change. The catalogue-related subset passes. Please run the full suite in CI."
+}

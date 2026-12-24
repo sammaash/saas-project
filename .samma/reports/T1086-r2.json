@@ -1,0 +1,39 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1086",
+ "revision": 2,
+ "status": "completed",
+ "summary": "Fixed the review finding: debug_token and granted_catalog_ids are now guarded separately in _token_reads_catalogues. A debug_token error records debug_token=refused. If debug_token is valid for this app but granted_catalog_ids raises, the diagnosis records debug_token=ok, granted_ids=refused (with code/subcode/http), product_catalog=skipped, and the check still returns falsey, so the pass/fail decision is the same as T1085. A refused granted_ids read is not reported as 'Meta attached no catalogue': the owner message stays CATALOGUE_NO_ACCESS in that case. The test that locked in the wrong attribution now expects granted_ids refused.",
+ "changes": [
+  "platform_admin/services/embedded_signup.py",
+  "tests/test_catalogue_diagnosis_t1086.py"
+ ],
+ "tests": [
+  {
+   "command": "python3 -m unittest tests.test_catalogue_grant_t1085 tests.test_catalogue_token_t1084 tests.test_whatsapp_catalogue_access_t1082 tests.test_catalogue_diagnosis_t1086",
+   "passed": true,
+   "summary": "98 tests OK (15 in the T1086 module)",
+   "output_tail": "Ran 98 tests in 2.981s\n\nOK"
+  },
+  {
+   "command": "python3 -m unittest discover -s tests -p 'test_*.py'",
+   "passed": false,
+   "summary": "3106 run, 88 errors + 3 failures, 580 skipped. All errors/failures are database tests: SAAS_TEST_DATABASE_URL is not available in this sandbox (TestDatabaseConfigurationError, or the database-name guard). No catalogue or diagnosis test fails.",
+   "output_tail": "Ran 3106 tests in 81.825s\n\nFAILED (errors=88, skipped=580)"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "`granted_ids` errors are diagnosed as `debug_token` refusals",
+   "action": "fixed",
+   "reason": "Split into separate try/except blocks; granted_ids errors now record granted_ids=refused with code/subcode/http and skip product_catalog; test updated."
+  },
+  {
+   "title": "Independent review did not pass",
+   "action": "fixed",
+   "reason": "The one major finding is fixed."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "No migration, no new env vars. The full suite could not be run green here because there is no test PostgreSQL; the DB-backed tests need SAAS_TEST_DATABASE_URL, so please rely on CI for those. Catalogue tests (T1082/T1084/T1085/T1086) all pass locally."
+}
