@@ -474,6 +474,24 @@ _STOPWORDS = frozenset({
     "april", "may", "june", "july", "august", "september", "october", "november", "december"})
 
 
+_GENERIC_FILLER = frozenset({
+    "i", "d", "id", "im", "m", "ll", "a", "an", "the", "to", "me", "it", "ok", "okay", "hi", "hello", "hey",
+    "would", "like", "love", "want", "need", "wanna", "please", "pls", "can", "could", "may", "you",
+    "we", "us", "do", "make", "get", "have", "some", "new", "another", "now", "yes", "yeah", "thanks",
+    "thank", "if", "possible", "available", "there", "is", "be", "book", "booking", "bookings", "booked",
+    "appointment", "appointments", "appt", "reserve", "reservation", "schedule", "slot", "slots"})
+
+
+def generic_booking_request(text: str) -> bool:
+    """A booking request that names nothing else: "I'd like to book an appointment", "book an
+    appointment", "I want to book". A day, a time or any other word (a service we do not offer)
+    makes it not generic."""
+    value = _plain(text)
+    if not _strong_intent(value) or _CHANGE_EXISTING_RE.search(value) or _PRICE_QUESTION_RE.search(value):
+        return False
+    return all(token in _GENERIC_FILLER for token in re.sub(r"[^a-z0-9]+", " ", value.lower()).split())
+
+
 def _plain(text: Any) -> str:
     return str(text or "")[:MAX_TEXT].replace("\u2019", "'")
 
@@ -503,6 +521,19 @@ _FOLLOWUP_RE = re.compile(
     r"(?P<again>\s+again)?"
     r"(?P<tail>\s+(?:to|for|on|at|from)\s+\S.*?)?"
     r"(?:\s+(?:please|pls))?\s*[.!?]*\s*$", re.I | re.S)
+
+
+#: The whole message is just "cancel" (optionally "ok", "please", "it", "that", "the booking"): a bare cancel request. It is only
+#: ever acted on when no booking flow is open (inside an open new-booking flow it stops the flow).
+_BARE_CANCEL_RE = re.compile(
+    r"^\s*(?:(?:ok|okay|hi|hello|please|pls)[\s,.!]+)*cancel"
+    r"(?:\s+(?:it|that|(?:the\s+)?booking))?(?:\s+(?:please|pls))?\s*[.!?]*\s*$", re.I)
+BARE_CANCEL_WINDOW = timedelta(minutes=30)
+
+
+def bare_cancel(text: str) -> bool:
+    """True when the whole message is a bare cancel request ("cancel", "Cancel please", "ok cancel")."""
+    return bool(_BARE_CANCEL_RE.match(_plain(text)))
 
 
 def followup_intent(text: str) -> str | None:
@@ -542,7 +573,7 @@ def intent_in(text: str) -> bool:
     wording is checked by ``handle_text``."""
     value = _plain(text)
     return bool(_INTENT_RE.search(value) or _SOFT_INTENT_RE.search(value) or manage_intent(value)
-                or ref_only_intent(value) or followup_intent(value))
+                or ref_only_intent(value) or followup_intent(value) or bare_cancel(value))
 
 
 def _strong_intent(text: str) -> bool:
@@ -584,7 +615,8 @@ def route(configuration: Any, text: str, brief: Mapping[str, Any] | None, *,
     if quotation_open:
         return False
     text = _plain(text)
-    if manage_intent(text) or ref_only_intent(text) or followup_intent(text):  # 4b-2: existing booking
+    if (manage_intent(text) or ref_only_intent(text) or followup_intent(text)
+            or bare_cancel(text)):  # 4b-2: existing booking
         return True
     return intent_in(text) and not _CHANGE_EXISTING_RE.search(text)
 
@@ -1100,6 +1132,7 @@ def _slot_rows(slots: Sequence[Any], tz: zoneinfo.ZoneInfo, staff_names: Mapping
                service_name: str) -> tuple[list[dict[str, Any]], tuple[dict[str, Any], ...], str]:
     """``(offered, sections, numbered text)`` for chosen slots (already at most ten, in time order)."""
     offered, sections, lines, current, rows = [], [], [], None, []
+    several_days = len({s.start_at.astimezone(tz).date() for s in slots}) > 1
     for index, slot in enumerate(slots, start=1):
         local = slot.start_at.astimezone(tz)
         handle = _handle(slot.token)
@@ -1110,7 +1143,8 @@ def _slot_rows(slots: Sequence[Any], tz: zoneinfo.ZoneInfo, staff_names: Mapping
             if rows:
                 sections.append({"title": current, "rows": rows})
             current, rows = day, []
-        rows.append({"id": SLOT_PREFIX + handle, "title": local.strftime("%H:%M"),
+        title = f"{local:%a} {local.day} {local:%b} {local:%H:%M}" if several_days else local.strftime("%H:%M")
+        rows.append({"id": SLOT_PREFIX + handle, "title": title[:24],
                      "description": _clean(f"{service_name}" + (f" with {who}" if who else ""), 72)})
         lines.append(f"{index}) {date_label(local)} {local:%H:%M}" + (f" with {who}" if who else ""))
     if rows:
@@ -1193,7 +1227,8 @@ def _times_body(shown: Sequence[Any], tz: zoneinfo.ZoneInfo, who: str | None) ->
 
 def _time_label(slot: Any, tz: zoneinfo.ZoneInfo, with_day: bool) -> str:
     local = slot.start_at.astimezone(tz)
-    return f"{local:%a} {local.day} {local:%H:%M}" if with_day else f"{local:%H:%M}"
+    # "Mon 28 Dec 09:00" (16 characters at most) fits a button (20) and a list row (24)
+    return f"{local:%a} {local.day} {local:%b} {local:%H:%M}" if with_day else f"{local:%H:%M}"
 
 
 def _time_buttons_step(ctx: FlowContext, st: _State, brief: dict[str, Any], chosen: Sequence[Any],
@@ -1552,6 +1587,8 @@ def _text_turn_inner(ctx: FlowContext, st: _State, brief: dict[str, Any] | None,
         return _manage_text(ctx, st, brief, text)
     if brief is None:
         text = _plain(text)
+        if bare_cancel(text):  # "cancel", "cancel it/that/the booking [please]": one deterministic path
+            return _bare_cancel_start(ctx, st, text)
         wanted = manage_intent(text)
         if wanted:
             return _manage_start(ctx, st, wanted, text)
@@ -1565,6 +1602,8 @@ def _text_turn_inner(ctx: FlowContext, st: _State, brief: dict[str, Any] | None,
         services = _read(ctx, ctx.backend.services, ctx.tenant_id)
         match = resolve_service(text, services)
         if match.kind == "none":
+            if generic_booking_request(text):
+                return _start_new_inner(ctx, st, None)  # the same first step as the Menu's Book button
             return None  # booking wording but no service of ours: the normal bot (with read tools)
         if not _strong_intent(text) and (match.kind != "exact" or _PRICE_QUESTION_RE.search(text)):
             return None  # soft wording needs an exact service name and is not a price question
@@ -1935,6 +1974,7 @@ def _create(ctx: FlowContext, st: _State, brief: dict[str, Any], token: str, han
 NOT_FOUND_TEXT = ("I couldn't find a booking with that reference on your number. Please check the "
                   "reference, or choose one of your own bookings.")
 NO_UPCOMING_TEXT = "You have no upcoming bookings."
+NO_UPCOMING_TO_CANCEL_TEXT = "You have no upcoming booking to cancel."
 NONE_TEXT = ("I can't see any upcoming bookings for you. If you think that's wrong, reply \"talk to "
              "a person\" and our team will help.")
 PICK_TEXT = "Which booking do you mean? Please choose one, or send its reference (it starts with BK-)."
@@ -2032,7 +2072,7 @@ def _manage_start(ctx: FlowContext, st: _State, intent: str, text: str, intro: s
 FOLLOWUP_WINDOW = timedelta(hours=24)
 
 
-def _last_booking_id(ctx: FlowContext, st: _State) -> str | None:
+def _last_booking_id(ctx: FlowContext, st: _State, window: timedelta = FOLLOWUP_WINDOW) -> str | None:
     """The booking the last booking-flow exchange in this chat was about (a finished or handed-over
     brief is kept for a day), or None."""
     stored = st.brief if isinstance(st.brief, dict) else None
@@ -2042,10 +2082,29 @@ def _last_booking_id(ctx: FlowContext, st: _State) -> str | None:
         age = ctx.now - datetime.fromisoformat(str(stored.get("updated_at")))
     except (TypeError, ValueError):
         return None
-    if not timedelta(0) <= age <= FOLLOWUP_WINDOW:
+    if not timedelta(0) <= age <= window:
         return None
     found = (stored.get("result") or {}).get("booking_id") or stored.get("booking_id")
     return str(found) if found else None
+
+
+def _bare_cancel_start(ctx: FlowContext, st: _State, text: str) -> FlowStep:
+    """A bare "Cancel" with no booking flow open: the existing cancel path, never staff.
+    No upcoming booking -> say so. One -> the cancel confirm (its Cancel booking button). Several ->
+    the booking the customer booked, rescheduled or was shown in the last 30 minutes, else the usual
+    pick list. Nothing is cancelled until the Cancel booking button is tapped."""
+    mine = _my_bookings(ctx)
+    if not mine:
+        return _text_step("none_upcoming", NO_UPCOMING_TO_CANCEL_TEXT)
+    brief = _new_manage_brief(ctx.now, "cancel")
+    if len(mine) == 1:
+        return _manage_selected(ctx, st, brief, mine[0], text)
+    last = _last_booking_id(ctx, st, BARE_CANCEL_WINDOW)
+    if last:
+        for row in mine:
+            if str(row["id"]) == last:
+                return _manage_selected(ctx, st, brief, row, text)
+    return _manage_list(ctx, st, brief, mine, None)
 
 
 def _followup_start(ctx: FlowContext, st: _State, intent: str, text: str) -> FlowStep | None:

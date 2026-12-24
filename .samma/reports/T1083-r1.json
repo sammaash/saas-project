@@ -1,0 +1,44 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1083",
+ "revision": 1,
+ "status": "completed",
+ "summary": "Fixed the review finding: the bare-cancel path now recognises the whole-message forms 'cancel', 'cancel it', 'cancel that', 'cancel please', 'cancel the booking' (any case, optional punctuation, optional please/pls, optional leading ok/hi). It is checked before manage_intent/followup_intent so all forms use the same deterministic path: one upcoming booking (or the one booked/rescheduled in the last 30 minutes) -> the existing cancel confirm with its Cancel button; several -> the pick list; none -> the no-upcoming-booking reply with no handover. Nothing is cancelled without the button tap. Inside an open new-booking flow behaviour is unchanged. Tests added for every required phrase with one, several and no bookings, and for the wording itself.",
+ "changes": [
+  "platform_admin/services/booking_flow.py",
+  "tests/test_t1083_booking_fixes.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m pytest -q tests/test_t1083_booking_fixes.py",
+   "passed": true,
+   "summary": "22 passed",
+   "output_tail": "22 passed in 0.28s"
+  },
+  {
+   "command": "python -m pytest -q (full suite)",
+   "passed": false,
+   "summary": "2826 passed, 39 failed, 125 errors, 2971 skipped. The same 164 failures/errors occur on base commit 3978df1 (identical set; no new failures). They look environmental (no database in this sandbox).",
+   "output_tail": "ERROR tests/test_plan_followups_t1049.py::NumberLimitTests::test_unreadable_plan_or_channels_fail_open_with_one_warning\nERROR tests/test_plan_followups_t1049.py::NumberLimitTests::test_usage_summary_lists_used_and_limit\n39 failed, 2826 passed, 2971 skipped, 125 errors, 1114 subtests passed in 91.31s (0:01:31)\n"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Required bare-cancel phrases are not recognized by the new bare-cancel path",
+   "action": "fixed",
+   "reason": "Regex extended and bare cancel checked first; all phrases route to the same one/several/none behaviour."
+  },
+  {
+   "title": "Bare-cancel tests omit mandated wording variants",
+   "action": "fixed",
+   "reason": "Added the phrases to the positive set plus a test over one/several/no bookings asserting no handover and no change before the tap."
+  },
+  {
+   "title": "Independent review did not pass",
+   "action": "fixed",
+   "reason": "Addressed the findings above."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "The full suite is not fully green in this sandbox: 164 pre-existing failures/errors, identical on base commit 3978df1 (compared by test id). The owner's CI should confirm with a database. 'cancel it' inside an open new-booking flow keeps today's behaviour (it is not the stop wording, and does not start the cancel confirm)."
+}

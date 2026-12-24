@@ -1034,7 +1034,7 @@ class TimeButtonTests(unittest.TestCase):
         self.assertEqual(step.body, "Amina has these times:")
         self.assertTrue(all(len(b["title"]) <= 20 for b in step.buttons))
         self.assertEqual(len({b["title"] for b in step.buttons}), 2)
-        self.assertRegex(step.buttons[0]["title"], r"^\w{3} \d{1,2} \d\d:\d\d$")
+        self.assertRegex(step.buttons[0]["title"], r"^\w{3} \d{1,2} \w{3} \d\d:\d\d$")
 
     def test_anyone_is_never_worded_as_a_named_specialist_even_when_all_times_are_one_persons(self):
         session = new_session()

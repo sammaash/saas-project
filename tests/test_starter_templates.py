@@ -630,7 +630,7 @@ class SignupStarterTests(StarterCase):
         patcher = patch.object(meta_graph, "transport", SignupCombinedMeta(self.signup_meta, self.meta))
         patcher.start()
         self.addCleanup(patcher.stop)
-        inline = patch.object(st, "_spawn", side_effect=lambda function, *args: function(*args))
+        inline = patch.object(st, "_spawn", side_effect=lambda function, *args, **kwargs: function(*args, **kwargs))
         self.spawn = inline.start()
         self.addCleanup(inline.stop)
 

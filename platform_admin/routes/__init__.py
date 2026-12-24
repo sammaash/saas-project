@@ -97,6 +97,7 @@ def _send_ai_reply(settings, *, channel: dict, phone_number_id: str, tenant_id: 
     """The AI's reply as text (with the T1052 Menu button when ``menu_button``), or as a picture
     with the reply as its caption when a grounded product photo applies. A picture Meta definitely refuses falls back to the same text in the
     same turn; an ambiguous outcome is raised, never resent. Logs name only the image's host."""
+    text = whatsapp_service.markdown_to_whatsapp(text)  # the one place AI text leaves for WhatsApp
     common = dict(phone_number_id=phone_number_id, tenant_id=tenant_id,
                   credentials_ref=channel.get("credentials_ref"), recipient=recipient)
     if product_card and not staff_button:

@@ -1022,6 +1022,16 @@ def _post_message(
 
 
 
+_MD_BOLD_RE = re.compile(r"\*\*(?=\S)([^\n]*?\S)\*\*")
+
+
+def markdown_to_whatsapp(text: str) -> str:
+    """AI replies sometimes carry Markdown bold. WhatsApp bold is a single ``*x*``: ``**x**`` becomes
+    ``*x*`` and any stray ``**`` is dropped. Nothing else is touched."""
+    value = _MD_BOLD_RE.sub(r"*\1*", str(text or ""))
+    return value.replace("**", "")
+
+
 def send_text(
     settings: Settings,
     *,

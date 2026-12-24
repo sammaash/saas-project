@@ -466,9 +466,10 @@ def auto_assign(settings: Settings, tenant_id: str, template_id: str,
 
 
 # --------------------------------------------------------------------------- signup
-def _spawn(function: Any, *args: Any) -> None:
+def _spawn(function: Any, *args: Any, **kwargs: Any) -> None:
     """Run off the request so a slow Meta never delays the signup (tests run it inline)."""
-    threading.Thread(target=function, args=args, daemon=True, name="starter-templates").start()
+    threading.Thread(target=function, args=args, kwargs=kwargs, daemon=True,
+                     name="starter-templates").start()
 
 
 def autosubmit_after_ready(settings: Settings, tenant_id: str, session_id: str) -> None:
