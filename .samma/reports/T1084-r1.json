@@ -1,0 +1,65 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1084",
+ "revision": 1,
+ "status": "completed",
+ "summary": "Revision 1 addresses the three minor reviewer findings. overview() now gets the token and whether it was the catalogue_token from one lookup (new _credentials_with_source; _credentials keeps its signature), so the catalogue token is read and decrypted once per page load. catalogue_access_given is set only after the catalogue-token-backed product_catalogs read succeeds, so a stored token that Meta now refuses (permission error) gives the existing 'Catalogue access needed' state and never 'Catalogue access given'. The template also hides the success text when permission_error is set. No other behaviour, migration or flow changed.",
+ "changes": [
+  "db/migrations/0077_catalogue_token_credential.sql",
+  "docs/WHATSAPP_CATALOGUE.md",
+  "platform_admin/routes/tenant_dashboard.py",
+  "platform_admin/services/credential_vault.py",
+  "platform_admin/services/embedded_signup.py",
+  "platform_admin/services/meta_graph.py",
+  "platform_admin/services/whatsapp_catalogue.py",
+  "platform_admin/static/embedded_signup.js",
+  "platform_admin/templates/tenant/whatsapp_catalogue.html",
+  "tests/js/embedded_signup_redirect_harness.js",
+  "tests/test_catalogue_token_t1084.py",
+  "tests/test_migration_numbering.py"
+ ],
+ "tests": [
+  {
+   "command": "python3 -m pytest -q -p no:cacheprovider tests/test_catalogue_token_t1084.py tests/test_migration_numbering.py tests/test_whatsapp_catalogue_t1055.py tests/test_whatsapp_catalogue_access_t1082.py (as non-root, so Postgres-backed tests run)",
+   "passed": true,
+   "summary": "111 passed, 35 skipped",
+   "output_tail": "111 passed, 35 skipped, 11 subtests passed in 3.26s"
+  },
+  {
+   "command": "python3 -m pytest -q -p no:cacheprovider --deselect tests/test_plan_followups_t1049.py --deselect tests/test_plan_limit_pause_t1048.py (as non-root; whole suite except two files)",
+   "passed": true,
+   "summary": "2957 passed, 2922 skipped",
+   "output_tail": "2957 passed, 2922 skipped, 100 deselected, 1120 subtests passed in 124.82s (0:02:04)"
+  },
+  {
+   "command": "python3 -m pytest -q -p no:cacheprovider (full suite, as non-root)",
+   "passed": false,
+   "summary": "2969 passed, 39 failed, 19 errors, all in tests/test_plan_followups_t1049.py and tests/test_plan_limit_pause_t1048.py",
+   "output_tail": "39 failed, 2969 passed, 2971 skipped, 19 errors, 1122 subtests passed in 139.21s (0:02:19). Every failure is TestDatabaseConfigurationError: SAAS_TEST_DATABASE_URL is required. The same 39 failures and 19 errors occur identically on the r0 commit 4d50c5d, so they are environmental (no provisioned test database in this sandbox), not caused by this change."
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Catalogue access can be shown as given even when the catalogue token currently lacks permission",
+   "action": "fixed",
+   "reason": "catalogue_access_given is set only after the catalogue-token-backed read succeeds; a permission error leaves it False. Test added."
+  },
+  {
+   "title": "Template does not suppress 'Catalogue access given' during permission-error state",
+   "action": "fixed",
+   "reason": "Template guards the indicator with 'not data.permission_error' as well; the service also never sets it in that state. Render test added."
+  },
+  {
+   "title": "Overview reads/decrypts the catalogue token twice",
+   "action": "fixed",
+   "reason": "Single lookup via _credentials_with_source; has_catalogue_token no longer called from overview. Test asserts one read."
+  },
+  {
+   "title": "Independent review did not pass",
+   "action": "fixed",
+   "reason": "Cause was the three findings above; all fixed and re-tested."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "The 58 failures/errors in test_plan_followups_t1049.py and test_plan_limit_pause_t1048.py need SAAS_TEST_DATABASE_URL (not available here) and fail the same way on r0; the reviewer's CI should run them with a database. Migration 0077 is unchanged from r0 and was not applied to any real database."
+}
