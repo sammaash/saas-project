@@ -432,18 +432,36 @@ def _audit_session(settings: Settings, tenant_id: str, user_id: str | None, acti
 
 
 def _token_reads_catalogues(version: str, token: str, waba_id: str) -> bool:
-    """True when the token can read at least one catalogue: those connected to the WABA, or, when
-    there are none, the owning business's own catalogues. Any Meta refusal means "cannot read"."""
+    """True when the token can read at least one catalogue: those connected to the WABA, or the owning
+    business's own catalogues, or (T1085) a catalogue the owner granted to this token, which
+    debug_token lists and product_catalog can read. A catalogue-only grant has no WABA asset, so the
+    first reads may be refused. Any Meta refusal means "cannot read"."""
     try:
         if meta_graph.waba_product_catalogs(version, token, waba_id):
             return True
     except meta_graph.MetaGraphError:
-        return False
+        pass
     try:
         business_id = meta_graph.waba_owner_business_id(version, token, waba_id)
-        return bool(business_id and meta_graph.business_owned_catalogs(version, token, business_id))
+        if business_id and meta_graph.business_owned_catalogs(version, token, business_id):
+            return True
     except meta_graph.MetaGraphError:
+        pass
+    cfg = meta_graph.config()
+    try:
+        info = meta_graph.debug_token(version, cfg, token)
+        if info.get("is_valid") is not True or not cfg.app_id or str(info.get("app_id") or "") != cfg.app_id:
+            return False
+        granted = meta_graph.granted_catalog_ids(info)
+    except (meta_graph.MetaGraphError, ServiceError):
         return False
+    for catalog_id in granted:
+        try:
+            meta_graph.product_catalog(version, token, catalog_id)
+            return True
+        except (meta_graph.MetaGraphError, ServiceError):
+            continue
+    return False
 
 
 def _complete_catalogue(settings: Settings, tenant_id: str, user_id: str,

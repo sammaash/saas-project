@@ -418,7 +418,12 @@ class TokenSelectionTests(unittest.TestCase):
                 patch.object(meta_graph, "waba_product_catalogs",
                              lambda v, token, waba: calls.setdefault("catalogs", token) and [{"id": "555", "name": "S"}]), \
                 patch.object(meta_graph, "commerce_settings",
-                             lambda v, token, phone: calls.setdefault("commerce", token) and {}):
+                             lambda v, token, phone: calls.setdefault("commerce", token) and {}), \
+                patch.object(meta_graph, "debug_token", lambda v, cfg, t: {
+                    "is_valid": True, "app_id": ENV["META_APP_ID"],
+                    "granular_scopes": [{"scope": "catalog_management", "target_ids": ["555"]}]}), \
+                patch.object(meta_graph, "product_catalog", lambda v, t, c: {"id": c, "name": "S"}), \
+                patch.dict(os.environ, ENV):
             data = wc.overview(self.settings, TENANT, self.channel)
         self.assertEqual(calls, {"catalogs": "CAT-TOKEN", "commerce": "BIZ-TOKEN"})
         self.assertTrue(data["catalogue_access_given"])
