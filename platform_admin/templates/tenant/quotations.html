@@ -3,6 +3,41 @@
 {% block content %}
 <h1>Quotations</h1>
 {% from "_macros.html" import csrf_field %}
+<div class="card">
+  <table>
+    <thead>
+      <tr>
+        <th>Number</th><th>Customer</th><th>Items</th><th>Date</th>
+        <th>Total</th><th>Status</th><th></th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in rows %}
+      <tr>
+        <td><a href="{{ url_for('tenant_dashboard.quotation_detail', tenant_id=g.tenant_id, quotation_id=row.id) }}">{{ row.quotation_number }}</a></td>
+        <td>{{ row.customer_name }}</td>
+        <td>{{ items.get(row.id) or '—' }}</td>
+        <td>{{ row.issue_date.strftime('%d %b %Y') if row.issue_date.strftime is defined else row.issue_date }}</td>
+        <td>{{ row.currency }} {{ '{:,.2f}'.format(row.total) }}</td>
+        <td>
+          <span class="badge quote-{{ row.lifecycle }}">{{ row.lifecycle_label }}</span>
+          {% if row.delivery.receipt in ('delivered', 'read') %}<span class="muted">{{ row.delivery.receipt|capitalize }}</span>{% endif %}
+        </td>
+        <td>
+          <a href="{{ url_for('tenant_dashboard.quotation_pdf', tenant_id=g.tenant_id, quotation_id=row.id) }}" target="_blank" rel="noopener">View PDF</a>
+          <a href="{{ url_for('tenant_dashboard.quotation_pdf', tenant_id=g.tenant_id, quotation_id=row.id, download=1) }}">Download</a>
+          {% if card and card.mode == 'self' and row.status == 'issued' and row.expiry_date >= today and row.customer_wa_id %}
+          <form method="post" action="{{ url_for('tenant_dashboard.quotation_follow_up_now', tenant_id=g.tenant_id, quotation_id=row.id) }}">{{ csrf_field() }}<button type="submit" class="small" {{ 'disabled' if not sending_enabled }}>Follow up now</button> <a class="button secondary small" href="{{ url_for('tenant_dashboard.inbox', tenant_id=g.tenant_id, q=row.customer_wa_id) }}">Open chat</a></form>
+          {% endif %}
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="7" class="muted">No quotations yet. Quotations customers ask for on WhatsApp appear here.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% include "tenant/_pager.html" %}
 {% if card %}
 {% set summary = ('Samma follows up for you' if card.mode == 'samma' else 'You follow up yourself') %}
 {% if is_owner %}
@@ -38,38 +73,4 @@
 <p class="muted" data-followup-card>{{ summary }}.</p>
 {% endif %}
 {% endif %}
-<div class="card">
-  <table>
-    <thead>
-      <tr>
-        <th>Number</th><th>Customer</th><th>Items</th><th>Date</th>
-        <th>Total</th><th>Status</th><th></th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for row in rows %}
-      <tr>
-        <td><a href="{{ url_for('tenant_dashboard.quotation_detail', tenant_id=g.tenant_id, quotation_id=row.id) }}">{{ row.quotation_number }}</a></td>
-        <td>{{ row.customer_name }}</td>
-        <td>{{ items.get(row.id) or '—' }}</td>
-        <td>{{ row.issue_date.strftime('%d %b %Y') if row.issue_date.strftime is defined else row.issue_date }}</td>
-        <td>{{ row.currency }} {{ '{:,.2f}'.format(row.total) }}</td>
-        <td>
-          <span class="badge quote-{{ row.lifecycle }}">{{ row.lifecycle_label }}</span>
-          {% if row.delivery.receipt in ('delivered', 'read') %}<span class="muted">{{ row.delivery.receipt|capitalize }}</span>{% endif %}
-        </td>
-        <td>
-          <a href="{{ url_for('tenant_dashboard.quotation_pdf', tenant_id=g.tenant_id, quotation_id=row.id) }}" target="_blank" rel="noopener">PDF</a>
-          {% if card and card.mode == 'self' and row.status == 'issued' and row.expiry_date >= today and row.customer_wa_id %}
-          <form method="post" action="{{ url_for('tenant_dashboard.quotation_follow_up_now', tenant_id=g.tenant_id, quotation_id=row.id) }}">{{ csrf_field() }}<button type="submit" class="small" {{ 'disabled' if not sending_enabled }}>Follow up now</button> <a class="button secondary small" href="{{ url_for('tenant_dashboard.inbox', tenant_id=g.tenant_id, q=row.customer_wa_id) }}">Open chat</a></form>
-          {% endif %}
-        </td>
-      </tr>
-      {% else %}
-      <tr><td colspan="7" class="muted">No quotations yet. Quotations customers ask for on WhatsApp appear here.</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
-</div>
-{% include "tenant/_pager.html" %}
 {% endblock %}

@@ -17,7 +17,7 @@
         {% if lead_state == 'on' %}<td>{% if row.lead_temperature %}<span class="lead-temp lead-{{ row.lead_temperature }}" title="Lead score {{ row.lead_score }}">{{ row.lead_temperature|capitalize }}</span>{% else %}<span class="muted">Not scored</span>{% endif %}</td>{% endif %}
       </tr>
       {% else %}
-      <tr><td colspan="5" class="muted">No customers yet.</td></tr>
+      <tr><td colspan="{{ 3 + (1 if has_email else 0) + (1 if lead_state == 'on' else 0) }}" class="muted">No customers yet.</td></tr>
       {% endfor %}
     </tbody>
   </table>

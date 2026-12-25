@@ -35,8 +35,9 @@ function run(...tables) {
 
 const name = cell("Amina"), email = cell("\u2014"), total = cell(" 5 "), dashLink = cell("\u2014", { control: "a" });
 const box = cell("Pick", { control: "input" }), second = cell("\u2013");
+const choice = cell("\u2014", { control: "select" }), action = cell("Remove", { control: "button" });
 const full = cell("No customers yet.", { colSpan: 4 }), emptyTitle = cell("\u2014");
-const t = table(["Name", "Email", "Total", ""], [[name, email, total, dashLink], [box, second], [full], [emptyTitle]]);
+const t = table(["Name", "Email", "Total", ""], [[name, email, total, dashLink], [box, second], [action, choice], [full], [emptyTitle]]);
 run(t);
 assert(t.classList.contains("cards"));
 assert.deepStrictEqual([name, email, total, dashLink].map((c) => c.getAttribute("data-label")), ["Name", "Email", "Total", ""]);
@@ -45,6 +46,7 @@ assert(!email.classList.contains("row-title") && email.classList.contains("no-va
 assert(!total.classList.contains("no-value"));
 assert(!dashLink.classList.contains("no-value"));             // a dash that is a link stays reachable
 assert(!box.classList.contains("row-title"));                 // a checkbox is a control, not a title
+assert(!action.classList.contains("row-title") && !choice.classList.contains("no-value"));
 assert(second.classList.contains("no-value"));
 assert(full.classList.contains("full-row") && !full.classList.contains("row-title"));  // "No customers yet."
 assert(emptyTitle.classList.contains("row-title") && !emptyTitle.classList.contains("no-value")); // a row keeps its title
