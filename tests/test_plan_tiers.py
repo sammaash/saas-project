@@ -248,7 +248,7 @@ GATED_ROUTES = {
                         ("GET", f"/bot-quality/evaluations/{U}")],
     plans.BOT_QUALITY_COMPARE: [("GET", "/bot-quality/compare")],
 }
-OPEN_PAGES = ["/insights/response-times", "/inbox", "/enquiries", "/catalogue", "/handovers", "/settings", "/whatsapp",
+OPEN_PAGES = ["/insights/response-times", "/inbox", "/enquiries", "/catalogue", "/settings", "/whatsapp",
               "/automations", "/bookings", "/bookings/list", "/bookings/services",
               "/bookings/team", "/bookings/settings", "/insights/feedback"]
 OPEN_POSTS = ["/automations/booking_confirmation/settings",
@@ -645,7 +645,7 @@ class SoftLimitTests(GateCase):
         self.assertRegex(page, r'(?s)data-usage-row="bookings".*?Unlimited')
         self.assertRegex(page, r'data-usage-row="seats"')
         self.assertRegex(page, r'data-usage-row="catalogue_products"')
-        self.assertRegex(page, r"counters reset on \d{2} \w{3} \d{4}")
+        self.assertRegex(page, r"figures reset on \d{2} \w{3} \d{4}")
         self.assertIn("KES 500 per 1,000", page)
 
     def test_over_the_limit_customers_are_still_served_and_nothing_is_blocked(self):

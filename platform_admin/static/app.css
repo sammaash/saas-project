@@ -631,6 +631,18 @@ a.stat.needs-you { background: var(--warn-50); border-color: #fedf89; }
   input, select, textarea { font-size: 16px; } /* stops iOS zooming into fields */
 }
 
+/* Message previews (were inline styles, which the CSP blocks) */
+.pv-image { display: block; max-width: 100%; border-radius: var(--radius-sm); margin-bottom: .4rem; }
+.pv-cards { display: flex; gap: .5rem; overflow-x: auto; margin-top: .5rem; }
+.pv-card { flex: none; width: 10.5rem; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: .4rem; }
+.pv-card-image { display: block; width: 100%; border-radius: var(--radius-sm); }
+.pv-button { text-align: center; }
+.pv-count { font-size: var(--fs-xl); }
+.pre-wrap { white-space: pre-wrap; }
+.mb-1 { margin-bottom: 1rem; }
+input.narrow-number { width: 6rem; }
+img.thumb { object-fit: cover; border-radius: var(--radius-sm); }
+
 /* Business lists and settings (UI-4) */
 form.card > input[type=hidden]:first-child + h2 { margin-top: 0; }
 .bookings-layout > div > :first-child { margin-top: 0; }
