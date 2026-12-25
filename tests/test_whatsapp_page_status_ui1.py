@@ -115,6 +115,21 @@ class WhatsAppPageStatusTests(DashboardTestCase):
         self.assertEqual(page.count("WhatsApp is disconnected"), 1)
         self.assertLess(page.index("WhatsApp is disconnected"), page.index("Connection status"))
 
+    def test_two_disconnected_numbers_share_one_notice(self):
+        second = str(uuid.uuid4())
+        self.sql("insert into public.tenant_channels (id, tenant_id, channel_type, phone_number_id, status, is_default, "
+                 "display_phone_number) values (%s, %s, 'whatsapp', %s, 'active', false, 'SECOND')",
+                 second, TENANT_ONE_ID, "ui1-" + second[:8])
+        self.addCleanup(self.sql, "delete from public.tenant_channels where id = %s", second)
+        self.disconnect()
+        self.sql("insert into public.whatsapp_history_imports (tenant_id, channel_id, disconnected_at, "
+                 "disconnect_event) values (%s, %s, now(), 'PARTNER_REMOVED')", TENANT_ONE_ID, second)
+        page = self.page()
+        self.assertEqual(page.count("WhatsApp is disconnected"), 1)
+        self.assertEqual(page.count("To fix it:"), 1)
+        self.assertIn("on these numbers", page)
+        self.assertIn("SECOND:", page)
+
     def test_other_states_and_flag_off(self):
         for status, label in (("pending", "Being set up"), ("disabled", "Switched off")):
             self.sql("update public.tenant_channels set status = %s where id = %s", status, TENANT_ONE_CHANNEL_ID)
@@ -145,6 +160,11 @@ class WhatsAppPageStatusTests(DashboardTestCase):
         self.assertIn(">No name</a>", page)
         self.assertNotIn("walkin:", page)
         self.assertNotIn("walkin:", self.page(path=f"/enquiries/{cid}"))
+        with patch("platform_admin.routes.tenant_dashboard.identity_service.load_identifiers",
+                   return_value={"phone": None, "bsuid": "KE.1****890", "linked_at": None}):
+            detail = self.page(path=f"/enquiries/{cid}")
+        self.assertNotIn("KE.1", detail)
+        self.assertNotIn("username ID", detail)
         page = self.page(path="/handovers")
         for word in ("Waiting for staff", "Being handled", "Resolved", "Staff not reached"):
             self.assertIn(f"<td>{word}</td>", page)

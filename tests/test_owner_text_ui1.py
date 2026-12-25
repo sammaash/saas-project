@@ -75,7 +75,7 @@ class LabelTests(unittest.TestCase):
                 (("254700000001",), "254700000001"), (("phone:+254700000001",), "+254700000001"),
                 (("walkin:4dff4b3dcf12", None), ot.WALK_IN), (("walkin:4dff4b3dcf12", "+254700000009"), "+254700000009"),
                 (("KE.1234567890", None), ot.NOT_SHARED), (("KE.1234567890", "+254700000009"), "+254700000009"),
-                ((None,), ot.NOT_SHARED), (("",), ot.NOT_SHARED), (("phone:merged-abc",), ot.NOT_SHARED)):
+                (("KE.1234567890", "2547****011"), "2547****011"), ((None,), ot.NOT_SHARED), (("",), ot.NOT_SHARED), (("phone:merged-abc",), ot.NOT_SHARED)):
             self.assertEqual(ot.contact_label(*args), expected, args)
 
     def test_money(self):

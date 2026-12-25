@@ -207,7 +207,7 @@ class RenderTests(_InboxTestCase):
         self.assertEqual(response.status_code, 200)
         body = response.get_data(as_text=True)
         for expected in ("sender-customer", "sender-assistant", "sender-staff",
-                         "Customer", "Samma AI", "Staff", "human reply", "sent"):
+                         "Customer", "Samma AI", "Staff", "human reply"):
             self.assertIn(expected, body)
 
     def test_empty_inbox_renders_the_empty_state(self):
@@ -274,8 +274,8 @@ class PrototypeSafetyTests(_InboxTestCase):
         response = self._open_conversation()
         body = response.get_data(as_text=True)
         self.assertIn("<textarea id=\"composer-input\" disabled", body)
-        self.assertIn("WHATSAPP_SEND_ENABLED=0", body)
-        self.assertIn("No message is sent or simulated", body)
+        self.assertIn("Sending is paused. Contact Samma.", body)
+        self.assertNotIn("WHATSAPP_SEND_ENABLED", body)
 
     def test_composer_is_a_real_form_when_sending_is_enabled(self):
         app = create_app(
