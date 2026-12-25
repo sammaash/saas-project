@@ -39,9 +39,12 @@
   {% endif %}
 </div>
 
-<div class="card">
+{% set fold = connection.state == 'active' and not attempt %}
+{% if fold %}<details class="card setting" id="connect-whatsapp">
+  <summary>Connect another number</summary>
+{% else %}<div class="card" id="connect-whatsapp">
   <h2>Connect WhatsApp</h2>
-  {% if enabled %}
+{% endif %}  {% if enabled %}
   {% if coexistence_on %}
   <fieldset class="es-mode">
     <legend>Where is your WhatsApp number today?</legend>
@@ -66,8 +69,7 @@
   {% endif %}
   <ol class="muted">
     <li>Press <strong>Connect WhatsApp</strong>. Meta's own window opens.</li>
-    <li>Sign in to Facebook, choose or create your business and WhatsApp account, and verify your phone number.</li>
-    <li>When Meta finishes, Samma connects the number, subscribes it to messages and registers it.</li>
+    <li>Sign in to Facebook, choose your business, and verify your phone number.</li>
     <li>Add a payment method in WhatsApp Manager if Meta asks for one: Meta bills you directly for messages.</li>
   </ol>
   <div id="es-connect"
@@ -82,7 +84,7 @@
   <p>{{ reason }}</p>
   <p class="muted">Contact Samma to finish the setup.</p>
   {% endif %}
-</div>
+{% if fold %}</details>{% else %}</div>{% endif %}
 
 {% if coexistence_on %}{% set coex_imports = imports.values() | list %}{% if coex_imports %}
 <div class="card" id="history-import">
@@ -92,9 +94,11 @@
     <tbody>
       <tr><th>Status</th><td><span class="badge {{ i.status }}">{{ import_labels.get(i.status, i.status) }}</span></td></tr>
       <tr><th>Messages imported</th><td>{{ i.message_count }}</td></tr>
-      {% if i.first_message_at and i.last_message_at %}<tr><th>Period</th><td>{{ i.first_message_at.strftime('%Y-%m-%d') }} to {{ i.last_message_at.strftime('%Y-%m-%d') }}</td></tr>{% endif %}
+      {% if i.first_message_at and i.last_message_at %}<tr><th>Period</th><td>{{ i.first_message_at.strftime('%d %b %Y') }} to {{ i.last_message_at.strftime('%d %b %Y') }}</td></tr>{% endif %}
+      {% if i.status != 'complete' or i.sync_problems %}
       <tr><th>Contacts sync</th><td>{{ sync_labels.get(i.contacts_sync_status, 'Not requested yet') }}</td></tr>
       <tr><th>Chat history sync</th><td>{{ sync_labels.get(i.history_sync_status, 'Not requested yet') }}</td></tr>
+      {% endif %}
     </tbody>
   </table>
   {% for p in i.sync_problems %}

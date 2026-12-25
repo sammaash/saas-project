@@ -614,7 +614,7 @@ def _tenant_pages():
             self.add_usage("ai_replies", 1500)
             page = self.client.get(f"/t/{T1}/").get_data(as_text=True)
             self.assertIn('data-level="paused"', page)
-            self.assertIn("AI replies paused: you have used 150% of your plan this month.", page)
+            self.assertIn("Samma AI is paused: you have used 150% of your plan this month.", page)
             self.assertIn("Ask Samma to upgrade or add extra replies.", page)
             settings_page = self.client.get(f"/t/{T1}/settings").get_data(as_text=True)
             self.assertIn("data-usage-pause", settings_page)

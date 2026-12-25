@@ -3,15 +3,15 @@
 {% block title %}Customer feedback{% endblock %}
 {% block content %}
 <div class="page-head">
-  <div><h1>Customer feedback</h1><p>How customers react to your messages on WhatsApp. Numbers by kind of message; no phone numbers are shown here.</p></div>
+  <div><h1>Customer feedback</h1></div>
 </div>
 
-<form method="get" class="card" aria-label="Choose a period">
+<form method="get" class="search-row period-row" aria-label="Choose a period">
   <label>Period
-    <select name="days" onchange="this.form.submit()">
+    <select name="days">
       {% for window in windows %}<option value="{{ window }}" {{ 'selected' if data.days == window }}>Last {{ window }} days</option>{% endfor %}
     </select></label>
-  <noscript><button type="submit">Show</button></noscript>
+  <button type="submit" class="secondary">Show</button>
 </form>
 
 {% if not data.enabled %}
@@ -23,7 +23,7 @@
 {% else %}
 <div class="card" id="feedback-counts">
   <h2>Reactions by kind of message</h2>
-  <p class="hint">Customers can react to any message you send with an emoji. WhatsApp does not allow a button, so a reaction is the feedback you get. If a customer changes or removes a reaction, only the latest one counts.</p>
+  <p class="hint">Emoji reactions to your messages. Only a customer's latest reaction counts.</p>
   {% if not data.kinds %}
   <p class="muted" role="status">No reactions in the last {{ data.days }} days.</p>
   {% else %}
@@ -64,7 +64,7 @@
   <form method="post" action="{{ url_for('tenant_dashboard.insights_feedback_prompt', tenant_id=g.tenant_id) }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <label class="check"><input type="checkbox" name="enabled" value="1" {{ 'checked' if prompt_on }}> {{ prompt_label }}</label>
-    <p class="hint">Off by default. When on, one plain line, &ldquo;{{ prompt_line }}&rdquo;, is added to the end of order, quotation and booking confirmations. It is never added to messages that have buttons, and nothing else changes.</p>
+    <p class="hint">Adds &ldquo;{{ prompt_line }}&rdquo; to order, quotation and booking confirmations that have no buttons.</p>
     <button type="submit">Save</button>
   </form>
 </div>

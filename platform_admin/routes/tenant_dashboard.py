@@ -449,7 +449,7 @@ def whatsapp_catalogue(tenant_id):
     settings = context().settings
     is_owner = g.get("tenant_role", "owner") == "owner"
     channel = _wa_catalogue_channel(request.args.get("channel"))
-    data, errors = None, {}
+    data, errors, names = None, {}, {}
     catalogue_access = False
     if channel is not None:
         data = wa_catalogue_service.overview(settings, g.tenant_id, channel)
@@ -464,8 +464,10 @@ def whatsapp_catalogue(tenant_id):
             g.csp_allow_meta_sdk = catalogue_access  # Meta's sign-in script, only when the button can show
             if data.get("link"):
                 errors = wa_catalogue_service.item_errors(settings, g.tenant_id, str(channel["id"]))
+                names = wa_catalogue_service.item_names(settings, g.tenant_id, list(errors))
     return render_template("tenant/whatsapp_catalogue.html", channel=channel, data=data,
-                           item_errors=errors, catalogue_access=catalogue_access, is_owner=is_owner)
+                           item_errors=errors, item_names=names,
+                           fmt_time=_time_formatter(_tenant_zone(settings)), catalogue_access=catalogue_access, is_owner=is_owner)
 
 
 def _wa_catalogue_action(work, done: str):

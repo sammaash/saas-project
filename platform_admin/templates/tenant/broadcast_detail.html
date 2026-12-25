@@ -31,7 +31,7 @@
   {% if audience %}
   <div class="card">
     <h2>Who would receive it now</h2>
-    <p class="stat-inline"><strong style="font-size:1.6rem">{{ audience.count }}</strong> customers</p>
+    <p class="stat-inline"><strong class="pv-count">{{ audience.count }}</strong> customers</p>
     {% set ex = audience.excluded %}
     <table><tbody>
       <tr><th>Left out: no opt-in for {{ 'marketing' if broadcast.category == 'MARKETING' else 'updates' }}</th><td>{{ ex.no_opt_in }}</td></tr>
@@ -42,12 +42,12 @@
     {% if audience.samples %}
     <h3>What they will see</h3>
     {% for s in audience.samples %}
-    <div class="wa-preview" style="margin-bottom:.6rem">
+    <div class="wa-preview mb-1">
       <small class="muted">To {{ s.to }}</small><br>
       {% if s.error %}<span class="muted">{{ s.error }}</span>{% else %}
-      {% if s.image_url %}<img src="{{ s.image_url }}" alt="Header image" loading="lazy" referrerpolicy="no-referrer" style="display:block;max-width:100%;border-radius:6px;margin-bottom:6px">{% endif %}
+      {% if s.image_url %}<img class="pv-image" src="{{ s.image_url }}" alt="Header image" loading="lazy" referrerpolicy="no-referrer">{% endif %}
       <span class="wa-body">{{ s.text }}</span>
-      {% if s.cards %}<div style="display:flex;gap:8px;overflow-x:auto;margin-top:6px">{% for c in s.cards %}<div style="min-width:140px;max-width:170px;border:1px solid #ddd;border-radius:8px;padding:6px">{% if c.image_url %}<img src="{{ c.image_url }}" alt="Card {{ loop.index }}" loading="lazy" referrerpolicy="no-referrer" style="display:block;width:100%;border-radius:6px">{% endif %}<div>{{ c.body }}</div>{% for b in c.buttons %}<div class="muted" style="text-align:center">{{ b }}</div>{% endfor %}</div>{% endfor %}</div>{% endif %}
+      {% if s.cards %}<div class="pv-cards">{% for c in s.cards %}<div class="pv-card">{% if c.image_url %}<img class="pv-card-image" src="{{ c.image_url }}" alt="Card {{ loop.index }}" loading="lazy" referrerpolicy="no-referrer">{% endif %}<div>{{ c.body }}</div>{% for b in c.buttons %}<div class="muted pv-button">{{ b }}</div>{% endfor %}</div>{% endfor %}</div>{% endif %}
       {% endif %}
     </div>
     {% endfor %}
@@ -99,7 +99,7 @@
 {% endif %}
 
 {% if report %}
-<div class="grid" style="margin-bottom:1rem">
+<div class="grid mb-1">
   <div class="stat"><div class="v">{{ report.total }}</div><div class="l">Recipients</div></div>
   <div class="stat"><div class="v">{{ report.sent }}</div><div class="l">Sent</div></div>
   <div class="stat"><div class="v">{{ report.delivered }}</div><div class="l">Delivered</div></div>
@@ -118,7 +118,7 @@
   {% if broadcast.status == 'scheduled' %}<p>Starts {{ fmt_time(broadcast.scheduled_at) }} ({{ zone.key }}).</p>{% endif %}
   {% if broadcast.status in ('scheduled', 'sending') and not sender_enabled %}<p><strong>Note:</strong> the sender is switched off on this server; nothing is being sent.</p>{% endif %}
   {% if broadcast.status in ('scheduled', 'sending', 'paused') %}
-  <div style="display:flex; gap:.5rem; flex-wrap:wrap">
+  <div class="section-actions">
     {% if broadcast.status in ('scheduled', 'sending') %}
     <form method="post" action="{{ url_for('tenant_dashboard.broadcasts_control', tenant_id=g.tenant_id, broadcast_id=broadcast.id, action='pause') }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit" class="secondary">Pause</button></form>

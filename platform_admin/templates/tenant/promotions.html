@@ -3,13 +3,13 @@
 {% block title %}Run a promotion{% endblock %}
 {% block content %}
 <h1>Run a promotion</h1>
-<p class="muted">Tell the customers who agreed to receive offers about new stock, a discount or an event. Chat with your customers in the WhatsApp Business app as usual; this is for messaging many at once.</p>
+<p class="muted">Send one message to every customer who agreed to receive offers.</p>
 {% if load_error %}<p class="flash error" role="alert">{{ load_error }}</p>{% endif %}
 
 {% if lock %}
 <div class="card promo-locked" data-promo-locked>
   <h2>Available on {{ lock }}</h2>
-  <p>Running a promotion to everyone who agreed to receive offers is part of the {{ lock }} plan. Ask Samma if you would like to upgrade.</p>
+  <p>To upgrade, contact Samma.</p>
 </div>
 {% else %}
 <form method="post" action="{{ url_for('tenant_dashboard.promotions_create', tenant_id=g.tenant_id) }}" class="promo-form" data-promo-form data-max-products="{{ max_products }}" data-footer="{{ footer }}">
@@ -32,7 +32,7 @@
 
   <div class="card">
     <h2>2. Your message</h2>
-    <p class="muted">Pick a ready message to start from, then change it as you like:</p>
+    <p class="muted">Start from a ready message:</p>
     <p>
       {% for s in suggestions %}<button type="button" class="secondary small" data-promo-suggestion="{{ s.text }}">{{ s.label }}</button> {% endfor %}
     </p>
@@ -52,7 +52,7 @@
     <h2>3. Who gets it?</h2>
     <p><strong>Everyone who agreed to receive offers</strong>: {{ audience.count }} {{ 'customer' if audience.count == 1 else 'customers' }}.</p>
     <p class="muted">Customers who stopped offers, or never agreed, are left out automatically. Messages are not sent late at night.</p>
-    <h2>When?</h2>
+    <h3>When?</h3>
     <label class="check"><input type="radio" name="when" value="now" checked data-promo-when> Send now</label>
     <label class="check"><input type="radio" name="when" value="later" data-promo-when> Send later</label>
     <label hidden data-promo-schedule>Day and time

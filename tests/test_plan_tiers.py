@@ -624,7 +624,7 @@ class SoftLimitTests(GateCase):
         page = self.usage_page("/")
         self.assertIn('data-level="limit"', page)
         self.assertIn("still being served", page)
-        self.assertIn("Upgrade / buy extra replies", page)
+        self.assertIn("Get more replies", page)
 
     def test_staff_do_not_get_the_owner_warnings(self):
         self.enforce()
@@ -645,7 +645,7 @@ class SoftLimitTests(GateCase):
         self.assertRegex(page, r'(?s)data-usage-row="bookings".*?Unlimited')
         self.assertRegex(page, r'data-usage-row="seats"')
         self.assertRegex(page, r'data-usage-row="catalogue_products"')
-        self.assertRegex(page, r"counters reset on \d{2} \w{3} \d{4}")
+        self.assertRegex(page, r"figures reset on \d{2} \w{3} \d{4}")
         self.assertIn("KES 500 per 1,000", page)
 
     def test_over_the_limit_customers_are_still_served_and_nothing_is_blocked(self):

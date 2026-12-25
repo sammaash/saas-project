@@ -789,6 +789,18 @@ def item_errors(settings: Settings, tenant_id: str, channel_id: str) -> dict[str
         raise
 
 
+def item_names(settings: Settings, tenant_id: str, variant_ids: list[str]) -> dict[str, str]:
+    """variant id -> "Product - Option", so an item that needs attention is named, never shown as an id."""
+    if not variant_ids:
+        return {}
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        cursor.execute(
+            "select v.id, p.name, v.name from public.product_variants v join public.products p "
+            "on p.id = v.product_id and p.tenant_id = v.tenant_id "
+            "where v.tenant_id = app.current_tenant_id() and v.id = any(%s::uuid[])", (list(variant_ids),))
+        return {str(i): f"{product or ''} - {option or ''}".strip(" -") for i, product, option in cursor.fetchall()}
+
+
 _last_checked: dict[str, float] = {}
 
 
