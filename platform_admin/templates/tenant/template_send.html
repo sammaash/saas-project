@@ -41,7 +41,7 @@
 
 <div class="card">
   <h2>Approved templates</h2>
-  {% if not send_enabled %}<p class="muted">Sending is disabled in this environment.</p>{% endif %}
+  {% if not send_enabled %}<p class="muted">{{ sending_paused() }}</p>{% endif %}
   {% for o in options %}
   <div class="template-option">
     <h3>{{ o.template.name }} <span class="muted">{{ (o.template.meta_category or o.template.category)|title }} · {{ o.template.language }}</span></h3>

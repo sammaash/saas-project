@@ -24,6 +24,15 @@ HANDOVER_LABELS = {
 }
 
 
+def handover_label(status: str, undelivered: bool = False) -> str:
+    """One request's status in the owner's words (the same four words as the summary)."""
+    if undelivered:
+        return HANDOVER_LABELS["failed"]
+    if status in ("pending", "notified"):
+        return HANDOVER_LABELS["waiting"]
+    return HANDOVER_LABELS.get(status) or str(status or "").replace("_", " ").capitalize()
+
+
 def handover_groups(summary: dict[str, int]) -> dict[str, int]:
     """Fold the stored statuses into the four groups an owner cares about."""
     counts = {key: int(value or 0) for key, value in (summary or {}).items()}

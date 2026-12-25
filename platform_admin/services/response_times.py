@@ -286,15 +286,15 @@ def percent_label(share: float | None) -> str:
 
 
 def card_text(data: dict[str, Any]) -> str:
-    """``Replies: AI median 6 s · 92% under 30 s · staff median 12 min`` (parts without data drop)."""
+    """``Samma AI usually replies in 6 s. Your team usually replies in 12 min.`` (a part with no data
+    is left out). "Usually" is the median."""
     ai, staff = data["ai"]["total"], data["staff"]["total"]
     parts = []
     if ai["median"] is not None:
-        parts.append(f"AI median {duration_label(ai['median'])}")
-        parts.append(f"{percent_label(ai['under_share'])} under {AI_SLOW_SECONDS} s")
+        parts.append(f"Samma AI usually replies in {duration_label(ai['median'])}.")
     if staff["median"] is not None:
-        parts.append(f"staff median {duration_label(staff['median'])}")
-    return "Replies: " + " · ".join(parts) if parts else ""
+        parts.append(f"Your team usually replies in {duration_label(staff['median'])}.")
+    return " ".join(parts)
 
 
 # --------------------------------------------------------------------------- database

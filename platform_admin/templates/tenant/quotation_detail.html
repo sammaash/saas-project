@@ -5,7 +5,7 @@
 <h1>{{ quotation.quotation_number }} <span class="badge quote-{{ lifecycle }}">{{ lifecycle_label }}</span></h1>
 <p class="muted">
   {{ quotation.customer_name }}
-  {% if quotation.customer_wa_id %} · WhatsApp {{ quotation.customer_wa_id }}{% endif %}
+  {% if quotation.customer_wa_id %} · WhatsApp: {{ contact_label(quotation.customer_wa_id) }}{% endif %}
   {% if quotation.customer_contact %} · {{ quotation.customer_contact }}{% endif %}
 </p>
 <p>
@@ -53,7 +53,7 @@
         </td>
         <td class="muted">
           {% if attempt.delivery_status == 'sent' and delivery.receipt and attempt.provider_message_id == delivery.provider_message_id %}WhatsApp reports: {{ delivery.receipt }}
-          {% elif attempt.error_code == 'sending_disabled' %}Sending is disabled in this environment
+          {% elif attempt.error_code == 'sending_disabled' %}Sending was paused
           {% elif attempt.error_code == 'ai_reply_suppressed' %}Not sent because the AI was paused for this customer
           {% elif attempt.error_code == 'pdf_render_failed' %}The PDF could not be produced
           {% elif attempt.error_code == 'channel_unavailable' %}The WhatsApp number is not set up for sending
@@ -75,7 +75,7 @@
       <button type="submit">Resend PDF on WhatsApp</button>
     </form>
     {% else %}
-    <p class="muted">Sending is disabled in this environment.</p>
+    <p class="muted">{{ sending_paused() }}</p>
     {% endif %}
   {% elif delivery.latest_status == 'uncertain' and delivery.delivery_status != 'sent' %}
     <p class="muted">WhatsApp did not confirm the last send, so it is not resent automatically. Check with the customer before sending it again.</p>

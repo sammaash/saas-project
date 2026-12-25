@@ -9,8 +9,8 @@
     <tbody>
       {% for row in rows %}
       <tr>
-        <td><a href="{{ url_for('tenant_dashboard.customer_detail', tenant_id=g.tenant_id, customer_id=row.id) }}">{{ row.name or '—' }}</a></td>
-        <td>{{ row.wa_id }}</td>
+        <td><a href="{{ url_for('tenant_dashboard.customer_detail', tenant_id=g.tenant_id, customer_id=row.id) }}">{{ row.name or 'No name' }}</a></td>
+        <td>{{ contact_label(row.wa_id, row.phone_normalized) }}</td>
         <td>{{ row.email or '—' }}</td>
         <td>{{ fmt_time(row.last_interaction_at) or '—' }}</td>
         {% if lead_state == 'on' %}<td>{% if row.lead_temperature %}<span class="lead-temp lead-{{ row.lead_temperature }}" title="Lead score {{ row.lead_score }}">{{ row.lead_temperature|capitalize }}</span>{% else %}<span class="muted">Not scored</span>{% endif %}</td>{% endif %}

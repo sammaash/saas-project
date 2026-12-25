@@ -215,10 +215,10 @@
       {% if not sending_enabled %}
       <div class="composer is-disabled">
         <label class="sr-only" for="composer-input">Message</label>
-        <textarea id="composer-input" disabled rows="1" placeholder="Replies are switched off in this environment"></textarea>
+        <textarea id="composer-input" disabled rows="1" placeholder="Sending is paused"></textarea>
         <button type="button" class="send-btn" disabled aria-label="Send">{{ icon('send') }}</button>
       </div>
-      <p class="composer-note">Sending is disabled (WHATSAPP_SEND_ENABLED=0). No message is sent or simulated from this screen.</p>
+      <p class="composer-note">{{ sending_paused() }}</p>
       {% elif not chat.window_open %}
       <div class="window-bar" role="status">
         {{ icon('clock') }}

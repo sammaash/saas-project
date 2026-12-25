@@ -25,20 +25,20 @@
   <p>No customer messages in this period. Try a longer period.</p>
 </div>
 {% else %}
-{% for kind, label, slow_label, wait_label in [('ai', 'Assistant replies', '30 s', 'AI'), ('staff', 'Staff replies', '15 min', 'staff')] %}
+{% for kind, label, slow_label, wait_label in [('ai', 'Samma AI replies', '30 s', 'AI'), ('staff', "Your team's replies", '15 min', 'staff')] %}
 {% set block = data[kind] %}{% set total = block.total %}
 <div class="card" id="reply-times-{{ kind }}">
   <h2>{{ label }}</h2>
   <dl class="kv">
-    <dt>Turns</dt><dd>{{ total.turns }} <span class="muted">({{ total.answered }} answered, {{ total.unanswered }} not answered in time{% if total.waiting %}, {{ total.waiting }} still waiting{% endif %})</span></dd>
-    <dt>Median</dt><dd>{{ rt.duration_label(total.median) or '–' }}</dd>
-    <dt>90th percentile</dt><dd>{{ rt.duration_label(total.p90) or '–' }}</dd>
+    <dt>Times customers wrote</dt><dd>{{ total.turns }} <span class="muted">({{ total.answered }} answered, {{ total.unanswered }} not answered in time{% if total.waiting %}, {{ total.waiting }} still waiting{% endif %})</span></dd>
+    <dt>Usual reply time</dt><dd>{{ rt.duration_label(total.median) or '–' }}</dd>
+    <dt>9 in 10 replies within</dt><dd>{{ rt.duration_label(total.p90) or '–' }}</dd>
     <dt>Slowest</dt><dd>{{ rt.duration_label(total.slowest) or '–' }}</dd>
     <dt>Over {{ slow_label }}</dt><dd>{{ rt.percent_label(total.over_share) or '–' }}</dd>
   </dl>
   <div class="table-wrap"><table>
     <caption class="muted">{{ label }} by day</caption>
-    <thead><tr><th>Day</th><th>Turns</th><th>Median</th><th>90th percentile</th><th>Slowest</th><th>Over {{ slow_label }}</th><th>Not answered</th></tr></thead>
+    <thead><tr><th>Day</th><th>Times customers wrote</th><th>Usual reply time</th><th>9 in 10 within</th><th>Slowest</th><th>Over {{ slow_label }}</th><th>Not answered</th></tr></thead>
     <tbody>
     {% for d in block.daily|reverse %}
       <tr><td>{{ d.day.strftime('%a %d %b') }}</td><td>{{ d.turns }}</td>
@@ -51,7 +51,7 @@
 </div>
 {% endfor %}
 
-{% for key, title in [('slowest_ai', 'Slowest assistant replies'), ('slowest_staff', 'Slowest staff waits')] %}
+{% for key, title in [('slowest_ai', 'Slowest Samma AI replies'), ('slowest_staff', 'Longest waits for your team')] %}
 <div class="card" id="{{ key|replace('_', '-') }}">
   <h2>{{ title }}</h2>
   {% if not data[key] %}<p class="muted">Nothing to show for this period.</p>{% else %}
