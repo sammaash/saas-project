@@ -292,7 +292,7 @@ class BroadcastStopTests(tpt.PlanFixtureMixin, tbc.BroadcastDatabaseTests):
         self.set_used(10)
         ok = self.client.get(f"/t/{T2}/settings").get_data(as_text=True)
         self.assertIn('data-usage-broadcast data-state="ok"', ok)
-        self.assertNotIn("Broadcasts are paused", ok)
+        self.assertNotIn("Promotions are paused", ok)
 
     def test_the_starter_price_shows_as_1200_on_the_usage_card(self):
         self.set_plan("starter", T2)
