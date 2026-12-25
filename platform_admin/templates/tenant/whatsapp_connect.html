@@ -2,7 +2,7 @@
 {% block title %}WhatsApp{% endblock %}
 {% block content %}
 <h1>WhatsApp</h1>
-<p class="muted">You keep your number and your WhatsApp Business app. Samma never sees your Facebook password.</p>
+<p class="muted">{% if coexistence_on %}You keep your number and your WhatsApp Business app. {% endif %}Samma never sees your Facebook password.</p>
 
 {% if connection.disconnected %}{% set first = imports[connection.disconnected[0].id|string] %}
 <div class="card plan-notice limit" role="alert" id="whatsapp-disconnected" data-whatsapp-disconnected="{{ first.disconnect_reason or first.disconnect_event }}">
