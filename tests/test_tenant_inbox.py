@@ -261,8 +261,8 @@ class PrototypeSafetyTests(_InboxTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn('name="mode" value="paused"', body)
         self.assertIn('name="mode" value="human"', body)
-        self.assertIn("Take over as human</button>", body)
-        self.assertIn("needs attention</span></button>", body)
+        self.assertIn("Take over</button>", body)
+        self.assertIn("Needs you</span></button>", body)
 
     def test_resume_ai_appears_only_when_not_ai_active(self):
         active = self._open_conversation(mode="ai_active")

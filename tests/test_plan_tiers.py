@@ -248,7 +248,7 @@ GATED_ROUTES = {
                         ("GET", f"/bot-quality/evaluations/{U}")],
     plans.BOT_QUALITY_COMPARE: [("GET", "/bot-quality/compare")],
 }
-OPEN_PAGES = ["/insights/response-times", "/inbox", "/enquiries", "/catalogue", "/handovers", "/settings", "/whatsapp",
+OPEN_PAGES = ["/insights/response-times", "/inbox", "/enquiries", "/catalogue", "/settings", "/whatsapp",
               "/automations", "/bookings", "/bookings/list", "/bookings/services",
               "/bookings/team", "/bookings/settings", "/insights/feedback"]
 OPEN_POSTS = ["/automations/booking_confirmation/settings",

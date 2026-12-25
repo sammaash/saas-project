@@ -32,17 +32,6 @@ def as_superuser():
         conn.close()
 
 
-class HandoverGroupTests(unittest.TestCase):
-    def test_statuses_fold_into_owner_groups(self):
-        self.assertEqual(
-            tenant_overview.handover_groups(
-                {"pending": 1, "notified": 4, "in_progress": 2, "resolved": 9, "failed": 3}),
-            {"waiting": 5, "in_progress": 2, "resolved": 9, "failed": 3},
-        )
-        self.assertEqual(tenant_overview.handover_groups({}),
-                         {"waiting": 0, "in_progress": 0, "resolved": 0, "failed": 0})
-
-
 class SnapshotDatabaseTests(SaasDatabaseTestCase):
     def setUp(self):
         self.settings = Settings(secret_key="k" * 40, cookie_secure=False,
@@ -116,15 +105,22 @@ class SnapshotDatabaseTests(SaasDatabaseTestCase):
         self.assertEqual(kes(after_two)["total"] - kes(before_two)["total"], 5600)
         self.assertEqual(after_one, before_one)  # another business's figures never move
 
-    def test_automation_states_default_to_off(self):
+    def test_recent_alert_failures_counts_only_this_weeks_open_failures(self):
+        before = tenant_overview.recent_alert_failures(self.settings, TENANT_TWO_ID)
+        keys = [f"ui3-{uuid.uuid4()}" for _ in range(4)]
+        rows = (("failed", "0 days", "254700000031"), ("failed", "9 days", "254700000031"),
+                ("resolved", "0 days", "254700000031"), ("failed", "0 days", "simulator-1"))
         with as_superuser() as cursor:
-            cursor.execute("select count(*) from public.messaging_automations "
-                           "where tenant_id = %s and enabled", (TENANT_TWO_ID,))
-            enabled = cursor.fetchone()[0]
-        if enabled:
-            self.skipTest("tenant two has an automation switched on in this database")
-        self.assertEqual(tenant_overview.automation_states(self.settings, TENANT_TWO_ID),
-                         {"quotation_followup": False, "restock": False})
+            for key, (status, age, wa_id) in zip(keys, rows):
+                cursor.execute(
+                    "insert into public.handover_requests (tenant_id, wa_id, requested_product, product_key, reason, status, dedupe_key, created_at, notification_error, resolved_at) "
+                    "values (%s, %s, 'Cake', %s, 'custom_order', %s, %s, now() - %s::interval, 'x', case when %s = 'resolved' then now() end)",
+                    (TENANT_TWO_ID, wa_id, key, status, key, age, status))
+        try:
+            self.assertEqual(tenant_overview.recent_alert_failures(self.settings, TENANT_TWO_ID), before + 1)
+        finally:
+            with as_superuser() as cursor:
+                cursor.execute("delete from public.handover_requests where dedupe_key = any(%s)", (keys,))
 
 
 if __name__ == "__main__":

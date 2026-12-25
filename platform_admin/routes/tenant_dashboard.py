@@ -285,7 +285,6 @@ def home():
 def tenant_home(tenant_id):
     settings = context().settings
     profile = tenants_service.get_profile(settings, g.tenant_id)
-    summary = handover_service.status_summary(settings, g.tenant_id, hide_simulator=True)
     # The figures are a convenience: if one lookup fails the page still opens,
     # with that section saying it is unavailable rather than showing wrong zeros.
     try:
@@ -294,10 +293,10 @@ def tenant_home(tenant_id):
         logging.getLogger("platform_admin.tenant_dashboard").warning("overview figures failed")
         stats = None
     try:
-        automations = tenant_overview.automation_states(settings, g.tenant_id)
-    except Exception:  # noqa: BLE001
-        logging.getLogger("platform_admin.tenant_dashboard").warning("overview automations failed")
-        automations = None
+        alerts_failed = tenant_overview.recent_alert_failures(settings, g.tenant_id)
+    except Exception:  # noqa: BLE001 - a warning must never break the page
+        logging.getLogger("platform_admin.tenant_dashboard").warning("staff alert failures unreadable")
+        alerts_failed = 0
     today_bookings = _try_bookings(bookings_service.todays_bookings)
     try:
         reply_times = response_times_service.last_seven_days(settings, g.tenant_id)
@@ -306,11 +305,9 @@ def tenant_home(tenant_id):
         reply_times = None
     usage_data = _usage_summary() if g.get("tenant_role") == "owner" else None
     return render_template(
-        "tenant/overview.html", whatsapp_disconnects=_whatsapp_disconnects(), reply_times=reply_times, profile=profile, stats=stats, automations=automations,
+        "tenant/overview.html", whatsapp_disconnects=_whatsapp_disconnects(), reply_times=reply_times, profile=profile, stats=stats, alerts_failed=alerts_failed,
         usage_warnings=_usage_warnings(usage_data), usage=usage_data,
         today_bookings=today_bookings, when=_when_formatter(_tenant_zone(settings)),
-        handovers=tenant_overview.handover_groups(summary),
-        handover_labels=tenant_overview.HANDOVER_LABELS,
     )
 
 
@@ -808,15 +805,8 @@ def quotation_resend(tenant_id, quotation_id):
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/handovers")
 @member_required
 def handovers(tenant_id):
-    settings = context().settings
-    rows = handover_service.tenant_requests(settings, g.tenant_id, hide_simulator=True)
-    summary = handover_service.status_summary(settings, g.tenant_id, hide_simulator=True)
-    return render_template(
-        "tenant/handovers.html", rows=rows, summary=tenant_overview.handover_groups(summary),
-        labels=tenant_overview.HANDOVER_LABELS, status_label=tenant_overview.handover_label,
-        reason_label=handover_service.reason_label,
-        fmt_time=_time_formatter(_tenant_zone(settings)),
-    )
+    """Requests for a person are handled in the chat itself; old links open Chats > Needs you."""
+    return redirect(url_for("tenant_dashboard.inbox", tenant_id=g.tenant_id, view="needs_you"))
 
 
 def _usage_summary() -> dict | None:
@@ -1216,6 +1206,7 @@ def _inbox_context(settings, selected_id: str | None, *, fragment: bool = False,
     indicator = None
     attention_source = None
     handover_alert_failed = None
+    handover_request = None
     upcoming_booking = None
     before = (request.args.get("before") or "").strip() or None
     if selected_id is not None:
@@ -1236,11 +1227,12 @@ def _inbox_context(settings, selected_id: str | None, *, fragment: bool = False,
         if customer is not None:
             upcoming_booking = _try_bookings(
                 bookings_service.next_booking_for_customer, str(customer["id"]))
-        # The staff alert for this customer's request did not reach the team (T1071).
-        handover_alert_failed = _safe(
-            "undelivered staff alert",
-            lambda: handover_store.undelivered_alert_for_conversation(
+        # What the customer is waiting for, and whether the staff alert reached the team (T1071).
+        handover_request = _safe(
+            "open handover request",
+            lambda: handover_store.open_request_for_conversation(
                 g.tenant_id, str(selected_id), settings.app_database_url), None)
+        handover_alert_failed = (handover_request or {}).get("alert_error")
         if indicator == "orange":
             # Why the alert is up (T1048: "plan_limit" = the AI paused at 150% of the plan).
             attention_source = _safe(
@@ -1347,6 +1339,7 @@ def _inbox_context(settings, selected_id: str | None, *, fragment: bool = False,
         indicator=indicator,
         attention_source=attention_source,
         handover_alert_failed=handover_alert_failed,
+        handover_summary=owner_text.handover_summary(handover_request),
         indicator_labels=conversation_control.INDICATOR_LABELS,
         search=search,
         status=status,
@@ -1654,7 +1647,7 @@ def inbox_reply(tenant_id, conversation_id):
     elif outcome.kind == "failed":
         flash("Reply failed to send.", "error")
     else:
-        flash("Reply outcome unknown - pending reconciliation.", "error")
+        flash("WhatsApp has not confirmed this reply yet. Check the chat before sending it again.", "error")
     return redirect(
         url_for("tenant_dashboard.inbox_conversation", tenant_id=g.tenant_id, conversation_id=conversation_id)
     )
@@ -2095,7 +2088,7 @@ def inbox_template_send(tenant_id, conversation_id):
     elif outcome.kind == "failed":
         flash("Template message failed to send.", "error")
     else:
-        flash("Template message outcome unknown - pending reconciliation.", "error")
+        flash("WhatsApp has not confirmed this message yet. Check the chat before sending it again.", "error")
     return redirect(url_for("tenant_dashboard.inbox_conversation", tenant_id=g.tenant_id,
                             conversation_id=conversation_id))
 

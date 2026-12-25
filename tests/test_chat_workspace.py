@@ -187,7 +187,7 @@ class ShellTests(_Workspace):
         labels = re.findall(r"<span>([^<]+)</span></a>", panel)
         # Exactly the requested order; Chats is on the rail/tab bar and not repeated here.
         labels = [label for label in labels if label != "Switch business"]
-        self.assertEqual(labels, ["Catalogue", "Quotations", "Handovers", "Customers",
+        self.assertEqual(labels, ["Catalogue", "Quotations", "Customers",
                                   "Run a promotion", "Insights", "WhatsApp connection", "Settings"])
         with self._member("staff"):
             staff = self.client.get(f"/t/{TENANT_A}/inbox").get_data(as_text=True)
@@ -206,7 +206,7 @@ class ShellTests(_Workspace):
         self.assertNotIn("Bookings", body)
 
     def test_bookings_on_adds_bookings_to_the_rail_and_the_phone_tabs(self):
-        for model, third in (("appointments", "Catalogue"), ("services", "Bookings")):
+        for model, third in (("appointments", "Bookings"), ("services", "Bookings")):
             state = {"visible": True, "model": model}
             with patch(f"{ROUTES}._bookings_state", return_value=state):
                 body = self._inbox("owner").get_data(as_text=True)
@@ -244,16 +244,16 @@ class ListTests(_Workspace):
         self.assertIn("Is it ready?", body)
         self.assertNotIn("254700000011", body)  # the list never shows a full number
         self.assertIn("2547****011", body)
-        self.assertIn("AI replying", body)
+        self.assertIn("Samma AI replying", body)
         self.assertIn("You&#39;re handling", body.replace("You’re", "You&#39;re").replace("You&rsquo;re", "You&#39;re"))
-        self.assertIn("Needs attention", body)
+        self.assertIn("</span>Needs you</span>", body)
         self.assertRegex(body, r'unread-badge">3<span class="sr-only"> unread messages')
         self.assertIn('role="search"', body)
         self.assertIn('aria-label="Filter chats"', body)
 
     def test_filter_chips_replace_the_dropdowns(self):
         body = self._inbox().get_data(as_text=True)
-        for label in ("All", "Unread", "Needs you", "AI handling", "Closed"):
+        for label in ("All", "Unread", "Needs you", "Samma AI", "Closed"):
             self.assertRegex(body, rf'class="chip[^"]*"[^>]*>{label}')
         self.assertNotIn("<select", body)
         for query in ("?view=unread", "?view=needs_you", "?view=ai", "?status=closed", "?status=archived", "?view=attention"):
@@ -411,7 +411,7 @@ class ConversationTests(_Workspace):
         body = self._open(mode="ai_active")
         self.assertIn("Samma AI is replying", body)
         self.assertIn('name="mode" value="human"', body)
-        self.assertIn("Take over as human", body)
+        self.assertIn("Take over</button>", body)
         self.assertNotIn('name="mode" value="ai_active"', body)
 
     def test_header_status_and_resume_confirmation_for_a_person_handling(self):
@@ -419,13 +419,19 @@ class ConversationTests(_Workspace):
         self.assertIn("handling this", body)
         self.assertIn('name="mode" value="ai_active"', body)
         self.assertIn('name="confirm" value="yes"', body)
-        self.assertIn("Yes, resume AI", body)
+        self.assertIn("Resume Samma AI</button>", body)
 
     def test_needs_attention_flag_and_banner(self):
         body = self._open(mode="paused", needs_attention=True)
         self.assertIn("Customer asked for a person", body)
         self.assertIn('name="value" value="0"', body)  # the flag is already on: the button clears it
-        self.assertIn("Unmark needs attention", body)
+        self.assertIn("Remove from Needs you", body)
+
+    def test_banner_says_why_the_customer_was_passed_on(self):
+        with patch(f"{ROUTES}.handover_store.open_request_for_conversation",
+                   return_value={"reason": "custom_order", "requested_product": "<b>Wedding cake</b>"}):
+            body = self._open(mode="paused", needs_attention=True)
+        self.assertIn("Samma AI has stopped replying. Reason: custom order. About: &lt;b&gt;Wedding cake&lt;/b&gt;.", body)
 
     def test_outgoing_bubbles_show_sender_tags_and_delivery_state_and_failure_reason(self):
         messages = [

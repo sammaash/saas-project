@@ -8,7 +8,6 @@ from pathlib import Path
 
 from platform_admin.services import owner_text as ot
 from platform_admin.services import response_times as rt
-from platform_admin.services import tenant_overview
 
 NOW = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
 TEMPLATES = Path(__file__).resolve().parents[1] / "platform_admin" / "templates" / "tenant"
@@ -88,11 +87,11 @@ class LabelTests(unittest.TestCase):
         self.assertEqual([ot.availability_label(v) for v in ("IN_STOCK", "MADE_TO_ORDER", "OUT_OF_STOCK", "ON_HOLD", None)],
                          ["In stock", "Made to order", "Out of stock", "On hold", "—"])
 
-    def test_handover(self):
-        label = tenant_overview.handover_label
-        self.assertEqual([label(s) for s in ("pending", "notified", "in_progress", "resolved", "failed")],
-                         ["Waiting for staff", "Waiting for staff", "Being handled", "Resolved", "Staff not reached"])
-        self.assertEqual(label("notified", True), "Staff not reached")
+    def test_handover_summary(self):
+        self.assertEqual(ot.handover_summary({"reason": "custom_order", "requested_product": "Wedding cake"}),
+                         "Reason: custom order. About: Wedding cake.")
+        self.assertEqual(ot.handover_summary({"reason": "customer_request", "requested_product": None}), "")
+        self.assertEqual(ot.handover_summary(None), "")
 
     def test_reply_time_sentences(self):
         def text(ai, staff):

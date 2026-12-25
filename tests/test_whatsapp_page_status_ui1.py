@@ -150,7 +150,7 @@ class WhatsAppPageStatusTests(DashboardTestCase):
             embedded_signup.resume(settings, TENANT_ONE_ID, connect)
             go.assert_called_once()
 
-    def test_plain_words_on_customers_handovers_and_catalogue(self):
+    def test_plain_words_on_customers_and_catalogue(self):
         cid = str(uuid.uuid4())
         self.sql("insert into public.customers (id, tenant_id, wa_id, identity_kind) values (%s, %s, %s, 'phone_only')",
                  cid, TENANT_ONE_ID, "walkin:" + "a1" * 16)
@@ -165,10 +165,6 @@ class WhatsAppPageStatusTests(DashboardTestCase):
             detail = self.page(path=f"/enquiries/{cid}")
         self.assertNotIn("KE.1", detail)
         self.assertNotIn("username ID", detail)
-        page = self.page(path="/handovers")
-        for word in ("Waiting for staff", "Being handled", "Resolved", "Staff not reached"):
-            self.assertIn(f"<td>{word}</td>", page)
-        self.assertNotIn("in_progress", page)
         page = self.page(path="/catalogue")
         self.assertIn("<td>In stock</td>", page)
         self.assertRegex(page, r"<td>KES [0-9,]+</td>")

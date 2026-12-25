@@ -115,7 +115,7 @@
         <h2 class="conv-name">{{ chat.name }}</h2>
         <p class="conv-status state-pill state-{{ indicator }}" id="conv-status" title="{{ indicator_labels[indicator] }}">
           <span class="dot dot-{{ indicator }}" aria-hidden="true"></span>
-          {%- if indicator == 'orange' and attention_source == 'plan_limit' %} AI paused: plan limit reached
+          {%- if indicator == 'orange' and attention_source == 'plan_limit' %} Samma AI paused: plan limit reached
           {%- elif indicator == 'orange' %} Customer asked for a person
           {%- elif mode == 'ai_active' %} Samma AI is replying
           {%- elif mode == 'paused' %} Samma AI is paused
@@ -129,23 +129,22 @@
         {% if mode != 'human' or selected.needs_attention %}
         <form method="post" action="{{ url_for('tenant_dashboard.inbox_set_mode', tenant_id=g.tenant_id, conversation_id=selected.id) }}" class="inline">
           {{ csrf_field() }}<input type="hidden" name="mode" value="human">
-          <button type="submit" class="button small">Take over as human</button>
+          <button type="submit" class="button small">Take over</button>
         </form>
         {% endif %}
         {% if mode != 'ai_active' %}
         <details class="resume-ai">
-          <summary class="resume-ai-button">Resume AI</summary>
+          <summary class="resume-ai-button">Resume Samma AI</summary>
           <form method="post" action="{{ url_for('tenant_dashboard.inbox_set_mode', tenant_id=g.tenant_id, conversation_id=selected.id) }}" class="resume-confirm">
             {{ csrf_field() }}<input type="hidden" name="mode" value="ai_active"><input type="hidden" name="confirm" value="yes">
-            <p>Resume the AI for this customer? It will answer their next message automatically.
-              Replying as staff never does this &mdash; only this button does.</p>
-            <button type="submit" class="button small">Yes, resume AI</button>
+            <p>Samma AI will answer this customer's next message.</p>
+            <button type="submit" class="button small">Resume Samma AI</button>
           </form>
         </details>
         {% endif %}
         <form method="post" action="{{ url_for('tenant_dashboard.inbox_set_attention', tenant_id=g.tenant_id, conversation_id=selected.id) }}" class="inline">
           {{ csrf_field() }}<input type="hidden" name="value" value="{{ '0' if selected.needs_attention else '1' }}">
-          <button type="submit" class="icon-text-btn{{ ' on' if selected.needs_attention }}" aria-pressed="{{ 'true' if selected.needs_attention else 'false' }}" title="{{ 'Unmark' if selected.needs_attention else 'Mark' }} needs attention">{{ icon('flag') }}<span>{{ 'Unmark' if selected.needs_attention else 'Mark' }} needs attention</span></button>
+          <button type="submit" class="icon-text-btn{{ ' on' if selected.needs_attention }}" aria-pressed="{{ 'true' if selected.needs_attention else 'false' }}" title="{{ 'Remove from' if selected.needs_attention else 'Add to' }} Needs you">{{ icon('flag') }}<span>{{ 'Remove from' if selected.needs_attention else 'Add to' }} Needs you</span></button>
         </form>
         {% if read_marks %}
         <form method="post" action="{{ url_for('tenant_dashboard.inbox_mark_unread', tenant_id=g.tenant_id, conversation_id=selected.id) }}" class="inline">
@@ -156,7 +155,7 @@
         {% if mode == 'ai_active' %}
         <form method="post" action="{{ url_for('tenant_dashboard.inbox_set_mode', tenant_id=g.tenant_id, conversation_id=selected.id) }}" class="inline">
           {{ csrf_field() }}<input type="hidden" name="mode" value="paused">
-          <button type="submit" class="icon-text-btn" title="Stop the AI from replying without taking over">{{ icon('clock') }}<span>Pause AI</span></button>
+          <button type="submit" class="icon-text-btn" title="Stop Samma AI replying in this chat">{{ icon('clock') }}<span>Pause Samma AI</span></button>
         </form>
         {% endif %}
         <button type="button" class="icon-btn" data-info-toggle aria-controls="info-panel" aria-expanded="false" aria-label="Customer info" title="Customer info">{{ icon('info') }}</button>
@@ -164,15 +163,14 @@
     </header>
 
     {% if indicator == 'orange' and attention_source == 'plan_limit' %}
-    <p class="state-banner state-orange" data-attention-reason="plan_limit">AI paused: plan limit reached. The AI is not replying this month, so the team needs to answer this customer. Reply below; the AI resumes by itself once the plan is upgraded or extra replies are added.</p>
+    <p class="state-banner state-orange" data-attention-reason="plan_limit">Samma AI is paused because your plan limit is reached. Reply to this customer below. Samma AI resumes when you upgrade or add extra replies.</p>
     {% elif indicator == 'orange' %}
-    <p class="state-banner state-orange">This customer asked to speak to a person. The AI has stopped replying to them.
-      Reply below (you take over), or resume the AI if it should continue.</p>
+    <p class="state-banner state-orange">This customer asked for a person, so Samma AI has stopped replying.{% if handover_summary %} {{ handover_summary }}{% endif %}</p>
     {% elif indicator == 'red' %}
-    <p class="state-banner state-red">A person is handling this conversation. The AI will not reply to this customer until you resume it.</p>
+    <p class="state-banner state-red">Your team is handling this chat. Samma AI will not reply until you resume it.</p>
     {% endif %}
     {% if handover_alert_failed %}
-    <p class="state-banner state-orange" data-handover-alert-failed>Alert not delivered: the team was not told about this request ({{ handover_alert_failed }}). Check the staff contact number, or reply here yourself.</p>
+    <p class="state-banner state-orange" data-handover-alert-failed>Your team was not alerted about this request ({{ handover_alert_failed }}). Check the staff contact number.</p>
     {% endif %}
 {%- elif region == "log" and selected -%}
         {% if older %}
@@ -231,7 +229,7 @@
         <textarea id="composer-input" name="text" rows="1" maxlength="4096" required placeholder="Type a message" enterkeyhint="send" data-autogrow></textarea>
         <button type="submit" class="send-btn" aria-label="Send">{{ icon('send') }}</button>
       </form>
-      <p class="composer-note">Enter sends, Shift+Enter adds a line. Sending a reply takes over this chat; the AI stays off until you resume it.
+      <p class="composer-note">Enter sends, Shift+Enter adds a line. Replying takes over this chat. Samma AI stays off until you resume it.
         <a href="{{ url_for('tenant_dashboard.inbox_template', tenant_id=g.tenant_id, conversation_id=selected.id) }}">Send an approved template</a></p>
       {% endif %}
     </div>

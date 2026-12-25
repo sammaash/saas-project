@@ -1303,9 +1303,9 @@ class DatabaseToolTests(BookingsDbCase):
 
 
 class HandoverDashboardTests(dashboard.DashboardCase):
-    """The tenant dashboard shows "Booking request" for the new reason and every other reason as stored."""
+    """Handover requests are handled in the chat itself."""
 
-    def test_the_handover_list_shows_the_booking_request_label(self):
+    def test_the_handover_list_opens_the_chats_that_need_you(self):
         dedupes = [f"msg-{uuid.uuid4()}" for _ in range(2)]
         for dedupe, product, reason in ((dedupes[0], "Haircut Monday 11:00", "booking_request"),
                                         (dedupes[1], "Wedding cake", "custom_order")):
@@ -1313,10 +1313,10 @@ class HandoverDashboardTests(dashboard.DashboardCase):
                                     dedupe_key=dedupe, reason=reason, database_url=url())
         self.addCleanup(lambda: self.rows_exec("delete from public.handover_requests where dedupe_key = any(%s)",
                                                (dedupes,)))
-        page = self.client.get(f"/t/{self.TENANT}/handovers").get_data(as_text=True)
-        self.assertIn("Booking request", page)
-        self.assertNotIn(">booking_request<", page)
-        self.assertIn(">custom_order<", page)                      # other reasons are shown as before
+        # The business handles requests in Chats (UI-3); old links to the list open Chats > Needs you.
+        response = self.client.get(f"/t/{self.TENANT}/handovers")
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response.location.endswith(f"/t/{self.TENANT}/inbox?view=needs_you"))
 
     def rows_exec(self, sql, params=()):
         from tests.test_bookings_db import superuser

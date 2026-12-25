@@ -185,6 +185,29 @@ def get_request(
         return _row(cursor, cursor.fetchone())
 
 
+def open_request_for_conversation(tenant_id: str, conversation_id: str,
+                                  database_url: str | None = None) -> dict[str, Any] | None:
+    """What the customer of this chat is waiting for, or None: ``{"reason", "requested_product"}`` of
+    the newest request that is not resolved, plus ``alert_error``: why the staff alert of an open
+    ``failed`` request was not delivered (None when the team was alerted). One query for both."""
+    with tenant_transaction(tenant_id, database_url) as cursor:
+        cursor.execute(
+            "select h.reason, h.requested_product, case when h.status = 'failed' then "
+            "coalesce(h.notification_error, 'The staff alert could not be sent.') end "
+            "from public.handover_requests h "
+            "where h.tenant_id = app.current_tenant_id() and h.status <> 'resolved' "
+            "and (h.conversation_id = %s or (h.conversation_id is null and h.wa_id in ("
+            "select cu.wa_id from public.conversations c join public.customers cu "
+            "on cu.id = c.customer_id and cu.tenant_id = c.tenant_id "
+            "where c.id = %s and c.tenant_id = app.current_tenant_id()))) "
+            "order by h.created_at desc limit 50", (conversation_id, conversation_id))
+        rows = cursor.fetchall()
+    if not rows:
+        return None
+    return {"reason": rows[0][0], "requested_product": rows[0][1],
+            "alert_error": next((row[2] for row in rows if row[2]), None)}
+
+
 def list_requests(
     tenant_id: str,
     *,
@@ -430,30 +453,3 @@ def ai_resumed_since(
         return bool(cursor.fetchone()[0])
 
 
-def undelivered_alert_for_conversation(
-    tenant_id: str, conversation_id: str, database_url: str | None = None
-) -> str | None:
-    """The reason the staff alert for this conversation was not delivered, or None.
-
-    True for an open request that is ``failed`` (the alert could not be sent, or Meta reported it as
-    not delivered), matched like ``resolve_for_conversation``. The inbox shows "alert not delivered"
-    from it. A resolved request, or one whose alert went out, gives None.
-    """
-    with tenant_transaction(tenant_id, database_url) as cursor:
-        cursor.execute(
-            """
-            select coalesce(h.notification_error, 'The staff alert could not be sent.')
-            from public.handover_requests h
-            where h.tenant_id = app.current_tenant_id() and h.status = 'failed'
-              and (h.conversation_id = %s
-                   or (h.conversation_id is null and h.wa_id in (
-                        select cu.wa_id from public.conversations c
-                        join public.customers cu
-                          on cu.id = c.customer_id and cu.tenant_id = c.tenant_id
-                        where c.id = %s and c.tenant_id = app.current_tenant_id())))
-            order by h.created_at desc limit 1
-            """,
-            (conversation_id, conversation_id),
-        )
-        row = cursor.fetchone()
-        return str(row[0]) if row else None

@@ -111,11 +111,10 @@ class HiddenForBusinessUsersTests(_Portal):
         self.assertNotIn(f"/t/{TENANT_A}/promotions", page)
 
     def test_insights_whatsapp_connection_and_settings_are_still_there_unchanged(self):
-        with patch(DASH + "handover_service.status_summary", return_value={"pending": 0}), \
+        with patch("platform_admin.services.tenant_overview.recent_alert_failures", return_value=0), \
                 patch("platform_admin.services.tenant_overview.snapshot", return_value={
                     "conversations": 1, "attention": 0, "human": 0, "active_week": 1,
-                    "quotations_week": 0, "quotation_totals": []}), \
-                patch("platform_admin.services.tenant_overview.automation_states", return_value=None):
+                    "quotations_week": 0, "quotation_totals": []}):
             insights = self.get(f"/t/{TENANT_A}/")
         self.assertEqual(insights.status_code, 200)
         self.assertIn("Parts Co", insights.get_data(as_text=True))
