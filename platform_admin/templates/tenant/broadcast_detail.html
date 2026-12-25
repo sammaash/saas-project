@@ -61,7 +61,7 @@
   <h2>Send a test to yourself</h2>
   <p class="muted">Sends the template once to your own WhatsApp number (customer names show as "Test").
   {{ broadcast.test_send_count }} of {{ max_tests }} test sends used.</p>
-  {% if not send_enabled %}<p class="muted">Sending is disabled in this environment.</p>{% endif %}
+  {% if not send_enabled %}<p class="muted">{{ sending_paused() }}</p>{% endif %}
   <form method="post" action="{{ url_for('tenant_dashboard.broadcasts_test', tenant_id=g.tenant_id, broadcast_id=broadcast.id) }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <label>Your WhatsApp number <input name="phone" placeholder="+2547..." required autocomplete="tel"></label>

@@ -21,7 +21,7 @@ from saas import plans
 from saas.tenant_context import tenant_transaction
 
 from ..config import Settings
-from . import automations, customers, outbound_dispatch, quotation_followups, starter_templates
+from . import automations, customers, outbound_dispatch, owner_text, quotation_followups, starter_templates
 from . import message_templates as templates
 from . import whatsapp as whatsapp_service
 from .validation import ServiceError
@@ -197,7 +197,7 @@ def follow_up_now(settings: Settings, tenant_id: str, user_id: str, quotation_id
     through ``outbound_dispatch`` exactly like a staff reply. Returns ``{"outcome", "via"}``.
     """
     if not settings.whatsapp_send_enabled:
-        raise ServiceError("Sending is disabled in this environment.", 503)
+        raise ServiceError(owner_text.SENDING_PAUSED, 503)
     send_text = send_text or whatsapp_service.send_text
     send_template = send_template or whatsapp_service.send_template
     dispatch = dispatch or outbound_dispatch.dispatch_reply

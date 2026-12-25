@@ -45,7 +45,7 @@ from saas.tenant_context import tenant_transaction
 
 from ..config import Settings
 from . import message_templates as templates
-from . import product_images
+from . import owner_text, product_images
 from .validation import ServiceError
 
 logger = logging.getLogger(__name__)
@@ -433,7 +433,7 @@ def test_send(settings: Settings, tenant_id: str, user_id: str, broadcast_id: st
         raise ServiceError("Enter your WhatsApp number in international format: a plus sign, "
                            "the country code, then the number.", 400)
     if not settings.whatsapp_send_enabled:
-        raise ServiceError("Sending is disabled in this environment.", 503)
+        raise ServiceError(owner_text.SENDING_PAUSED, 503)
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
         broadcast = _get(cursor, broadcast_id, lock=True)
         if broadcast["status"] != "draft":

@@ -90,6 +90,7 @@ from ..services import (
     whatsapp as whatsapp_service,
     whatsapp_catalogue as wa_catalogue_service,
 )
+from ..services import owner_text
 from ..services.validation import ServiceError
 
 tenant_dashboard_bp = Blueprint("tenant_dashboard", __name__)
@@ -129,7 +130,7 @@ def invalidate_shell_profile(tenant_id: str | None = None) -> None:
 
 
 def _shell_profile(settings, tenant_id: str) -> dict:
-    """Cached ``{"name", "timezone"}`` for ``tenant_id``. Raises whatever ``get_profile`` raises
+    """Cached ``{"name", "timezone", "currency"}`` for ``tenant_id``. Raises whatever ``get_profile`` raises
     (callers decide the fallback); a failure is not cached."""
     key = str(tenant_id)
     now = time.monotonic()
@@ -143,6 +144,7 @@ def _shell_profile(settings, tenant_id: str) -> dict:
     value = {
         "name": str(tenant.get("name") or "").strip() or "Your business",
         "timezone": config.get("timezone"),
+        "currency": config.get("currency"),
     }
     with _SHELL_LOCK:
         if len(_NAME_CACHE) >= _NAME_CACHE_MAX:
@@ -336,6 +338,7 @@ def catalogue(tenant_id):
     return render_template(
         "tenant/catalogue.html", products=products[:LIST_PAGE_SIZE], page=page,
         has_next=has_next, endpoint="tenant_dashboard.catalogue",
+        currency=_shell_profile(context().settings, g.tenant_id).get("currency"),
         stockout=stockout_service.overview(context().settings, g.tenant_id))
 
 
@@ -735,7 +738,7 @@ def _can_resend(quotation: dict, delivery: dict) -> bool:
 def quotation_resend(tenant_id, quotation_id):
     settings = context().settings
     if not settings.whatsapp_send_enabled:
-        raise ServiceError("Sending is disabled in this environment.", 503)
+        raise ServiceError(owner_text.SENDING_PAUSED, 503)
     try:
         resend_key = str(uuid.UUID(request.form.get("resend_key") or ""))
     except ValueError:
@@ -798,7 +801,8 @@ def handovers(tenant_id):
     rows = handover_service.tenant_requests(settings, g.tenant_id, hide_simulator=True)
     summary = handover_service.status_summary(settings, g.tenant_id, hide_simulator=True)
     return render_template(
-        "tenant/handovers.html", rows=rows, summary=summary,
+        "tenant/handovers.html", rows=rows, summary=tenant_overview.handover_groups(summary),
+        labels=tenant_overview.HANDOVER_LABELS, status_label=tenant_overview.handover_label,
         reason_label=handover_service.reason_label,
         fmt_time=_time_formatter(_tenant_zone(settings)),
     )
@@ -1586,7 +1590,7 @@ def inbox_reply(tenant_id, conversation_id):
     # Sending is rejected BEFORE any write: no mode change, no audit event and no
     # message row are recorded while WhatsApp sending is disabled.
     if not settings.whatsapp_send_enabled:
-        raise ServiceError("Sending is disabled in this environment.", 503)
+        raise ServiceError(owner_text.SENDING_PAUSED, 503)
     text = request.form.get("text") or ""
     conversation = customers_service.get_conversation(
         settings, g.tenant_id, str(conversation_id)
@@ -1670,6 +1674,13 @@ def _coexistence_context(channels) -> dict:
             "open_app_days": coexistence_service.OPEN_APP_EVERY_DAYS}
 
 
+# Available to every template (the admin console renders some business templates too).
+tenant_dashboard_bp.add_app_template_global(owner_text.contact_label)
+tenant_dashboard_bp.add_app_template_global(owner_text.money_label)
+tenant_dashboard_bp.add_app_template_global(owner_text.availability_label)
+tenant_dashboard_bp.add_app_template_global(lambda: owner_text.SENDING_PAUSED, "sending_paused")
+
+
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/whatsapp")
 @owner_required
 def whatsapp_connect(tenant_id):
@@ -1680,15 +1691,21 @@ def whatsapp_connect(tenant_id):
     latest = state["latest"]
     starter_notice = (starter_service.signup_notice(settings, g.tenant_id, latest["id"])
                       if latest and latest["status"] == "ready" else None)
+    coexistence = _coexistence_context(state["channels"])
+    channels, imports = state["channels"], coexistence["imports"]
     return render_template(
         "tenant/whatsapp_connect.html", starter_notice=starter_notice,
+        connection=owner_text.connection_state(channels, imports),
+        attempt=owner_text.attempt_to_show(latest, channels, imports),
+        channel_text={str(c["id"]): owner_text.CHANNEL_TEXT[owner_text.channel_state(c, imports)]
+                      for c in channels},
+        fmt_time=_time_formatter(_tenant_zone(settings)),
         enabled=enabled and state["schema"],
         reason=reason if state["schema"] else "WhatsApp signup is not enabled on this server yet.",
-        latest=state["latest"],
-        channels=state["channels"],
+        channels=channels,
         labels=embedded_signup.STATUS_LABELS,
         resumable=embedded_signup.RESUMABLE,
-        **_coexistence_context(state["channels"]),
+        **coexistence,
     )
 
 
@@ -2030,7 +2047,7 @@ def inbox_template_send(tenant_id, conversation_id):
     settings = context().settings
     # As for a staff reply: refuse BEFORE any write while sending is disabled.
     if not settings.whatsapp_send_enabled:
-        raise ServiceError("Sending is disabled in this environment.", 503)
+        raise ServiceError(owner_text.SENDING_PAUSED, 503)
     try:
         template_id = str(uuid.UUID(request.form.get("template_id") or ""))
     except ValueError:

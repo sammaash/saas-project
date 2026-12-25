@@ -2,35 +2,38 @@
 {% block title %}WhatsApp{% endblock %}
 {% block content %}
 <h1>WhatsApp</h1>
-<p class="muted">Connect your own WhatsApp Business Account through Meta. Samma never sees your
-Facebook password, and your access token is stored encrypted on the server, never in this page.</p>
+<p class="muted">You keep your number and your WhatsApp Business app. Samma never sees your Facebook password.</p>
 
-{% set status = latest.status if latest else 'not_connected' %}
+{% for c in connection.disconnected %}{% set i = imports[c.id|string] %}
+<div class="card plan-notice limit" role="alert" id="whatsapp-disconnected{{ '' if loop.first else '-' ~ loop.index }}" data-whatsapp-disconnected="{{ i.disconnect_reason or i.disconnect_event }}">
+  <p><strong>WhatsApp is disconnected: Samma has stopped sending messages on {{ c.display_phone_number or 'this number' }}.</strong></p>
+  <p>{{ i.disconnect_text }}{% if i.disconnect_initiated_by %} (started by {{ 'you' if i.disconnect_initiated_by == 'USER' else 'WhatsApp' }}){% endif %}</p>
+  <p class="muted">To fix it: open the WhatsApp Business app on your phone, then connect the number again with the button below. Sending resumes as soon as Meta confirms the link is back.</p>
+</div>
+{% endfor %}
 <div class="card">
   <h2>Connection status</h2>
-  <p><span class="badge {{ status }}">{{ labels.get(status, status) }}</span></p>
-  {% if latest %}
-  <table>
+  <p><span class="badge {{ {'active': 'active', 'pending': 'pending', 'disconnected': 'error'}.get(connection.state, '') }}" data-connection-state="{{ connection.state }}">{{ connection.label }}</span></p>
+  {% if attempt %}
+  <table data-signup-attempt="{{ attempt.status }}">
     <tbody>
-      <tr><th>Started</th><td>{{ latest.created_at.strftime('%Y-%m-%d %H:%M') }} UTC</td></tr>
-      {% if latest.display_phone_number %}<tr><th>Phone number</th><td>{{ latest.display_phone_number }}</td></tr>{% endif %}
-      {% if latest.coexistence %}<tr><th>Number type</th><td>WhatsApp Business app number (shared with the app)</td></tr>{% endif %}
-      {% if latest.last_error_message %}<tr><th>What to do</th><td>{{ latest.last_error_message }}</td></tr>{% endif %}
-      {% if latest.status == 'cancelled' and latest.current_step %}<tr><th>Stopped at</th><td>{{ latest.current_step }}</td></tr>{% endif %}
+      <tr><th>Last attempt</th><td>{{ labels.get(attempt.status, attempt.status) }}, {{ fmt_time(attempt.created_at) }}</td></tr>
+      {% if attempt.last_error_message %}<tr><th>What to do</th><td>{{ attempt.last_error_message }}</td></tr>{% endif %}
+      {% if attempt.status == 'cancelled' and attempt.current_step %}<tr><th>Stopped at</th><td>{{ attempt.current_step }}</td></tr>{% endif %}
     </tbody>
   </table>
+  {% endif %}
   {% if starter_notice and starter_notice.submitted %}
   <p class="flash ok" data-starter-notice="submitted">We've submitted {{ starter_notice.submitted }} standard message template{{ 's' if starter_notice.submitted != 1 }} to Meta for you. They're only used if you switch on follow-ups or restock alerts.</p>
   {% endif %}
   {% if starter_notice and starter_notice.failed %}
   <p class="flash error" data-starter-notice="failed">Your WhatsApp is connected, but we couldn't submit the standard message templates to Meta. {% if starter_notice.failed[0].message %}{{ starter_notice.failed[0].message }} {% endif %}Contact Samma and we will set them up for you.</p>
   {% endif %}
-  {% if latest.status in resumable and latest.channel_id %}
-  <form method="post" action="{{ url_for('tenant_dashboard.whatsapp_connect_resume', tenant_id=g.tenant_id, session_id=latest.id) }}">
+  {% if attempt and attempt.status in resumable and attempt.channel_id %}
+  <form method="post" action="{{ url_for('tenant_dashboard.whatsapp_connect_resume', tenant_id=g.tenant_id, session_id=attempt.id) }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <button type="submit">Resume setup</button>
   </form>
-  {% endif %}
   {% endif %}
 </div>
 
@@ -75,18 +78,11 @@ Facebook password, and your access token is stored encrypted on the server, neve
   <script src="{{ url_for('static', filename='embedded_signup.js') }}"></script>
   {% else %}
   <p>{{ reason }}</p>
-  <p class="muted">Ask your platform administrator to finish the server setup, or to connect your number manually.</p>
+  <p class="muted">Contact Samma to finish the setup.</p>
   {% endif %}
 </div>
 
 {% if coexistence_on %}{% set coex_imports = imports.values() | list %}{% if coex_imports %}
-{% for i in coex_imports if i.disconnect_text %}
-<div class="card plan-notice limit" role="alert" id="whatsapp-disconnected" data-whatsapp-disconnected="{{ i.disconnect_reason or i.disconnect_event }}">
-  <p><strong>WhatsApp is disconnected: Samma has stopped sending messages on this number.</strong></p>
-  <p>{{ i.disconnect_text }}{% if i.disconnect_initiated_by %} (started by {{ 'you' if i.disconnect_initiated_by == 'USER' else 'WhatsApp' }}){% endif %}</p>
-  <p class="muted">To fix it: open the WhatsApp Business app on your phone, then connect the number again with the button above. Sending resumes as soon as Meta confirms the link is back.</p>
-</div>
-{% endfor %}
 <div class="card" id="history-import">
   <h2>Chat history import</h2>
   {% for i in coex_imports %}
@@ -125,14 +121,13 @@ Facebook password, and your access token is stored encrypted on the server, neve
     {% for c in channels %}
       <tr>
         <td>{{ c.display_phone_number or 'Number pending' }}</td>
-        <td><span class="badge {{ c.status }}">{{ c.status }}</span></td>
-        <td>{{ 'You, through Meta' if c.created_via == 'embedded_signup' else 'Platform administrator' }}</td>
+        <td>{{ channel_text[c.id|string] }}</td>
+        <td>{{ 'You, through Meta' if c.created_via == 'embedded_signup' else 'Samma' }}</td>
       </tr>
     {% endfor %}
     </tbody>
   </table>
-  <p class="muted">A newly connected number stays <em>pending</em> until it is activated, so the assistant never
-  starts replying to customers before the setup has been checked.</p>
+  <p class="muted">Samma AI starts replying on a new number only after we have checked the setup.</p>
   {% else %}
   <p class="muted">No WhatsApp number is connected yet.</p>
   {% endif %}

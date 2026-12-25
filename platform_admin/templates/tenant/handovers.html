@@ -7,7 +7,7 @@
     <thead><tr><th>Status</th><th>Count</th></tr></thead>
     <tbody>
       {% for status, count in summary.items() %}
-      <tr><td>{{ status }}</td><td>{{ count }}</td></tr>
+      <tr><td>{{ labels[status] }}</td><td>{{ count }}</td></tr>
       {% endfor %}
     </tbody>
   </table>
@@ -18,10 +18,10 @@
     <tbody>
       {% for row in rows %}
       <tr>
-        <td>{{ row.customer_name or row.wa_id or '—' }}</td>
+        <td>{{ row.customer_name or contact_label(row.wa_id) }}</td>
         <td>{{ row.requested_product or '—' }}</td>
         <td>{{ reason_label(row.reason) }}</td>
-        <td><span class="badge" data-handover-status>{{ 'alert not delivered' if row.alert_undelivered else row.status }}</span>
+        <td><span class="badge" data-handover-status>{{ status_label(row.status, row.alert_undelivered) }}</span>
           {% if row.resolved_by %}<br><span class="muted" data-handover-resolved-by>Resolved: {{ row.resolved_by }}</span>{% endif %}</td>
         <td>
           {% if row.alert_undelivered %}

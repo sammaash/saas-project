@@ -2,7 +2,7 @@
 {% block title %}{{ customer.name or 'Customer' }}{% endblock %}
 {% block content %}
 <h1>{{ customer.name or 'Customer' }}</h1>
-<p class="muted">{{ customer.wa_id }}{% if customer.email %} · {{ customer.email }}{% endif %}</p>
+<p class="muted">{{ contact_label(customer.wa_id, customer.phone_normalized) }}{% if customer.email %} · {{ customer.email }}{% endif %}</p>
 {% if identifiers %}
 <div class="card" aria-label="WhatsApp identifiers">
   <h2>WhatsApp identifiers</h2>

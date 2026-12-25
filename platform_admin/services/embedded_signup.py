@@ -92,20 +92,47 @@ def _schema_missing(error: Exception) -> bool:
 
 
 # --------------------------------------------------------------------------- reads
+#: How many recent sign-ups ``overview`` looks through for the latest WhatsApp connect attempt.
+OVERVIEW_SESSIONS = 20
+
+
+def _recorded_purpose(cursor: Any, session_id: Any) -> str | None:
+    """What a sign-up session was started for, from its ``whatsapp_signup.started`` audit entry (the
+    sessions table has no purpose, and both kinds end up with a channel). None: no such entry."""
+    cursor.execute(
+        "select metadata ->> 'purpose' from public.audit_log where tenant_id = app.current_tenant_id() "
+        "and action = 'whatsapp_signup.started' and entity_type = 'whatsapp_signup_session' "
+        "and entity_id = %s order by id limit 1", (str(session_id),))
+    row = cursor.fetchone()
+    if row is None:
+        return None
+    return PURPOSE_CATALOGUE_ACCESS if row[0] == PURPOSE_CATALOGUE_ACCESS else PURPOSE_CONNECT
+
+
 def overview(settings: Settings, tenant_id: str) -> dict[str, Any]:
-    """Latest session + the tenant's channels, for the Connect WhatsApp page."""
+    """Latest connect attempt + the tenant's channels, for the Connect WhatsApp page.
+
+    ``latest`` is never a "Give catalogue access" sign-up. Its ``purpose`` comes from the audit entry
+    written when it started: "connect", or None when there is no such entry (then it is not used to
+    offer the owner anything)."""
     try:
         with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
             cursor.execute(_SELECT + " where tenant_id = app.current_tenant_id() "
-                           "order by created_at desc limit 1")
-            latest = _row(cursor.fetchone())
+                           "order by created_at desc limit %s", (OVERVIEW_SESSIONS,))
+            sessions = [_row(r) for r in cursor.fetchall()]
+            latest = None
+            for session in sessions:
+                session["purpose"] = _recorded_purpose(cursor, session["id"])
+                if session["purpose"] != PURPOSE_CATALOGUE_ACCESS:
+                    latest = session
+                    break
             cursor.execute(
-                "select id, phone_number_id, waba_id, display_phone_number, status, created_via "
+                "select id, phone_number_id, waba_id, display_phone_number, status, created_via, created_at "
                 "from public.tenant_channels where tenant_id = app.current_tenant_id() "
                 "order by created_at"
             )
             channels = [dict(zip(("id", "phone_number_id", "waba_id", "display_phone_number",
-                                  "status", "created_via"), r, strict=True))
+                                  "status", "created_via", "created_at"), r, strict=True))
                         for r in cursor.fetchall()]
     except Exception as error:  # noqa: BLE001
         if _schema_missing(error):
@@ -952,6 +979,9 @@ def resume(settings: Settings, tenant_id: str, session_id: str) -> dict[str, Any
             raise ServiceError("Signup not found.", 404)
         if session["status"] not in RESUMABLE or session["channel_id"] is None:
             raise ServiceError("This signup cannot be resumed. Start a new one.", 409)
+        if _recorded_purpose(cursor, session["id"]) == PURPOSE_CATALOGUE_ACCESS:
+            # Resuming runs the WhatsApp connect steps, which are not this sign-up's steps.
+            raise ServiceError("Press Give catalogue access on the WhatsApp catalogue page to try again.", 409)
         channel_id = str(session["channel_id"])
         row = credential_vault.read_row(cursor, channel_id, "business_token")
     if row is None:

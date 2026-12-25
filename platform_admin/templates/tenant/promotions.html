@@ -58,7 +58,7 @@
     <label hidden data-promo-schedule>Day and time
       <input type="datetime-local" name="scheduled_at">
     </label>
-    {% if not send_enabled %}<p class="muted">Sending is switched off in this environment, so nothing will go out yet.</p>{% endif %}
+    {% if not send_enabled %}<p class="muted">{{ sending_paused() }}</p>{% endif %}
     <p><button type="submit">Send promotion</button></p>
     <p class="muted">WhatsApp reviews every promotion first (usually minutes to a few hours). Samma sends it as soon as it is approved.</p>
   </div>

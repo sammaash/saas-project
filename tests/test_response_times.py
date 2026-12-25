@@ -206,7 +206,7 @@ class FormattingTests(unittest.TestCase):
                      msg("assistant", sec(i * 100 + 6), conv=f"c{i}")]
         rows += [msg("customer", sec(5000), conv="x"), msg("staff", sec(5000 + 720), conv="x")]
         self.assertEqual(rt.card_text(run(rows)),
-                         "Replies: AI median 6 s · 100% under 30 s · staff median 12 min")
+                         "Samma AI usually replies in 6 s. Your team usually replies in 12 min.")
         self.assertEqual(rt.card_text(run([])), "")
 
     def test_period_choices_and_range_limit(self):
@@ -442,7 +442,7 @@ class PageTests(DashboardCase):
             self.assertNotIn("No conversations to measure", body)
             self.assertNotIn("test</", body)               # no message text on the page
             card = self.client.get(f"/t/{T2}/").get_data(as_text=True)
-            self.assertRegex(card, r"Replies: AI median 45 s")
+            self.assertRegex(card, r"Samma AI usually replies in 45 s\.")
         finally:
             pass
 
