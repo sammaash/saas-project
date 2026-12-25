@@ -130,7 +130,7 @@ def invalidate_shell_profile(tenant_id: str | None = None) -> None:
 
 
 def _shell_profile(settings, tenant_id: str) -> dict:
-    """Cached ``{"name", "timezone", "currency"}`` for ``tenant_id``. Raises whatever ``get_profile`` raises
+    """Cached ``{"name", "timezone"}`` for ``tenant_id``. Raises whatever ``get_profile`` raises
     (callers decide the fallback); a failure is not cached."""
     key = str(tenant_id)
     now = time.monotonic()
@@ -144,7 +144,6 @@ def _shell_profile(settings, tenant_id: str) -> dict:
     value = {
         "name": str(tenant.get("name") or "").strip() or "Your business",
         "timezone": config.get("timezone"),
-        "currency": config.get("currency"),
     }
     with _SHELL_LOCK:
         if len(_NAME_CACHE) >= _NAME_CACHE_MAX:
@@ -209,6 +208,17 @@ def _unread_total(tenant_id: str) -> int:
 def _chat_badge() -> dict:
     """``chat_unread()`` is lazy: pages that never draw the badge never run the query."""
     return {"chat_unread": lambda: _unread_total(g.get("tenant_id"))}
+
+
+def _tenant_currency(settings) -> str:
+    """The business's currency code for prices on a page; empty when it cannot be read (the page
+    still opens and shows the amounts alone)."""
+    try:
+        config = tenants_service.get_profile(settings, g.tenant_id).get("settings") or {}
+        return str(config.get("currency") or "")
+    except Exception:  # noqa: BLE001 - a display detail must never break the page
+        logging.getLogger("platform_admin.tenant_dashboard").warning("currency lookup failed")
+        return ""
 
 
 def _tenant_zone(settings) -> ZoneInfo:
@@ -335,7 +345,7 @@ def catalogue(tenant_id):
     return render_template(
         "tenant/catalogue.html", products=products[:LIST_PAGE_SIZE], page=page,
         has_next=has_next, endpoint="tenant_dashboard.catalogue",
-        currency=_shell_profile(context().settings, g.tenant_id).get("currency"),
+        currency=_tenant_currency(context().settings),
         stockout=stockout_service.overview(context().settings, g.tenant_id))
 
 

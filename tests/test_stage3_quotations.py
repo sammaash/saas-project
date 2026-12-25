@@ -632,7 +632,7 @@ class SendingDisabledTests(Stage3Base):
         self.assertIn("quote-not_sent", html)
         self.assertNotIn("quote-sent", html)
         detail = client.get(f"/t/{TENANT}/quotations/{quotation_id}").get_data(as_text=True)
-        self.assertIn("Sending is disabled in this environment", detail)
+        self.assertIn("Sending was paused", detail)
 
 
 # =========================================================================== Stage 2 controls

@@ -4,13 +4,15 @@
 <h1>WhatsApp</h1>
 <p class="muted">You keep your number and your WhatsApp Business app. Samma never sees your Facebook password.</p>
 
-{% for c in connection.disconnected %}{% set i = imports[c.id|string] %}
-<div class="card plan-notice limit" role="alert" id="whatsapp-disconnected{{ '' if loop.first else '-' ~ loop.index }}" data-whatsapp-disconnected="{{ i.disconnect_reason or i.disconnect_event }}">
-  <p><strong>WhatsApp is disconnected: Samma has stopped sending messages on {{ c.display_phone_number or 'this number' }}.</strong></p>
-  <p>{{ i.disconnect_text }}{% if i.disconnect_initiated_by %} (started by {{ 'you' if i.disconnect_initiated_by == 'USER' else 'WhatsApp' }}){% endif %}</p>
+{% if connection.disconnected %}{% set first = imports[connection.disconnected[0].id|string] %}
+<div class="card plan-notice limit" role="alert" id="whatsapp-disconnected" data-whatsapp-disconnected="{{ first.disconnect_reason or first.disconnect_event }}">
+  <p><strong>WhatsApp is disconnected: Samma has stopped sending messages on {{ (connection.disconnected[0].display_phone_number or 'this number') if connection.disconnected|length == 1 else 'these numbers' }}.</strong></p>
+  {% for c in connection.disconnected %}{% set i = imports[c.id|string] %}
+  <p>{% if connection.disconnected|length > 1 %}{{ c.display_phone_number or 'Number pending' }}: {% endif %}{{ i.disconnect_text }}{% if i.disconnect_initiated_by %} (started by {{ 'you' if i.disconnect_initiated_by == 'USER' else 'WhatsApp' }}){% endif %}</p>
+  {% endfor %}
   <p class="muted">To fix it: open the WhatsApp Business app on your phone, then connect the number again with the button below. Sending resumes as soon as Meta confirms the link is back.</p>
 </div>
-{% endfor %}
+{% endif %}
 <div class="card">
   <h2>Connection status</h2>
   <p><span class="badge {{ {'active': 'active', 'pending': 'pending', 'disconnected': 'error'}.get(connection.state, '') }}" data-connection-state="{{ connection.state }}">{{ connection.label }}</span></p>
