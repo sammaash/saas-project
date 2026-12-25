@@ -472,15 +472,15 @@ def whatsapp_catalogue(tenant_id):
 
 
 def _wa_catalogue_action(work, done: str):
-    """Run one owner click: ``work(channel)``; say what happened. Nothing changes in Meta unless
-    ``work`` is one of the explicit actions below."""
+    """Run one owner click: ``work(channel)``; say what happened (``done``, or the text ``work``
+    returns). Nothing changes in Meta unless ``work`` is one of the explicit actions below."""
     channel = _wa_catalogue_channel(request.form.get("channel"))
     if channel is None:
         flash("Connect a WhatsApp number first.", "error")
         return _wa_catalogue_back()
     try:
-        work(channel)
-        flash(done)
+        result = work(channel)
+        flash(result if isinstance(result, str) else done)
     except ServiceError as error:
         flash(error.message, "error")
     except Exception:  # noqa: BLE001 - say so; the page shows the stored state
@@ -514,9 +514,10 @@ def whatsapp_catalogue_sync(tenant_id):
     settings = context().settings
 
     def work(channel):
-        wa_catalogue_service.sync_catalogue(settings, g.tenant_id, channel, force=True)
+        return wa_catalogue_service.sync_message(
+            wa_catalogue_service.sync_catalogue(settings, g.tenant_id, channel, force=True))
 
-    return _wa_catalogue_action(work, "Sync finished. Items that need attention are listed below.")
+    return _wa_catalogue_action(work, "Sync finished.")
 
 
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/catalogue/whatsapp/sending")
