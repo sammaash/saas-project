@@ -114,8 +114,8 @@ class SnapshotDatabaseTests(SaasDatabaseTestCase):
             for key, (status, age, wa_id) in zip(keys, rows):
                 cursor.execute(
                     "insert into public.handover_requests (tenant_id, wa_id, requested_product, product_key, reason, status, dedupe_key, created_at, notification_error, resolved_at) "
-                    "values (%s, %s, 'Cake', 'cake', 'custom_order', %s, %s, now() - %s::interval, 'x', case when %s = 'resolved' then now() end)",
-                    (TENANT_TWO_ID, wa_id, status, key, age, status))
+                    "values (%s, %s, 'Cake', %s, 'custom_order', %s, %s, now() - %s::interval, 'x', case when %s = 'resolved' then now() end)",
+                    (TENANT_TWO_ID, wa_id, key, status, key, age, status))
         try:
             self.assertEqual(tenant_overview.recent_alert_failures(self.settings, TENANT_TWO_ID), before + 1)
         finally:
