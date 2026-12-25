@@ -15,7 +15,7 @@ SENDING_PAUSED = "Sending is paused. Contact Samma."
 
 WALK_IN = "Walk-in, no number"
 NOT_SHARED = "Number not shared"
-_PHONE_RE = re.compile(r"\+?[0-9]{5,20}")
+_PHONE_RE = re.compile(r"\+?[0-9]{5,20}|\+?[0-9]{2,6}\*{2,8}[0-9]{2,6}")  # full, or masked for display
 
 #: One WhatsApp number's state, in the owner's words (``tenant_channels.status`` plus the
 #: WhatsApp Business app link).
