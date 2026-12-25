@@ -1704,7 +1704,7 @@ EVENT_CHIP_LABELS = {
     "ai_resumed": "Samma AI resumed",
     "ai_paused": "Samma AI paused",
     "needs_attention_set": "Customer asked for a person",
-    "needs_attention_cleared": "Attention flag cleared",
+    "needs_attention_cleared": "Removed from Needs you",
 }
 
 

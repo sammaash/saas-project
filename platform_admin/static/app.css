@@ -587,7 +587,7 @@ pre { background: var(--surface-2); border: 1px solid var(--border); border-radi
 /* Business overview (audit F-004): whole tiles are links. */
 a.stat { display: block; text-decoration: none; color: inherit; }
 a.stat:hover, a.stat:focus-visible { border-color: var(--brand); }
-.overview-panels { margin-top: 1rem; }
+a.stat.needs-you { background: var(--warn-50); border-color: #fedf89; }
 .badge.off { background: #f2f4f7; color: var(--muted); }
 
 /* ==========================================================================

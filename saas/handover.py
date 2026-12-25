@@ -50,7 +50,8 @@ REASON_LABELS = {BOOKING_REQUEST: "Booking request"}
 
 def reason_label(reason: Any) -> str:
     """The dashboard text for a stored handover reason."""
-    return REASON_LABELS.get(str(reason or ""), str(reason or ""))
+    text = str(reason or "")
+    return REASON_LABELS.get(text, text.replace("_", " ").capitalize())
 
 #: Statuses a member of staff may move a request to from the dashboard.
 STAFF_STATUSES = ("pending", "in_progress", "resolved")
@@ -183,6 +184,23 @@ def get_request(
             (handover_id,),
         )
         return _row(cursor, cursor.fetchone())
+
+
+def open_request_for_conversation(tenant_id: str, conversation_id: str,
+                                  database_url: str | None = None) -> dict[str, Any] | None:
+    """What the customer of this chat is waiting for: ``{"reason", "requested_product"}`` of the newest
+    request that is not resolved, or None."""
+    with tenant_transaction(tenant_id, database_url) as cursor:
+        cursor.execute(
+            "select h.reason, h.requested_product from public.handover_requests h "
+            "where h.tenant_id = app.current_tenant_id() and h.status <> 'resolved' "
+            "and (h.conversation_id = %s or (h.conversation_id is null and h.wa_id in ("
+            "select cu.wa_id from public.conversations c join public.customers cu "
+            "on cu.id = c.customer_id and cu.tenant_id = c.tenant_id "
+            "where c.id = %s and c.tenant_id = app.current_tenant_id()))) "
+            "order by h.created_at desc limit 1", (conversation_id, conversation_id))
+        row = cursor.fetchone()
+    return {"reason": row[0], "requested_product": row[1]} if row else None
 
 
 def list_requests(

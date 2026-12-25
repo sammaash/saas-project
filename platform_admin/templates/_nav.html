@@ -31,7 +31,7 @@
 {% set bk = bookings_nav|default({'visible': false, 'model': 'products'}) %}
 {% set locks = nav_locks() if nav_locks is defined else {} %}
 {% if t %}
-{#- Order: Catalogue, Quotations, Bookings, Handovers, Customers, Run a promotion (owner),
+{#- Order: Catalogue, Quotations, Bookings, Customers, Run a promotion (owner),
     Insights, WhatsApp connection, Settings. Chats lives
     on the rail and tab bar, so it is not repeated here. -#}
 {#- Cosmetic only: a services-only business hides Catalogue and Quotations; the routes still check. -#}
@@ -41,7 +41,6 @@
 {% endif %}
 {% if bk.visible or bk.setup %}{{ link(url_for('tenant_dashboard.bookings_home', tenant_id=t), 'calendar', 'Bookings', ep.startswith('tenant_dashboard.bookings')) }}{% endif %}
 <div class="nav-section">Customers</div>
-{{ link(url_for('tenant_dashboard.handovers', tenant_id=t), 'handover', 'Handovers', ep.startswith('tenant_dashboard.handover')) }}
 {{ link(url_for('tenant_dashboard.enquiries', tenant_id=t), 'customers', 'Customers', ep.startswith('tenant_dashboard.enquir') or ep in ('tenant_dashboard.customer_detail', 'tenant_dashboard.conversation_detail')) }}
 {#- T1061: Message templates, Automations, the Broadcasts builder and Bot Studio are admin-only
     (business_scope.py). Owners get one simple "Run a promotion" page instead. -#}
@@ -102,13 +101,13 @@
 </nav>
 {% endmacro %}
 
-{#- Phone only (CSS): Chats, Bookings or Catalogue (by business model), Customers, More. -#}
+{#- Phone only (CSS): Chats, Bookings (a business that uses bookings) or Catalogue, Customers, More. -#}
 {% macro business_tabs(unread=0) %}
 {% set ep = request.endpoint or '' %}
 {% set t = g.get('tenant_id') %}
 {% set bk = bookings_nav|default({'visible': false, 'model': 'products'}) %}
 {% set second = ('tenant_dashboard.bookings_home', 'calendar', 'Bookings', ep.startswith('tenant_dashboard.bookings'))
-   if (bk.visible and bk.model == 'services') else
+   if bk.visible else
    ('tenant_dashboard.catalogue', 'catalogue', 'Catalogue', ep.startswith('tenant_dashboard.catalogue')) %}
 <nav class="tabbar" aria-label="Quick navigation">
   {% for endpoint, name, label, active in [

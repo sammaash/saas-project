@@ -44,6 +44,16 @@ def handover_groups(summary: dict[str, int]) -> dict[str, int]:
     }
 
 
+def recent_alert_failures(settings: Settings, tenant_id: str) -> int:
+    """Open requests of the last 7 days whose staff alert did not reach the team."""
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        cursor.execute(
+            "select count(*) from public.handover_requests where tenant_id = app.current_tenant_id() "
+            "and status = 'failed' and created_at > now() - interval '7 days' "
+            "and coalesce(wa_id, '') not like 'simulator-%%'")
+        return int(cursor.fetchone()[0])
+
+
 def snapshot(settings: Settings, tenant_id: str) -> dict[str, Any]:
     """Conversation and quotation figures for the Overview page."""
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:

@@ -18,7 +18,7 @@ CHIPS = (
     ("all", "All", {}),
     ("unread", "Unread", {"view": "unread"}),
     ("needs", "Needs you", {"view": "needs_you"}),
-    ("ai", "AI handling", {"view": "ai"}),
+    ("ai", "Samma AI", {"view": "ai"}),
     ("closed", "Closed", {"status": "closed"}),
 )
 
@@ -26,15 +26,15 @@ CHIPS = (
 EMPTY_FILTER_TEXT = {
     "unread": ("No unread messages", "Every customer message has had a reply."),
     "needs": ("Nobody needs you right now", "Chats that ask for a person, or that you are handling, appear here."),
-    "ai": ("No chats are being handled by Samma AI", "Chats where the AI is replying appear here."),
+    "ai": ("No chats are being handled by Samma AI", "Chats where Samma AI is replying appear here."),
     "closed": ("No closed chats", "Chats you close appear here."),
     "archived": ("No archived chats", "Archived chats appear here."),
 }
 
 #: Text labels for the three conversation states. Colour is never the only signal.
 STATUS_MARKS = {
-    "green": ("AI replying", "Samma AI is replying"),
-    "orange": ("Needs attention", "Needs you: the customer asked for a person"),
+    "green": ("Samma AI replying", "Samma AI is replying"),
+    "orange": ("Needs you", "Needs you: the customer asked for a person"),
     "red": ("You're handling", "You're handling this"),
 }
 
@@ -136,7 +136,7 @@ def delivery_state(message: dict[str, Any]) -> dict[str, str]:
         key = status if status in ("delivered", "read") else "sent"
         return {"key": key, "label": key.capitalize(), "reason": ""}
     if error_code == "ai_reply_suppressed":
-        return {"key": "suppressed", "label": "Not sent \u2014 AI paused", "reason": ""}
+        return {"key": "suppressed", "label": "Not sent: Samma AI paused", "reason": ""}
     if error_code == "ambiguous_send":
         return {"key": "unknown", "label": "Outcome unknown \u2014 pending reconciliation", "reason": ""}
     if error_code or message.get("error_message"):

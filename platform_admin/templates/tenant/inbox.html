@@ -86,7 +86,6 @@
         </div>
         <dl class="kv">
           <dt>Phone number</dt><dd>{{ (chat.identifiers.phone if chat.identifiers and chat.identifiers.phone else None) or chat.masked_id or 'Not shared' }}</dd>
-          {% if chat.identifiers and chat.identifiers.bsuid %}<dt>Username ID</dt><dd>{{ chat.identifiers.bsuid }}</dd>{% endif %}
           <dt>Service messages</dt><dd>{{ (chat.consent.get('UTILITY') or 'Not recorded')|replace('_', ' ')|capitalize }}</dd>
           <dt>Marketing messages</dt><dd>{{ (chat.consent.get('MARKETING') or 'Not recorded')|replace('_', ' ')|capitalize }}</dd>
           {% if customer and customer.last_interaction_at %}<dt>Last interaction</dt><dd>{{ fmt_time(customer.last_interaction_at) }}</dd>{% endif %}

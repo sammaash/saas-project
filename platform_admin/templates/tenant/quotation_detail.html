@@ -54,7 +54,7 @@
         <td class="muted">
           {% if attempt.delivery_status == 'sent' and delivery.receipt and attempt.provider_message_id == delivery.provider_message_id %}WhatsApp reports: {{ delivery.receipt }}
           {% elif attempt.error_code == 'sending_disabled' %}Sending was paused
-          {% elif attempt.error_code == 'ai_reply_suppressed' %}Not sent because the AI was paused for this customer
+          {% elif attempt.error_code == 'ai_reply_suppressed' %}Not sent because Samma AI was paused for this customer
           {% elif attempt.error_code == 'pdf_render_failed' %}The PDF could not be produced
           {% elif attempt.error_code == 'channel_unavailable' %}The WhatsApp number is not set up for sending
           {% elif attempt.delivery_status == 'uncertain' %}WhatsApp did not confirm the send (no reply or timeout)
