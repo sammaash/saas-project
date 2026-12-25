@@ -801,12 +801,12 @@
       </form>
     </section>
 
-    <section class="card">
-      <h3>Bot JSON output</h3>
+    <details class="card">
+      <summary>Bot JSON output</summary>
       <p class="muted">Read-only: the single configuration the bot consumes, rebuilt from the stored settings on every
       page load.</p>
       <pre>{{ preview | tojson(indent=2) }}</pre>
-    </section>
+    </details>
 
     <details class="card">
       <summary>Raw JSON documents</summary>

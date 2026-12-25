@@ -281,7 +281,7 @@ pre { background: var(--surface-2); border: 1px solid var(--border); border-radi
 .section-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: .75rem; }
 .section-state { font-size: var(--fs-sm); }
 .section-state.dirty { color: var(--warn); font-weight: 600; }
-.day-row { align-items: end; grid-template-columns: 140px 1fr 1fr auto; }
+.day-row { align-items: end; grid-template-columns: 8.5rem minmax(0, 1fr) minmax(0, 1fr) 8.5rem; }
 .faq-row { border-top: 1px solid var(--border); padding-top: .5rem; }
 .faq-row label { margin: .25rem 0; }
 .document-row { display: flex; align-items: center; gap: .75rem; margin: .35rem 0; }

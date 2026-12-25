@@ -52,7 +52,7 @@
 {% endif %}
 {% if tenant.status == 'active' %}
 <form method="post" action="{{ url_for('admin.tenant_status', tenant_id=tenant.id) }}" class="inline">
-  {{ csrf_field() }}<input type="hidden" name="status" value="suspended"><button type="submit">Suspend</button>
+  {{ csrf_field() }}<input type="hidden" name="status" value="suspended"><button type="submit" class="danger-outline">Suspend</button>
 </form>
 {% endif %}
 {% endblock %}

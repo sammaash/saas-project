@@ -1,25 +1,25 @@
 {% extends "base.html" %}
 {% from "_macros.html" import csrf_field, pager %}
 {% block content %}
-<h1>Operational alerts</h1>
-<p>Filter:
-  {% for s in states %}
-    <a href="{{ url_for('admin.operational_alerts', state=s, page_size=request.args.get('page_size')) }}">{{ s }}</a>
-  {% endfor %}</p>
-<p class="muted">Acknowledging stops repeat notifications; resolving closes the alert (a new occurrence opens a new one).
-Alerts carry codes, counts and times only.</p>
+<h1>Alerts</h1>
+<nav class="tabs" aria-label="Alert state">
+  {% for s in states %}{% set on = state == s %}
+  <a href="{{ url_for('admin.operational_alerts', state=s, page_size=request.args.get('page_size')) }}"{% if on %} class="active" aria-current="page"{% endif %}>{{ s|capitalize }}</a>
+  {% endfor %}
+</nav>
+<p class="muted">Acknowledge stops repeat notifications. Resolve closes the alert; if it happens again, a new one opens.</p>
 <table>
-  <tr><th>Severity</th><th>Code</th><th>Tenant</th><th>Key</th><th>State</th><th>Count</th><th>First seen</th><th>Last seen</th><th>Notified</th><th></th></tr>
+  <tr><th>Severity</th><th>Code</th><th>Business</th><th>Key</th><th>State</th><th>Count</th><th>First seen</th><th>Last seen</th><th>Notified</th><th></th></tr>
   {% for a in alerts %}
   <tr>
     <td><span class="badge {{ a.severity }}">{{ a.severity }}</span></td>
     <td>{{ a.code }}</td>
-    <td>{% if a.tenant_id %}<a href="{{ url_for('admin.tenant_overview', tenant_id=a.tenant_id) }}">{{ a.tenant_name or a.tenant_id }}</a>{% else %}platform{% endif %}</td>
+    <td>{% if a.tenant_id %}<a href="{{ url_for('admin.tenant_overview', tenant_id=a.tenant_id) }}">{{ a.tenant_name or a.tenant_id }}</a>{% else %}Platform{% endif %}</td>
     <td>{{ a.dedupe_key }}</td>
     <td>{{ a.state }}</td>
     <td>{{ a.occurrence_count }}</td>
-    <td>{{ a.first_seen_at.strftime('%Y-%m-%d %H:%M') }}</td>
-    <td>{{ a.last_seen_at.strftime('%Y-%m-%d %H:%M') }}</td>
+    <td>{{ a.first_seen_at.strftime('%d %b %Y %H:%M') }}</td>
+    <td>{{ a.last_seen_at.strftime('%d %b %Y %H:%M') }}</td>
     <td>{{ a.notified_level }}</td>
     <td>
       {% if a.state == 'open' %}
