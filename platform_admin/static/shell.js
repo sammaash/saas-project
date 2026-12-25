@@ -101,6 +101,13 @@
               cell.setAttribute("data-label", full ? "" : (labels[col] || ""));
               if (full) { cell.classList.add("full-row"); }
             }
+            // On a phone the first cell is the row's title, and a cell holding only a dash is left out.
+            var text = (cell.textContent || "").trim();
+            if (col === 0 && cell.getAttribute("data-label") && text && !cell.querySelector("input, select")) {
+              cell.classList.add("row-title");
+            } else if ((text === "\u2014" || text === "\u2013") && !cell.querySelector("a, button, input")) {
+              cell.classList.add("no-value");
+            }
             col += cell.colSpan || 1;
           });
         });
