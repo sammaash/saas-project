@@ -803,7 +803,7 @@ class QuotationPageTests(_Portal):
         html = self.page("samma")
         for text in ("Number", "Customer", "Items", "Total", "Status", "Date", "Q-0001",
                      "2 x Chocolate cake", "Follow-ups", "Samma follows up for me",
-                     "I'll follow up myself", "How many times?", "First after", "3 hours", "Tomorrow"):
+                     "I'll follow up myself", "How many times?", "First follow-up after", "3 hours", "Tomorrow"):
             self.assertIn(text, html)
         for jargon in ("template", "Template", "automation", "Automation"):
             self.assertNotIn(jargon, html.split("<main", 1)[1].split("</main>")[0], jargon)
@@ -812,7 +812,7 @@ class QuotationPageTests(_Portal):
         manual = self.page("self")
         self.assertIn("Follow up now", manual)
         self.assertIn("Open chat", manual)
-        self.assertIn("sends nothing automatically", manual)
+        self.assertIn("You follow up yourself", manual)
         self.assertNotIn("Follow up now", self.page("samma"))
 
     def test_starter_sees_the_automatic_choice_locked(self):

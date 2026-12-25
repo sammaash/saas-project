@@ -100,8 +100,8 @@
 .icon-text-btn.on { background: #fff4e6; border-color: #f08c00; color: #6b3600; }
 .conv-actions .button.small { min-height: 40px; }
 .resume-ai { position: relative; }
-.resume-ai-button { display: inline-flex; align-items: center; min-height: 40px; padding: 0 .85rem; border-radius: var(--radius-sm);
-  background: var(--teal); color: #fff; font-size: var(--fs-sm); font-weight: 650; cursor: pointer; list-style: none; }
+.resume-ai-button { display: inline-flex; align-items: center; min-height: 40px; padding: 0 .75rem; border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong); background: var(--surface); color: var(--text-2); font-size: var(--fs-sm); font-weight: 650; cursor: pointer; list-style: none; }
 .resume-ai-button::-webkit-details-marker { display: none; }
 .resume-confirm { position: absolute; right: 0; top: calc(100% + 6px); z-index: 10; width: min(320px, 86vw); padding: .75rem;
   border: 1px solid var(--teal); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow-2); }
@@ -188,7 +188,8 @@
   .composer textarea { font-size: var(--fs-md); }
   .conv-actions .icon-text-btn span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
   .conv-actions .icon-text-btn { width: 44px; min-height: 44px; padding: 0; justify-content: center; }
-  .conv-actions .button.small, .resume-ai-button { min-height: 44px; }
+  .conv-actions { gap: .3rem; }
+  .conv-actions .button.small, .resume-ai-button { min-height: 44px; padding-inline: .6rem; }
   .chip { min-height: 44px; }
   .chat-row { min-height: 76px; }
 }

@@ -646,7 +646,7 @@ class DashboardReadTests(_TenantAppTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("Widget", response.get_data(as_text=True))
         # The price is shown even when the business's currency cannot be read.
-        self.assertIn("<td>10</td>", response.get_data(as_text=True))
+        self.assertIn('<span class="price">10</span>', response.get_data(as_text=True))
 
     def test_enquiries_render(self):
         rows = [

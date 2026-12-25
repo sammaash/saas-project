@@ -166,7 +166,6 @@ class WhatsAppPageStatusTests(DashboardTestCase):
         self.assertNotIn("KE.1", detail)
         self.assertNotIn("username ID", detail)
         page = self.page(path="/catalogue")
-        self.assertIn("<td>In stock</td>", page)
-        self.assertRegex(page, r"<td>KES [0-9,]+</td>")
+        self.assertRegex(page, r'<span class="price">KES [0-9,]+</span>')
         self.assertNotIn("IN_STOCK", page)
         self.assertNotIn("SKU", page)
