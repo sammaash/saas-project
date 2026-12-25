@@ -617,6 +617,8 @@ a.stat:hover, a.stat:focus-visible { border-color: var(--brand); }
   /* Inside a card a list is separated by lines, not by more boxes. */
   .card table.cards tr { border: 0; border-bottom: 1px solid var(--border); border-radius: 0; margin: 0; padding: .7rem 0; }
   .card table.cards tr:last-child { border-bottom: 0; padding-bottom: 0; }
+  .card table.cards tbody tr:first-child { padding-top: .25rem; }
+  table.cards caption { display: block; text-align: left; }
   .card table:not(.cards) { display: table; }  /* short label / value tables use the full width */
   .content > main { padding-inline: .85rem; }
   :root { --fs-xl: 1.3rem; }
