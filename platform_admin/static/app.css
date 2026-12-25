@@ -423,8 +423,6 @@ pre { background: var(--surface-2); border: 1px solid var(--border); border-radi
   color: #53645f;
   font-size: var(--fs-xs);
   font-weight: 800;
-  text-transform: uppercase;
-  letter-spacing: .04em;
 }
 .menu-simulator-option { margin: .3rem 0; }
 .menu-simulator-option button {
