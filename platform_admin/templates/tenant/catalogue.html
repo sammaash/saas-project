@@ -1,59 +1,67 @@
 {% extends "tenant/base.html" %}
+{% from "_macros.html" import csrf_field %}
 {% block title %}Catalogue{% endblock %}
 {% block content %}
-<h1>Catalogue</h1>
-{% if g.get('tenant_role') == 'owner' %}<p class="muted"><a href="{{ url_for('tenant_dashboard.whatsapp_catalogue', tenant_id=g.tenant_id) }}">WhatsApp catalogue</a>: show these products as photo cards in WhatsApp.</p>{% endif %}
-{% if stockout and stockout.schema %}
-<div class="card" id="out-of-stock">
-  <h2>When something is out of stock</h2>
-  <p class="muted">If a customer asks for something that is out of stock, we tell them honestly, offer to message them when it is back, and let your team know. You get one reminder in the evening with an easy way to mark items back in stock.</p>
-  {% if not stockout.plan_allows %}
-  <p class="muted">This is part of Automations, which your current plan does not include.</p>
+{% set is_owner = g.get('tenant_role') == 'owner' %}
+<div class="page-head">
+  <h1>Catalogue</h1>
+  {% if is_owner or (stockout and stockout.enabled) %}
+  <div class="actions">
+    {% if stockout and stockout.enabled %}<a class="button secondary" href="{{ url_for('tenant_dashboard.back_in_stock', tenant_id=g.tenant_id) }}">Back in stock</a>{% endif %}
+    {% if is_owner %}<a class="button secondary" href="{{ url_for('tenant_dashboard.whatsapp_catalogue', tenant_id=g.tenant_id) }}">WhatsApp catalogue</a>{% endif %}
+  </div>
   {% endif %}
+</div>
+{% if products %}
+<div class="card product-list">
+  {% for product in products %}
+  {% set photo = (product.attributes or {}).image_url or '' %}
+  <section class="product-row{{ ' inactive' if not product.is_active }}">
+    {% if photo.startswith('https://') %}<img src="{{ photo }}" alt="" width="56" height="56" loading="lazy" referrerpolicy="no-referrer">{% endif %}
+    <div class="product-main">
+      <h2>{{ product.name }}{% if not product.is_active %} <span class="badge">Hidden</span>{% endif %}</h2>
+      {% if product.description %}<p class="muted">{{ product.description }}</p>{% endif %}
+      <ul class="option-list">
+        {% for variant in product.variants %}
+        <li>
+          <span>{{ variant.name }}{% if not variant.is_active %} <span class="badge">Hidden</span>{% elif variant.availability != 'IN_STOCK' %} <span class="badge{{ ' pending' if variant.availability == 'OUT_OF_STOCK' }}">{{ availability_label(variant.availability) }}</span>{% endif %}{% if variant.stock_quantity is not none %} <span class="muted">{{ variant.stock_quantity }} left</span>{% endif %}</span>
+          <span class="price">{{ money_label(variant.price, currency) }}</span>
+        </li>
+        {% else %}
+        <li class="muted">No options.</li>
+        {% endfor %}
+      </ul>
+      {% if is_owner %}
+      <details>
+        <summary>{{ 'Change photo' if photo else 'Add photo' }}</summary>
+        <form method="post" action="{{ url_for('tenant_dashboard.catalogue_product_image', tenant_id=g.tenant_id, product_id=product.id) }}" class="inline-form">
+          {{ csrf_field() }}
+          <label>Photo link <input name="image_url" type="url" maxlength="2000" inputmode="url" placeholder="https://…" value="{{ photo }}"></label>
+          <button type="submit" class="secondary">Save photo</button>
+        </form>
+      </details>
+      {% endif %}
+    </div>
+  </section>
+  {% endfor %}
+</div>
+{% else %}
+<div class="card empty"><p>No products yet. Contact Samma to add your products.</p></div>
+{% endif %}
+{% include "tenant/_pager.html" %}
+{% if is_owner and stockout and stockout.schema %}
+<details class="card setting" id="out-of-stock">
+  <summary>When something is out of stock <span class="muted">{{ 'On' if stockout.enabled and stockout.plan_allows else 'Off' }}</span></summary>
+  <p class="muted">Samma offers to message the customer when it is back, and alerts your team.</p>
+  {% if not stockout.plan_allows %}<p class="muted">This is part of Automations, which your current plan does not include.</p>{% endif %}
   {% if stockout.template_note %}<p class="muted" id="out-of-stock-template">{{ stockout.template_note }}</p>{% endif %}
   <form method="post" action="{{ url_for('tenant_dashboard.catalogue_out_of_stock_settings', tenant_id=g.tenant_id) }}">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <p><label><input type="checkbox" name="enabled" value="1" {% if stockout.enabled %}checked{% endif %}> Offer a notice and alert my team when something is out of stock</label></p>
-    <p><label><input type="checkbox" name="summary_enabled" value="1" {% if stockout.summary_enabled %}checked{% endif %}> Send me a summary in the evening</label>
-       <label>at <input type="time" name="summary_time" value="{{ stockout.summary_time }}" required></label></p>
+    {{ csrf_field() }}
+    <label class="check"><input type="checkbox" name="enabled" value="1" {% if stockout.enabled %}checked{% endif %}> Offer to message customers and alert my team</label>
+    <label class="check"><input type="checkbox" name="summary_enabled" value="1" {% if stockout.summary_enabled %}checked{% endif %}> Send me a summary in the evening</label>
+    <label class="short">Summary time <input type="time" name="summary_time" value="{{ stockout.summary_time }}" required></label>
     <button type="submit">Save</button>
-    {% if stockout.enabled %}<a href="{{ url_for('tenant_dashboard.back_in_stock', tenant_id=g.tenant_id) }}">Back in stock</a>{% endif %}
   </form>
-</div>
+</details>
 {% endif %}
-{% if not products %}
-<p class="muted">No products yet.</p>
-{% endif %}
-{% for product in products %}
-<div class="card">
-  <h2>{{ product.name }} {% if not product.is_active %}<span class="badge">Hidden</span>{% endif %}</h2>
-  {% if product.attributes and product.attributes.image_url and product.attributes.image_url.startswith('https://') %}<p><img src="{{ product.attributes.image_url }}" alt="{{ product.name }}" width="72" height="72" loading="lazy" referrerpolicy="no-referrer" style="object-fit:cover;border-radius:8px"></p>{% endif %}
-  {% if g.get('tenant_role') == 'owner' %}
-  <form method="post" action="{{ url_for('tenant_dashboard.catalogue_product_image', tenant_id=g.tenant_id, product_id=product.id) }}" class="inline-form">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <label>Image <input name="image_url" type="url" maxlength="2000" inputmode="url" placeholder="https://…" value="{{ (product.attributes or {}).image_url or '' }}"></label>
-    <button type="submit">Save image</button>
-  </form>
-  {% endif %}
-  {% if product.description %}<p>{{ product.description }}</p>{% endif %}
-  {% if product.category %}<p class="muted">{{ product.category }}</p>{% endif %}
-  <table>
-    <thead><tr><th>Option</th><th>Price</th><th>Availability</th><th>Stock</th><th></th></tr></thead>
-    <tbody>
-      {% for variant in product.variants %}
-      <tr>
-        <td>{{ variant.name }}</td>
-        <td>{{ money_label(variant.price, currency) }}</td>
-        <td>{{ availability_label(variant.availability) }}</td>
-        <td>{{ variant.stock_quantity if variant.stock_quantity is not none else '—' }}</td>
-        <td>{% if not variant.is_active %}<span class="badge">Hidden</span>{% endif %}</td>
-      </tr>
-      {% else %}
-      <tr><td colspan="5" class="muted">No options.</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
-</div>
-{% endfor %}
-{% include "tenant/_pager.html" %}
 {% endblock %}

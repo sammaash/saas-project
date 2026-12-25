@@ -2,25 +2,26 @@
 {% block title %}Customers{% endblock %}
 {% block content %}
 <h1>Customers</h1>
+{% set has_email = rows|selectattr('email')|list|length > 0 %}
 <p class="muted">{{ total }} customer{{ '' if total == 1 else 's' }}</p>
 <div class="card">
   <table>
-    <thead><tr><th>Name</th><th>WhatsApp</th><th>Email</th><th>Last interaction</th>{% if lead_state == 'on' %}<th>Temperature</th>{% endif %}</tr></thead>
+    <thead><tr><th>Name</th><th>WhatsApp</th>{% if has_email %}<th>Email</th>{% endif %}<th>Last message</th>{% if lead_state == 'on' %}<th>Temperature</th>{% endif %}</tr></thead>
     <tbody>
       {% for row in rows %}
       <tr>
         <td><a href="{{ url_for('tenant_dashboard.customer_detail', tenant_id=g.tenant_id, customer_id=row.id) }}">{{ row.name or 'No name' }}</a></td>
         <td>{{ contact_label(row.wa_id, row.phone_normalized) }}</td>
-        <td>{{ row.email or '—' }}</td>
+        {% if has_email %}<td>{{ row.email or '—' }}</td>{% endif %}
         <td>{{ fmt_time(row.last_interaction_at) or '—' }}</td>
         {% if lead_state == 'on' %}<td>{% if row.lead_temperature %}<span class="lead-temp lead-{{ row.lead_temperature }}" title="Lead score {{ row.lead_score }}">{{ row.lead_temperature|capitalize }}</span>{% else %}<span class="muted">Not scored</span>{% endif %}</td>{% endif %}
       </tr>
       {% else %}
-      <tr><td colspan="{{ 5 if lead_state == 'on' else 4 }}" class="muted">No customers yet.</td></tr>
+      <tr><td colspan="5" class="muted">No customers yet.</td></tr>
       {% endfor %}
     </tbody>
   </table>
 </div>
-{% if page > 1 %}<a href="{{ url_for('tenant_dashboard.enquiries', tenant_id=g.tenant_id, page=page-1) }}">Previous</a>{% endif %}
-{% if rows|length == page_size %}<a href="{{ url_for('tenant_dashboard.enquiries', tenant_id=g.tenant_id, page=page+1) }}">Next</a>{% endif %}
+{% set has_next = total > page * page_size %}{% set endpoint = 'tenant_dashboard.enquiries' %}
+{% include "tenant/_pager.html" %}
 {% endblock %}

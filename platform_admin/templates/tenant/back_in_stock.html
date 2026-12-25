@@ -15,10 +15,10 @@
   <p class="muted">Nothing out of stock has been asked for lately.</p>
   {% endif %}
   {% for item in data["items"] %}
-  <form method="post" action="{{ url_for('tenant_dashboard.back_in_stock_mark', tenant_id=g.tenant_id, product_id=item.id) }}" style="margin:0 0 12px">
+  <form method="post" action="{{ url_for('tenant_dashboard.back_in_stock_mark', tenant_id=g.tenant_id, product_id=item.id) }}" class="option-row">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <strong>{{ item.name }}</strong>
-    <span class="muted"> - {{ item.waiting }} waiting for a notice{% if item.asked %}, {{ item.asked }} asked in the last 7 days{% endif %}</span><br>
+    <span class="muted">{{ item.waiting }} waiting for a message{% if item.asked %}, {{ item.asked }} asked in the last 7 days{% endif %}</span>
     <button type="submit">Back in stock</button>
   </form>
   {% endfor %}

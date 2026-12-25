@@ -748,7 +748,7 @@ class BackInStockTests(OutOfStockCase):
         html = response.get_data(as_text=True)
         self.assertEqual(response.status_code, 200)
         self.assertIn(self.product_name, html)
-        self.assertIn("1 waiting for a notice", html)
+        self.assertIn("1 waiting for a message", html)
         self.assertIn("Back in stock</button>", html)
 
     def test_back_in_stock_sets_availability_like_the_catalogue_editor(self):
