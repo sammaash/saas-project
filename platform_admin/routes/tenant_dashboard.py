@@ -1229,15 +1229,12 @@ def _inbox_context(settings, selected_id: str | None, *, fragment: bool = False,
         if customer is not None:
             upcoming_booking = _try_bookings(
                 bookings_service.next_booking_for_customer, str(customer["id"]))
-        # The staff alert for this customer's request did not reach the team (T1071).
-        handover_alert_failed = _safe(
-            "undelivered staff alert",
-            lambda: handover_store.undelivered_alert_for_conversation(
-                g.tenant_id, str(selected_id), settings.app_database_url), None)
+        # What the customer is waiting for, and whether the staff alert reached the team (T1071).
         handover_request = _safe(
             "open handover request",
             lambda: handover_store.open_request_for_conversation(
                 g.tenant_id, str(selected_id), settings.app_database_url), None)
+        handover_alert_failed = (handover_request or {}).get("alert_error")
         if indicator == "orange":
             # Why the alert is up (T1048: "plan_limit" = the AI paused at 150% of the plan).
             attention_source = _safe(
