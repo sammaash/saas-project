@@ -94,6 +94,12 @@ class WhatsAppPageStatusTests(DashboardTestCase):
             self.assertIn(text, page)
         self.assertNotIn(" UTC", page)
 
+    def test_many_catalogue_attempts_never_hide_the_last_connect_attempt(self):
+        self.attempt("error", minutes=1)
+        for n in range(25):
+            self.attempt("error", "catalogue_access", minutes=n + 2)
+        self.assertIn("Resume setup", self.page())
+
     def test_an_attempt_with_no_start_record_offers_nothing(self):
         self.attempt("error", audited=False)
         page = self.page()

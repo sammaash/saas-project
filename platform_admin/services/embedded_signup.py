@@ -92,10 +92,6 @@ def _schema_missing(error: Exception) -> bool:
 
 
 # --------------------------------------------------------------------------- reads
-#: How many recent sign-ups ``overview`` looks through for the latest WhatsApp connect attempt.
-OVERVIEW_SESSIONS = 20
-
-
 def _recorded_purpose(cursor: Any, session_id: Any) -> str | None:
     """What a sign-up session was started for, from its ``whatsapp_signup.started`` audit entry (the
     sessions table has no purpose, and both kinds end up with a channel). None: no such entry."""
@@ -117,15 +113,15 @@ def overview(settings: Settings, tenant_id: str) -> dict[str, Any]:
     offer the owner anything)."""
     try:
         with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
-            cursor.execute(_SELECT + " where tenant_id = app.current_tenant_id() "
-                           "order by created_at desc limit %s", (OVERVIEW_SESSIONS,))
-            sessions = [_row(r) for r in cursor.fetchall()]
-            latest = None
-            for session in sessions:
-                session["purpose"] = _recorded_purpose(cursor, session["id"])
-                if session["purpose"] != PURPOSE_CATALOGUE_ACCESS:
-                    latest = session
-                    break
+            cursor.execute(_SELECT + " s where tenant_id = app.current_tenant_id() and not exists ("
+                           "select 1 from public.audit_log a where a.tenant_id = app.current_tenant_id() "
+                           "and a.action = 'whatsapp_signup.started' "
+                           "and a.entity_type = 'whatsapp_signup_session' and a.entity_id = s.id::text "
+                           "and a.metadata ->> 'purpose' = %s) order by created_at desc limit 1",
+                           (PURPOSE_CATALOGUE_ACCESS,))
+            latest = _row(cursor.fetchone())
+            if latest:
+                latest["purpose"] = _recorded_purpose(cursor, latest["id"])
             cursor.execute(
                 "select id, phone_number_id, waba_id, display_phone_number, status, created_via, created_at "
                 "from public.tenant_channels where tenant_id = app.current_tenant_id() "
