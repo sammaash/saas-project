@@ -5,7 +5,7 @@
 {% block content %}
 {% set f = data.filters %}
 <div class="page-head">
-  <div><h1>Bookings</h1><p>{{ data.total }} booking{{ '' if data.total == 1 else 's' }}{% if f['from'] and not f.to %} from {{ f['from'] }}{% endif %}</p></div>
+  <div><h1>Bookings</h1><p>{{ data.total }} booking{{ '' if data.total == 1 else 's' }}</p></div>
   <div class="actions"><a class="button" href="{{ url_for('tenant_dashboard.bookings_new', tenant_id=g.tenant_id) }}">{{ icon('plus') }}<span>New booking</span></a></div>
 </div>
 <div class="bookings-layout">

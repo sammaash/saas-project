@@ -632,6 +632,8 @@ a.stat.needs-you { background: var(--warn-50); border-color: #fedf89; }
 }
 
 /* Business lists and settings (UI-4) */
+form.card > input[type=hidden]:first-child + h2 { margin-top: 0; }
+.bookings-layout > div > :first-child { margin-top: 0; }
 .usage-list { list-style: none; margin: 0 0 .75rem; padding: 0; }
 .usage-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 1rem; padding: .5rem 0; }
 .usage-list progress { grid-column: 1 / -1; }
