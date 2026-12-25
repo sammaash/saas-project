@@ -665,7 +665,7 @@ class InboxReasonTests(unittest.TestCase):
                     patch(base + "conversation_control.attention_source", return_value=source):
                 page = case.client.get(f"/t/{ti.TENANT_A}/inbox/{ti.CONV_A}").get_data(as_text=True)
             self.assertEqual("AI paused: plan limit reached" in page, expected, source)
-            self.assertEqual("This customer asked to speak to a person" in page, not expected, source)
+            self.assertEqual("This customer asked for a person" in page, not expected, source)
             self.assertEqual('data-attention-reason="plan_limit"' in page, expected, source)
 
 
