@@ -681,13 +681,16 @@ def sync_catalogue(settings: Settings, tenant_id: str, channel: Mapping[str, Any
             summary["unavailable"] += 1
         for start in range(0, len(requests), BATCH_SIZE):
             chunk = requests[start:start + BATCH_SIZE]
-            # Items this catalogue did not hold before. Until Meta confirms them they are recorded as
-            # "may be live, not synced", so a later sync re-sends them, or marks them out of stock if
-            # they were hidden meanwhile. Items already recorded as live here need no new record.
+            # Until Meta confirms them, sent items are recorded as "may be live, not synced", so a later
+            # sync sends them again, or marks them out of stock if they were hidden meanwhile. An item
+            # already held here keeps its state and only loses "ok"; one re-sent unchanged keeps both.
+            new_here = {vid for vid, _request in chunk
+                        if vid not in known or str(catalog_id) not in known[vid][1]}
             unconfirmed = {vid: ("pending", None, _encode_state(
                 _UNLINKED, set(known[vid][1] if vid in known else ()) | {str(catalog_id)}))
+                if vid in new_here else ("pending", None, None)
                 for vid, _request in chunk
-                if vid not in known or str(catalog_id) not in known[vid][1]}
+                if vid in new_here or _parse_state(results[vid][2])[0] != known[vid][0]}
             try:
                 handles = _post_with_backoff(lambda c=chunk: meta_graph.items_batch(
                     version, token, catalog_id, [r for _v, r in c]), sleep)
@@ -711,7 +714,7 @@ def sync_catalogue(settings: Settings, tenant_id: str, channel: Mapping[str, Any
                 if failure is not None:
                     # A new item Meta rejected is not in this catalogue: undo the "may be live" record.
                     state = _encode_state(_UNLINKED, known[vid][1] if vid in known else frozenset()) \
-                        if vid in unconfirmed else None
+                        if vid in new_here else None
                     results[vid] = ("error", _error_label(failure.get("message")), state)
                     summary["errors"] += 1
                 else:

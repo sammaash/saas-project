@@ -178,6 +178,45 @@ class SyncSkipTests(SaasDatabaseTestCase):
         self.assertEqual(len(self.sent(self.v1)), 1)
         self.assertTrue(self.synced(self.v1))
 
+    def test_unconfirmed_change_to_a_synced_item_is_sent_again_even_if_reverted(self):
+        timeout = meta_graph.MetaGraphError("Meta could not be reached.", 504, ambiguous=True)
+        for label, failure in (("status check", self.fail_status_check(refused_with(10))),
+                               ("send", patch.object(meta_graph, "items_batch", side_effect=timeout))):
+            with self.subTest(label):
+                self.change(self.v1, price="1500.00")
+                if label == "status check":
+                    self.link()
+                self.sync(force=True)
+                state = self.row(self.v1)[1]
+                self.change(self.v1, price="1700.00")
+                with failure, self.assertRaises(wc.CatalogueSyncUnavailable):
+                    self.sync()
+                self.assertEqual(self.row(self.v1)[:2], ("pending", state))
+                self.assertFalse(self.synced(self.v1))
+                self.change(self.v1, price="1500.00")  # back to the last confirmed price
+                self.fake.batches.clear()
+                self.sync()
+                self.assertEqual([d["price"] for d in self.sent(self.v1)], ["1500.00 KES"])
+                self.assertTrue(self.synced(self.v1))
+
+    def test_unconfirmed_hiding_then_showing_again_is_sent(self):
+        self.link()
+        self.sync()
+        self.change(self.v1, is_active=False)
+        with self.fail_status_check(refused_with(10)), self.assertRaises(wc.CatalogueSyncUnavailable):
+            self.sync()
+        self.change(self.v1, is_active=True)
+        self.fake.batches.clear()
+        self.sync()
+        self.assertEqual([d["availability"] for d in self.sent(self.v1)], ["in stock"])
+
+    def test_unchanged_item_resent_by_sync_now_stays_synced_when_the_check_fails(self):
+        self.link()
+        self.sync()
+        with self.fail_status_check(refused_with(10)), self.assertRaises(wc.CatalogueSyncUnavailable):
+            self.sync(force=True)
+        self.assertTrue(self.synced(self.v1))
+
     def test_record_survives_an_unexpected_crash_after_meta_accepted(self):
         self.link()
         with self.fail_status_check(RuntimeError("boom")), self.assertRaises(RuntimeError):
