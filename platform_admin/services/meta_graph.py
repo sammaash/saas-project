@@ -300,6 +300,40 @@ def business_owned_catalogs(version: str, token: str, business_id: str) -> list[
     return [row for row in data if isinstance(row, dict)] if isinstance(data, list) else []
 
 
+def _catalog_rows(result: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Rows of a catalogue list with a digit-only id, one per id (Meta's ``data`` array)."""
+    data = result.get("data")
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for row in data if isinstance(data, list) else []:
+        text = str(row.get("id") or "") if isinstance(row, dict) else ""
+        if _ID_RE.match(text) and text not in seen:
+            seen.add(text)
+            rows.append(row)
+    return rows[:100]
+
+
+def assigned_product_catalogs(version: str, token: str) -> list[dict[str, Any]]:
+    """GET /me/assigned_product_catalogs (read only, T1087): the catalogues assigned to the token's
+    (system) user, for when debug_token lists no ``catalog_management`` target ids. Up to 100 rows with
+    digit-only ids. If Meta refuses ``/me`` for this token, falls back to GET /me?fields=id and then
+    /<user id>/assigned_product_catalogs (the user id is used only as a path and never logged).
+    Any failure is a MetaGraphError."""
+    query = {"fields": "id,name", "limit": "100"}
+    try:
+        return _catalog_rows(transport("GET", _url(version, "me/assigned_product_catalogs", query), token=token))
+    except MetaGraphError as first:
+        try:
+            me = transport("GET", _url(version, "me", {"fields": "id"}), token=token)
+        except MetaGraphError:
+            raise first from None
+        user_id = str(me.get("id") or "")
+        if not _ID_RE.match(user_id):
+            raise first from None
+        return _catalog_rows(transport(
+            "GET", _url(version, f"{user_id}/assigned_product_catalogs", query), token=token))
+
+
 def debug_token(version: str, cfg: MetaConfig, input_token: str) -> dict[str, Any]:
     """GET /debug_token?input_token=...: what Meta says about a token (T1085). Authenticated with the
     app access token ``<app_id>|<app_secret>`` built here; neither token is ever logged. Returns the

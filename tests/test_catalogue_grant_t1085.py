@@ -97,7 +97,8 @@ class TokenReadsTests(unittest.TestCase):
             return catalog or {"id": c, "name": "S"}
         with patch.object(meta_graph, "waba_product_catalogs", waba), \
                 patch.object(meta_graph, "waba_owner_business_id", lambda *a: (_ for _ in ()).throw(refused())), \
-                patch.object(meta_graph, "debug_token", dbg), patch.object(meta_graph, "product_catalog", pc):
+                patch.object(meta_graph, "debug_token", dbg), patch.object(meta_graph, "product_catalog", pc), \
+                patch.object(meta_graph, "assigned_product_catalogs", lambda *a: []):
             return embedded_signup._token_reads_catalogues("v21.0", CAT, WABA)
 
     def test_catalogue_only_grant_passes_with_waba_refused(self):
@@ -130,6 +131,7 @@ class ListingTests(unittest.TestCase):
         self.waba = {CAT: [{"id": "111", "name": "Connected"}], BIZ: [{"id": "111", "name": "Connected"}]}
         self.info = debug(("555", "111"))
         self.catalog_refused = set()
+        self.assigned = []  # T1087: assigned_product_catalogs result
         self.calls = []
         env = patch.dict(os.environ, ENV)
         env.start()
@@ -148,6 +150,12 @@ class ListingTests(unittest.TestCase):
                 raise self.info
             return self.info
 
+        def assigned(v, token):
+            self.calls.append(("assigned", token))
+            if isinstance(self.assigned, Exception):
+                raise self.assigned
+            return self.assigned
+
         def pc(v, token, cid):
             self.calls.append(("catalog", token, cid))
             if cid in self.catalog_refused:
@@ -157,6 +165,7 @@ class ListingTests(unittest.TestCase):
                   patch.object(whatsapp, "access_token", lambda *a, **k: BIZ),
                   patch.object(meta_graph, "waba_product_catalogs", waba),
                   patch.object(meta_graph, "debug_token", dbg),
+                  patch.object(meta_graph, "assigned_product_catalogs", assigned),
                   patch.object(meta_graph, "product_catalog", pc)):
             p.start()
             self.addCleanup(p.stop)

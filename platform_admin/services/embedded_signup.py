@@ -438,11 +438,13 @@ def _audit_session(settings: Settings, tenant_id: str, user_id: str | None, acti
         _audit(cursor, user_id, action, session_id, metadata)
 
 
+CATALOGUE_NOT_APPROVED = ("Meta has not yet approved Samma to manage catalogues for this business. "
+                          "This usually clears after Meta's review.")
 CATALOGUE_NONE_ATTACHED = ("Meta did not attach a catalogue to this access. "
                            "Press Give catalogue access again and tick your catalogue when Meta asks.")
 _DIAG_MAX = 600
 CATALOGUE_STEPS = ("waba_catalogs", "owner_business", "owned_catalogs", "debug_token", "granted_ids",
-                   "product_catalog")
+                   "assigned_catalogs", "product_catalog")
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 
 
@@ -494,10 +496,19 @@ class CatalogueCheck:
         """debug_token was valid for this app and listed no catalogue target id."""
         return bool(self.debug and self.debug.get("is_valid") and self.debug.get("app_match")
                     and not self.debug.get("catalogue_ids")
-                    and not any(e["step"] == "granted_ids" and e["outcome"] == "refused" for e in self.steps))
+                    and not any(e["step"] in ("granted_ids", "assigned_catalogs") and e["outcome"] == "refused"
+                                for e in self.steps))
+
+    @property
+    def not_approved(self) -> bool:
+        """T1087: the assigned-catalogue listing was refused with Meta code 10 or 200 (no permission)."""
+        return any(e["step"] == "assigned_catalogs" and e["outcome"] == "refused"
+                   and e.get("code") in (10, 200) for e in self.steps)
 
     @property
     def owner_message(self) -> str:
+        if self.not_approved:
+            return CATALOGUE_NOT_APPROVED
         return CATALOGUE_NONE_ATTACHED if self.no_catalogue_granted else CATALOGUE_NO_ACCESS
 
     def as_dict(self) -> dict[str, Any]:
@@ -602,10 +613,22 @@ def _token_reads_catalogues(version: str, token: str, waba_id: str) -> Catalogue
         skip_rest()
         return check
     check.step("granted_ids", "ok" if granted else "empty", **({"count": len(granted)} if granted else {}))
+    candidates = granted
     if not granted:
-        skip_rest()
-        return check
-    for catalog_id in granted:
+        # T1087: Meta does not always list the catalogue in granular_scopes; ask for the catalogues
+        # assigned to the token's system user instead (only when granted_ids is empty).
+        try:
+            candidates = [str(row["id"]) for row in meta_graph.assigned_product_catalogs(version, token)]
+        except (meta_graph.MetaGraphError, ServiceError) as error:
+            check.refused("assigned_catalogs", error)
+            skip_rest()
+            return check
+        check.step("assigned_catalogs", "ok" if candidates else "empty",
+                   **({"count": len(candidates)} if candidates else {}))
+        if not candidates:
+            skip_rest()
+            return check
+    for catalog_id in candidates:
         try:
             meta_graph.product_catalog(version, token, catalog_id)
             check.step("product_catalog", "ok", id=catalog_id)

@@ -220,7 +220,12 @@ def _granted_catalogues(settings: Settings, catalogue_token: str) -> list[dict[s
         raise meta_graph.MetaGraphError("Meta does not accept the catalogue access token.", 400,
                                         meta_code=190)
     found: list[dict[str, str]] = []
-    for catalog_id in meta_graph.granted_catalog_ids(info):
+    ids = meta_graph.granted_catalog_ids(info)
+    if not ids:
+        # T1087: Meta may not list the catalogue in granular_scopes; use the system user's assigned ones.
+        ids = [str(row["id"]) for row in meta_graph.assigned_product_catalogs(
+            settings.whatsapp_graph_api_version, catalogue_token)]
+    for catalog_id in ids:
         try:
             row = meta_graph.product_catalog(settings.whatsapp_graph_api_version, catalogue_token, catalog_id)
         except (meta_graph.MetaGraphError, ServiceError):
