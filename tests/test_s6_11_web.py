@@ -130,7 +130,7 @@ class OperationalAlertsPageTests(DashboardTestCase):
     def test_platform_alert_shows_as_platform(self):
         self.alert(tenant=None)
         self.login()
-        self.assertIn("platform", self.client.get("/alerts").get_data(as_text=True))
+        self.assertIn(">Platform<", self.client.get("/alerts").get_data(as_text=True))
 
     def test_repeat_acknowledge_and_bad_ids_show_an_error_not_a_crash(self):
         alert_id = self.alert()
