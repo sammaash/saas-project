@@ -632,7 +632,7 @@ class FollowUpCardTests(unittest.TestCase):
         self.assertEqual(form["enabled"], "")
         self.assertEqual(float(form["first_delay_hours"]), 20.0)          # delays are kept
         self.ensure_kind.assert_not_called()
-        self.assertIn("You follow up yourself", message)
+        self.assertIn("sends nothing automatically", message)
 
     def test_manual_mode_schedules_nothing_automatically(self):
         settings = SimpleNamespace(app_database_url="x", messaging_automations_enabled=True,
