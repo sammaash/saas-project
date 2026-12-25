@@ -509,9 +509,13 @@ class FailedDeliveryTests(_AlertCase):
         self.assertIn("not delivered", row["notification_error"])
         shown = handover_service.describe(row)
         self.assertTrue(shown["alert_undelivered"])
-        reason = handover_store.undelivered_alert_for_conversation(
+        from tests.saas_test_support import TENANT_ONE_ID  # noqa: PLC0415
+        request = handover_store.open_request_for_conversation(
             TENANT_TWO_ID, str(self.conversation["id"]), self.settings.app_database_url)
-        self.assertIn("131047", reason)
+        self.assertIn("131047", request["alert_error"])
+        self.assertEqual(request["reason"], row["reason"])
+        self.assertIsNone(handover_store.open_request_for_conversation(     # another business sees nothing
+            TENANT_ONE_ID, str(self.conversation["id"]), self.settings.app_database_url))
 
     def test_a_status_for_some_other_message_changes_nothing(self):
         self.tap("wamid.tap-1")
