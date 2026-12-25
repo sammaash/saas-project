@@ -16,8 +16,7 @@
 {% endmacro %}
 <h1>WhatsApp catalogue</h1>
 <p class="muted"><a href="{{ url_for('tenant_dashboard.catalogue', tenant_id=g.tenant_id) }}">Back to Catalogue</a>.
-Samma's catalogue is the source of truth: it is copied one way into your WhatsApp catalogue.
-Changes made in the WhatsApp Business app are not copied back.</p>
+Samma copies your products to your WhatsApp catalogue. Changes made in the WhatsApp Business app are not copied back.</p>
 
 {% if channel is none %}
 <div class="card"><p>Connect a WhatsApp number first.
@@ -72,7 +71,7 @@ Changes made in the WhatsApp Business app are not copied back.</p>
   {% for c in data.catalogs if c.id == data.link.catalog_id and c.connected_to_whatsapp is defined and not c.connected_to_whatsapp %}
   <p class="muted catalogue-not-in-whatsapp">Connected to Samma. To show it inside WhatsApp, connect this catalogue to your WhatsApp account in WhatsApp Manager &gt; Catalogue.</p>{% endfor %}
   <p>Status: <strong>{{ data.labels.get(data.link.sync_status, data.link.sync_status) }}</strong>
-    {% if data.link.last_synced_at %}<span class="muted">last synced {{ data.link.last_synced_at.strftime('%d %b %Y %H:%M') }} UTC</span>{% endif %}</p>
+    {% if data.link.last_synced_at %}<span class="muted">last synced {{ fmt_time(data.link.last_synced_at) }}</span>{% endif %}</p>
   {% if data.link.last_error %}<p class="muted">{{ data.link.last_error }}</p>{% endif %}
   <form method="post" action="{{ url_for('tenant_dashboard.whatsapp_catalogue_sync', tenant_id=g.tenant_id) }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -83,13 +82,12 @@ Changes made in the WhatsApp Business app are not copied back.</p>
 
 <div class="card">
   <h2>Product cards for customers</h2>
-  <p>When on, "Browse products" and single-option products are sent as WhatsApp product cards with photos,
-  and carts become orders or quotation requests. If a card cannot be sent, the customer gets the text list.</p>
+  <p>Customers get product cards with photos, and carts become orders or quotation requests. If a card cannot be sent, they get the text list.</p>
   <form method="post" action="{{ url_for('tenant_dashboard.whatsapp_catalogue_sending', tenant_id=g.tenant_id) }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <input type="hidden" name="channel" value="{{ channel.id }}">
     <input type="hidden" name="enabled" value="{{ '0' if data.link.send_enabled else '1' }}">
-    <button class="button" type="submit">{{ 'Turn off product cards' if data.link.send_enabled else 'Turn on product cards' }}</button>
+    <button class="button secondary" type="submit">{{ 'Turn off product cards' if data.link.send_enabled else 'Turn on product cards' }}</button>
   </form>
 </div>
 
@@ -98,32 +96,30 @@ Changes made in the WhatsApp Business app are not copied back.</p>
   {% if data.commerce is not none %}
   <p>Right now the catalogue button and cart are <strong>{{ 'shown' if data.commerce.visible else 'hidden' }}</strong> on your number.</p>
   {% else %}<p class="muted">{{ data.commerce_error or 'Samma could not read this setting.' }}</p>{% endif %}
-  <form method="post" action="{{ url_for('tenant_dashboard.whatsapp_catalogue_visibility', tenant_id=g.tenant_id) }}">
+  {% for value, label in (('1', 'Show catalogue in WhatsApp'), ('0', 'Hide it')) %}
+  {% if data.commerce is none or (value == '1') != (data.commerce.visible == true) %}
+  <form method="post" class="inline" action="{{ url_for('tenant_dashboard.whatsapp_catalogue_visibility', tenant_id=g.tenant_id) }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <input type="hidden" name="channel" value="{{ channel.id }}">
-    <input type="hidden" name="visible" value="1">
-    <button class="button" type="submit">Show catalogue in WhatsApp</button>
+    <input type="hidden" name="visible" value="{{ value }}">
+    <button class="button secondary" type="submit">{{ label }}</button>
   </form>
-  <form method="post" action="{{ url_for('tenant_dashboard.whatsapp_catalogue_visibility', tenant_id=g.tenant_id) }}">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <input type="hidden" name="channel" value="{{ channel.id }}">
-    <input type="hidden" name="visible" value="0">
-    <button class="button" type="submit">Hide it</button>
-  </form>
-  <p class="muted">This changes a setting on your WhatsApp number at Meta, only when you press a button here.</p>
+  {% endif %}
+  {% endfor %}
+  <p class="muted">This changes a setting on your WhatsApp number.</p>
 </div>
 
 {% if item_errors %}
 <div class="card">
   <h2>Items that need attention</h2>
-  <ul>{% for variant_id, message in item_errors.items() %}<li>{{ message }} <span class="muted">({{ variant_id }})</span></li>{% endfor %}</ul>
+  <ul>{% for variant_id, message in item_errors.items() %}<li>{{ item_names.get(variant_id) or 'A product that was removed' }}: {{ message }}</li>{% endfor %}</ul>
 </div>
 {% endif %}
 
 <form method="post" action="{{ url_for('tenant_dashboard.whatsapp_catalogue_unlink', tenant_id=g.tenant_id) }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   <input type="hidden" name="channel" value="{{ channel.id }}">
-  <button type="submit">Unlink catalogue</button>
+  <button type="submit" class="secondary">Unlink catalogue</button>
 </form>
 {% endif %}
 

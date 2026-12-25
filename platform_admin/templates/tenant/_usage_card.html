@@ -6,36 +6,26 @@
 <div class="card" id="usage" data-usage-card>
   <h2>Plan and usage</h2>
   <p>Your plan: <strong>{{ usage.plan.name }}</strong>{% if usage.plan.founding %} <span class="badge ok">{{ usage.plan.founding_badge }}</span>{% endif %}</p>
-  <p class="muted">Monthly counters reset on {{ usage.resets_on.strftime('%d %b %Y') }} ({{ usage.period }} so far).</p>
-  <table>
-    <thead><tr><th>What</th><th>Used</th><th>Limit</th></tr></thead>
-    <tbody>
-      {% for m in usage.metrics %}
-      <tr data-usage-row="{{ m.metric }}">
-        <td>{{ m.label }} <span class="muted">this month</span></td>
-        <td>{{ '{:,}'.format(m.used) }}{{ bar(m.used, m.limit) }}</td>
-        <td>{% if m.limit is none %}Unlimited{% elif m.limit == 0 %}Not included{% else %}{{ '{:,}'.format(m.limit) }}{% endif %}{% if m.state == 'over' %} <span class="badge bad">{{ '{:,}'.format(m.overage) }} over</span>{% endif %}</td>
-      </tr>
-      {% endfor %}
-      {% for c in usage.caps %}
-      <tr data-usage-row="{{ c.key }}">
-        <td>{{ c.label }}</td>
-        <td>{{ '{:,}'.format(c.used) }}{{ bar(c.used, c.limit) }}</td>
-        <td>{% if c.limit is none %}Unlimited{% else %}{{ '{:,}'.format(c.limit) }}{% endif %}</td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <ul class="usage-list">
+    {% macro usage_row(key, label, used, limit, over=0) %}
+    <li data-usage-row="{{ key }}">
+      <span>{{ label }}</span>
+      <span class="usage-figure">{{ '{:,}'.format(used) }}{% if limit is none %} <span class="muted">Unlimited</span>{% elif limit == 0 %} <span class="muted">Not included</span>{% else %} <span class="muted">of {{ '{:,}'.format(limit) }}</span>{% endif %}{% if over %} <span class="badge bad">{{ '{:,}'.format(over) }} over</span>{% endif %}</span>
+      {{ bar(used, limit) }}
+    </li>
+    {% endmacro %}
+    {% for m in usage.metrics %}{{ usage_row(m.metric, m.label ~ ' this month', m.used, m.limit, m.overage if m.state == 'over' else 0) }}{% endfor %}
+    {% for c in usage.caps %}{{ usage_row(c.key, c.label, c.used, c.limit) }}{% endfor %}
+  </ul>
+  <p class="muted">Monthly figures reset on {{ usage.resets_on.strftime('%d %b %Y') }}.</p>
   {% set pause = usage.ai_pause %}
   {% if pause and pause.pause_at is not none %}
-  <p class="muted" data-usage-pause data-state="{{ 'paused' if pause.paused else 'ok' }}">AI replies: {{ '{:,}'.format(pause.limit) }} included; they pause at <strong>{{ '{:,}'.format(pause.pause_at) }}</strong> (150% of your plan{% if pause.extra %} + {{ '{:,}'.format(pause.extra) }} extra replies{% endif %}). Extra replies this month: {{ '{:,}'.format(pause.extra) }}. Counters reset on {{ usage.resets_on.strftime('%d %b %Y') }}.
-    {% if pause.paused %}<strong>AI replies are paused.</strong> Your team can still reply.{% endif %}</p>
+  <p class="muted" data-usage-pause data-state="{{ 'paused' if pause.paused else 'ok' }}">{% if pause.paused %}<strong>Samma AI is paused.</strong> Your team can still reply. {% endif %}Samma AI pauses at <strong>{{ '{:,}'.format(pause.pause_at) }}</strong> replies (150% of your plan{% if pause.extra %} plus {{ '{:,}'.format(pause.extra) }} extra{% endif %}). Extra replies this month: {{ '{:,}'.format(pause.extra) }}. Extra replies cost KES {{ '{:,}'.format(usage.extra_replies_price) }} per 1,000.</p>
   {% endif %}
   {% set bstop = usage.broadcast_stop %}
   {% if bstop and bstop.stop_at is not none %}
-  <p class="muted" data-usage-broadcast data-state="{{ 'paused' if bstop.paused else 'ok' }}">Broadcast messages: {{ '{:,}'.format(bstop.limit) }} included; broadcasts stop at <strong>{{ '{:,}'.format(bstop.stop_at) }}</strong> (150% of your plan). Counters reset on {{ usage.resets_on.strftime('%d %b %Y') }}.
-    {% if bstop.paused %}<strong>Broadcasts are paused.</strong> Your team can still reply to customers.{% endif %}</p>
+  <p class="muted" data-usage-broadcast data-state="{{ 'paused' if bstop.paused else 'ok' }}">{% if bstop.paused %}<strong>Promotions are paused.</strong> Your team can still reply to customers. {% endif %}Promotions stop at <strong>{{ '{:,}'.format(bstop.stop_at) }}</strong> messages (150% of your plan).</p>
   {% endif %}
-  <p class="muted">Going over a monthly limit never stops your customers being served: the AI only pauses at 150%, and your team can always reply. Need more AI replies? Upgrade, or ask your Samma contact for extra replies at KES {{ '{:,}'.format(usage.extra_replies_price) }} per 1,000. Seats, products and WhatsApp numbers stop at the limit for NEW ones only; nothing you have is deleted or hidden.</p>
+  <p class="muted">Your team can always reply. At the limit for seats, products or WhatsApp numbers you cannot add new ones; nothing you have is deleted or hidden. To upgrade, contact Samma.</p>
 </div>
 {% endif %}

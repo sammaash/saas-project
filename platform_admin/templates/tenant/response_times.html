@@ -4,20 +4,20 @@
 {% block content %}
 {% set t = g.tenant_id %}
 <div class="page-head">
-  <div><h1>Reply times</h1><p>How fast customers get answers in their WhatsApp chats. Numbers only: no message text is shown here.</p></div>
+  <div><h1>Reply times</h1></div>
 </div>
-<form method="get" class="card" aria-label="Choose a period">
+<form method="get" class="search-row period-row" aria-label="Choose a period">
   <label>Period
     <select name="days">
       {% for n in choices %}<option value="{{ n }}" {{ 'selected' if period.days == n }}>Last {{ n }} days</option>{% endfor %}
     </select></label>
-  <button type="submit">Show</button>
+  <button type="submit" class="secondary">Show</button>
 </form>
 
 {% if data is none %}
 <div class="card" role="alert"><p>Reply times are unavailable right now. Refresh the page in a minute.</p></div>
 {% else %}
-<p class="muted" role="note">{{ period.first.strftime('%a %d %b %Y') }} to {{ period.last.strftime('%a %d %b %Y') }}. Days follow your business timezone ({{ data.tz_name }}) and a chat counts on the day the customer's first unanswered message arrived.</p>
+<p class="muted" role="note">{{ period.first.strftime('%d %b %Y') }} to {{ period.last.strftime('%d %b %Y') }}</p>
 {% if not has_data %}
 <div class="card empty-state" role="status">
   {{ icon('chat') }}
@@ -36,18 +36,23 @@
     <dt>Slowest</dt><dd>{{ rt.duration_label(total.slowest) or '–' }}</dd>
     <dt>Over {{ slow_label }}</dt><dd>{{ rt.percent_label(total.over_share) or '–' }}</dd>
   </dl>
-  <div class="table-wrap"><table>
-    <caption class="muted">{{ label }} by day</caption>
-    <thead><tr><th>Day</th><th>Times customers wrote</th><th>Usual reply time</th><th>9 in 10 within</th><th>Slowest</th><th>Over {{ slow_label }}</th><th>Not answered</th></tr></thead>
-    <tbody>
-    {% for d in block.daily|reverse %}
-      <tr><td>{{ d.day.strftime('%a %d %b') }}</td><td>{{ d.turns }}</td>
-        <td>{{ rt.duration_label(d.median) or '–' }}</td><td>{{ rt.duration_label(d.p90) or '–' }}</td>
-        <td>{{ rt.duration_label(d.slowest) or '–' }}</td><td>{{ rt.percent_label(d.over_share) or '–' }}</td>
-        <td>{{ d.unanswered }}</td></tr>
-    {% endfor %}
-    </tbody>
-  </table></div>
+  {% set days = block.daily|reverse|selectattr('turns')|list %}
+  {% if days %}
+  <details{{ ' open' if days|length <= 7 }}>
+    <summary>By day</summary>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Day</th><th>Times customers wrote</th><th>Usual reply time</th><th>Slowest</th><th>Not answered</th></tr></thead>
+      <tbody>
+      {% for d in days %}
+        <tr><td>{{ d.day.strftime('%a %d %b') }}</td><td>{{ d.turns }}</td>
+          <td>{{ rt.duration_label(d.median) or '–' }}</td><td>{{ rt.duration_label(d.slowest) or '–' }}</td>
+          <td>{{ d.unanswered }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table></div>
+    <p class="muted">Days with no customer messages are not listed.</p>
+  </details>
+  {% endif %}
 </div>
 {% endfor %}
 

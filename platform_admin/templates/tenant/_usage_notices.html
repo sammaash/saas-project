@@ -3,14 +3,14 @@
   {% if w.level == 'upgrade' %}
   <p data-bookings-upgrade><strong>You have used 150% of your plan's bookings this month. Ask Samma about upgrading.</strong> Bookings are still being accepted.</p>
   {% elif w.level == 'paused' and w.metric == 'broadcast_recipients' %}
-  <p data-broadcast-paused><strong>Broadcasts paused: you have used 150% of your plan's broadcast messages this month.</strong> Your team can still reply to customers. Ask Samma to upgrade.</p>
+  <p data-broadcast-paused><strong>Promotions are paused: you have used 150% of your plan's promotion messages this month.</strong> Your team can still reply to customers. Ask Samma to upgrade.</p>
   {% elif w.level == 'paused' %}
-  <p><strong>AI replies paused: you have used 150% of your plan this month.</strong> Your team can still reply. Ask Samma to upgrade or add extra replies.</p>
+  <p><strong>Samma AI is paused: you have used 150% of your plan this month.</strong> Your team can still reply. Ask Samma to upgrade or add extra replies.</p>
   {% elif w.level == 'warn' %}
-  <p><strong>{{ w.label }}: {{ '{:,}'.format(w.used) }} of {{ '{:,}'.format(w.limit) }} used this month (80% or more).</strong></p>
+  <p><strong>{{ w.label }}: {{ '{:,}'.format(w.used) }} of {{ '{:,}'.format(w.limit) }} used this month.</strong></p>
   {% else %}
   <p><strong>{{ w.label }}: you have used {{ '{:,}'.format(w.used) }} of {{ '{:,}'.format(w.limit) }} this month.</strong> Your customers are still being served.</p>
   {% endif %}
-  <p class="muted"><a href="{{ url_for('tenant_dashboard.settings', tenant_id=g.tenant_id) }}#usage">Upgrade / buy extra {{ 'replies' if w.metric == 'ai_replies' else 'capacity' }}</a>. Counters reset on {{ usage.resets_on.strftime('%d %b') }}.</p>
+  <p class="muted"><a href="{{ url_for('tenant_dashboard.settings', tenant_id=g.tenant_id) }}#usage">{{ 'Get more replies' if w.metric == 'ai_replies' else 'See your plan' }}</a>. Resets on {{ usage.resets_on.strftime('%d %b') }}.</p>
 </div>
 {% endfor %}

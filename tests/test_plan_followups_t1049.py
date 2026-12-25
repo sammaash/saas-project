@@ -288,7 +288,7 @@ class BroadcastStopTests(tpt.PlanFixtureMixin, tbc.BroadcastDatabaseTests):
         self.assertRegex(page, r"3 messages skipped because of the plan limit")
         settings_page = self.client.get(f"/t/{T2}/settings").get_data(as_text=True)
         self.assertIn('data-usage-broadcast data-state="paused"', settings_page)
-        self.assertIn("Broadcasts are paused", settings_page)
+        self.assertIn("Promotions are paused", settings_page)
         self.set_used(10)
         ok = self.client.get(f"/t/{T2}/settings").get_data(as_text=True)
         self.assertIn('data-usage-broadcast data-state="ok"', ok)

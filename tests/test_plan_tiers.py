@@ -624,7 +624,7 @@ class SoftLimitTests(GateCase):
         page = self.usage_page("/")
         self.assertIn('data-level="limit"', page)
         self.assertIn("still being served", page)
-        self.assertIn("Upgrade / buy extra replies", page)
+        self.assertIn("Get more replies", page)
 
     def test_staff_do_not_get_the_owner_warnings(self):
         self.enforce()

@@ -1,29 +1,20 @@
 {% extends "tenant/base.html" %}
-{% from "_nav.html" import icon %}
 {% block title %}Settings{% endblock %}
 {% block content %}
-<div class="page-head">
-  <div><h1>Settings</h1><p>Your business details as Samma uses them.</p></div>
-</div>
+<h1>Settings</h1>
+{% include "tenant/_usage_notices.html" %}
 <div class="card">
   <h2>Business details</h2>
   <dl class="kv">
-    <dt>Business name</dt><dd>{{ profile.tenant.name }}</dd>
-    <dt>Status</dt><dd><span class="badge {{ profile.tenant.status }}">{{ profile.tenant.status|capitalize }}</span></dd>
+    <dt>Business name</dt><dd>{{ profile.tenant.name }}{% if profile.tenant.status != 'active' %} <span class="badge {{ profile.tenant.status }}">{{ profile.tenant.status|capitalize }}</span>{% endif %}</dd>
     <dt>Timezone</dt><dd>{{ profile.settings.timezone or '—' }}</dd>
     <dt>Currency</dt><dd>{{ profile.settings.currency or '—' }}</dd>
   </dl>
+  <p class="muted">Need to change something? Contact Samma.</p>
 </div>
-{% include "tenant/_usage_notices.html" %}
 {% include "tenant/_usage_card.html" %}
 {#- Audit F-007: these details are set up by the Samma team during onboarding (they change prices,
     quotation dates and message timing), so they are shown read-only here with who to ask. -#}
-<div class="callout">
-  {{ icon('info') }}
-  <div>
-    <p><strong>Need to change something?</strong> Your business details, timezone and currency are managed by the Samma team so that prices, quotations and message times stay correct. Message your Samma contact and we'll update them for you.</p>
-  </div>
-</div>
 <div class="card">
   <h2>Related settings</h2>
   <ul class="list-plain">

@@ -632,8 +632,13 @@ a.stat.needs-you { background: var(--warn-50); border-color: #fedf89; }
 }
 
 /* Business lists and settings (UI-4) */
+.usage-list { list-style: none; margin: 0 0 .75rem; padding: 0; }
+.usage-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 1rem; padding: .5rem 0; }
+.usage-list progress { grid-column: 1 / -1; }
+.usage-figure { font-variant-numeric: tabular-nums; }
+.period-row { max-width: 22rem; margin: 0 0 1rem; }
 .filters > summary { font-weight: 600; }
-.filters.is-wide > summary { display: none; }
+@media (min-width: 640px) { .filters.is-wide > summary { display: none; } }
 .search-row { display: flex; align-items: flex-end; gap: .75rem; }
 .search-row label { flex: 1; margin: 0; }
 .search-row + .filters, .filters + p { margin-top: .75rem; }
