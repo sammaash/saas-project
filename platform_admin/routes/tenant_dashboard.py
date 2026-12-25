@@ -1341,7 +1341,7 @@ def _inbox_context(settings, selected_id: str | None, *, fragment: bool = False,
         indicator=indicator,
         attention_source=attention_source,
         handover_alert_failed=handover_alert_failed,
-        handover_request=handover_request, reason_label=handover_service.reason_label,
+        handover_summary=owner_text.handover_summary(handover_request),
         indicator_labels=conversation_control.INDICATOR_LABELS,
         search=search,
         status=status,
@@ -1649,7 +1649,7 @@ def inbox_reply(tenant_id, conversation_id):
     elif outcome.kind == "failed":
         flash("Reply failed to send.", "error")
     else:
-        flash("Reply outcome unknown - pending reconciliation.", "error")
+        flash("WhatsApp has not confirmed this reply yet. Check the chat before sending it again.", "error")
     return redirect(
         url_for("tenant_dashboard.inbox_conversation", tenant_id=g.tenant_id, conversation_id=conversation_id)
     )
@@ -2090,7 +2090,7 @@ def inbox_template_send(tenant_id, conversation_id):
     elif outcome.kind == "failed":
         flash("Template message failed to send.", "error")
     else:
-        flash("Template message outcome unknown - pending reconciliation.", "error")
+        flash("WhatsApp has not confirmed this message yet. Check the chat before sending it again.", "error")
     return redirect(url_for("tenant_dashboard.inbox_conversation", tenant_id=g.tenant_id,
                             conversation_id=conversation_id))
 

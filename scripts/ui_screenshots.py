@@ -123,7 +123,7 @@ BUSINESS_PAGES: tuple[Page, ...] = (
     Page("biz_response_times_90d", f"{OWNER_T}/insights/response-times?days=90"),
     Page("biz_catalogue", f"{OWNER_T}/catalogue"),
     Page("biz_quotations", f"{OWNER_T}/quotations"),
-    Page("biz_handovers", f"{OWNER_T}/handovers"),
+    Page("biz_handovers", f"{OWNER_T}/handovers", expect_path=f"{OWNER_T}/inbox"),
     Page("biz_customers", f"{OWNER_T}/enquiries"),
     # T1061: these four are admin-only; a business owner is sent to the page that replaces them.
     Page("biz_broadcasts", f"{OWNER_T}/broadcasts", expect_path=f"{OWNER_T}/promotions"),

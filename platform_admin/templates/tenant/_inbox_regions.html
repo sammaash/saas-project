@@ -165,7 +165,7 @@
     {% if indicator == 'orange' and attention_source == 'plan_limit' %}
     <p class="state-banner state-orange" data-attention-reason="plan_limit">Samma AI is paused because your plan limit is reached. Reply to this customer below. Samma AI resumes when you upgrade or add extra replies.</p>
     {% elif indicator == 'orange' %}
-    <p class="state-banner state-orange">This customer asked for a person, so Samma AI has stopped replying.{% if handover_request %}{% if handover_request.reason %} Reason: {{ reason_label(handover_request.reason) }}.{% endif %}{% if handover_request.requested_product %} About: {{ handover_request.requested_product }}.{% endif %}{% endif %}</p>
+    <p class="state-banner state-orange">This customer asked for a person, so Samma AI has stopped replying.{% if handover_summary %} {{ handover_summary }}{% endif %}</p>
     {% elif indicator == 'red' %}
     <p class="state-banner state-red">Your team is handling this chat. Samma AI will not reply until you resume it.</p>
     {% endif %}

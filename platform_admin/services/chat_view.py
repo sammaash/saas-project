@@ -138,10 +138,10 @@ def delivery_state(message: dict[str, Any]) -> dict[str, str]:
     if error_code == "ai_reply_suppressed":
         return {"key": "suppressed", "label": "Not sent: Samma AI paused", "reason": ""}
     if error_code == "ambiguous_send":
-        return {"key": "unknown", "label": "Outcome unknown \u2014 pending reconciliation", "reason": ""}
+        return {"key": "unknown", "label": "Not confirmed by WhatsApp", "reason": ""}
     if error_code or message.get("error_message"):
         return {"key": "failed", "label": "Failed to send", "reason": _reason(message)}
-    return {"key": "unknown", "label": "Outcome unknown \u2014 pending reconciliation", "reason": ""}
+    return {"key": "unknown", "label": "Not confirmed by WhatsApp", "reason": ""}
 
 
 def _reason(message: dict[str, Any]) -> str:

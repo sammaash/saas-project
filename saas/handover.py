@@ -50,8 +50,7 @@ REASON_LABELS = {BOOKING_REQUEST: "Booking request"}
 
 def reason_label(reason: Any) -> str:
     """The dashboard text for a stored handover reason."""
-    text = str(reason or "")
-    return REASON_LABELS.get(text, text.replace("_", " ").capitalize())
+    return REASON_LABELS.get(str(reason or ""), str(reason or ""))
 
 #: Statuses a member of staff may move a request to from the dashboard.
 STAFF_STATUSES = ("pending", "in_progress", "resolved")

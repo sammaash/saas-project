@@ -64,6 +64,19 @@ def availability_label(value: Any) -> str:
     return AVAILABILITY_TEXT.get(code) or code.replace("_", " ").capitalize()
 
 
+def handover_summary(request: Mapping[str, Any] | None) -> str:
+    """Why a customer was passed to the team and what about, as short sentences (may be empty)."""
+    request = request or {}
+    reason = str(request.get("reason") or "")
+    parts = []
+    if reason and reason != "customer_request":  # "asked for a person" is already on the page
+        parts.append(f"Reason: {reason.replace('_', ' ')}.")
+    about = str(request.get("requested_product") or "").strip()
+    if about:
+        parts.append(f"About: {about}.")
+    return " ".join(parts)
+
+
 def _is_disconnected(channel: Mapping[str, Any], imports: Mapping[str, Mapping[str, Any]]) -> bool:
     row = imports.get(str(channel["id"]))
     return bool(row and row.get("disconnected_at"))

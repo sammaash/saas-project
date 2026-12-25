@@ -562,7 +562,7 @@ class DashboardReadTests(_TenantAppTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("Parts Co", response.get_data(as_text=True))
 
-    def _overview(self, *, role="owner", stats=None, automations=None, summary=None,
+    def _overview(self, *, role="owner", stats=None, alerts_failed=0,
                   stats_error=None):
         snapshot = (patch("platform_admin.services.tenant_overview.snapshot",
                           side_effect=stats_error) if stats_error else
@@ -571,12 +571,8 @@ class DashboardReadTests(_TenantAppTestCase):
             "platform_admin.routes.tenant_dashboard.tenants_service.get_profile",
             return_value=self.PROFILE,
         ), patch(
-            "platform_admin.routes.tenant_dashboard.handover_service.status_summary",
-            return_value=summary or {"pending": 0, "notified": 0, "in_progress": 0,
-                                     "resolved": 0, "failed": 0},
-        ), patch(
-            "platform_admin.services.tenant_overview.automation_states",
-            return_value=automations,
+            "platform_admin.services.tenant_overview.recent_alert_failures",
+            return_value=alerts_failed,
         ):
             response = self.client.get(f"/t/{TENANT_A}/")
         self.assertEqual(response.status_code, 200)
@@ -590,18 +586,13 @@ class DashboardReadTests(_TenantAppTestCase):
         """Audit F-004: the home page showed only the slug and raw handover codes."""
         page = self._overview(
             stats=self.STATS,
-            automations={"quotation_followup": True, "restock": False},
-            summary={"pending": 1, "notified": 4, "in_progress": 2, "resolved": 9, "failed": 0},
         )
-        for text in ("Chats asking for a person", "Chats your staff are handling",
+        for text in ("Customers asking for a person", "Chats your team is handling",
                      "Chats active in the last 7 days", "Quotations in the last 7 days",
-                     "KES 15,600.00", "Waiting for staff", "Being handled",
-                     "Quotation follow-ups", "Restock notifications"):
+                     "KES 15,600.00"):
             self.assertIn(text, page)
         self.assertIn(f"/t/{TENANT_A}/inbox?view=attention", page)
         self.assertIn(f"/t/{TENANT_A}/inbox?view=human", page)
-        self.assertRegex(page, r"Waiting for staff</td><td><span class=\"badge pending\">5<")
-        self.assertRegex(page, r"Being handled</td><td>2<")
         visible = re.sub(r"<[^>]+>", " ", page)
         for raw in ("in_progress", "notified", "parts"):  # raw codes and the slug are gone
             self.assertNotRegex(visible, rf"\b{raw}\b")
@@ -626,7 +617,12 @@ class DashboardReadTests(_TenantAppTestCase):
         page = self._overview(stats_error=RuntimeError("db down"))
         self.assertIn("figures are unavailable", page)
         self.assertNotIn("db down", page)
-        self.assertIn("Handover requests", page)
+
+    def test_overview_warns_when_the_team_was_not_alerted(self):
+        self.assertNotIn("data-staff-alerts-failed", self._overview(stats=self.STATS))
+        page = self._overview(stats=self.STATS, alerts_failed=2)
+        self.assertIn("could not alert your team about 2 customers this week", page)
+        self.assertIn(f"/t/{TENANT_A}/inbox?view=needs_you", page)
 
     def test_catalogue_renders(self):
         products = [
@@ -743,7 +739,6 @@ class DashboardReadTests(_TenantAppTestCase):
                 ("customer", f"/t/{TENANT_A}/enquiries/{customer_id}"),
                 ("conversation",
                  f"/t/{TENANT_A}/enquiries/{customer_id}/conversations/{conversation_id}"),
-                ("handovers", f"/t/{TENANT_A}/handovers"),
             ):
                 pages[name] = self.client.get(path)
         for name, response in pages.items():
@@ -816,7 +811,7 @@ class DashboardReadTests(_TenantAppTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("Q-0001", response.get_data(as_text=True))
 
-    def test_handovers_render(self):
+    def test_handovers_open_the_chats_that_need_you(self):
         with self._member(), patch(
             "platform_admin.routes.tenant_dashboard.handover_service.tenant_requests",
             return_value=[
@@ -828,8 +823,8 @@ class DashboardReadTests(_TenantAppTestCase):
             return_value={"pending": 1},
         ):
             response = self.client.get(f"/t/{TENANT_A}/handovers")
-        self.assertEqual(response.status_code, 200)
-        self.assertIn("Widget", response.get_data(as_text=True))
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response.location.endswith(f"/t/{TENANT_A}/inbox?view=needs_you"))
 
     def test_service_database_failure_returns_a_safe_error(self):
         with self._member(), patch(
