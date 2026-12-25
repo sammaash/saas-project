@@ -4,7 +4,7 @@
 {% block title %}Booking settings{% endblock %}
 {% block content %}
 <div class="page-head">
-  <div><h1>Booking settings</h1><p>The rules customers and staff booking follow.</p></div>
+  <div><h1>Booking settings</h1><p>Times are in {{ data.timezone }}.</p></div>
 </div>
 <div class="bookings-layout">
   {{ subnav('settings') }}
@@ -26,8 +26,7 @@
       </fieldset>
       <fieldset>
         <legend>Sending hours for reminders</legend>
-        <p class="hint">Booking reminders are only sent between these times. Confirmations and
-        cancellation or reschedule notices are sent straight away.</p>
+        <p class="hint">Reminders go out only between these times. Confirmations and changes are sent straight away.</p>
         <label>From <input type="time" name="send_window_start" required
                value="{{ f.get('send_window_start') or data.send_window_start }}"></label>
         <label>Until <input type="time" name="send_window_end" required
@@ -35,10 +34,8 @@
       </fieldset>
       <fieldset>
         <legend>After the appointment</legend>
-        <p class="hint">When you switch on the follow-up message (Automations), it is due this many hours after
-        a booking is marked completed, and is sent only within your sending hours, to customers who agreed to
-        marketing messages.</p>
-        <label>Follow-up delay, hours <span class="muted">({{ data.followup_bounds[0] }} to {{ data.followup_bounds[1] }})</span>
+        <p class="hint">If the follow-up message is on, it goes to customers who agreed to marketing messages.</p>
+        <label>Send it this many hours after the booking <span class="muted">({{ data.followup_bounds[0] }} to {{ data.followup_bounds[1] }})</span>
           <input type="number" name="followup_after_hours" min="{{ data.followup_bounds[0] }}" max="{{ data.followup_bounds[1] }}"
                  value="{{ f.get('followup_after_hours') if f.get('followup_after_hours') is not none else data.followup_after_hours }}"></label>
       </fieldset>
@@ -47,19 +44,15 @@
         <input type="hidden" name="staff_scope_form" value="1">
         {% set own_only_on = (f.get('staff_see_own_only') in ('1', 'on')) if form is not none else data.staff_see_own_only %}
         <label class="check"><input type="checkbox" name="staff_see_own_only" value="1" {{ 'checked' if own_only_on }}> Staff see only their own bookings</label>
-        <p class="hint">Off (the default): every team member sees every calendar. On: a staff login sees and
-        changes only bookings assigned to the staff profile linked to it on the Team page, and a login with
-        no linked profile sees no bookings. Owners always see everything.</p>
+        <p class="hint">Each login must be linked to a specialist on the Team page, or it sees no bookings. Owners always see everything.</p>
       </fieldset>
       <fieldset>
         <legend>Staff alerts</legend>
         <input type="hidden" name="staff_alerts_form" value="1">
-        <p class="hint">New-booking alerts and a 07:30 daily schedule, sent on WhatsApp to specialists
-        who verified their number and have alerts on (Team page). Both use your own Meta-approved
-        UTILITY templates.</p>
+        <p class="hint">New bookings and a 07:30 daily schedule on WhatsApp, for specialists with a verified number and alerts on (Team page).</p>
         {% set alerts_on = (f.get('staff_alerts_enabled') in ('1', 'on')) if form is not none else data.staff_alerts %}
         <label class="check"><input type="checkbox" name="staff_alerts_enabled" value="1" {{ 'checked' if alerts_on }}> Send staff alerts</label>
-        {% for field, label in (('staff_new_booking_template', 'New-booking alert template'), ('staff_daily_template', 'Daily schedule template')) %}
+        {% for field, label in (('staff_new_booking_template', 'New-booking message'), ('staff_daily_template', 'Daily schedule message')) %}
         {% set chosen = f.get(field) if form is not none else data[field] %}
         <label>{{ label }}
           <select name="{{ field }}">
@@ -67,12 +60,9 @@
             {% for t in data.staff_templates %}<option value="{{ t.id }}" {{ 'selected' if chosen == t.id }}>{{ t.name }} ({{ t.status }})</option>{% endfor %}
           </select></label>
         {% endfor %}
-        {% if not data.staff_templates %}<p class="muted">You have no staff message templates yet. Samma
-        sets these up for you: ask Samma if you need them.</p>{% endif %}
+        {% if not data.staff_templates %}<p class="muted">Contact Samma to set these messages up.</p>{% endif %}
       </fieldset>
       <button type="submit">Save settings</button>
-      <p class="muted">Times use your business timezone: {{ data.timezone }}. Samma chooses and
-      manages which messages are sent for you.</p>
     </form>
   </div>
 </div>

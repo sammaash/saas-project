@@ -5,13 +5,21 @@
 {% block content %}
 {% set week = data.view == 'week' %}
 <div class="page-head">
-  <div><h1>Calendar</h1><p>{{ data.week_label if week else data.focus.strftime('%A %d %B %Y') }} · times in {{ data.tz_name }}</p></div>
+  <div><h1>Calendar</h1><p>{{ data.week_label if week else data.focus.strftime('%A %d %B %Y') }}</p></div>
   <div class="actions"><a class="button" href="{{ url_for('tenant_dashboard.bookings_new', tenant_id=g.tenant_id) }}">{{ icon('plus') }}<span>New booking</span></a></div>
 </div>
 <div class="bookings-layout">
   {{ subnav('calendar') }}
   <div>
-    <form method="get" class="card cal-controls" aria-label="Calendar filters">
+    <nav class="cal-nav" aria-label="Change date">
+      <a class="button secondary small" href="{{ url_for('tenant_dashboard.bookings_home', tenant_id=g.tenant_id, view=data.view, date=data.prev_date.isoformat(), staff=data.staff_id or none, cancelled='1' if data.show_cancelled else none) }}">&larr;<span class="cal-word"> Previous</span><span class="sr-only"> {{ 'week' if week else 'day' }}</span></a>
+      <a class="button secondary small" href="{{ url_for('tenant_dashboard.bookings_home', tenant_id=g.tenant_id, view=data.view, date=data.today.isoformat(), staff=data.staff_id or none, cancelled='1' if data.show_cancelled else none) }}">Today</a>
+      <a class="button secondary small" href="{{ url_for('tenant_dashboard.bookings_home', tenant_id=g.tenant_id, view=data.view, date=data.next_date.isoformat(), staff=data.staff_id or none, cancelled='1' if data.show_cancelled else none) }}"><span class="cal-word">Next </span><span class="sr-only">{{ 'week' if week else 'day' }} </span>&rarr;</a>
+    </nav>
+
+    <details class="card filters" data-wide-open{{ ' open' if data.show_cancelled }}>
+      <summary>Date and specialist</summary>
+    <form method="get" class="cal-controls" aria-label="Calendar filters">
       <input type="hidden" name="view" value="{{ data.view }}">
       <div class="cal-view" role="group" aria-label="View">
         <a class="button small {{ '' if not week else 'secondary' }}" href="{{ url_for('tenant_dashboard.bookings_home', tenant_id=g.tenant_id, view='day', date=data.focus.isoformat(), staff=data.staff_id or none, cancelled='1' if data.show_cancelled else none) }}"{% if not week %} aria-current="true"{% endif %}>Day</a>
@@ -25,14 +33,9 @@
         </select>
       </label>
       <label class="check"><input type="checkbox" name="cancelled" value="1" {{ 'checked' if data.show_cancelled }}> Show cancelled</label>
-      <button type="submit" class="secondary small">Update</button>
+      <button type="submit" class="secondary small">Show</button>
     </form>
-
-    <nav class="cal-nav" aria-label="Change date">
-      <a class="button secondary small" href="{{ url_for('tenant_dashboard.bookings_home', tenant_id=g.tenant_id, view=data.view, date=data.prev_date.isoformat(), staff=data.staff_id or none, cancelled='1' if data.show_cancelled else none) }}">&larr; Previous {{ 'week' if week else 'day' }}</a>
-      <a class="button secondary small" href="{{ url_for('tenant_dashboard.bookings_home', tenant_id=g.tenant_id, view=data.view, date=data.today.isoformat(), staff=data.staff_id or none, cancelled='1' if data.show_cancelled else none) }}">Today</a>
-      <a class="button secondary small" href="{{ url_for('tenant_dashboard.bookings_home', tenant_id=g.tenant_id, view=data.view, date=data.next_date.isoformat(), staff=data.staff_id or none, cancelled='1' if data.show_cancelled else none) }}">Next {{ 'week' if week else 'day' }} &rarr;</a>
-    </nav>
+    </details>
 
     {% if data.truncated %}
     <div class="callout" role="status">{{ icon('info') }}<p>This {{ 'week' if week else 'day' }} has more entries than the calendar can show at once, so some may be missing. Choose one specialist, or use the List to see every booking.</p></div>
@@ -106,8 +109,9 @@
           {% if item.kind == 'booking' %}
           <a class="cal-agenda-item bk-{{ item.status }}" href="{{ url_for('tenant_dashboard.bookings_detail', tenant_id=g.tenant_id, booking_id=item.id) }}">
             <span class="cal-time-label">{{ item.time_label }}</span>
-            <strong>{{ item.first_name }}</strong> · {{ item.service }}
-            <span class="muted">with {{ item.column }}</span> {{ status_badge(item.status, item.status_label) }}
+            <strong>{{ item.first_name }}</strong>
+            <span>{{ item.service }}</span> <span class="muted">with {{ item.column }}</span>
+            {{ status_badge(item.status, item.status_label) }}
           </a>
           {% else %}
           <span class="cal-time-label">{{ item.time_label }}</span> <strong>{{ item.label }}</strong>

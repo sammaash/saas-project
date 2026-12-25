@@ -641,7 +641,7 @@ class ListTests(WorkspaceCase):
     def test_the_list_shows_every_column(self):
         refs, page = self.refs()
         self.assertEqual(refs, {self.b_sam["reference"], self.b_tina["reference"], self.b_walk["reference"]})
-        for heading in ("Reference", "When", "Customer", "Service", "Specialist", "Status", "Source"):
+        for heading in ("Reference", "When", "Customer", "Service", "Specialist", "Status", "Booked through"):
             self.assertIn(f"<th>{heading}</th>", page)
         self.assertIn("Mon 08 Mar 10:00", page)
         self.assertIn("Phone", page)

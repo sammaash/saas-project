@@ -2,6 +2,13 @@
 {% from "tenant/_bookings_macros.html" import subnav, csrf, error_box, time_off_fields with context %}
 {% set f = form if form is not none else {} %}
 {% macro val(name, default='') %}{{ f.get(name) if f.get(name) is not none else (staff[name] if staff and staff[name] is not none else default) }}{% endmacro %}
+{% macro hours_row(day, pair, n) %}
+            <div class="hours-row">
+              <input type="time" name="start_{{ day }}" value="{{ pair[0] }}" aria-label="{{ weekdays[day - 1] }} start {{ n }}">
+              <span aria-hidden="true">to</span>
+              <input type="time" name="end_{{ day }}" value="{{ pair[1] }}" aria-label="{{ weekdays[day - 1] }} end {{ n }}">
+            </div>
+{% endmacro %}
 {% block title %}{{ staff.display_name if staff else 'Add specialist' }}{% endblock %}
 {% block content %}
 <div class="page-head">
@@ -21,7 +28,7 @@
       <fieldset class="plain" {{ 'disabled' if not can_edit }}>
       <div class="form-grid">
         <label>Display name <input name="display_name" required maxlength="120" value="{{ val('display_name') }}"></label>
-        <label>Sort order <input type="number" name="sort_order" min="0" value="{{ val('sort_order', 0) }}"></label>
+        <label>Position in lists <input type="number" name="sort_order" min="0" value="{{ val('sort_order', 0) }}"></label>
         <label>Dashboard login <span class="muted">(optional)</span>
           {% set chosen = f.get('user_id') if f.get('user_id') is not none else (staff.user_id|string if staff and staff.user_id else '') %}
           <select name="user_id">
@@ -98,24 +105,27 @@
     <form method="post" class="card" action="{{ url_for('tenant_dashboard.bookings_staff_hours', tenant_id=g.tenant_id, staff_id=staff.id) }}">
       {{ csrf() }}
       <h2>Weekly hours</h2>
-      <p class="muted">Times are in your business timezone. Use two rows on the same day for a break or a split shift, for example 09:00 to 13:00 and 14:00 to 18:00. Leave a day empty when this person does not work.</p>
+      <p class="muted">Leave a day empty when this person does not work.</p>
       {{ error_box(hours_error) }}
       {% if upcoming %}
       <p class="flash error" role="status">A new schedule already starts on {{ upcoming[0].effective_from.isoformat() }}. Saving here needs a start date after it.</p>
       {% endif %}
       <fieldset class="plain" {{ 'disabled' if not can_edit }}>
-      <div class="hours-grid">
+      {% if can_edit %}<p hidden data-copy-hours-row><button type="button" class="secondary small" data-copy-hours>Copy Monday to Tuesday–Friday</button></p>{% endif %}
+      <div class="hours-grid" data-hours>
       {% for day in range(1, 8) %}
         <div class="hours-day">
           <strong>{{ weekdays[day - 1] }}</strong>
           <div class="hours-rows">
-          {% for pair in intervals[day] %}
-            <div class="hours-row">
-              <input type="time" name="start_{{ day }}" value="{{ pair[0] }}" aria-label="{{ weekdays[day - 1] }} start {{ loop.index }}">
-              <span aria-hidden="true">to</span>
-              <input type="time" name="end_{{ day }}" value="{{ pair[1] }}" aria-label="{{ weekdays[day - 1] }} end {{ loop.index }}">
-            </div>
-          {% endfor %}
+          {#- Show up to the last row with a time in it (at least one), so nothing filled in is folded away. -#}
+          {% set last = namespace(n=1) %}{% for pair in intervals[day] %}{% if pair[0] or pair[1] %}{% set last.n = loop.index %}{% endif %}{% endfor %}
+          {% set shown = last.n %}
+          {% for pair in intervals[day][:shown] %}{{ hours_row(day, pair, loop.index) }}{% endfor %}
+          {% if can_edit and intervals[day]|length > shown %}
+          <details class="more-hours"><summary>Add a break or second shift</summary>
+            {% for pair in intervals[day][shown:] %}{{ hours_row(day, pair, shown + loop.index) }}{% endfor %}
+          </details>
+          {% endif %}
           </div>
         </div>
       {% endfor %}
@@ -129,7 +139,7 @@
 
     <div class="card">
       <h2>Time off</h2>
-      <p class="muted">Leave, breaks and other times this person cannot be booked. Times are in your business timezone.</p>
+      <p class="muted">Leave, breaks and other times this person cannot be booked.</p>
       {% if time_off %}
       <div class="table-wrap">
       <table>
@@ -164,3 +174,4 @@
   </div>
 </div>
 {% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='hours.js') }}" defer></script>{% endblock %}

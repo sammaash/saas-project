@@ -116,6 +116,12 @@
     });
   }
 
+  /* ---- Filters: folded on a phone, always open where there is room --------------- */
+  function openWideFilters() {
+    if (!window.matchMedia("(min-width: 640px)").matches) { return; }
+    document.querySelectorAll("details[data-wide-open]").forEach(function (el) { el.open = true; el.classList.add("is-wide"); });
+  }
+
   /* ---- Busy submit buttons: prevent double submits -------------------------------- */
   function markBusy(event) {
     var form = event.target;
@@ -209,6 +215,7 @@
         if (summary) { summary.focus(); }
       });
     });
+    openWideFilters();
     labelTables();
     registerServiceWorker();
   }

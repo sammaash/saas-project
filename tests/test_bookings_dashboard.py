@@ -461,6 +461,7 @@ class TeamTests(DashboardCase):
         self.assertEqual(rows[:2], [(1, "09:00:00", "13:00:00", None), (1, "14:00:00", "18:00:00", None)])
         page = self.html(self.get(f"/team/{staff_id}"))
         self.assertIn('value="14:00"', page)
+        self.assertLess(page.index('value="14:00"'), page.index("more-hours"))  # a saved shift is never folded away
         # overlapping intervals: friendly error, the stored schedule is untouched
         overlap = {"effective_from": (datetime.now() + timedelta(days=30)).date().isoformat(),
                    "start_1": ["09:00", "11:00"], "end_1": ["12:00", "14:00"]}
@@ -468,6 +469,8 @@ class TeamTests(DashboardCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("overlap", self.html(response).lower())
         self.assertIn('value="11:00"', self.html(response))          # the typed rows come back
+        gap = self.html(self.post(f"/team/{staff_id}/hours", start_1=["", ""], end_1=["", "14:00"]))
+        self.assertLess(gap.index('value="14:00"'), gap.index("more-hours"))
         self.assertEqual(self.rows("select count(*) from public.booking_working_hours "
                                    "where staff_id = %s", (staff_id,)), [(10,)])
         self.assertEqual(self.rows("select count(*) from public.booking_working_hours where "

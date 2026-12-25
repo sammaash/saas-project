@@ -632,6 +632,11 @@ a.stat.needs-you { background: var(--warn-50); border-color: #fedf89; }
 }
 
 /* Business lists and settings (UI-4) */
+.filters > summary { font-weight: 600; }
+.filters.is-wide > summary { display: none; }
+.search-row { display: flex; align-items: flex-end; gap: .75rem; }
+.search-row label { flex: 1; margin: 0; }
+.search-row + .filters, .filters + p { margin-top: .75rem; }
 .product-row { display: flex; gap: .9rem; padding: .9rem 0; border-bottom: 1px solid var(--border); }
 .product-row:first-child { padding-top: 0; }
 .product-row:last-child { padding-bottom: 0; border-bottom: 0; }
@@ -784,8 +789,9 @@ body.legal > main.legal-page { max-width: 760px; margin: 2.5rem auto 4rem; paddi
 
 /* ---- Bookings setup screens (Phase 2a) ------------------------------------- */
 fieldset.plain { border: 0; padding: 0; margin: 0; min-width: 0; }
-.hours-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: .75rem 1.25rem; margin-bottom: 1rem; }
-.hours-day { display: flex; flex-direction: column; gap: .35rem; }
+.hours-grid { display: grid; gap: .6rem; max-width: 30rem; margin-bottom: 1rem; }
+.hours-day { display: grid; grid-template-columns: 6rem minmax(0, 1fr); gap: .5rem; align-items: baseline; }
+.more-hours { font-size: var(--fs-sm); }
 .hours-rows { display: flex; flex-direction: column; gap: .3rem; }
 .hours-row { display: flex; align-items: center; gap: .4rem; }
 .hours-row input { margin: 0; min-width: 0; flex: 1 1 0; }
@@ -795,7 +801,7 @@ fieldset.plain { border: 0; padding: 0; margin: 0; min-width: 0; }
    Bookings Phase 2b: calendar, list, detail, new booking
    ========================================================================== */
 .badge.bk-pending { background: var(--info-50); color: var(--info); }
-.badge.bk-confirmed { background: var(--ok-50); color: var(--ok); }
+.badge.bk-confirmed { padding: 0; background: none; color: var(--muted); font-weight: 400; } /* the usual state: text, not a badge */
 .badge.bk-completed { background: #f2f4f7; color: var(--text-2); }
 .badge.bk-no_show { background: var(--bad-50); color: var(--bad); }
 .badge.bk-cancelled { background: #f2f4f7; color: var(--muted); text-decoration: line-through; }

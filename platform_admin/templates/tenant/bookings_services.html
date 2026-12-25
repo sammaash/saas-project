@@ -4,7 +4,7 @@
 {% block title %}Services{% endblock %}
 {% block content %}
 <div class="page-head">
-  <div><h1>Services</h1><p>What your customers can book.</p></div>
+  <div><h1>Services</h1></div>
   {% if can_edit %}<div class="actions"><a class="button" href="{{ url_for('tenant_dashboard.bookings_service_new', tenant_id=g.tenant_id) }}">{{ icon('plus') }}<span>New service</span></a></div>{% endif %}
 </div>
 <div class="bookings-layout">
@@ -21,16 +21,15 @@
     <div class="card">
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Service</th><th>Duration</th><th>Price</th><th>Specialists</th><th>Status</th><th></th></tr></thead>
+          <thead><tr><th>Service</th><th>Duration</th><th>Price</th><th>Specialists</th><th></th></tr></thead>
           <tbody>
           {% for s in services %}
             <tr class="{{ '' if s.is_active else 'inactive' }}">
-              <td><a href="{{ url_for('tenant_dashboard.bookings_service_detail', tenant_id=g.tenant_id, service_id=s.id) }}">{{ s.name }}</a>
+              <td><a href="{{ url_for('tenant_dashboard.bookings_service_detail', tenant_id=g.tenant_id, service_id=s.id) }}">{{ s.name }}</a>{% if not s.is_active %} <span class="badge off">Archived</span>{% endif %}
                 {% if s.category %}<br><span class="muted">{{ s.category }}</span>{% endif %}</td>
               <td>{{ s.duration_minutes }} min{% if s.buffer_after_minutes %} <span class="muted">+ {{ s.buffer_after_minutes }} buffer</span>{% endif %}</td>
-              <td>{{ s.price if s.price is not none else '—' }}</td>
+              <td>{{ money_label(s.price, currency) if s.price is not none else '—' }}</td>
               <td>{{ s.staff_names|join(', ') if s.staff_names else '—' }}</td>
-              <td><span class="badge {{ 'ok' if s.is_active else 'off' }}">{{ 'Active' if s.is_active else 'Archived' }}</span></td>
               <td>
                 {% if can_edit %}
                 <form method="post" action="{{ url_for('tenant_dashboard.bookings_service_state', tenant_id=g.tenant_id, service_id=s.id, action='archive' if s.is_active else 'restore') }}">

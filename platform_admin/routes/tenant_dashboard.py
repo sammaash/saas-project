@@ -2935,6 +2935,7 @@ def _render_service(service_id=None, form=None, error=None, status=200):
 def bookings_services(tenant_id):
     services = bookings_service.services_overview(context().settings, g.tenant_id)
     return render_template("tenant/bookings_services.html", services=services,
+                           currency=_tenant_currency(context().settings),
                            can_edit=_is_owner(), active_tab="services")
 
 

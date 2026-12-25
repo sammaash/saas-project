@@ -5,33 +5,38 @@
 {% block content %}
 {% set f = data.filters %}
 <div class="page-head">
-  <div><h1>Bookings</h1><p>Every booking, with filters. {{ data.total }} found.</p></div>
+  <div><h1>Bookings</h1><p>{{ data.total }} booking{{ '' if data.total == 1 else 's' }}{% if f['from'] and not f.to %} from {{ f['from'] }}{% endif %}</p></div>
   <div class="actions"><a class="button" href="{{ url_for('tenant_dashboard.bookings_new', tenant_id=g.tenant_id) }}">{{ icon('plus') }}<span>New booking</span></a></div>
 </div>
 <div class="bookings-layout">
   {{ subnav('list') }}
   <div>
     <form method="get" class="card" aria-label="Filter bookings">
-      <div class="form-grid">
-        <label>Search <input type="search" name="q" value="{{ f.q }}" maxlength="80" placeholder="Customer name, phone or reference"></label>
-        <label>Status
-          <select name="status"><option value="">Any status</option>
-            {% for key, label in data.status_labels.items() %}<option value="{{ key }}" {{ 'selected' if f.status == key }}>{{ label }}</option>{% endfor %}
-          </select></label>
-        <label>From <input type="date" name="from" value="{{ f['from'] }}"></label>
-        <label>To <input type="date" name="to" value="{{ f.to }}"></label>
-        <label>Specialist
-          <select name="staff">{% if not data.own_only %}<option value="">Anyone</option>{% endif %}
-            {% for s in data.staff_options %}<option value="{{ s.id }}" {{ 'selected' if f.staff == s.id }}>{{ s.name }}</option>{% endfor %}
-          </select></label>
-        <label>Source
-          <select name="source"><option value="">Any source</option>
-            {% for key, label in data.source_labels.items() %}<option value="{{ key }}" {{ 'selected' if f.source == key }}>{{ label }}</option>{% endfor %}
-          </select></label>
+      <div class="search-row">
+        <label>Search <input type="search" name="q" value="{{ f.q }}" maxlength="80" placeholder="Name, phone or reference"></label>
+        <button type="submit">Search</button>
       </div>
-      <p class="hint">Showing bookings from {{ f['from'] or 'the beginning' }}{% if f.to %} to {{ f.to }}{% endif %}, in {{ data.tz }} time. Clear the "From" date to see past bookings too.</p>
-      <button type="submit">Apply filters</button>
-      <a class="button secondary" href="{{ url_for('tenant_dashboard.bookings_list', tenant_id=g.tenant_id, **{'from': ''}) }}">Reset</a>
+      <details class="filters"{{ ' open' if f.status or f.staff or f.source or f.to }}>
+        <summary>Filters</summary>
+        <div class="form-grid">
+          <label>From <input type="date" name="from" value="{{ f['from'] }}"></label>
+          <label>To <input type="date" name="to" value="{{ f.to }}"></label>
+          <label>Status
+            <select name="status"><option value="">Any status</option>
+              {% for key, label in data.status_labels.items() %}<option value="{{ key }}" {{ 'selected' if f.status == key }}>{{ label }}</option>{% endfor %}
+            </select></label>
+          <label>Specialist
+            <select name="staff">{% if not data.own_only %}<option value="">Anyone</option>{% endif %}
+              {% for s in data.staff_options %}<option value="{{ s.id }}" {{ 'selected' if f.staff == s.id }}>{{ s.name }}</option>{% endfor %}
+            </select></label>
+          <label>Booked through
+            <select name="source"><option value="">Anywhere</option>
+              {% for key, label in data.source_labels.items() %}<option value="{{ key }}" {{ 'selected' if f.source == key }}>{{ label }}</option>{% endfor %}
+            </select></label>
+        </div>
+        <button type="submit" class="secondary">Apply filters</button>
+      </details>
+      {% if f['from'] or f.to or f.status or f.staff or f.source or f.q %}<p><a href="{{ url_for('tenant_dashboard.bookings_list', tenant_id=g.tenant_id, **{'from': ''}) }}">Show all bookings, including past ones</a></p>{% endif %}
     </form>
 
     {% if data.no_profile %}<div class="card empty-state" role="status">{{ icon('calendar') }}<h2>No bookings to show</h2><p>{{ data.no_profile_note }}</p></div>
@@ -45,17 +50,17 @@
     <div class="card">
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Reference</th><th>When</th><th>Customer</th><th>Service</th><th>Specialist</th><th>Status</th><th>Source</th></tr></thead>
+          <thead><tr><th>When</th><th>Customer</th><th>Service</th><th>Specialist</th><th>Status</th><th>Booked through</th><th>Reference</th></tr></thead>
           <tbody>
           {% for b in data.rows %}
             <tr>
-              <td><a href="{{ url_for('tenant_dashboard.bookings_detail', tenant_id=g.tenant_id, booking_id=b.id) }}">{{ b.reference }}</a></td>
-              <td>{{ when(b.start_at) }}</td>
+              <td><a href="{{ url_for('tenant_dashboard.bookings_detail', tenant_id=g.tenant_id, booking_id=b.id) }}">{{ when(b.start_at) }}</a></td>
               <td>{{ b.customer_name }}{% if b.customer.contact %}<br><span class="muted">{{ b.customer.contact }}</span>{% endif %}</td>
               <td>{{ b.service_name }}</td>
               <td>{{ b.staff_name }}</td>
               <td>{{ status_badge(b.status, b.status_label) }}</td>
               <td>{{ b.source_label }}</td>
+              <td>{{ b.reference }}</td>
             </tr>
           {% endfor %}
           </tbody>
