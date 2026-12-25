@@ -313,15 +313,39 @@ def _catalog_rows(result: Mapping[str, Any]) -> list[dict[str, Any]]:
     return rows[:100]
 
 
+ASSIGNED_CATALOGS_MAX_PAGES = 10
+
+
+def _assigned_catalog_pages(version: str, token: str, owner: str) -> list[dict[str, Any]]:
+    """Every page of /<owner>/assigned_product_catalogs, up to 100 catalogues. Each request is built
+    here from Meta's ``after`` cursor; ``paging.next`` is never requested (it can carry a token)."""
+    query = {"fields": "id,name", "limit": "100"}
+    rows: list[Any] = []
+    seen: set[str] = set()
+    for _page in range(ASSIGNED_CATALOGS_MAX_PAGES):
+        result = transport("GET", _url(version, f"{owner}/assigned_product_catalogs", query), token=token)
+        data = result.get("data")
+        rows = _catalog_rows({"data": rows + (data if isinstance(data, list) else [])})
+        paging = result.get("paging")
+        paging = paging if isinstance(paging, dict) else {}
+        cursors = paging.get("cursors")
+        after = cursors.get("after") if isinstance(cursors, dict) else None
+        if len(rows) >= 100 or not paging.get("next") or not isinstance(after, str) \
+                or not after or after in seen:
+            break
+        seen.add(after)
+        query = {**query, "after": after}
+    return rows
+
+
 def assigned_product_catalogs(version: str, token: str) -> list[dict[str, Any]]:
     """GET /me/assigned_product_catalogs (read only, T1087): the catalogues assigned to the token's
     (system) user, for when debug_token lists no ``catalog_management`` target ids. Up to 100 rows with
     digit-only ids. If Meta refuses ``/me`` for this token, falls back to GET /me?fields=id and then
     /<user id>/assigned_product_catalogs (the user id is used only as a path and never logged).
     Any failure is a MetaGraphError."""
-    query = {"fields": "id,name", "limit": "100"}
     try:
-        return _catalog_rows(transport("GET", _url(version, "me/assigned_product_catalogs", query), token=token))
+        return _assigned_catalog_pages(version, token, "me")
     except MetaGraphError as first:
         try:
             me = transport("GET", _url(version, "me", {"fields": "id"}), token=token)
@@ -330,8 +354,7 @@ def assigned_product_catalogs(version: str, token: str) -> list[dict[str, Any]]:
         user_id = str(me.get("id") or "")
         if not _ID_RE.match(user_id):
             raise first from None
-        return _catalog_rows(transport(
-            "GET", _url(version, f"{user_id}/assigned_product_catalogs", query), token=token))
+        return _assigned_catalog_pages(version, token, user_id)
 
 
 def debug_token(version: str, cfg: MetaConfig, input_token: str) -> dict[str, Any]:

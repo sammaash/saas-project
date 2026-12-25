@@ -339,8 +339,9 @@ def _parse_state(value: Any, current_catalog_id: str | None = None) -> tuple[str
     Format: ``<head>`` or ``<head>|<catalog id>,<catalog id>`` where head is the live content digest,
     ``unlinked`` (the catalogue was unlinked or switched, so no live digest applies) or ``gone``
     (a tombstone was sent). The id list is every catalogue that may still hold the item as a real
-    item. Legacy values: a bare digest means "sent to the catalogue linked then" and
-    ``unlinked:<id>`` means unlinked from ``<id>``. None means never sent."""
+    item; a bare ``gone`` or ``unlinked`` means no catalogue does. Legacy values: a bare digest
+    means "sent to the catalogue linked then" and ``unlinked:<id>`` means unlinked from ``<id>``.
+    None means never sent."""
     if value is None:
         return None, frozenset()
     text = str(value)
@@ -349,8 +350,8 @@ def _parse_state(value: Any, current_catalog_id: str | None = None) -> tuple[str
     head, _sep, rest = text.partition("|")
     if _sep:
         return head, frozenset(c for c in rest.split(",") if c)
-    if head == _GONE:
-        return _GONE, frozenset()
+    if head in (_GONE, _UNLINKED):
+        return head, frozenset()
     return head, frozenset({current_catalog_id} if current_catalog_id else ())
 
 
@@ -600,7 +601,9 @@ def sync_catalogue(settings: Settings, tenant_id: str, channel: Mapping[str, Any
     """Push Samma's catalogue to the linked Meta catalogue (one direction). Returns a summary.
 
     Only changed items are pushed (hash comparison) unless ``force``. A variant that no longer
-    exists in Samma, or is hidden / inactive / out of stock, is pushed as ``out of stock``.
+    exists in Samma, or is hidden / inactive / out of stock, is pushed as ``out of stock`` when the
+    linked catalogue may already hold it. One that catalogue never held is not sent at all, even
+    with ``force`` (T1088, counted as ``skipped``): a sync never adds products customers cannot buy.
     """
     channel_id = str(channel["id"])
     link = get_link(settings, tenant_id, channel_id)
@@ -610,7 +613,7 @@ def sync_catalogue(settings: Settings, tenant_id: str, channel: Mapping[str, Any
     token, _waba = _credentials(settings, tenant_id, channel)
     version = settings.whatsapp_graph_api_version
     _set_link_status(settings, tenant_id, channel_id, "syncing")
-    summary = {"pushed": 0, "unchanged": 0, "errors": 0, "unavailable": 0}
+    summary = {"pushed": 0, "unchanged": 0, "errors": 0, "unavailable": 0, "skipped": 0}
     try:
         products, currency, tenant = _read_catalogue(settings, tenant_id)
         brand = str(tenant.get("name") or "").strip()
@@ -635,7 +638,20 @@ def sync_catalogue(settings: Settings, tenant_id: str, channel: Mapping[str, Any
         for vid, item in wanted.items():
             digest = content_hash(item)
             previous = known.get(vid)
-            if item["error"]:
+            data = item["data"]
+            if not item["available"]:
+                if previous is None or str(catalog_id) not in previous[1]:
+                    # Never in the linked catalogue: not sent, and never an error. Only an old error
+                    # is cleared; the row stays unsynced and keeps any other catalogues it is live in.
+                    if previous is not None and previous[2] == "error":
+                        results[vid] = ("pending", None, None)
+                    summary["skipped"] += 1
+                    continue
+                if item["error"]:
+                    # It may still be on sale in Meta but can no longer be sent in full (for example
+                    # its image was removed): mark it out of stock with the fields Meta needs.
+                    data = {"id": retailer_id(vid), "availability": "out of stock"}
+            elif item["error"]:
                 results[vid] = ("error", item["error"], None)
                 summary["errors"] += 1
                 continue
@@ -643,7 +659,7 @@ def sync_catalogue(settings: Settings, tenant_id: str, channel: Mapping[str, Any
                     and str(catalog_id) in previous[1]):
                 summary["unchanged"] += 1
                 continue
-            requests.append((vid, {"method": "UPDATE", "data": item["data"]}))
+            requests.append((vid, {"method": "UPDATE", "data": data}))
             results[vid] = ("ok", None, _encode_state(
                 digest, set(previous[1] if previous else ()) | {str(catalog_id)}))
             if not item["available"]:
@@ -665,14 +681,30 @@ def sync_catalogue(settings: Settings, tenant_id: str, channel: Mapping[str, Any
             summary["unavailable"] += 1
         for start in range(0, len(requests), BATCH_SIZE):
             chunk = requests[start:start + BATCH_SIZE]
-            handles = _post_with_backoff(lambda c=chunk: meta_graph.items_batch(
-                version, token, catalog_id, [r for _v, r in c]), sleep)
+            # Until Meta confirms them, sent items are recorded as "may be live, not synced", so a later
+            # sync sends them again, or marks them out of stock if they were hidden meanwhile. An item
+            # already held here keeps its state and only loses "ok"; one re-sent unchanged keeps both.
+            new_here = {vid for vid, _request in chunk
+                        if vid not in known or str(catalog_id) not in known[vid][1]}
+            unconfirmed = {vid: ("pending", None, _encode_state(
+                _UNLINKED, set(known[vid][1] if vid in known else ()) | {str(catalog_id)}))
+                if vid in new_here else ("pending", None, None)
+                for vid, _request in chunk
+                if vid in new_here or _parse_state(results[vid][2])[0] != known[vid][0]}
+            try:
+                handles = _post_with_backoff(lambda c=chunk: meta_graph.items_batch(
+                    version, token, catalog_id, [r for _v, r in c]), sleep)
+            except meta_graph.MetaGraphError as error:
+                if error.ambiguous:  # Meta may have accepted the batch
+                    _store_results(settings, tenant_id, channel_id, unconfirmed)
+                raise
             if not handles:
                 # Meta ingested nothing from this batch: say so on every item instead of a crash.
                 for vid, _request in chunk:
                     results[vid] = ("error", "Meta did not ingest this item", None)
                     summary["errors"] += 1
                 continue
+            _store_results(settings, tenant_id, channel_id, unconfirmed)
             status = _post_with_backoff(lambda h=handles[0]: meta_graph.check_batch_request_status(
                 version, token, catalog_id, h), sleep)
             by_id = {str(e.get("id") or e.get("retailer_id") or ""): e for e in (status.get("errors") or [])
@@ -680,7 +712,10 @@ def sync_catalogue(settings: Settings, tenant_id: str, channel: Mapping[str, Any
             for vid, request in chunk:
                 failure = by_id.get(request["data"]["id"])
                 if failure is not None:
-                    results[vid] = ("error", _error_label(failure.get("message")), None)
+                    # A new item Meta rejected is not in this catalogue: undo the "may be live" record.
+                    state = _encode_state(_UNLINKED, known[vid][1] if vid in known else frozenset()) \
+                        if vid in new_here else None
+                    results[vid] = ("error", _error_label(failure.get("message")), state)
                     summary["errors"] += 1
                 else:
                     summary["pushed"] += 1
@@ -696,6 +731,18 @@ def sync_catalogue(settings: Settings, tenant_id: str, channel: Mapping[str, Any
         _set_link_status(settings, tenant_id, channel_id, "error", error=error.message)
         raise
     return summary
+
+
+def sync_message(summary: Mapping[str, int]) -> str:
+    """What "Sync now" did, for the owner."""
+    parts = ["Sync finished."]
+    skipped = int(summary.get("skipped") or 0)
+    if skipped:
+        parts.append(f"{skipped} hidden or out-of-stock item{'' if skipped == 1 else 's'} "
+                     f"{'was' if skipped == 1 else 'were'} not sent.")
+    if summary.get("errors"):
+        parts.append("Items that need attention are listed below.")
+    return " ".join(parts)
 
 
 def _set_link_status(settings: Settings, tenant_id: str, channel_id: str, status: str, *,

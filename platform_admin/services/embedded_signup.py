@@ -646,8 +646,7 @@ def _token_reads_catalogues(version: str, token: str, waba_id: str) -> Catalogue
             check.refused("assigned_catalogs", error)
             skip_rest()
             return check
-        check.step("assigned_catalogs", "ok" if candidates else "empty",
-                   **({"count": len(candidates)} if candidates else {}))
+        check.step("assigned_catalogs", "ok" if candidates else "empty", count=len(candidates))
         if not candidates:
             skip_rest()
             return check
