@@ -14,14 +14,14 @@
   <h2>1. Choose the template</h2>
   <form method="get">
     <label>Approved template
-      <select name="template_id" onchange="this.form.submit()">
+      <select name="template_id">
         <option value="">Choose...</option>
         {% for t in templates %}
         <option value="{{ t.id }}" {{ 'selected' if chosen and t.id|string == chosen.id|string }}>{{ t.name }} ({{ (t.meta_category or t.category)|title }}, {{ t.language }})</option>
         {% endfor %}
       </select>
     </label>
-    <noscript><button type="submit" class="secondary">Choose</button></noscript>
+    <button type="submit" class="secondary">Use this template</button>
   </form>
 </div>
 
@@ -59,7 +59,7 @@
       <p class="muted">Everyone who opted in to {{ 'marketing' if (chosen.meta_category or chosen.category) == 'MARKETING' else 'updates' }}
       on this WhatsApp number and has not opted out. You can narrow it down:</p>
       <label>Only customers with a confirmed order in the last
-        <input name="ordered_within_days" type="number" min="1" max="365" style="width:6rem"
+        <input class="narrow-number" name="ordered_within_days" type="number" min="1" max="365"
                value="{{ form.get('ordered_within_days') or (broadcast.get('audience') or {}).get('ordered_within_days') or '' }}"> days
         <span class="muted">(leave empty for everyone who opted in)</span>
       </label>

@@ -74,7 +74,7 @@
         {% if message.reply %}
         <div class="menu-simulator-reply">
           {% for part in message.reply.parts or [] %}<p class="muted">{{ part }}</p>{% endfor %}
-          {% if message.reply.image_url %}<img class="wa-image-header" src="{{ message.reply.image_url }}" alt="{{ message.reply.header or 'Product photo' }}" loading="lazy" referrerpolicy="no-referrer" style="display:block;max-width:100%;border-radius:6px;margin-bottom:6px">{% endif %}
+          {% if message.reply.image_url %}<img class="wa-image-header pv-image" src="{{ message.reply.image_url }}" alt="{{ message.reply.header or 'Product photo' }}" loading="lazy" referrerpolicy="no-referrer">{% endif %}
           {% if message.reply.header %}<strong>{{ message.reply.header }}</strong>{% endif %}
           {% if message.reply.kind == 'flow' %}
             <span class="menu-simulator-footer">WhatsApp Flow: the "{{ message.reply.button_text }}" button opens the mini website. Flows are not simulated here.</span>
