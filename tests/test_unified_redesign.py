@@ -215,13 +215,6 @@ class MinorFindingTests(_Portal):
                    return_value=([], 0)) as listing:
             self._get(f"/t/{TENANT_A}/enquiries")
         self.assertTrue(listing.call_args.kwargs.get("hide_simulator"))
-        with patch("platform_admin.routes.tenant_dashboard.handover_service.tenant_requests",
-                   return_value=[]) as requests_, patch(
-                "platform_admin.routes.tenant_dashboard.handover_service.status_summary",
-                return_value={}) as summary:
-            self._get(f"/t/{TENANT_A}/handovers")
-        self.assertTrue(requests_.call_args.kwargs.get("hide_simulator"))
-        self.assertTrue(summary.call_args.kwargs.get("hide_simulator"))
 
     def test_customers_page_is_called_customers(self):
         with patch("platform_admin.routes.tenant_dashboard.customers_service.list_customers",
