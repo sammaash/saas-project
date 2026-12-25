@@ -3,7 +3,7 @@
 {% from "_nav.html" import icon %}
 {% block title %}New booking{% endblock %}
 {% block content %}
-<div class="page-head"><div><h1>New booking</h1><p>For a phone call, a walk-in or the front desk. Times are in {{ tz_name }}.</p></div></div>
+<div class="page-head"><div><h1>New booking</h1></div></div>
 <div class="bookings-layout">
   {{ subnav('calendar') }}
   <div>
@@ -30,7 +30,7 @@
         {% endif %}
         <div class="form-grid">
           <label>Find an existing customer <input type="search" name="q" value="{{ values.q }}" maxlength="80" placeholder="Name or phone number"></label>
-          <div><button type="submit" name="action" value="show" class="secondary">Search and show times</button></div>
+          <div><button type="submit" name="action" value="show" class="secondary">Search</button></div>
         </div>
         {% if values.q %}
           {% if matches %}
@@ -47,7 +47,7 @@
             <label>Name <input type="text" name="new_name" value="{{ values.new_name }}" maxlength="120"></label>
             <label>Phone (international, optional) <input type="tel" name="new_phone" value="{{ values.new_phone }}" placeholder="+254700000001" maxlength="30"></label>
           </div>
-          <p class="hint">A new contact is saved with this phone number only. They are never messaged on WhatsApp unless they write to you first. A customer who already has WhatsApp with this number is used instead.</p>
+          <p class="hint">They get no WhatsApp messages until they write to you first.</p>
         </details>
       </fieldset>
 
@@ -66,7 +66,7 @@
           <label>How was it booked?
             <select name="source"><option value="dashboard" {{ 'selected' if values.source == 'dashboard' }}>Entered by staff</option><option value="phone" {{ 'selected' if values.source == 'phone' }}>Phone call</option></select></label>
         </div>
-        <p class="hint">Choose the service, then press "Search and show times" to see the free times for the date.</p>
+        <p><button type="submit" name="action" value="show" class="secondary">Show free times</button></p>
       </fieldset>
 
       <fieldset>

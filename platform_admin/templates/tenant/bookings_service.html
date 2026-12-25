@@ -26,7 +26,7 @@
         <label>Category <input name="category" maxlength="80" value="{{ val('category') }}"></label>
         <label>Price <input name="price" inputmode="decimal" value="{{ val('price') }}" placeholder="e.g. 1500.00"></label>
         <label>Duration (minutes) <input type="number" name="duration_minutes" min="5" max="720" required value="{{ val('duration_minutes', 60) }}"></label>
-        <label>Buffer after (minutes) <input type="number" name="buffer_after_minutes" min="0" max="240" value="{{ val('buffer_after_minutes', 0) }}"></label>
+        <label>Gap after (minutes) <input type="number" name="buffer_after_minutes" min="0" max="240" value="{{ val('buffer_after_minutes', 0) }}"></label>
         <label>Minimum notice, minutes <span class="muted">(blank = use Settings)</span>
           <input type="number" name="min_notice_minutes" min="0" max="43200" value="{{ val('min_notice_minutes') }}"></label>
         <label>Book at most this many days ahead <span class="muted">(blank = use Settings)</span>
@@ -34,7 +34,7 @@
         {% set rebook_current = svc.attributes.get('rebook_after_days') if svc and svc.attributes else '' %}
         <label>Remind customers to rebook after (days) <span class="muted">(optional, 7 to 365; blank = no rebook reminder)</span>
           <input type="number" name="rebook_after_days" min="7" max="365" value="{{ f.get('rebook_after_days') if f.get('rebook_after_days') is not none else (rebook_current if rebook_current is not none else '') }}"></label>
-        <label>Sort order <input type="number" name="sort_order" min="0" value="{{ val('sort_order', 0) }}"></label>
+        <label>Position in lists <input type="number" name="sort_order" min="0" value="{{ val('sort_order', 0) }}"></label>
         {% if model == 'hybrid' %}
         <label>Linked product <span class="muted">(optional)</span>
           <select name="product_id">
@@ -52,7 +52,7 @@
     <form method="post" class="card" action="{{ url_for('tenant_dashboard.bookings_service_staff', tenant_id=g.tenant_id, service_id=svc.id) }}">
       {{ csrf() }}
       <h2>Who performs it</h2>
-      <p class="muted">Leave duration and price empty to use the service's own. Tick a specialist to offer them for this service; untick one and save to stop offering them. Existing bookings are not changed, and the other specialists keep their duration and price.</p>
+      <p class="muted">Leave duration and price empty to use the service's own. Existing bookings are not changed.</p>
       {% if not data.staff %}
       <p class="muted">No specialists yet. <a href="{{ url_for('tenant_dashboard.bookings_staff_new', tenant_id=g.tenant_id) }}">Add one</a> first.</p>
       {% else %}

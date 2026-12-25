@@ -32,11 +32,10 @@
             <tr><th scope="row">Specialist</th><td>{{ booking.staff_name }}</td></tr>
             <tr><th scope="row">Starts</th><td>{{ when(booking.start_at) }}</td></tr>
             <tr><th scope="row">Ends</th><td>{{ when(booking.end_at) }} ({{ booking.duration_minutes }} min)</td></tr>
-            <tr><th scope="row">Source</th><td>{{ booking.source_label }}</td></tr>
+            <tr><th scope="row">Booked through</th><td>{{ booking.source_label }}</td></tr>
             {% if booking.status == 'cancelled' %}<tr><th scope="row">Cancelled</th><td>{{ when(booking.cancelled_at) }}{% if booking.cancel_reason %}: {{ booking.cancel_reason }}{% endif %}</td></tr>{% endif %}
           </tbody>
         </table>
-        <p class="muted">Times are in your business timezone ({{ tz }}).</p>
       </section>
     </div>
 

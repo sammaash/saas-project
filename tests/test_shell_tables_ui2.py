@@ -22,6 +22,16 @@ class PhoneTableScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
+class CopyHoursScriptTests(unittest.TestCase):
+    def test_monday_is_copied_to_the_other_weekdays_only(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        result = subprocess.run([node, str(ROOT / "tests" / "js" / "hours_copy_harness.js"), str(STATIC / "hours.js")],
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
 class SharedStyleTests(unittest.TestCase):
     def test_text_sizes_and_corners_come_from_the_shared_scale(self):
         for name in ("app.css", "inbox.css", "prospect_audit.css"):
