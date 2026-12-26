@@ -48,7 +48,8 @@ class RatingsAreNotDates(unittest.TestCase):
         for text in ("The 12V 60/55W bulb is KES 650.", "We have 12/24V ones.", "A 1/2 inch hose.",
                      "A 5/8 inch hose.", "A 12/24 V charger.", 'A 1/2" pipe.', "A 60/55 W bulb.",
                      "A 3/4mm cable and 5/8cm strip.", "A 1/2 A fuse.", "A 1/2 A rating.", "A 1/2A fuse.",
-                     "A 5/8 A relay.", "A 1/2 A bulb.", "A 1/2 A motor.", "A 5/8 A lamp."):
+                     "A 5/8 A relay.", "A 1/2 A bulb.", "A 1/2 A motor.", "A 5/8 A lamp.",
+                     "A 1/2 A fan.", "A 5/8 A heater.", "A 3/4 A transformer."):
             with self.subTest(text=text):
                 self.assertTrue(slots(text).passed, slots(text).as_dict())
 
@@ -62,6 +63,9 @@ class RatingsAreNotDates(unittest.TestCase):
                      'Is "12/25" fine?', "tomorrow", "10:30"):
             with self.subTest(text=text):
                 self.assertFalse(slots(text).passed)
+
+    def test_spaced_a_after_a_date_preposition_stays_a_date(self):
+        self.assertEqual(grounding._date_mentions("Come on 1/2 A customer will wait")[1], {(2, 1)})
 
     def test_the_two_users_agree(self):
         self.assertEqual(grounding._date_mentions("60/55W 12/24V 1/2 inch"), (set(), set()))
@@ -144,6 +148,16 @@ class Totals(unittest.TestCase):
         self.assertFalse(self.total(bad_line, customer=customer).passed)
         bad_line_total = "4 x Bulb H4 at KES 650 = KES 2,600. 2 x Wiper blade at KES 300 = KES 600. Total KES 3,200."
         self.assertFalse(self.total(bad_line_total, customer=customer).passed)
+
+    def test_wrong_grand_total_equal_to_one_line_fails(self):
+        customer = "I need 4 bulbs and 2 wipers, what is the total?"
+        base = "4 x Bulb H4 at KES 650 = KES 2,600. 2 x Wiper blade at KES 450 = KES 900. "
+        for tail in ("Total KES 900.", "Total KES 2,600.", "Jumla KES 900.", "Altogether KES 2,600."):
+            with self.subTest(tail=tail):
+                self.assertFalse(self.total(base + tail, customer=customer).passed)
+        # a single line result and the right grand total still pass
+        self.assertTrue(self.total(base + "Total KES 3,500.", customer=customer).passed)
+        self.assertTrue(self.total("4 x Bulb H4 at KES 650 each. The total is KES 2,600.").passed)
 
     def test_delivery_is_never_slipped_into_a_total(self):
         base = "4 x Bulb H4 at KES 650 = KES 2,600."

@@ -264,7 +264,7 @@ def check_reply(
                 if (not is_delivery and (amount in prices or amount in k_amounts)
                         and _claims_total(clause, position)
                         and not _total_supported(amount, context, long_context, catalogue, customer_numbers,
-                                                 delivery_amounts)
+                                                 delivery_amounts, grand_total=_is_grand_total(clause))
                         and _has_stated_line(context, catalogue, customer_numbers)):
                     # Review r2: a catalogue price presented as the TOTAL of a stated line ("4 x Bulb at
                     # KES 650 each, so KES 450 in total") must be that line's right total.
@@ -280,7 +280,8 @@ def check_reply(
                         "unsupported_delivery_fee", sentence[:200],
                         f"{amount} is not a delivery amount in approved knowledge"))
                 elif not is_delivery and amount not in prices and amount not in k_amounts:
-                    if _total_supported(amount, context, long_context, catalogue, customer_numbers, delivery_amounts):
+                    if _total_supported(amount, context, long_context, catalogue, customer_numbers, delivery_amounts,
+                                        grand_total=_is_grand_total(clause)):
                         continue
                     result.findings.append(Finding(
                         "unsupported_amount", sentence[:200],
@@ -458,15 +459,27 @@ def _wrong_stated_results(context: str, sentence: str, catalogue: Sequence[Mappi
     return wrong
 
 
+_GRAND_RE = re.compile(r"\b(?:total|grand|jumla|altogether|sum)\b", re.I)
+
+
+def _is_grand_total(clause: str) -> bool:
+    """A clause worded as a grand total ("Total KES 900") that is not itself a stated line with its result."""
+    rest = clause
+    for match, _amount in _money_matches(clause):
+        rest = rest.replace(match.group(0), " ")
+    return bool(_GRAND_RE.search(clause)) and not _QTY_RE.search(rest)
+
+
 def _total_supported(amount: Decimal, context: str, long_context: str, catalogue: Sequence[Mapping[str, Any]],
                      customer_numbers: set[int], delivery_amounts: set[Decimal], *,
-                     with_delivery: bool = False) -> bool:
+                     with_delivery: bool = False, grand_total: bool = False) -> bool:
     """Whether ``amount`` is a correct line total (lines stated in ``context``: the sentence and the one
     before), a correct sum of ALL lines stated in ``long_context``, or (only with an approved delivery
     fee stated there) such a sum plus that fee. In a delivery clause (``with_delivery``) only the sum plus
-    the approved fee is accepted: a line total is never a fee."""
+    the approved fee is accepted: a line total is never a fee. A clause that claims a GRAND total
+    (``grand_total``) must equal the sum of all stated lines, never just one line's total."""
     allowed: set[Decimal] = set()
-    if not with_delivery:
+    if not with_delivery and not grand_total:
         allowed.update(_stated_lines(context, catalogue, customer_numbers)[0])
     totals, all_ok = _stated_lines(long_context, catalogue, customer_numbers)
     if totals and all_ok:
@@ -683,8 +696,11 @@ _AMP_WORDS = (r"(?:fuses?|fused|rating|rated|amps?|breaker|relay|blade|battery|c
               r"inverter|adapter|adaptor|power|dc|ac|globe|led|headlight|headlamp)")
 _SLASH_UNIT_RE = re.compile(
     r"(?:[VWA]\b|Ah\b|[vw]\b)"                                              # glued to the numbers
-    r"|\s(?:[VW]\b|A\b(?!\s+[A-Za-z])|A\s+" + _AMP_WORDS + r"\b|Ah\b|AH\b|in\.\s+" + _SIZE_WORDS + r"\b)")
+    r"|\s(?:[VW]\b|A\b(?!\.)|Ah\b|AH\b|in\.\s+" + _SIZE_WORDS + r"\b)")
 _SLASH_UNIT_RE_I = re.compile(r"(?:mm|cm|inch(?:es)?)\b|\s(?:mm|cm|inch(?:es)?)\b", re.I)
+
+
+_DATE_PREP_BEFORE_RE = re.compile(r"\b(?:on|date|by|until|till|from|for|before|after|siku|tarehe)\s*$", re.I)
 
 
 def _slash_dates(text: str):
@@ -695,7 +711,10 @@ def _slash_dates(text: str):
         if not (1 <= day <= 12 or 1 <= month <= 12):
             continue  # neither number can be a month: a rating such as 60/55
         tail = text[m.end():m.end() + 12]
-        if _SLASH_UNIT_RE.match(tail) or _SLASH_UNIT_RE_I.match(tail):
+        unit = _SLASH_UNIT_RE.match(tail)
+        if unit and tail[:2] in (" A", "\tA") and _DATE_PREP_BEFORE_RE.search(text[:m.start()]):
+            unit = None  # "on 1/2 A customer ...": a date followed by the article, not an amp rating
+        if unit or _SLASH_UNIT_RE_I.match(tail):
             continue
         # The inch sign (1/2") counts only when no quote is open before the pair: in `"12/25"` the quote
         # after the pair closes a quoted date.
