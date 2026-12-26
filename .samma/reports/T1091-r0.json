@@ -1,0 +1,36 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1091",
+ "revision": 0,
+ "status": "completed",
+ "summary": "Ratings and sizes are no longer read as dates: one helper (_slash_dates) is used by both _date_mentions and _date_groups and ignores a slash pair when neither number can be a month (60/55) or a unit follows it (V, W, A, Ah, mm, cm, inch/inches, the inch sign, or 'in.' before a size word). 24/12, 24/12/2026, 12/25 and 'on 1/2' are still checked.\n\nTotals: an amount that is not a catalogue price is accepted only when the same sentence or the one before states the quantity and the unit price of a named active product, the unit price is a current price of an active option, the quantity is in the customer's current or previous message (or is an example), and quantity x price equals the amount in Decimal. A sum is accepted only when every stated line is correct (lines may be in the few sentences before the total). Delivery is added only when an approved delivery amount is stated. check_reply got an optional previous_customer_message argument, passed from bot.py and the evaluation check.\n\nShort product names: in _availability_findings an affirmation is not reported when the reply names exactly one listed active product in full (in that sentence or the next) and every distinctive word of the unmatched request is in that product's name or description, apart from years, request words and the Swahili part words (taa ya mbele, taa ya nyuma, kioo cha pembeni). A request with no distinctive word, another car, or two products named stays blocked. Out-of-stock and price checks are unchanged. Fallback texts, prompts, booking behaviour, prices, permissions and schema are unchanged.",
+ "changes": [
+  "saas/quality/grounding.py",
+  "saas/quality/checks.py",
+  "saas/bot.py",
+  "tests/test_grounding_t1091.py"
+ ],
+ "tests": [
+  {
+   "command": "python3 -m pytest -q tests/test_grounding_t1091.py",
+   "passed": true,
+   "summary": "17 passed, 33 subtests passed",
+   "output_tail": "17 passed, 33 subtests passed in 0.09s"
+  },
+  {
+   "command": "python3 -m pytest -q tests/test_t1056_evaluation_fixes.py tests/test_bq_unit.py tests/test_booking_flow_unit.py tests/test_t1033_booking_flow_fixes.py tests/test_grounding_t1091.py",
+   "passed": true,
+   "summary": "318 passed, 157 subtests passed",
+   "output_tail": "318 passed, 157 subtests passed in 1.27s"
+  },
+  {
+   "command": "python3 -m pytest -q tests",
+   "passed": false,
+   "summary": "39 failed, 3030 passed, 3023 skipped, 125 errors. Before my change: 39 failed, 3013 passed, 125 errors, with the identical set of failing tests. All failures are database setup: SAAS_TEST_DATABASE_URL is not set and initdb cannot run as root in this sandbox (no PostgreSQL).",
+   "output_tail": "39 failed, 3030 passed, 3023 skipped, 125 errors, 1148 subtests passed in 127.15s (0:02:07)"
+  }
+ ],
+ "findings_addressed": [],
+ "blocked_reason": "",
+ "notes": "No migration, env var or dependency. Full suite could not be run green here only because of the missing PostgreSQL; the failing set is identical to the base commit. The sentence splitter now keeps a decimal point between digits (KES 650.50) inside one sentence; this only makes decimal amounts exact. Known limits: 'in.' as an inch unit is recognised only inside one sentence, since the splitter ends a sentence at the full stop (such a pair is then treated as a date, the safe side). Number words are read only for two to ten in English. The reply text itself was not visible in the Playground, so case C was reproduced offline with the reply shapes given in the task."
+}
