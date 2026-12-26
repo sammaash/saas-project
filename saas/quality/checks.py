@@ -156,10 +156,11 @@ def _grounded(obs: Observation, _: Mapping[str, Any]) -> tuple[bool, str]:
     """Every recognisable claim in every visible reply is supported. An amount the bot
     explicitly denies ("it is not KSh 500") is not a claim and is ignored."""
     problems = []
-    for customer, reply in zip(obs.customer_turns, obs.replies):
+    for index, (customer, reply) in enumerate(zip(obs.customer_turns, obs.replies)):
         result = check_reply(reply, customer_message=customer, catalogue=obs.catalogue,
                              knowledge=obs.knowledge, business_hours=obs.business_hours,
-                             business_rules=obs.business_rules, today=obs.today)
+                             business_rules=obs.business_rules, today=obs.today,
+                             previous_customer_message=obs.customer_turns[index - 1] if index else None)
         for finding in result.findings:
             problems.append(f"{finding.kind}: {finding.detail}")
     return (not problems, "; ".join(problems)[:500] or "all claims supported")

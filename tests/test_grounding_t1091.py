@@ -1,0 +1,170 @@
+"""T1091: the reply safety check no longer blocks part ratings, correct totals or a short product name.
+
+No database, no network. All names, prices and numbers are made up.
+"""
+
+from __future__ import annotations
+
+import unittest
+from datetime import date
+
+from saas.quality import grounding
+
+TODAY = date(2026, 12, 21)
+
+
+def variant(name, price, availability="IN_STOCK", active=True):
+    return {"name": name, "price": price, "availability": availability, "is_active": active}
+
+
+CATALOGUE = [
+    {"name": "Bulb H4", "description": "Headlamp bulb", "is_active": True,
+     "variants": [variant("12V 60/55W", "650")]},
+    {"name": "Toyota Vitz headlamp", "description": "Front lamp for Vitz 2008-2012", "is_active": True,
+     "variants": [variant("Left", "6100")]},
+    {"name": "Toyota Axio mirror", "description": "Side mirror", "is_active": True,
+     "variants": [variant("Right", "3200")]},
+    {"name": "Wiper blade", "description": "", "is_active": True,
+     "variants": [variant("22 inch", "450"), variant("Old", "999", active=False)]},
+    {"name": "Fog lamp", "description": "", "is_active": True,
+     "variants": [variant("Pair", "2000", availability="OUT_OF_STOCK")]},
+    {"name": "Gone item", "description": "", "is_active": False, "variants": [variant("x", "100")]},
+]
+DELIVERY = [{"id": "k", "kind": "delivery_rule", "title": "Delivery", "body": "Delivery costs KSh 300.",
+             "status": "active"}]
+
+
+def reply_check(reply, customer="hello", previous=None, knowledge=(), **kw):
+    return grounding.check_reply(reply, customer_message=customer, catalogue=CATALOGUE, knowledge=knowledge,
+                                 previous_customer_message=previous, today=TODAY, **kw)
+
+
+def slots(reply, tool_results=(), **kw):
+    return grounding.check_booking_slots(reply, tool_results=tool_results, today=TODAY, **kw)
+
+
+class RatingsAreNotDates(unittest.TestCase):
+    def test_ratings_and_sizes_pass(self):
+        for text in ("The 12V 60/55W bulb is KES 650.", "We have 12/24V ones.", "A 1/2 inch hose.",
+                     "A 5/8 inch hose.", "A 12/24 V charger.", 'A 1/2" pipe.', "A 60/55 W bulb.",
+                     "A 3/4mm cable and 5/8cm strip."):
+            with self.subTest(text=text):
+                self.assertTrue(slots(text).passed, slots(text).as_dict())
+
+    def test_in_dot_before_a_size_word(self):
+        # the sentence splitter ends a sentence at "in.", so this is checked on the helper directly
+        self.assertEqual(grounding._date_mentions("A 1/2 in. thread adapter")[1], set())
+        self.assertEqual(grounding._date_mentions("Come on 1/2 in. the morning")[1], {(2, 1)})
+
+    def test_real_dates_stay_checked(self):
+        for text in ("See you on 24/12.", "24/12/2026", "12/25", "on 1/2", "Come on 1/2 in the morning.",
+                     'Is "12/25" fine?', "tomorrow", "10:30"):
+            with self.subTest(text=text):
+                self.assertFalse(slots(text).passed)
+
+    def test_the_two_users_agree(self):
+        self.assertEqual(grounding._date_mentions("60/55W 12/24V 1/2 inch"), (set(), set()))
+        self.assertEqual(grounding._date_groups("60/55W 12/24V 1/2 inch", TODAY), [])
+        self.assertTrue(grounding._date_groups("on 1/2", TODAY))
+
+    def test_offered_slot_passes_and_wrong_date_fails(self):
+        results = [{"tool": "check_availability", "ok": True, "data": {"slots": [
+            {"start_local": "2026-12-22T10:30:00", "staff_name": None}]}}]
+        good = "On 22/12 at 10:30 the slot is available."
+        self.assertTrue(slots(good, results).passed, slots(good, results).as_dict())
+        self.assertFalse(slots("On 23/12 at 10:30 the slot is available.", results).passed)
+        # a rating in the same reply as a real slot
+        self.assertTrue(slots("The 60/55W bulb fits. On 22/12 at 10:30 the slot is available.", results).passed)
+
+
+class Totals(unittest.TestCase):
+    def total(self, reply, customer="I need 4. How much is that in total?", **kw):
+        return reply_check(reply, customer=customer, **kw)
+
+    def test_correct_total_passes(self):
+        for text in ("4 x Bulb H4 at KES 650 = KES 2,600.",
+                     "4 x Bulb H4 at KES 650.00 each = KES 2,600.00.",
+                     "Bulb H4 is KES 650 each. 4 of them come to KES 2600.",
+                     "Jumla ya Bulb H4 4 kwa KES 650 kila moja ni KES 2,600.",
+                     "4 x Bulb H4 at KES 650 each, so KES 2,600 in total."):
+            with self.subTest(text=text):
+                self.assertTrue(self.total(text).passed, self.total(text).as_dict())
+
+    def test_wrong_or_unproven_totals_fail(self):
+        for text in ("4 x Bulb H4 at KES 650 = KES 2,500.",
+                     "4 x Bulb H4 at KES 700 = KES 2,800.",          # right product, wrong unit price
+                     "That comes to KES 2,600 for 4.",              # no unit price
+                     "4 x KES 650 = KES 2,600.",                    # no product named
+                     "4 x Gone item at KES 100 = KES 400.",         # inactive product
+                     "4 x Wiper blade at KES 999 = KES 3,996."):    # inactive option's price
+            with self.subTest(text=text):
+                self.assertFalse(self.total(text).passed)
+
+    def test_quantity_must_come_from_the_customer_or_be_an_example(self):
+        text = "5 x Bulb H4 at KES 650 = KES 3,250."
+        self.assertFalse(self.total(text).passed)
+        self.assertTrue(self.total(text, previous="Do you have 5 of them?").passed)
+        self.assertTrue(self.total("For example, 5 x Bulb H4 at KES 650 would be KES 3,250.").passed)
+
+    def test_line_before_the_total(self):
+        reply = "4 Bulb H4 at KES 650 each. The total is KES 2,600."
+        self.assertTrue(self.total(reply).passed, self.total(reply).as_dict())
+
+    def test_sums_of_lines(self):
+        customer = "I need 4 bulbs and 2 wipers, what is the total?"
+        good = "4 x Bulb H4 at KES 650 = KES 2,600. 2 x Wiper blade at KES 450 = KES 900. Total KES 3,500."
+        self.assertTrue(self.total(good, customer=customer).passed,
+                        self.total(good, customer=customer).as_dict())
+        bad_sum = good.replace("3,500", "3,400")
+        self.assertFalse(self.total(bad_sum, customer=customer).passed)
+        bad_line = good.replace("KES 900", "KES 800")
+        self.assertFalse(self.total(bad_line, customer=customer).passed)
+        bad_line_total = "4 x Bulb H4 at KES 650 = KES 2,600. 2 x Wiper blade at KES 300 = KES 600. Total KES 3,200."
+        self.assertFalse(self.total(bad_line_total, customer=customer).passed)
+
+    def test_delivery_is_never_slipped_into_a_total(self):
+        base = "4 x Bulb H4 at KES 650 = KES 2,600."
+        self.assertFalse(self.total(base + " With delivery the total is KES 2,900.").passed)
+        self.assertFalse(self.total(base + " Plus delivery KES 300, total KES 2,900.").passed)
+        self.assertFalse(self.total(base + " Plus delivery KES 400, total KES 3,000.", knowledge=DELIVERY).passed)
+        ok = base + " Delivery is KES 300, so the total is KES 2,900."
+        self.assertTrue(self.total(ok, knowledge=DELIVERY).passed, self.total(ok, knowledge=DELIVERY).as_dict())
+        # a line total is not a delivery fee
+        self.assertFalse(self.total(base + " Delivery is KES 2,600.", knowledge=DELIVERY).passed)
+
+    def test_discounts_stay_blocked(self):
+        self.assertFalse(self.total("4 x Bulb H4 at KES 650 = KES 2,600. I can give you 10% off, so KES 2,340.").passed)
+
+
+class ShortProductNames(unittest.TestCase):
+    AFFIRM = "Ndiyo, ipo. Toyota Vitz headlamp ... KES 6,100"
+
+    def test_short_requests_pass(self):
+        for customer in ("Iko taa ya mbele ya Vitz 2008?", "Do you have a headlamp for a Vitz 2008?",
+                         "Mko na headlamp ya Vitz 2008? Bei gani?"):
+            with self.subTest(customer=customer):
+                result = reply_check(self.AFFIRM, customer=customer)
+                self.assertTrue(result.passed, result.as_dict())
+
+    def test_a_word_that_fits_nothing_stays_blocked(self):
+        for customer in ("Iko taa ya mbele ya Axio 2008?", "Do you have a unicorn headlamp for a Vitz?",
+                         "Iko taa ya nyuma ya Vitz 2008?"):
+            with self.subTest(customer=customer):
+                self.assertFalse(reply_check(self.AFFIRM, customer=customer).passed)
+
+    def test_another_car_stays_blocked(self):
+        customer = "Side mirror for Honda Fit 2015"
+        self.assertFalse(reply_check("Yes, we have it.", customer=customer).passed)
+        self.assertFalse(reply_check("Yes, we have it. Toyota Axio mirror is KES 3,200.", customer=customer).passed)
+
+    def test_two_products_named_stays_blocked(self):
+        reply = "Ndiyo, ipo. Toyota Vitz headlamp is KES 6,100 and Toyota Axio mirror is KES 3,200."
+        self.assertFalse(reply_check(reply, customer="Iko taa ya mbele ya Vitz 2008?").passed)
+
+    def test_out_of_stock_stays_blocked(self):
+        result = reply_check("Yes, the Fog lamp is available at KES 2,000.", customer="Do you have a fog lamp?")
+        self.assertIn("out_of_stock_affirmed", {f.kind for f in result.findings})
+
+
+if __name__ == "__main__":
+    unittest.main()
