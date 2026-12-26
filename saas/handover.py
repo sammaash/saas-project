@@ -235,6 +235,35 @@ def list_requests(
         return _rows(cursor, cursor.fetchall())
 
 
+def part_keys_since(
+    tenant_id: str,
+    wa_id: str,
+    *,
+    hours: int = 48,
+    database_url: str | None = None,
+) -> dict[str, dict[str, Any]]:
+    """T1099: ``{part key: request}`` for the parts this customer already reported as not
+    available (``details.part_keys``) in the last ``hours`` hours. Tenant scoped; the caller
+    keeps only the keys of the day it cares about (each key starts with the day)."""
+    with tenant_transaction(tenant_id, database_url) as cursor:
+        cursor.execute(
+            f"select {_COLUMNS} from public.handover_requests "
+            "where tenant_id = app.current_tenant_id() and wa_id = %s "
+            "and reason = 'unavailable_variant' "
+            "and created_at > now() - make_interval(hours => %s) "
+            "order by created_at desc limit 200",
+            (wa_id, int(hours)),
+        )
+        rows = _rows(cursor, cursor.fetchall())
+    found: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        details = row.get("details")
+        keys = details.get("part_keys") if isinstance(details, dict) else None
+        for key in keys or []:
+            found.setdefault(str(key), row)
+    return found
+
+
 def open_requests(
     tenant_id: str, *, limit: int = 200, database_url: str | None = None
 ) -> list[dict[str, Any]]:

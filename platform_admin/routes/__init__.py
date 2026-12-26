@@ -69,6 +69,7 @@ from ..services import booking_flow as booking_flow_service
 from ..services import quotation_flow
 from ..services import catalogue_ask as catalogue_ask_service
 from ..services import menu_quote
+from ..services import quote_order as quote_order_service
 from ..services import whatsapp_catalogue as whatsapp_catalogue_service
 from ..services import quotations as quotation_service
 from ..services import audit_export as audit_export_service
@@ -1613,11 +1614,23 @@ def _send_quotation_step(
         _schedule_followups(settings, tenant_id, quotation=step.quotation,
                             delivery=delivery, conversation=conversation,
                             customer=customer, channel_id=channel_id)
-        _maybe_ask_consent(
-            settings, tenant_id=tenant_id, channel=channel, channel_id=channel_id,
-            phone_number_id=phone_number_id, conversation=conversation,
-            customer=customer, customer_key=customer_key,
-        )
+        # T1099: with "Place order" on, the buttons come right after the PDF and the consent
+        # question waits until an order is placed; if they could not be sent it is asked as today.
+        offered = False
+        if ((delivery or {}).get("outcome") == "sent"
+                and saas_quotations.place_order_enabled(configuration)
+                and menu_service.is_enabled({"configuration": configuration})):
+            offered = _send_quote_order_offer(
+                settings, quotation=step.quotation, tenant_id=tenant_id, channel=channel,
+                channel_id=channel_id, phone_number_id=phone_number_id,
+                conversation=conversation, customer_key=customer_key,
+                message_id=message_id) == "sent"
+        if not offered:
+            _maybe_ask_consent(
+                settings, tenant_id=tenant_id, channel=channel, channel_id=channel_id,
+                phone_number_id=phone_number_id, conversation=conversation,
+                customer=customer, customer_key=customer_key,
+            )
     elif step.kind == "staff" and sent.get("state") == "sent":
         restock_service.maybe_offer(
             settings, tenant_id, conversation=conversation, customer=customer,
@@ -1633,6 +1646,117 @@ def _send_quotation_step(
         reply=sent.get("state"),
         document=(delivery or {}).get("outcome"),
     )
+
+
+def _send_second_menu_message(
+    settings, reply, *, key: str, tenant_id: str, channel: dict, channel_id: str,
+    phone_number_id: str, conversation: dict, customer_key: str, message_id: str,
+) -> str:
+    """Send ``reply`` as a SECOND message for this inbound message (keyed ``<id>:<key>``, so a retry
+    can never send it twice), through the same dispatch boundary as every customer reply. Returns
+    the outcome kind (``sent`` ...) or ``already_sent`` / ``ambiguous``; never raises."""
+    try:
+        outbox_row, outbox_state = _record_menu_outbound(
+            settings, tenant_id, channel_id, str(conversation["id"]), message_id, reply,
+            reply_to=f"{message_id}:{key}")
+        if outbox_state in ("already_sent", "ambiguous"):
+            return outbox_state
+
+        def _send() -> str:
+            result = _send_menu_reply(
+                settings, channel, phone_number_id, tenant_id, customer_key, reply)
+            if result.outcome == "sent" and result.wamid:
+                return result.wamid
+            raise outbound_dispatch.SendFailed(
+                result.error_code or ("ambiguous_send" if result.outcome == "uncertain"
+                                      else "menu_delivery_failed"),
+                (result.error_message or "Menu delivery failed")[:500],
+                ambiguous=result.outcome == "uncertain")
+
+        outcome = outbound_dispatch.dispatch_reply(
+            settings, tenant_id=tenant_id, conversation_id=str(conversation["id"]),
+            message_row_id=str(outbox_row["id"]) if (outbox_row or {}).get("id") else None,
+            sender_type="assistant", send=_send)
+        return outcome.kind
+    except Exception as error:  # noqa: BLE001 - a follow-up message, never breaks the turn
+        logger.error("Second menu message %s not sent tenant=%s error=%s", key, tenant_id,
+                     type(error).__name__)
+        return "failed"
+
+
+def _send_quote_order_offer(settings, *, quotation: dict, tenant_id: str, channel: dict,
+                            channel_id: str, phone_number_id: str, conversation: dict,
+                            customer_key: str, message_id: str) -> str:
+    """T1099: ONE message after the quotation PDF: Place order / Change list / Talk to staff."""
+    return _send_second_menu_message(
+        settings, quote_order_service.offer_reply(quotation), key="quote_order",
+        tenant_id=tenant_id, channel=channel, channel_id=channel_id,
+        phone_number_id=phone_number_id, conversation=conversation,
+        customer_key=customer_key, message_id=message_id)
+
+
+def _quote_order_text_turn(
+    settings, *, tenant_id: str, channel: dict, channel_id: str, phone_number_id: str,
+    conversation: dict, customer: dict | None, customer_key: str, message_id: str, text: str,
+):
+    """T1099: the typed words "place order" / "nataka kuorder" after a quotation, and the typed
+    delivery place that follows "Delivery". None = not ours (the message goes on as today); the switch
+    off, quotations off, sending off or a paused chat never get here with a different result."""
+    conversation_id = str(conversation["id"])
+    if not quote_order_service.is_place_order_text(text):
+        try:  # only a customer who was asked for the place is read further
+            row = saas_quotations.load_brief(settings, tenant_id, conversation_id)
+        except Exception:  # noqa: BLE001 - quotations may be unbuilt here
+            return None
+        if not ((row or {}).get("brief") or {}).get(quote_order_service.PENDING_KEY):
+            return None
+    try:
+        document = menu_service.load_document(settings, tenant_id) or {}
+    except Exception as error:  # noqa: BLE001 - fall through as today
+        logger.error("Order settings read failed tenant=%s error=%s", tenant_id,
+                     type(error).__name__)
+        return None
+    if not saas_quotations.place_order_enabled(document.get("configuration")):
+        return None
+    ctx = menu_service.MenuContext(
+        settings=settings, tenant_id=tenant_id, wa_id=customer_key, document=document,
+        channel=channel, phone_number_id=phone_number_id, customer=customer,
+        conversation=conversation, message_id=message_id)
+    reply = quote_order_service.handle_text(ctx, text)
+    if reply is None:
+        return None
+    return _send_menu_reply_turn(
+        settings, reply, tenant_id=tenant_id, channel=channel, channel_id=channel_id,
+        phone_number_id=phone_number_id, conversation=conversation, customer=customer,
+        customer_key=customer_key, message_id=message_id)
+
+
+def _send_menu_reply_turn(
+    settings, reply, *, tenant_id: str, channel: dict, channel_id: str, phone_number_id: str,
+    conversation: dict, customer: dict | None, customer_key: str, message_id: str,
+):
+    """Send a menu-style reply as THE reply to this inbound message, then ask the consent question
+    if the reply confirmed an order (T1099: after the order, never before)."""
+    outbox_row, outbox_state = _record_menu_outbound(
+        settings, tenant_id, channel_id, str(conversation["id"]), message_id, reply)
+    if outbox_state == "already_sent":
+        whatsapp_service.update_event(
+            settings, tenant_id, message_id, "processed",
+            response_message_id=(outbox_row or {}).get("provider_message_id"))
+        return jsonify(ok=True, menu=True, duplicate_reply=True)
+    if outbox_state == "ambiguous":
+        whatsapp_service.update_event(settings, tenant_id, message_id, "failed", "ambiguous_send")
+        return jsonify(ok=True, ambiguous=True)
+    response = _dispatch_menu_reply(
+        settings, channel=channel, phone_number_id=phone_number_id, tenant_id=tenant_id,
+        conversation=conversation, customer_key=customer_key, menu_reply=reply,
+        outbox_row=outbox_row, inbound_message_id=message_id)
+    if getattr(reply, "consent_due", False):
+        _maybe_ask_consent(
+            settings, tenant_id=tenant_id, channel=channel, channel_id=channel_id,
+            phone_number_id=phone_number_id, conversation=conversation, customer=customer,
+            customer_key=customer_key)
+    return response
 
 
 def _flow_quotation_turn(
@@ -3740,7 +3864,7 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
                 settings, tenant_id, event["message_id"], "failed", "ambiguous_send"
             )
             return jsonify(ok=True, ambiguous=True)
-        return _dispatch_menu_reply(
+        tap_response = _dispatch_menu_reply(
             settings,
             channel=channel,
             phone_number_id=event["phone_number_id"],
@@ -3751,6 +3875,12 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
             outbox_row=outbox_row,
             inbound_message_id=event["message_id"],
         )
+        if getattr(reply, "consent_due", False):  # T1099: asked after the order, never before
+            _maybe_ask_consent(
+                settings, tenant_id=tenant_id, channel=channel, channel_id=channel_id,
+                phone_number_id=event["phone_number_id"], conversation=conversation,
+                customer=customer, customer_key=event["customer_key"])
+        return tap_response
     channel = whatsapp_service.resolve_channel(settings, event["phone_number_id"])
     if channel is None:
         return jsonify(ok=False, error="Unknown or inactive channel."), 404
@@ -4088,6 +4218,14 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
 
     # Deterministic quotation workflow and delivery enquiries (Stage 3). Each returns a
     # response when it handled the message, or None to let the AI answer it.
+    if conversation and customer:
+        handled = _quote_order_text_turn(
+            settings, tenant_id=tenant_id, channel=channel, channel_id=channel_id,
+            phone_number_id=event["phone_number_id"], conversation=conversation,
+            customer=customer, customer_key=customer_key, message_id=event["message_id"],
+            text=event["text"])
+        if handled is not None:
+            return handled
     if conversation and not (booking_open and quotation_intent.is_quote_request(event["text"])):
         handled = _quotation_or_delivery_turn(
             settings,

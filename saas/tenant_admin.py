@@ -726,6 +726,14 @@ class TenantAdmin:
         )
         return str(row["id"]) if row else None
 
+    def get_order_by_idempotency_key(self, idempotency_key: str) -> dict[str, Any] | None:
+        """The tenant's order created under this idempotency key, or None (T1099)."""
+        return self._one(
+            "select * from public.orders "
+            "where idempotency_key = %s and tenant_id = app.current_tenant_id()",
+            (idempotency_key,),
+        )
+
     def get_order_by_number(self, order_number: str) -> dict[str, Any] | None:
         return self._one(
             "select * from public.orders "

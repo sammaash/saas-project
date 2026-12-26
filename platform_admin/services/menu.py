@@ -85,11 +85,17 @@ STEPS = frozenset(
         "qchg",
         "qrm",
         "qnew",
+        # T1099: Place order after a quotation (see quote_order.py).
+        "qop",
+        "qof",
+        "qcl",
     }
 )
 
 #: T1094: the taps owned by ``menu_quote`` (kept in step with ``menu_quote.STEPS``).
 _QUOTE_STEPS = frozenset({"qty", "qmore", "qadd", "qget", "qchg", "qrm", "qnew"})
+#: T1099: the taps owned by ``quote_order`` (kept in step with ``quote_order.STEPS``).
+_ORDER_STEPS = frozenset({"qop", "qof", "qcl"})
 OTHER_CATEGORY = "other-products"
 PAGE_SIZE = 9
 
@@ -339,6 +345,8 @@ class MenuReply:
     #: the PDF. ``quote_lead`` is a short sentence put before the question if one is still needed.
     issue_quotation: bool = False
     quote_lead: str = ""
+    #: T1099: this reply confirms a placed order, so the marketing consent question is due after it.
+    consent_due: bool = False
 
     @property
     def full_text(self) -> str:
@@ -1250,6 +1258,10 @@ def _render_step(ctx: MenuContext, selection: Selection, *, now: float | None) -
         from . import menu_quote  # noqa: PLC0415 - menu_quote imports this module
 
         return menu_quote.handle(ctx, step, selection.arg, now=now)
+    if step in _ORDER_STEPS:
+        from . import quote_order  # noqa: PLC0415 - quote_order imports this module
+
+        return quote_order.handle(ctx, step, selection.arg, now=now)
     return None
 
 
@@ -1821,6 +1833,32 @@ def _out_of_stock_offer(
     return _buttons(text, buttons, header=header)
 
 
+def _part_unavailable(
+    ctx: MenuContext, product: dict[str, Any] | None, variant: dict[str, Any] | None,
+    quantity: int | None, *, require_others: bool = False, note: str | None = None,
+    kind: str | None = None,
+) -> str | None:
+    """T1099: report ONE part that cannot be supplied to the team and return what to tell the
+    customer (the team is only said to be told when the alert was accepted). None when this is not
+    a part to report. ``require_others`` limits it to an option whose product still has other
+    options in stock (a whole product out of stock keeps the Notify me reply, unchanged)."""
+    from . import part_alert  # noqa: PLC0415 - part_alert imports handover, as this module does
+
+    if product is None or variant is None:
+        return None
+    found = kind or part_alert.classify(variant, quantity)
+    if found is None:
+        return None
+    if require_others and not any(
+        str(v.get("availability") or "").upper() != "OUT_OF_STOCK"
+        for v in _active_variants(product) if str(v.get("id")) != str(variant.get("id"))
+    ):
+        return None
+    outcome = part_alert.report(
+        ctx, [part_alert.part_for(product, variant, quantity, found)], note=note)
+    return outcome.text
+
+
 def _similar(ctx: MenuContext, arg: str | None, *, now: float | None = None) -> MenuReply:
     """T1060 "See similar": other products in the same category that are in stock."""
     from . import stockout  # noqa: PLC0415
@@ -1882,6 +1920,15 @@ def _option(ctx: MenuContext, variant_id: str | None, *, now: float | None = Non
         offered = _out_of_stock_offer(ctx, product, header=header)
         if offered is not None:
             return offered
+        # T1099: one option is out of stock while others of the product are in stock -> the team
+        # is told once (per customer, part and day) and the customer carries on.
+        told = _part_unavailable(ctx, product, variant, None, require_others=True)
+        if told is not None:
+            return _with_photo(ctx, product, _buttons(
+                f"{chosen}\n\n{told}\n\nYou can choose another option below.",
+                escape,
+                header=header,
+            ))
         return _with_photo(ctx, product, _buttons(
             f"{chosen}\n\nSorry, this option is out of stock right now. Please choose "
             "another option, or talk to our team.",
@@ -2745,7 +2792,10 @@ def _flow_quote(ctx: MenuContext, details: dict[str, str]) -> MenuReply:
         {"id": make_action("main"), "title": "Main menu"},
     ]
     if len(matches) != 1:
+        told = _part_not_found(ctx, item, details.get("details")) if not matches else None
         return _buttons(
+            f"{told} I haven't started a quotation for it. You can browse our products."
+            if told else
             f"I couldn't find \"{item[:80]}\" in our catalogue, so I haven't started a "
             "quotation for it. You can browse our products or talk to our team.",
             unknown_buttons, header="Request a Quotation",
@@ -2765,11 +2815,13 @@ def _flow_quote(ctx: MenuContext, details: dict[str, str]) -> MenuReply:
     quantity = _flow_quantity(details.get("quantity"))
 
     problem = ""
+    option_problem = False
     if chosen is not None:
         label = (f"{product_name} ({chosen.get('name')})" if len(variants) > 1
                  else product_name)
         problem = _flow_stock_problem(chosen, quantity, label)
     elif option:
+        option_problem = True
         # Never pick another option for the customer, even when only one is left.
         problem = f"I couldn't match \"{option[:60]}\" to an option of {product_name}."
     quantity_note = ""
@@ -2805,12 +2857,16 @@ def _flow_quote(ctx: MenuContext, details: dict[str, str]) -> MenuReply:
     if problem:
         others = [str(v.get("name")) for v in variants
                   if v is not chosen and v.get("availability") != "OUT_OF_STOCK"]
-        text = problem
+        # T1099: a part that is out of stock / more than the stock reaches the team once; the
+        # list the customer already built stays and Samma keeps answering.
+        told = (_part_unavailable(ctx, product, chosen, quantity, note=details.get("details"))
+                if chosen is not None and not option_problem else None)
+        text = told or problem
         if others:
             text += " These options are available:\n" + "\n".join(
                 f"- {name}" for name in others[:10]
             ) + "\nReply with the option you'd like, or talk to our team."
-        else:
+        elif not told:
             text += " Our team can help with other options."
         if quantity_note:
             text += " " + quantity_note
@@ -2824,6 +2880,37 @@ def _flow_quote(ctx: MenuContext, details: dict[str, str]) -> MenuReply:
         )
     return MenuReply(text="Preparing your quotation...", issue_quotation=True,
                      quote_lead=quantity_note)
+
+
+def _part_not_found(ctx: MenuContext, name: str, note: str | None = None) -> str | None:
+    """T1099 (c): a part or car that is not in the catalogue reaches the team once. Returns what to
+    tell the customer; Samma is not silenced."""
+    from . import part_alert  # noqa: PLC0415
+
+    label = part_alert._clean(name, 120)  # noqa: SLF001
+    if not label:
+        return None
+    return part_alert.report(
+        ctx, [part_alert.Part(label=label, kind=part_alert.NOT_FOUND)], note=note).text
+
+
+def _part_request(ctx: MenuContext, details: dict[str, str], *, now: float | None) -> MenuReply:
+    """T1099: Flow ``part_request`` ("the part is not in the list"). The request goes to the team as
+    a part that is not available (one alert per customer, part and day) and the customer keeps going:
+    this no longer pauses Samma in the chat ("Talk to staff" still does)."""
+    told = _part_not_found(ctx, details.get("item") or "the part you asked for",
+                           details.get("details"))
+    if told is None:
+        told = "I couldn't read the part from your form. Please tell me which part you need."
+    return _buttons(
+        told,
+        [
+            {"id": make_action("browse", now=now), "title": "Browse products"},
+            {"id": make_action("staff", now=now), "title": "Talk to staff"},
+            {"id": make_action("main", now=now), "title": "Main menu"},
+        ],
+        header="Part not in the list",
+    )
 
 
 def _detail_lines(response: FlowResponse) -> dict[str, str]:
@@ -2878,11 +2965,7 @@ def handle_flow_reply(
                                    if response.parts else {})},
         )
     if choice == "part_request":
-        return _staff(
-            ctx, source="whatsapp_flow",
-            requested_product="Part not in the list (from the Flow)",
-            details={k: details[k] for k in ("item", "details") if k in details},
-        )
+        return _part_request(ctx, details, now=now)
     if choice == "demo_request":
         return _staff(
             ctx, source="whatsapp_flow", requested_product="Free demo request (from the Flow)",

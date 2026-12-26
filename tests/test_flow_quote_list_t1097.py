@@ -164,13 +164,14 @@ class UnusableLineTests(QuoteListBase):
     def test_an_out_of_stock_line_is_named_and_the_others_stay(self):
         self.world.products[1]["variants"][0]["availability"] = "OUT_OF_STOCK"
         reply = self.complete(form([LEFT, BULB], **pairs((LEFT, "1"), (BULB, "2"))))
-        self.assertIn("H4 headlamp bulb – Single (out of stock)", reply.text)
+        # T1099: the unavailable part is named (and reported to the team: see test_part_alert_t1099)
+        self.assertIn("H4 headlamp bulb – Single is out of stock right now.", reply.text)
         self.assertEqual(self.lines(), [(HEADLAMP, 1)])
-        self.assertTrue(reply.text.index("I couldn't add") < reply.text.index("Your quotation"))
+        self.assertTrue(reply.text.index("out of stock") < reply.text.index("Your quotation"))
 
     def test_more_than_the_stock_is_named_and_not_added(self):
         reply = self.complete(form([LEFT, BULB], **pairs((LEFT, "1"), (BULB, "6"))))
-        self.assertIn("more than the stock", reply.text)
+        self.assertIn("only 5 of H4 headlamp bulb – Single in stock", reply.text)  # T1099 wording; the team is told
         self.assertEqual(self.lines(), [(HEADLAMP, 1)])
 
     def test_all_out_of_stock_changes_nothing_and_offers_the_three_buttons(self):
@@ -184,7 +185,7 @@ class UnusableLineTests(QuoteListBase):
 
     def test_unknown_code_and_a_code_of_another_tenant(self):
         reply = self.complete(form(["nope", LEFT], **pairs(("nope", "1"), (LEFT, "1"))))
-        self.assertIn("nope (no longer listed)", reply.text)
+        self.assertIn("couldn't find nope in our list", reply.text)  # T1099: reported to the team
         self.assertEqual(self.lines(), [(HEADLAMP, 1)])
         # the catalogue read is tenant scoped: another tenant's code is simply not in it
         self.world.products[2]["variants"][0]["code"] = "other-tenant-only"
@@ -255,15 +256,16 @@ class GateTests(QuoteListBase):
 
 
 class PartRequestTests(QuoteListBase):
-    def test_part_request_goes_to_staff_with_item_and_details_only(self):
+    def test_part_request_is_reported_as_a_missing_part_and_does_not_pause_samma(self):
+        # T1099: no longer the "Talk to staff" path (which pauses the chat); see test_part_alert_t1099
         raw = json.dumps({"choice": "part_request", "item": "Axio fog lamp", "details": "2014",
                           "name": "Mallory", "price": "1"})
-        with mock.patch.object(menu, "_staff", return_value="staff") as staff:
-            self.assertEqual(self.complete(raw), "staff")
-        kwargs = staff.call_args.kwargs
-        self.assertEqual(kwargs["requested_product"], "Part not in the list (from the Flow)")
-        self.assertEqual(kwargs["details"], {"item": "Axio fog lamp", "details": "2014"})
-        self.assertEqual(kwargs["source"], "whatsapp_flow")
+        with mock.patch.object(menu, "_staff") as staff:
+            reply = self.complete(raw)
+        staff.assert_not_called()
+        self.assertIn("Axio fog lamp", reply.text)
+        self.assertEqual(self.button_titles(reply),
+                         ["Browse products", "Talk to staff", "Main menu"])
 
 
 class MenuRowTests(QuoteListBase):

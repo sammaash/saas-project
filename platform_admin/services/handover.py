@@ -298,8 +298,13 @@ def deliver(
     record: dict[str, Any],
     settings_document: dict[str, Any],
     business_name: str,
+    text_override: str | None = None,
 ) -> bool:
     """Attempt the staff notification once and persist the outcome on the request.
+
+    ``text_override`` (T1099) is the staff message for requests that carry their own wording
+    (a part that is not available, a new order); the sender, the staff contact, the template
+    outside the 24-hour window and the stored outcome are exactly the same.
 
     True only when the message actually went out. A failure is recorded as ``failed`` with
     the reason, so the dashboard shows it and staff can retry; it is never recorded as a
@@ -319,7 +324,7 @@ def deliver(
         )
         return False
 
-    text = notification_text(
+    text = (text_override or "").strip()[:4096] or notification_text(
         business_name,
         record,
         timezone_name=settings_document.get("timezone"),
