@@ -279,11 +279,12 @@ class SyncSkipTests(SaasDatabaseTestCase):
 
 class SyncMessageTests(unittest.TestCase):
     def test_plain_words(self):
-        self.assertEqual(wc.sync_message({"skipped": 0, "errors": 0}), "Sync finished.")
+        # T1090 reworded the message: it now says what was sent, or that nothing new had to be sent.
+        self.assertEqual(wc.sync_message({"skipped": 0, "errors": 0}), "Sync finished. Nothing new to send.")
         self.assertEqual(wc.sync_message({"skipped": 1, "errors": 0}),
-                         "Sync finished. 1 hidden or out-of-stock item was not sent.")
+                         "Sync finished. Nothing new to send. 1 hidden or out-of-stock item was not sent.")
         self.assertEqual(wc.sync_message({"skipped": 5, "errors": 2}),
-                         "Sync finished. 5 hidden or out-of-stock items were not sent. "
+                         "Sync finished. Nothing new to send. 5 hidden or out-of-stock items were not sent. "
                          "Items that need attention are listed below.")
 
     def test_bare_markers_name_no_catalogue(self):

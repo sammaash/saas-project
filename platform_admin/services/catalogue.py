@@ -12,7 +12,7 @@ from saas.tenant_admin import tenant_admin
 from ..config import Settings
 from .validation import ServiceError, translated
 
-from . import audit, product_images, validation as v
+from . import audit, product_images, validation as v, whatsapp_catalogue as wa_catalogue
 
 
 def list_catalogue(
@@ -391,6 +391,9 @@ def save_product(
     basics = _product_basics(form)
     shown = str(form.get("shown") or "") == "1"
     image_url = product_images.validate_image_url(form.get("image_url")) if "image_url" in form else None
+    # T1090: only a form that really carried the checkbox (its hidden marker) may change the switch.
+    wa_marker = str(form.get("whatsapp_catalogue_present") or "") == "1"
+    wa_included = str(form.get("whatsapp_catalogue") or "") == "1"
     new_options = _new_option_rows(form)
     with v.translated(), tenant_admin(tenant_id, settings.app_database_url) as ta:
         product = ta.lock_product(product_id)
@@ -417,14 +420,17 @@ def save_product(
             raise v.ServiceError(" ".join(errors))
 
         wanted = {**basics, "is_active": shown}
+        attributes = dict(product.get("attributes") or {})
         if "image_url" in form:
             # Same key the Excel import writes. Only a posted field changes it, and the other
             # attributes are kept exactly as they are.
-            attributes = dict(product.get("attributes") or {})
             if image_url is None:
                 attributes.pop("image_url", None)
             else:
                 attributes["image_url"] = image_url
+        if wa_marker:
+            _apply_whatsapp_switch(attributes, wa_included)
+        if attributes != (product.get("attributes") or {}):
             wanted["attributes"] = attributes
         product_changes = {
             key: value for key, value in wanted.items() if product.get(key) != value
@@ -458,6 +464,30 @@ def save_product(
                              "product_variant", variant_id,
                              {"product_id": product_id, "name": option["name"],
                               "price": str(option["price"])})
+
+
+def _apply_whatsapp_switch(attributes: dict[str, Any], include: bool) -> None:
+    """On = no key (the default); off = ``false``. Every other attribute is left as it is."""
+    if include:
+        attributes.pop(wa_catalogue.ATTRIBUTE_KEY, None)
+    else:
+        attributes[wa_catalogue.ATTRIBUTE_KEY] = False
+
+
+def set_whatsapp_catalogue(settings: Settings, tenant_id: str, product_id: str, include: bool) -> bool:
+    """Tenant dashboard (T1090): switch one product in or out of the WhatsApp catalogue. Only
+    ``attributes.whatsapp_catalogue`` changes; the product is locked and its other attributes are kept.
+    Saving the same value again writes nothing. Tenant-scoped through ``tenant_admin``."""
+    product_id = v.uuid_value(product_id, "Product")
+    with v.translated(), tenant_admin(tenant_id, settings.app_database_url) as ta:
+        product = ta.lock_product(product_id)
+        if product is None:
+            raise v.ServiceError("Product not found.", 404)
+        attributes = dict(product.get("attributes") or {})
+        _apply_whatsapp_switch(attributes, bool(include))
+        if attributes != (product.get("attributes") or {}):
+            ta.update_product(product_id, attributes=attributes)
+    return bool(include)
 
 
 def set_product_image(settings: Settings, tenant_id: str, product_id: str, image_url: Any) -> str | None:
@@ -836,6 +866,7 @@ def workspace(
         product["price_min"] = min(prices) if prices else None
         product["price_max"] = max(prices) if prices else None
         product["image_url"] = product_images.product_image_url(product)
+        product["whatsapp_catalogue"] = wa_catalogue.included(product)
         product["shown_options"] = sum(1 for x in product["variants"] if x.get("is_active"))
         product["waiting"] = waiting.get(str(product["id"]), 0)
     entries: list[dict[str, Any]] = []

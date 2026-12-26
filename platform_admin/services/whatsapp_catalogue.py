@@ -79,6 +79,20 @@ class CatalogueSyncUnavailable(ServiceError):
     """The feature cannot be used right now (migration absent, no token, Meta unreachable)."""
 
 
+# ----------------------------------------------------------------------------- per-product switch
+#: T1090: ``products.attributes[ATTRIBUTE_KEY] = false`` keeps a product out of the WhatsApp catalogue
+#: (Meta does not allow subscriptions or digital content there). No key means included. The product
+#: stays available to Samma AI, the text menu, quotations and orders.
+ATTRIBUTE_KEY = "whatsapp_catalogue"
+
+
+def included(product: Mapping[str, Any] | None) -> bool:
+    """Whether a product goes to the WhatsApp catalogue. Only the JSON value ``false`` switches it
+    off; a missing key, null, "false", 0 or anything else counts as included."""
+    attributes = (product or {}).get("attributes")
+    return not (isinstance(attributes, dict) and attributes.get(ATTRIBUTE_KEY) is False)
+
+
 # ----------------------------------------------------------------------------- identifiers
 def retailer_id(variant_id: Any) -> str:
     """The stable Meta ``retailer_id`` of a variant: derived only from its id (never a name or price)."""
@@ -239,8 +253,10 @@ def list_catalogues(settings: Settings, tenant_id: str, channel: Mapping[str, An
     """T1085: (catalogues, catalogue_access_given). The union, deduplicated by id, of (a) the
     catalogues connected to the WABA (read with the catalogue_token first and, when Meta refuses it
     for permission, with the business_token) and (b) the catalogues granted to the catalogue_token.
-    Each entry has ``connected_to_whatsapp`` (source a). One source failing never hides the other;
-    only when nothing is listed and a source failed is that failure raised (MetaGraphError)."""
+    Each entry has ``connected_to_whatsapp`` (source a): True when it is in the WABA's list, False only
+    when that list was really read and does not hold it, None when Samma cannot know (Meta refused or
+    failed the listing). One source failing never hides the other; only when nothing is listed and a
+    source failed is that failure raised (MetaGraphError)."""
     waba_id = str(channel.get("waba_id") or "")
     if not waba_id:
         raise CatalogueSyncUnavailable("This WhatsApp number has no business account id yet.", 409)
@@ -250,12 +266,14 @@ def list_catalogues(settings: Settings, tenant_id: str, channel: Mapping[str, An
 
     connected: list[dict[str, str]] = []
     read_a = False
+    authoritative = False  # the WABA's list was really read (T1090)
     if catalogue_token is not None:
         try:
             connected = _clean_catalogs(meta_graph.waba_product_catalogs(version, catalogue_token, waba_id))
             # An empty answer is not authoritative: a catalogue-only token may simply not see the WABA's
             # catalogues, so the business_token is tried as well.
             read_a = bool(connected)
+            authoritative = read_a
         except meta_graph.MetaGraphError as error:
             if not is_permission_error(error):
                 errors.append(error)
@@ -263,6 +281,7 @@ def list_catalogues(settings: Settings, tenant_id: str, channel: Mapping[str, An
         try:
             business_token, _w = _credentials(settings, tenant_id, channel, messaging=True)
             connected = _clean_catalogs(meta_graph.waba_product_catalogs(version, business_token, waba_id))
+            authoritative = True
         except CatalogueSyncUnavailable as error:
             if catalogue_token is None:
                 raise
@@ -283,7 +302,7 @@ def list_catalogues(settings: Settings, tenant_id: str, channel: Mapping[str, An
     for c in granted:
         if c["id"] not in seen:
             seen.add(c["id"])
-            merged.append({**c, "connected_to_whatsapp": False})
+            merged.append({**c, "connected_to_whatsapp": False if authoritative else None})
     if not merged and errors:
         raise errors[0]
     return merged, bool(granted)
@@ -518,8 +537,9 @@ def build_item(variant: Mapping[str, Any], product: Mapping[str, Any], currency:
     ``link`` and ``brand`` are required, ``title`` is at most 100 characters, ``image`` (a list of
     ``{"url"}``) is sent beside ``image_link``.
     """
+    excluded = not included(product)  # T1090: switched off for WhatsApp, treated like a hidden item
     live = (variant.get("is_active") is not False and product.get("is_active") is not False
-            and variant.get("availability") != "OUT_OF_STOCK")
+            and variant.get("availability") != "OUT_OF_STOCK" and not excluded)
     price = _price_ok(variant.get("price"))
     image = _image(variant, product)
     link = _link(variant, product) or fallback_link
@@ -552,7 +572,7 @@ def build_item(variant: Mapping[str, Any], product: Mapping[str, Any], currency:
     }
     if product.get("category"):
         data["product_type"] = str(product["category"])[:750]
-    return {"data": data, "available": live, "error": error}
+    return {"data": data, "available": live, "error": error, "excluded": excluded}
 
 
 def content_hash(item: Mapping[str, Any]) -> str:
@@ -604,6 +624,9 @@ def sync_catalogue(settings: Settings, tenant_id: str, channel: Mapping[str, Any
     exists in Samma, or is hidden / inactive / out of stock, is pushed as ``out of stock`` when the
     linked catalogue may already hold it. One that catalogue never held is not sent at all, even
     with ``force`` (T1088, counted as ``skipped``): a sync never adds products customers cannot buy.
+    T1090: an option of a product the owner switched off for WhatsApp follows the same rules, but is
+    counted as ``excluded`` instead of ``skipped`` (also while it sits unchanged as out of stock in Meta);
+    one already live is sent as out of stock once.
     """
     channel_id = str(channel["id"])
     link = get_link(settings, tenant_id, channel_id)
@@ -613,7 +636,8 @@ def sync_catalogue(settings: Settings, tenant_id: str, channel: Mapping[str, Any
     token, _waba = _credentials(settings, tenant_id, channel)
     version = settings.whatsapp_graph_api_version
     _set_link_status(settings, tenant_id, channel_id, "syncing")
-    summary = {"pushed": 0, "unchanged": 0, "errors": 0, "unavailable": 0, "skipped": 0}
+    summary = {"pushed": 0, "unchanged": 0, "errors": 0, "unavailable": 0, "skipped": 0,
+               "excluded": 0}
     try:
         products, currency, tenant = _read_catalogue(settings, tenant_id)
         brand = str(tenant.get("name") or "").strip()
@@ -645,7 +669,8 @@ def sync_catalogue(settings: Settings, tenant_id: str, channel: Mapping[str, Any
                     # is cleared; the row stays unsynced and keeps any other catalogues it is live in.
                     if previous is not None and previous[2] == "error":
                         results[vid] = ("pending", None, None)
-                    summary["skipped"] += 1
+                    # T1090: switched-off options are counted apart from hidden / out-of-stock ones.
+                    summary["excluded" if item["excluded"] else "skipped"] += 1
                     continue
                 if item["error"]:
                     # It may still be on sale in Meta but can no longer be sent in full (for example
@@ -657,7 +682,8 @@ def sync_catalogue(settings: Settings, tenant_id: str, channel: Mapping[str, Any
                 continue
             if (not force and previous and previous[0] == digest and previous[2] == "ok"
                     and str(catalog_id) in previous[1]):
-                summary["unchanged"] += 1
+                # T1090: a switched-off option already sent as out of stock is still "switched off" to the owner.
+                summary["excluded" if item["excluded"] else "unchanged"] += 1
                 continue
             requests.append((vid, {"method": "UPDATE", "data": data}))
             results[vid] = ("ok", None, _encode_state(
@@ -734,13 +760,20 @@ def sync_catalogue(settings: Settings, tenant_id: str, channel: Mapping[str, Any
 
 
 def sync_message(summary: Mapping[str, int]) -> str:
-    """What "Sync now" did, for the owner."""
+    """What "Sync now" did, for the owner, in plain words. Parts that are zero are left out."""
+    def count(key: str) -> int:
+        return int(summary.get(key) or 0)
+
+    sent, excluded, skipped = count("pushed"), count("excluded"), count("skipped")
     parts = ["Sync finished."]
-    skipped = int(summary.get("skipped") or 0)
+    parts.append(f"{sent} item{'' if sent == 1 else 's'} {'was' if sent == 1 else 'were'} sent."
+                 if sent else "Nothing new to send.")
+    if excluded:
+        parts.append(f"{excluded} {'is' if excluded == 1 else 'are'} switched off for WhatsApp.")
     if skipped:
         parts.append(f"{skipped} hidden or out-of-stock item{'' if skipped == 1 else 's'} "
                      f"{'was' if skipped == 1 else 'were'} not sent.")
-    if summary.get("errors"):
+    if count("errors"):
         parts.append("Items that need attention are listed below.")
     return " ".join(parts)
 
@@ -845,14 +878,19 @@ def run_due_sync(settings: Settings, tenant_id: str, *, now: float | None = None
 # ----------------------------------------------------------------------------- sending
 def _synced_retailer_ids(settings: Settings, tenant_id: str, channel_id: str,
                          variant_ids: list[str] | None = None) -> dict[str, str]:
+    """Retailer ids that may be sent as cards. T1090: never those of a product switched off for WhatsApp,
+    even when its row is still 'ok' (the owner may not have synced since)."""
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
-        sql = ("select variant_id, retailer_id from public.whatsapp_catalogue_items "
-               "where tenant_id = app.current_tenant_id() and channel_id = %s and sync_status = 'ok' "
-               "and content_hash is not null and content_hash not like 'gone%%' "
-               "and content_hash not like 'unlinked%%'")
-        params: list[Any] = [str(channel_id)]
+        sql = ("select i.variant_id, i.retailer_id from public.whatsapp_catalogue_items i "
+               "join public.product_variants v on v.id = i.variant_id and v.tenant_id = i.tenant_id "
+               "join public.products p on p.id = v.product_id and p.tenant_id = v.tenant_id "
+               "where i.tenant_id = app.current_tenant_id() and i.channel_id = %s and i.sync_status = 'ok' "
+               "and i.content_hash is not null and i.content_hash not like 'gone%%' "
+               "and i.content_hash not like 'unlinked%%' "
+               "and coalesce(p.attributes -> %s, 'null'::jsonb) <> 'false'::jsonb")
+        params: list[Any] = [str(channel_id), ATTRIBUTE_KEY]
         if variant_ids is not None:
-            sql += " and variant_id = any(%s::uuid[])"
+            sql += " and i.variant_id = any(%s::uuid[])"
             params.append(variant_ids)
         cursor.execute(sql, params)
         return {str(v): r for v, r in cursor.fetchall()}
@@ -868,7 +906,7 @@ def browse_sections(settings: Settings, tenant_id: str, channel_id: str,
     total = 0
     by_category: dict[str, list[str]] = {}
     for product in products:
-        if product.get("is_active") is False:
+        if product.get("is_active") is False or not included(product):
             continue
         category = str(product.get("category") or "").strip() or "Products"
         for variant in product.get("variants") or []:
