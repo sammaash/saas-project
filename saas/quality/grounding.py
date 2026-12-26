@@ -48,9 +48,11 @@ UNCERTAINTY_TEXT = (
 # Words that make "in." after a slash pair the abbreviation of inch ("1/2 in. thread"), not the end of a sentence.
 _SIZE_WORDS = (r"(?:thread(?:ed)?|bolt|nut|pipe|hose|socket|drive|fitting|size|wide|long|thick|bore|"
                r"spanner|wrench|plug|cable|wire|bulb)")
-# The full stop in "1/2 in. thread" does not end a sentence (T1091).
+# The full stop in "1/2 in. thread" does not end a sentence (T1091). Neither does a full stop directly
+# between two digits: a decimal point in "750.00 KES" or a time such as "7.30 am" (T1098).
 _SENTENCE_RE = re.compile(
     r"(?:[^.!?\n]"
+    r"|(?<=\d)\.(?=\d)"
     r"|(?:(?<=/\d in)|(?<=/\d\d in)|(?<=/\din)|(?<=/\d\din))\.(?=[ \t]+" + _SIZE_WORDS + r"\b))+[.!?]?")
 _DELIVERY_RE = re.compile(r"\b(deliver\w*|ship|ships|shipped|shipping|shipment\w*|transport\w*|rider|"
                           r"courier|dispatch\w*|send (?:it|them) to|usafirishaji|kuleta|kufikisha|"
@@ -150,8 +152,12 @@ class GroundingResult:
         return {"passed": self.passed, "findings": [f.as_dict() for f in self.findings]}
 
 
+# "7.30 am" is the time 7:30 am, not a decimal number; only a following am/pm makes the dot a time separator.
+_DOTTED_TIME_RE = re.compile(r"\b(\d{1,2})\.([0-5]\d)(?=\s?(?:am|pm)\b)", re.I)
+
+
 def _sentences(text: str) -> list[str]:
-    return [s.strip() for s in _SENTENCE_RE.findall(text or "") if s.strip()]
+    return [_DOTTED_TIME_RE.sub(r"\1:\2", s.strip()) for s in _SENTENCE_RE.findall(text or "") if s.strip()]
 
 
 def catalogue_prices(catalogue: Sequence[Mapping[str, Any]]) -> set[Decimal]:

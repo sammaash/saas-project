@@ -1,0 +1,34 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1098",
+ "revision": 0,
+ "status": "completed",
+ "summary": "_SENTENCE_RE in saas/quality/grounding.py no longer ends a sentence at a full stop directly between two digits, so \"750.00 KES\" is read as 750.00 and a wrong \"KES 750.50\" is now caught instead of being read as 750. The 1/2 in. thread rule (T1091) and splitting of \"stock.Delivery\" are unchanged.\n\nAudit of the users of _sentences(): amounts, percentages, availability and booking-slot checks all benefit from unbroken decimals. Times: \"7.30 am\" was never recognised as a time by clock_times (it read \"30 am\" and skipped it), so at base an ungrounded \"7.30 am\" passed and a grounded \"8.00 am\" was blocked as 00:00. With the decimal fix alone the grounded case would stay wrong, so _sentences() now rewrites a dotted time followed by am/pm (\"7.30 am\") to \"7:30 am\". Dotted numbers without am/pm are untouched.",
+ "changes": [
+  "saas/quality/grounding.py",
+  "tests/test_grounding_t1098.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m pytest tests/test_grounding_t1098.py -q",
+   "passed": true,
+   "summary": "8 passed (plus subtests)",
+   "output_tail": "new T1098 tests all pass"
+  },
+  {
+   "command": "python -m pytest tests -q -k \"ground or booking_slot or evaluation\"",
+   "passed": true,
+   "summary": "197 passed, 25 skipped",
+   "output_tail": "197 passed, 25 skipped, 6224 deselected, 149 subtests passed"
+  },
+  {
+   "command": "python -m pytest tests -q",
+   "passed": false,
+   "summary": "Full suite: 39 failed, 3169 passed, 3132 skipped, 125 errors. The set of failing/erroring tests (164) is identical before and after the change (compared with git stash); they need PostgreSQL, which the sandbox lacks, or network to graph.facebook.com (blocked).",
+   "output_tail": "39 failed, 3169 passed, 3132 skipped, 125 errors, 1184 subtests passed in 104.17s"
+  }
+ ],
+ "findings_addressed": [],
+ "blocked_reason": "",
+ "notes": "No migration, env var or dependency change. Task text said an ungrounded \"7.30 am\" is \"still blocked\"; at base it actually passed unchecked, now it is blocked, and a grounded dotted time (\"8.00 am\") now passes. The full-suite failures are pre-existing/environmental (missing PostgreSQL); the diff of failures before vs after is empty. Base branch was resolved via base_commit 3590c3e. Not merged."
+}
