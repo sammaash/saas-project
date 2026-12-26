@@ -54,7 +54,13 @@ class RatingsAreNotDates(unittest.TestCase):
                 self.assertTrue(slots(text).passed, slots(text).as_dict())
 
     def test_in_dot_before_a_size_word(self):
-        # the sentence splitter ends a sentence at "in.", so this is checked on the helper directly
+        # Review r3: through the real sentence-based booking check, not only the helper
+        for text in ("We have a 1/2 in. thread adapter.", "A 1/2 in. threaded fitting.", "A 3/16 in. bolt.",
+                     "A 1/2in. hose."):
+            with self.subTest(text=text):
+                self.assertTrue(slots(text).passed, slots(text).as_dict())
+        self.assertFalse(slots("Come on 1/2 in. the morning.").passed)
+        self.assertFalse(slots("A 1/2 in. bolt is ready on 24/12.").passed)   # a real date beside a size
         self.assertEqual(grounding._date_mentions("A 1/2 in. thread adapter")[1], set())
         self.assertEqual(grounding._date_mentions("Come on 1/2 in. the morning")[1], {(2, 1)})
 
@@ -132,6 +138,46 @@ class Totals(unittest.TestCase):
         self.assertFalse(self.total(text).passed)
         self.assertTrue(self.total(text, previous="Do you have 5 of them?").passed)
         self.assertTrue(self.total("For example, 5 x Bulb H4 at KES 650 would be KES 3,250.").passed)
+
+    def test_a_year_or_other_number_in_the_question_is_not_a_quantity(self):
+        # Review r3: the model year must not authorise "2008 of them".
+        many = "Toyota Vitz headlamp is KES 6,100. 2008 of them would be KES 12,248,800."
+        for customer in ("Do you have Toyota Vitz headlamp for 2008?", "Iko taa ya mbele ya Vitz 2008?",
+                         "Vitz 2008-2012 headlamp", "2008 x trail or Vitz headlamp"):
+            with self.subTest(customer=customer):
+                self.assertFalse(self.total(many, customer=customer).passed)
+                self.assertFalse(self.total(many, customer="And the price?", previous=customer).passed)
+        for quantity, amount, customer in (
+                (2008, "1,305,200", "Bulb H4 for Vitz 2008?"), (8, "5,200", "Bulb H4 for Vitz 08"),
+                (12, "7,800", "a 12 V Bulb H4"), (22, "14,300", "22 inch blade and Bulb H4"),
+                (650, "422,500", "Bulb H4 under KES 650"), (10, "6,500", "Bulb H4, I come at 10 am"),
+                (24, "15,600", "Bulb H4 by 24 December")):
+            for reply in (f"{quantity} x Bulb H4 at KES 650 = KES {amount}.",
+                          f"Bulb H4 is KES 650 each. {quantity} of them come to KES {amount}."):
+                with self.subTest(customer=customer, reply=reply):
+                    self.assertFalse(self.total(reply, customer=customer).passed)
+
+    def test_the_quantity_beside_a_year_still_counts(self):
+        for reply, customer in (
+                ("2 x Toyota Vitz headlamp at KES 6,100 = KES 12,200.", "I need 2 headlamps for Vitz 2008"),
+                ("Toyota Vitz headlamp for 2008 is KES 6,100 each. 2 of them come to KES 12,200.",
+                 "I need 2 Toyota Vitz headlamp for 2008"),
+                ("2000 x Bulb H4 at KES 650 = KES 1,300,000.", "I need 2000 pieces of Bulb H4")):
+            with self.subTest(reply=reply):
+                self.assertTrue(self.total(reply, customer=customer).passed,
+                                self.total(reply, customer=customer).as_dict())
+
+    def test_a_plain_price_beside_a_year_is_not_a_wrong_total(self):
+        customer = "Bei ya Toyota Vitz headlamp ya 2008?"
+        for text in ("Toyota Vitz headlamp ya 2008 ni KES 6,100.",
+                     "The Toyota Vitz headlamp for 2008 would be KES 6,100."):
+            with self.subTest(text=text):
+                self.assertTrue(self.total(text, customer=customer).passed)
+        # an explicit quantity is still judged, even when the wrong total is another catalogue price
+        for text in ("2008 x Bulb H4 at KES 650 each, so KES 450 in total.",
+                     "Bulb H4 is KES 650 each. 2008 of them come to KES 450."):
+            with self.subTest(text=text):
+                self.assertFalse(self.total(text, customer=customer).passed)
 
     def test_line_before_the_total(self):
         reply = "4 Bulb H4 at KES 650 each. The total is KES 2,600."

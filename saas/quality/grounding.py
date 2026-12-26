@@ -45,8 +45,14 @@ UNCERTAINTY_TEXT = (
     "person\" and a member of our team will help you."
 )
 
-# A full stop between two digits ("KES 650.50") is a decimal point, not the end of a sentence (T1091).
-_SENTENCE_RE = re.compile(r"(?:[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]?")
+# Words that make "in." after a slash pair the abbreviation of inch ("1/2 in. thread"), not the end of a sentence.
+_SIZE_WORDS = (r"(?:thread(?:ed)?|bolt|nut|pipe|hose|socket|drive|fitting|size|wide|long|thick|bore|"
+               r"spanner|wrench|plug|cable|wire|bulb)")
+# A full stop between two digits ("KES 650.50") is a decimal point, not the end of a sentence (T1091), and
+# neither is the one in "1/2 in. thread".
+_SENTENCE_RE = re.compile(
+    r"(?:[^.!?\n]|(?<=\d)\.(?=\d)"
+    r"|(?:(?<=/\d in)|(?<=/\d\d in)|(?<=/\din)|(?<=/\d\din))\.(?=[ \t]+" + _SIZE_WORDS + r"\b))+[.!?]?")
 _DELIVERY_RE = re.compile(r"\b(deliver\w*|ship|ships|shipped|shipping|shipment\w*|transport\w*|rider|"
                           r"courier|dispatch\w*|send (?:it|them) to|usafirishaji|kuleta|kufikisha|"
                           r"kusafirisha)\b", re.I)
@@ -240,7 +246,7 @@ def check_reply(
         for clause in _clauses(sentence)
     )
     all_sentences = _sentences(reply)
-    customer_numbers = _numbers_in(customer_message) | _numbers_in(previous_customer_message)
+    customer_numbers = _numbers_in(customer_message, catalogue) | _numbers_in(previous_customer_message, catalogue)
     for s_index, sentence in enumerate(all_sentences):
         # T1091: the sentence itself and the one directly before it may state "4 x KES 650".
         context = " ".join(all_sentences[max(0, s_index - 1):s_index + 1])
@@ -337,11 +343,43 @@ _QTY_RE = re.compile(r"(?<![\d.,/a-z-])(\d{1,4})(?![\d.,/]\d|\d|[a-z])")
 _LINE_SPLIT_RE = re.compile(r"=|\+|;|(?<!\d),|,(?!\d)|\b(?:and|plus|while|so)\b")
 
 
-def _numbers_in(text: str | None) -> set[int]:
-    low = normalise(text)
-    found = {int(m.group(1)) for m in _QTY_RE.finditer(low)}
+# A number that is not a quantity: a rating, size, time or date ("12 v", "22 inch", "1500 cc", "10 am", "24 dec").
+_NOT_QTY_AFTER_RE = re.compile(
+    r"\s*(?:%|(?:v|w|volts?|watts?|ah|amps?|mm|cm|inch(?:es)?|cc|kms?|am|pm|"
+    r"(?:of )?(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|june?|july?|aug(?:ust)?|sept?(?:ember)?|"
+    r"oct(?:ober)?|nov(?:ember)?|dec(?:ember)?))\b)")
+# Wording that makes even a year-like number a quantity: "2000 pieces", "2008 of them", "2008 x Bulb H4" (but
+# "2008 x trail" is a car).
+_QTY_AFTER_RE = re.compile(
+    r"\s*(?:(?:pcs?|pieces?|units?|vipande|of (?:them|these|those))\b|x(?!\w|\s?-?\s?trail))")
+_QTY_BEFORE_RE = re.compile(r"\b(?:qty|quantity|idadi)\s*[:=]?\s*$")
+
+
+def _quantities_in(low: str) -> set[int]:
+    """The numbers in ``low`` (normalised text) that can be quantities. A model year ("Vitz 2008", "2012 to
+    2018", "08") is not one, unless the wording says so ("2000 pieces"); neither is a rating, size, time or
+    date. Used for the customer's words and for the reply, so a year can neither authorise a total nor make
+    a plain price ("headlamp ya 2008 ni KES 6,100") look like a wrong line."""
+    found: set[int] = set()
+    for m in _QTY_RE.finditer(low):
+        digits, tail = m.group(1), low[m.end():]
+        if digits.startswith("0") or _NOT_QTY_AFTER_RE.match(tail):
+            continue
+        if (1950 <= int(digits) <= 2049 and not _QTY_AFTER_RE.match(tail)
+                and not _QTY_BEFORE_RE.search(low[:m.start()])):
+            continue
+        found.add(int(digits))
     found.update(n for w, n in _NUMBER_WORDS.items() if re.search(rf"\b{w}\b", low))
     return found
+
+
+def _numbers_in(text: str | None, catalogue: Sequence[Mapping[str, Any]] = ()) -> set[int]:
+    """The quantities in a customer's message. An amount of money ("under KES 650") and a number inside a
+    product's name ("Mazda 3 headlamp") are not quantities."""
+    low = normalise(MONEY_RE.sub(" ", text or ""))
+    for product in _named_active_products(low, catalogue):
+        low = low.replace(normalise(product.get("name")), " ")
+    return _quantities_in(low)
 
 
 def _active(row: Mapping[str, Any]) -> bool:
@@ -393,8 +431,7 @@ def _stated_lines(context: str, catalogue: Sequence[Mapping[str, Any]], customer
                         rest = rest.replace(normalise(variant.get("name")), " ")
             for match, _amount in money:
                 rest = rest.replace(normalise(match.group(0)), " ")
-            quantities = {int(m.group(1)) for m in _QTY_RE.finditer(rest)}
-            quantities |= {n for w, n in _NUMBER_WORDS.items() if re.search(rf"\b{w}\b", rest)}
+            quantities = _quantities_in(rest)
             unit_prices = [a for _m, a in money if any(a in _unit_prices(p) for p in products)]
             if unit_prices and not quantities:
                 units_here.extend(unit_prices)
@@ -467,7 +504,7 @@ def _is_grand_total(clause: str) -> bool:
     rest = clause
     for match, _amount in _money_matches(clause):
         rest = rest.replace(match.group(0), " ")
-    return bool(_GRAND_RE.search(clause)) and not _QTY_RE.search(rest)
+    return bool(_GRAND_RE.search(clause)) and not _quantities_in(normalise(rest))
 
 
 def _total_supported(amount: Decimal, context: str, long_context: str, catalogue: Sequence[Mapping[str, Any]],
@@ -689,14 +726,13 @@ _ISO_RE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?")
 
 # T1091: "12V 60/55W", "12/24V", "1/2 inch", "5/8 inch" are ratings and sizes, not dates. A slash pair is
 # ignored when neither number can be a month, or when a technical unit follows it. When unsure it stays a date.
-_SIZE_WORDS = (r"(?:thread(?:ed)?|bolt|nut|pipe|hose|socket|drive|fitting|size|wide|long|thick|bore|"
-               r"spanner|wrench|plug|cable|wire|bulb)")
 _AMP_WORDS = (r"(?:fuses?|fused|rating|rated|amps?|breaker|relay|blade|battery|charger|alternator|"
               r"circuit|socket|plug|cable|wire|bulbs?|lamps?|lights?|motors?|pumps?|supply|lead|switch|"
               r"inverter|adapter|adaptor|power|dc|ac|globe|led|headlight|headlamp)")
 _SLASH_UNIT_RE = re.compile(
     r"(?:[VWA]\b|Ah\b|[vw]\b)"                                              # glued to the numbers
-    r"|\s(?:[VW]\b|A\b(?!\.)|Ah\b|AH\b|in\.\s+" + _SIZE_WORDS + r"\b)")
+    r"|\s(?:[VW]\b|A\b(?!\.)|Ah\b|AH\b)"
+    r"|\s?in\.\s+" + _SIZE_WORDS + r"\b")
 _SLASH_UNIT_RE_I = re.compile(r"(?:mm|cm|inch(?:es)?)\b|\s(?:mm|cm|inch(?:es)?)\b", re.I)
 
 
@@ -710,7 +746,7 @@ def _slash_dates(text: str):
         day, month = int(m.group(1)), int(m.group(2))
         if not (1 <= day <= 12 or 1 <= month <= 12):
             continue  # neither number can be a month: a rating such as 60/55
-        tail = text[m.end():m.end() + 12]
+        tail = text[m.end():m.end() + 24]
         unit = _SLASH_UNIT_RE.match(tail)
         if unit and tail[:2] in (" A", "\tA") and _DATE_PREP_BEFORE_RE.search(text[:m.start()]):
             unit = None  # "on 1/2 A customer ...": a date followed by the article, not an amp rating
