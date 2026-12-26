@@ -104,6 +104,14 @@ class MatchResult:
     applies_to_each: bool = False
     #: The text mentions a size that is not a whole kilogram (e.g. half a kilo).
     unreadable_size: bool = False
+    #: Products read from a SHORT name ("H4 bulbs" -> "H4 headlamp bulb") when no full
+    #: name matched. They are never in ``items``: the caller must have the customer
+    #: confirm them before anything is issued (T1092).
+    partial: list[dict[str, Any]] = field(default_factory=list)
+    #: Candidate product names when a short name fits several products ("bulbs").
+    ambiguous: list[list[str]] = field(default_factory=list)
+    #: The quantity written next to an ambiguous short name ("4 bulbs"), if any.
+    ambiguous_quantity: int | None = None
 
     @property
     def has_details(self) -> bool:
@@ -118,6 +126,28 @@ def _normalize(value: Any) -> str:
     # numbers and misread as a count (S5, defect carried from S2).
     text = re.sub(r"[^a-z0-9.]+", " ", text)
     return re.sub(r"\s+", " ", text).strip()
+
+
+_YES_RE = re.compile(
+    r"^\s*(?:yes|yep|yeah|ndio|ndiyo|sawa|ok|okay|sure|poa|go\s+ahead)"
+    r"(?:[\s,]+(?:please|pls|thanks|thank\s+you|tafadhali|asante|sawa))?\s*[.!]*\s*$",
+    re.I,
+)
+_NO_RE = re.compile(
+    r"^\s*(?:no|nope|hapana|la|sio|siyo|sitaki|cancel)(?:[\s,]+(?:thanks|thank\s+you|asante))?"
+    r"\s*[.!]*\s*$",
+    re.I,
+)
+
+
+def is_yes(text: str) -> bool:
+    """A clear yes in English or Swahili ("yes", "ndio", "ndiyo", "sawa", "ok")."""
+    return bool(_YES_RE.match(text or ""))
+
+
+def is_no(text: str) -> bool:
+    """A bare no ("no", "hapana"). "No, make it 6" is a correction, not a bare no."""
+    return bool(_NO_RE.match(text or ""))
 
 
 def is_discount_request(text: str) -> bool:
@@ -160,14 +190,50 @@ def _token_pattern(tokens: Sequence[str]) -> re.Pattern[str]:
     return re.compile(r"\b" + r"\s+".join(parts) + r"\b")
 
 
+#: A four-digit number in this range is a (car) year such as "Vitz headlamp 2013", never a
+#: quantity.
+_YEAR_RANGE = range(1980, 2036)
+
+
 def _quantity_value(token: str | None) -> int | None:
     if not token:
         return None
     token = token.lower()
     if token.isdigit():
         value = int(token)
+        if len(token) == 4 and value in _YEAR_RANGE:
+            return None
         return value if 1 <= value <= 10000 else None
     return _NUMBER_WORDS.get(token)
+
+
+# A number written AFTER the product name: "H4 headlamp bulb nne", "bulb 4 please". Articles
+# and vague words are not counts here.
+_AFTER_WORDS = {w: v for w, v in _NUMBER_WORDS.items()
+                if w not in {"a", "an", "single", "couple", "pair"}}
+_QUANTITY_AFTER_RE = re.compile(
+    r"^\s*(?:x\s*)?(\d{1,4}|" + "|".join(sorted(_AFTER_WORDS, key=len, reverse=True))
+    + r")\b(?P<tail>.*)$",
+    re.I,
+)
+_AFTER_FILLER_RE = re.compile(r"\b(?:pcs|pieces?|units?|items?|thanks|thank|you|asante)\b", re.I)
+
+
+def _quantity_after(segment: str, end: int) -> int | None:
+    """A quantity written right after the product name ending at ``end``.
+
+    Only when nothing but filler follows the number ("bulb 4", "bulb nne, nitumie
+    quotation"), so a number that belongs to an option or a size is not read as a count.
+    Sizes ("2 kg") are blanked first; years are rejected by ``_quantity_value``.
+    """
+    rest = _strip_weights(segment[end:])
+    found = _QUANTITY_AFTER_RE.match(rest)
+    if not found:
+        return None
+    tail = _AFTER_FILLER_RE.sub(" ", without_request_words(found.group("tail")))
+    if re.search(r"[a-z0-9]", tail, re.I):
+        return None
+    return _quantity_value(found.group(1))
 
 
 def _weight_value(text: str) -> tuple[int | None, bool]:
@@ -200,6 +266,81 @@ def _segments(text: str) -> list[str]:
     return [part for part in re.split(r"\s*(?:,|;|\band\b|&|\bplus\b|\n)\s*", text) if part]
 
 
+_WORD_RE = re.compile(r"[a-z0-9]+(?:\.[0-9]+)?")
+#: A model code such as "h4", "12v", "55w": letters and digits together.
+_CODE_RE = re.compile(r"^(?=[a-z0-9]*[a-z])(?=[a-z0-9]*\d)[a-z0-9]+$")
+
+
+def _word_is(word: str, token: str) -> bool:
+    return word == token or word in (token + "s", token + "es")
+
+
+def _short_name(normalized: str, names: Sequence[tuple[Mapping[str, Any], tuple[str, ...]]],
+                result: MatchResult) -> None:
+    """Read a SHORT product name from one clause that matched no full name (T1092).
+
+    "H4 bulbs" points to "H4 headlamp bulb" when its words, written next to each other and
+    in the product's order, fit exactly one product. At least two of the product's own
+    words are needed (or one model code such as "h4"), so a single generic word ("bulbs",
+    "headlamp") never selects a product: when several fit, the candidates go to
+    ``result.ambiguous`` and the caller asks which one. The best (longest) fit wins.
+    """
+    words = list(_WORD_RE.finditer(normalized))
+    scored: list[tuple[int, int, int, Mapping[str, Any]]] = []
+    single: dict[int, tuple[int, int]] = {}  # products that one generic word fits ("bulbs")
+    for product, tokens in names:
+        if len(tokens) < 2:
+            continue  # a one-word name is only ever matched in full
+        best: tuple[int, int, int] | None = None  # (words matched, start, end)
+        for start in range(len(words)):
+            pos = matched = 0
+            last = start
+            for index in range(start, len(words)):
+                nxt = next((k for k in range(pos, len(tokens))
+                            if _word_is(words[index].group(), tokens[k])), None)
+                if nxt is None:
+                    break
+                pos, matched, last = nxt + 1, matched + 1, index
+            if matched == 1 and not (
+                    _CODE_RE.match(words[start].group()) and words[start].group() in tokens):
+                generic = words[start].group()
+                if len(generic) >= 3 and not generic.isdigit() and generic not in _REQUEST_WORD_SET:
+                    single.setdefault(id(product), (words[start].start(), words[start].end()))
+                continue
+            if matched == 0:
+                continue
+            if best is None or matched > best[0]:
+                best = (matched, words[start].start(), words[last].end())
+        if best is not None:
+            scored.append((*best, product))
+    if not scored:
+        # One generic word never selects a product by itself; when it fits several, the
+        # caller asks which one was meant.
+        fitting = [str(p.get("name")) for p, _ in names if id(p) in single]
+        if len(fitting) > 1:
+            result.ambiguous.append(fitting[:8])
+            start, end = min(single.values())
+            result.ambiguous_quantity = (_quantity_near(normalized, start)
+                                         or _quantity_after(normalized, end))
+        return
+    top = max(score for score, _, _, _ in scored)
+    fits = [(start, end, product) for score, start, end, product in scored if score == top]
+    if len(fits) > 1:
+        result.ambiguous.append([str(p.get("name")) for _, _, p in fits][:8])
+        start, end = min((s_, e_) for s_, e_, _ in fits)
+        result.ambiguous_quantity = _quantity_near(normalized, start) or _quantity_after(
+            normalized, end)
+        return
+    start, end, product = fits[0]
+    quantity = _quantity_near(normalized, start)
+    if quantity is None:
+        quantity = interpretation.correction_quantity(normalized)
+    if quantity is None:
+        quantity = _quantity_after(normalized, end)
+    result.partial.append({"product_name": str(product.get("name")), "weight_kg": None,
+                           "quantity": quantity})
+
+
 def match_items(text: str, products: Sequence[Mapping[str, Any]]) -> MatchResult:
     """Read products, whole-kg sizes and quantities from ``text``.
 
@@ -216,7 +357,7 @@ def match_items(text: str, products: Sequence[Mapping[str, Any]]) -> MatchResult
     for segment in _segments(value):
         normalized = _normalize(segment)
         claimed: list[tuple[int, int]] = []
-        found: list[tuple[int, Mapping[str, Any]]] = []
+        found: list[tuple[int, int, Mapping[str, Any]]] = []
         for product, tokens in names:
             if not tokens:
                 continue
@@ -227,16 +368,18 @@ def match_items(text: str, products: Sequence[Mapping[str, Any]]) -> MatchResult
             if any(span[0] < end and start < span[1] for start, end in claimed):
                 continue
             claimed.append(span)
-            found.append((span[0], product))
+            found.append((span[0], span[1], product))
         found.sort(key=lambda item: item[0])
         weight, unreadable = _weight_value(segment)
         result.unreadable_size = result.unreadable_size or unreadable
-        for position, product in found:
+        for position, end, product in found:
             if len(found) == 1:
                 quantity = _quantity_near(normalized, position)
                 if quantity is None:
                     # "Change the Vanilla quantity to two" (S2, D8).
                     quantity = interpretation.correction_quantity(normalized)
+                if quantity is None:
+                    quantity = _quantity_after(normalized, end)
             else:
                 # Several products in one clause: only a number written directly before
                 # each name counts ("2 vanilla 1 chocolate").
@@ -251,9 +394,12 @@ def match_items(text: str, products: Sequence[Mapping[str, Any]]) -> MatchResult
                 }
             )
         if not found:
+            _short_name(normalized, names, result)
             if weight is not None and result.loose_weight_kg is None:
                 result.loose_weight_kg = weight
-            bare = _BARE_QUANTITY_RE.match(_strip_weights(segment))
+            bare = _BARE_QUANTITY_RE.match(
+                _strip_weights(without_request_words(segment)) if has_request_words(segment)
+                else _strip_weights(segment))
             if bare and result.loose_quantity is None:
                 result.loose_quantity = _quantity_value(bare.group(1))
             else:
@@ -371,22 +517,43 @@ def parse_extraction(raw: str, products: Sequence[Mapping[str, Any]]) -> Extract
     return Extraction(items=items, unlisted=unlisted)
 
 
+#: Words that make a request ("nataka nne, nitumie quotation", "can you send me a quote")
+#: without naming anything. English, Swahili and Sheng; the one list used to decide
+#: whether a sentence names a product (T1092). "nitumue" is a common typo of "nitumie";
+#: no general fuzzy matching is done.
+REQUEST_WORDS = (
+    "hi", "hello", "hey", "please", "pls", "kindly", "can", "could", "would", "i", "me",
+    "my", "you", "we", "us", "get", "give", "send", "want", "wanted", "need", "needed",
+    "like", "to", "for", "a", "an", "the", "some", "of", "and", "is", "it", "do", "have",
+    "make", "prepare", "request", "new", "habari", "tafadhali", "naomba",
+    "nataka", "nahitaji", "ningependa", "nipe", "nipatie", "nitumie", "nitumue",
+    "nitumieni", "tuma", "niandikie", "ya", "za", "kwa", "na",
+)
+_REQUEST_WORDS_RE = re.compile(r"\b(?:" + "|".join(sorted(REQUEST_WORDS, key=len, reverse=True))
+                               + r")\b", re.I)
+_REQUEST_WORD_SET = frozenset(REQUEST_WORDS)
+
+
+def without_request_words(text: str) -> str:
+    """``text`` with the quotation word and the request words blanked."""
+    return _REQUEST_WORDS_RE.sub(" ", _QUOTE_RE.sub(" ", text or ""))
+
+
+def has_request_words(text: str) -> bool:
+    """True when ``text`` contains a request word other than a bare article ("a", "the")."""
+    words = set(re.findall(r"[a-z]+", (text or "").lower()))
+    return bool(words & (_REQUEST_WORD_SET - {"a", "an", "the", "of", "and", "is", "it", "to"})
+                ) or bool(_QUOTE_RE.search(text or ""))
+
+
 def mentions_unknown_item(text: str) -> bool:
     """True when the wording names *something* beyond the request phrase itself.
 
     Used to decide whether an unmatched quotation request deserves the extraction call
     ("a quote for a unicorn cake") or simply the "what would you like quoted?" question
-    ("can I get a quote?").
+    ("can I get a quote?", "nataka nne, nitumie quotation").
     """
-    stripped = _QUOTE_RE.sub(" ", text or "")
-    stripped = re.sub(
-        r"\b(?:hi|hello|hey|please|pls|kindly|can|could|would|i|me|my|you|we|us|get|"
-        r"give|send|want|wanted|need|needed|like|to|for|a|an|the|some|of|and|is|it|do|"
-        r"have|make|prepare|request|new|habari|tafadhali|naomba)\b",
-        " ",
-        stripped,
-        flags=re.I,
-    )
+    stripped = without_request_words(text)
     # Audit fix D4: follow-up fragments ("Just one, get me a quote", "3 such cakes") are
     # counts and references to the request already discussed, not unknown products.
     stripped = re.sub(
