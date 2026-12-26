@@ -50,6 +50,61 @@ NAME_QUESTION = "Thanks. What name should I put on the quotation?"
 _ADDITION_RE = re.compile(r"\b(?:add|also|too|plus|as\s+well|another|extra)\b", re.I)
 
 
+_CANCEL_RE = re.compile(
+    r"\b(?:cancel|scrap|discard|forget|clear|delete|remove|start\s+over|futa|ghairi|sitisha)\b"
+    r"[^.!?]{0,25}?\b(?:quotations?|quotes?|nukuu|quote\s+request)\b", re.I)
+_CANCEL_OTHER_RE = re.compile(r"\b(?:booking|appointment|reservation|order|oda|miadi)\b", re.I)
+_SWAHILI_RE = re.compile(r"\b(?:futa|ghairi|sitisha|nukuu|ondoa|toa)\b", re.I)
+_REMOVE_RE = re.compile(
+    r"^\s*(?:please\s+|pls\s+)?(?:(?:can|could|would)\s+you\s+(?:please\s+)?)?"
+    r"(?:remove|delete|take\s+out|take\s+off|ondoa)\s+(?:the\s+|my\s+|a\s+|an\s+)?"
+    r"(?P<what>.+?)\s*(?:\s+(?:please|pls)|\s+from\s+(?:the\s+|my\s+)?"
+    r"(?:list|request|quotation|quote|order))?\s*[.!?]*\s*$", re.I)
+_REMOVE_STOP = frozenset({"the", "my", "a", "an", "item", "items", "one", "from", "list",
+                          "request", "quotation", "quote", "please", "pls"})
+
+
+def is_cancel_request(text: str) -> bool:
+    """"cancel the quotation" / "futa quotation": clears the OPEN quotation request. Words about
+    a booking or an order never match (those cancellations are handled elsewhere)."""
+    value = text or ""
+    return (len(value) <= 80 and bool(_CANCEL_RE.search(value))
+            and not _CANCEL_OTHER_RE.search(value))
+
+
+def _tokens(value: Any) -> list[str]:
+    return [w for w in saas_quotations._normalize_name(value).split()  # noqa: SLF001
+            if w not in _REMOVE_STOP]
+
+
+def _token_hit(wanted: str, have: str) -> bool:
+    return wanted == have or (len(wanted) >= 4 and len(have) >= 4 and (
+        wanted.startswith(have) or have.startswith(wanted)))
+
+
+def remove_matches(text: str, items: Sequence[Mapping[str, Any]]) -> tuple[str, list[int]] | None:
+    """For "remove the oil filter": ``(what they named, indexes of the matching items)``, or
+    None when the message is not a removal. Words must all appear in the item's product or
+    option name ("filter" matches "Oil filters"); an item is never guessed."""
+    found = _REMOVE_RE.match(text or "")
+    if not found or len(text) > 120:
+        return None
+    what = found.group("what").strip()
+    wanted = _tokens(what)
+    if not wanted:
+        return None
+    hits = []
+    for index, item in enumerate(items):
+        have = _tokens(f"{item.get('product_name') or ''} {item.get('variant') or ''}")
+        if have and all(any(_token_hit(w, h) for h in have) for w in wanted):
+            hits.append(index)
+    return what, hits
+
+
+def _item_name(item: Mapping[str, Any]) -> str:
+    return str(item.get("product_name") or "that item")
+
+
 @dataclass
 class FlowStep:
     """What the webhook should do next.
@@ -59,6 +114,10 @@ class FlowStep:
       * ``quotation`` -- the quotation was issued; send the summary then the PDF.
       * ``staff`` -- record a product handover (``reason``/``request``) and send ``text``.
       * ``unavailable`` -- the catalogue or quotation store failed; send ``text``.
+      * ``menu`` (T1094) -- show a menu screen (``details["screen"]``: ``summary`` the list so
+        far with its three buttons, ``qty`` the quantity list for ``details["index"]``,
+        ``change`` the change list). ``text`` is the plain version, sent when the tenant's menu
+        is off.
     """
 
     kind: str
@@ -152,6 +211,12 @@ def _apply_loose(items: list[dict[str, Any]], evaluation: Mapping[str, Any] | No
     def _targets(field_name: str) -> list[dict[str, Any]]:
         if each:
             return items
+        if field_name == "quantity":
+            # T1094: a bare number answers the item the customer was last asked "how many" about
+            # (the menu marks it ``asked``), never an earlier item that is still missing one.
+            asked = [i for i in items if i.get("asked")]
+            if len(asked) == 1:
+                return asked
         for entry in missing:
             if entry.endswith("." + field_name) and "[" in entry:
                 index = int(entry.split("[", 1)[1].split("]", 1)[0]) - 1
@@ -168,6 +233,7 @@ def _apply_loose(items: list[dict[str, Any]], evaluation: Mapping[str, Any] | No
     if quantity is not None:
         for item in _targets("quantity"):
             item["quantity"] = quantity
+            item.pop("asked", None)  # T1094: answered
             applied = True
     return applied
 
@@ -299,6 +365,93 @@ def _replace_single(items: list[dict[str, Any]], new: Mapping[str, Any]) -> bool
         "variant": new.get("variant"),
     }
     return True
+
+
+def _missing_of(settings: Settings, tenant_id: str, items: list[dict[str, Any]]) -> list[str]:
+    try:
+        return list(saas_quotations.evaluate_brief(
+            settings, tenant_id, {"items": items}).get("missing") or [])
+    except saas_quotations.QuotationError:
+        return []
+
+
+def _plain_list(settings: Settings, tenant_id: str, items: list[dict[str, Any]],
+                note: str = "") -> str:
+    """The request so far as plain text (live catalogue prices); used when the menu is off."""
+    from . import menu_quote  # noqa: PLC0415 - menu_quote imports the menu, not this module
+
+    lines, total = menu_quote.describe(settings, tenant_id, items)
+    return "\n".join([*([note, ""] if note else []), "Your quotation request so far:", *lines,
+                      *([total] if total else []),
+                      "", 'Reply "quotation" when you want it, or tell me what to change.'])
+
+
+def _cancel(settings: Settings, tenant_id: str, conversation_id: str, customer_key: str,
+            text: str, was_open: bool) -> FlowStep:
+    """T1094: "cancel the quotation" / "futa quotation" clears the open request and confirms."""
+    swahili = bool(_SWAHILI_RE.search(text))
+    if not was_open:
+        return FlowStep("ask", (
+            "Huna ombi la quotation lililo wazi sasa. Andika MENU kuona orodha." if swahili else
+            "You don't have an open quotation request right now. To change one we already "
+            "sent, reply \"talk to a person\"."))
+    try:
+        saas_quotations.save_brief(settings, tenant_id, conversation_id, customer_key,
+                                   {"items": []}, status="quoted", missing=[])
+    except Exception as error:  # noqa: BLE001 - never claim it was cancelled
+        logger.error("Quotation request cancel failed tenant=%s error=%s",
+                     tenant_id, type(error).__name__)
+        return FlowStep("unavailable", UNAVAILABLE_TEXT)
+    return FlowStep("ask", (
+        "Sawa, nimefuta ombi lako la quotation. Hakuna kilichotumwa. Andika MENU kuona orodha."
+        if swahili else
+        "Done, I've cancelled your quotation request. Nothing was sent. Reply MENU whenever "
+        "you'd like to start again."))
+
+
+def _remove(settings: Settings, tenant_id: str, conversation_id: str, customer_key: str,
+            typed_name: Any, items: list[dict[str, Any]],
+            removal: tuple[str, list[int]]) -> FlowStep:
+    """T1094: "remove the oil filter" takes that one item off the open request."""
+    what, hits = removal
+    if len(hits) > 1:
+        note = f"More than one item matches {what}. Tap the one to remove."
+        return FlowStep("menu", _plain_list(settings, tenant_id, items, note),
+                        details={"screen": "change", "note": note})
+    removed = items.pop(hits[0])
+    label = _item_name(removed)
+    try:
+        if items:
+            saas_quotations.save_brief(
+                settings, tenant_id, conversation_id, customer_key,
+                {"items": items, **({"customer_name": typed_name} if typed_name else {})},
+                status="collecting", missing=_missing_of(settings, tenant_id, items))
+        else:
+            saas_quotations.save_brief(settings, tenant_id, conversation_id, customer_key,
+                                       {"items": []}, status="quoted", missing=[])
+    except Exception as error:  # noqa: BLE001 - never claim it was removed
+        logger.error("Quotation item removal failed tenant=%s error=%s",
+                     tenant_id, type(error).__name__)
+        return FlowStep("unavailable", UNAVAILABLE_TEXT)
+    if not items:
+        return FlowStep("ask", f"Removed {label}. Your list is now empty. Reply MENU to browse, "
+                               "or tell me what you need.")
+    note = f"Removed {label}."
+    return FlowStep("menu", _plain_list(settings, tenant_id, items, note),
+                    details={"screen": "summary", "note": note})
+
+
+def _menu_quantity_index(items: Sequence[Mapping[str, Any]],
+                         evaluation: Mapping[str, Any]) -> int | None:
+    """Index of the tapped (menu) item whose quantity is the first thing missing, else None."""
+    missing = list(evaluation.get("missing") or [])
+    pending = _pending(evaluation)
+    if not missing or pending is None or pending[1] != "quantity":
+        return None
+    index = pending[0]
+    if 0 <= index < len(items) and items[index].get("menu") and items[index].get("variant_id"):
+        return index
+    return None
 
 
 def _recent_items(settings: Settings, tenant_id: str,
@@ -434,6 +587,14 @@ def run(
     typed_name = stored.get("customer_name")
     awaiting_name = bool(brief) and (brief or {}).get("status") == "ready" and not (
         typed_name or customer_name)
+
+    if is_cancel_request(text):
+        return _cancel(settings, tenant_id, conversation_id, customer_key, text,
+                       brief is not None)
+    removal = remove_matches(text, items) if items else None
+    if removal is not None and removal[1]:  # names nothing on the list: not for this flow
+        return _remove(settings, tenant_id, conversation_id, customer_key, typed_name, items,
+                       removal)
 
     previous = None
     if items:
@@ -585,6 +746,13 @@ def run(
             details={"source": "quotation_flow", "items": items},
         )
 
+    # T1094: a tapped item with no quantity (the customer tapped "Get quotation" first) is asked
+    # for by name, with the same quantity list as after a tap.
+    ask_index = None if match.unreadable_size else _menu_quantity_index(items, evaluation)
+    if ask_index is not None:
+        for entry in items:
+            entry.pop("asked", None)
+        items[ask_index]["asked"] = True
     if evaluation["missing"] or match.unreadable_size:
         try:
             saas_quotations.save_brief(settings, tenant_id, conversation_id, customer_key,
@@ -601,7 +769,23 @@ def run(
                 f"We quote whole sizes only. Which size would you like for the "
                 f"{product.get('name') or 'cake'}: {_variants_text(product)}?",
             )
+        if ask_index is not None:
+            return FlowStep("menu", _question(evaluation, items, products),
+                            details={"screen": "qty", "index": ask_index})
         return FlowStep("ask", _question(evaluation, items, products))
+
+    # T1094: on the menu path nothing is quoted until the customer taps "Get quotation" or asks
+    # for it in words; a typed number only completes the list, which is then shown.
+    if not explicit and not awaiting_name and any(i.get("menu") for i in items):
+        try:
+            saas_quotations.save_brief(settings, tenant_id, conversation_id, customer_key,
+                                       document, status="collecting", missing=[])
+        except Exception as error:  # noqa: BLE001
+            logger.error("Quotation request save failed tenant=%s error=%s",
+                         tenant_id, type(error).__name__)
+            return FlowStep("unavailable", UNAVAILABLE_TEXT)
+        return FlowStep("menu", _plain_list(settings, tenant_id, items),
+                        details={"screen": "summary"})
 
     if not name:
         try:
