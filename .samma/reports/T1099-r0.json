@@ -1,0 +1,54 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1099",
+ "revision": 0,
+ "status": "completed",
+ "summary": "A. Part not available. A new service (part_alert.py) records ONE staff request through the existing handover path (saas.handover create_request, reason unavailable_variant, handover.deliver -> staff_alerts: text inside the 24-hour window, template outside) and alerts the staff contact once per customer, part and tenant-local day (the part keys are kept on the request, so the same tap or form again the same day sends nothing). Several unavailable parts in one form make one request and one alert that lists them. It is wired into: a menu tap on an out-of-stock option whose product still has other options in stock; a tapped quantity above the stock; Flow quote_request (option out of stock / more than stock / item not in the catalogue); Flow quote_list (every unavailable or unknown line of the form, one alert, the usable lines are still listed with their three buttons); Flow part_request (no longer the Talk to staff path, so it no longer pauses Samma). The customer is told '<part> is out of stock right now. I've told our team and they will reply here.' only when the alert was accepted; otherwise the existing honest wording ('I've recorded your request, but I couldn't reach our team just now.'). No date, price or promise is ever given. Samma is not silenced (no request_human). A whole product out of stock keeps the Notify me / See similar / Talk to staff reply, and Talk to staff behaves as before.\n\nB. Place order. New service quote_order.py, behind configuration.quotations.place_order (stored JSON true, default OFF, Bot Studio checkbox next to the quotation switch; it also needs quotations, the WhatsApp menu and sending on). After the PDF is delivered one message offers Place order / Change list / Talk to staff (buttons carry the quotation id); the consent question is not sent between the PDF and the buttons, it is asked after the order (or as today when the buttons could not be sent). Place order reads the quotation scoped to the tenant AND the sender, then re-checks: valid and not expired, not already ordered, every option still active, in stock, same price; if anything changed it says what and offers Change list (a new quotation) and creates nothing. Then Pick up / Delivery (delivery asks for the place in one message, stored as delivery_location, never a fee). ONE order is created with the existing saas.tenant_admin order functions (create_order, add_order_item, confirm_order), idempotency key quotation:<id>, the quotation's own line prices (tax added as one line so the total equals the quotation total), status pending_payment, no stock reserved, no payment asked. Repeated taps, duplicate webhooks and a lost race on the key return the same order. Customer: 'Order <number> received: <items>, total <amount>. Our team will confirm the fit and how to pay.' Staff: one alert (handover.deliver with its own text: number, customer, items, total, pick up or delivery place, chassis note, Handovers link), a 'New order <number>' request on the Handovers page and the inbox flag (set_needs_attention, the chat stays in AI mode); an alert failure leaves the order and shows as failed on the request. The typed words 'place order' / 'nataka kuorder' do the same as the button for the customer's latest quotation; a bare yes/ok never does. Change list reopens the quoted items as the open list. Switch OFF, quotations OFF, menu OFF, sending OFF: unchanged (the paused-chat and plan-limit gates run before this code).",
+ "changes": [
+  "platform_admin/services/part_alert.py",
+  "platform_admin/services/quote_order.py",
+  "platform_admin/services/menu.py",
+  "platform_admin/services/menu_quote.py",
+  "platform_admin/services/handover.py",
+  "platform_admin/services/bot_config.py",
+  "platform_admin/templates/tenant_studio.html",
+  "platform_admin/routes/__init__.py",
+  "saas/handover.py",
+  "saas/quotations.py",
+  "saas/tenant_admin.py",
+  "tests/test_part_alert_t1099.py",
+  "tests/test_quote_order_t1099.py",
+  "tests/test_quote_order_routes_t1099.py",
+  "tests/test_flow_quote_list_t1097.py",
+  "tests/test_flow_quotation_t1095.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m pytest -q -p no:cacheprovider tests/test_part_alert_t1099.py tests/test_quote_order_t1099.py tests/test_quote_order_routes_t1099.py",
+   "passed": true,
+   "summary": "83 passed (new, database-free)",
+   "output_tail": "83 passed"
+  },
+  {
+   "command": "python -m pytest -q -p no:cacheprovider tests/test_flow_quotation_t1095.py tests/test_flow_quote_list_t1097.py tests/test_menu_quote_t1094.py tests/test_whatsapp_flow_t1063.py tests/test_whatsapp_menu.py tests/test_menu_simulator.py tests/test_part_alert_t1099.py tests/test_quote_order_t1099.py tests/test_quote_order_routes_t1099.py (with a throwaway local PostgreSQL 16, migrated with db/run_migrations.py --include-local --seed)",
+   "passed": true,
+   "summary": "111 passed (T1095, T1097, T1099 files) after updating the wording asserted by two old tests",
+   "output_tail": "111 passed, 6 subtests passed in 6.71s"
+  },
+  {
+   "command": "python -m pytest -q -p no:cacheprovider tests (full suite, local throwaway PostgreSQL 16 on 127.0.0.1, SAAS_TEST_DATABASE_URL set)",
+   "passed": false,
+   "summary": "6081 passed, 6 failed, 106 errors, 368 skipped. All remaining failures/errors are environmental and none touch the changed code: 106 errors + 4 failures are tests that start their own PostgreSQL clusters with initdb, which refuses to run as root in this sandbox (test_migration_00xx_path, test_saas_migration_runner); 1 failure is test_observability tracing (also failing before my change). The 6th failure, test_flow_quotation_t1095::test_more_than_the_stock_is_refused, was caused by the new wording; I updated its assertion and re-ran that file green (111 passed above).",
+   "output_tail": "6 failed, 6081 passed, 368 skipped, 106 errors, 3123 subtests passed in 719.34s (0:11:59)"
+  },
+  {
+   "command": "python -m pytest -q -p no:cacheprovider tests (no database; same as baseline before my change)",
+   "passed": false,
+   "summary": "Baseline before: 40 failed, 3200 passed, 3132 skipped, 125 errors. After: 40 failed, 3283 passed, 3132 skipped, 125 errors. The identical set of failures/errors (missing PostgreSQL / initdb as root / observability); +83 passes are the new tests.",
+   "output_tail": "40 failed, 3283 passed, 3132 skipped, 125 errors"
+  }
+ ],
+ "findings_addressed": [],
+ "blocked_reason": "",
+ "notes": "No migration, no new env var, no new dependency, no change to webhook signature handling, permissions, prices, plan limits, payment code or the schema. Not merged: awaiting the owner's explicit yes.\n\nBehaviour changes to be aware of: (1) Flow part_request used to go through Talk to staff (which pauses Samma); it now goes through the part-not-available path and does not pause. (2) A tapped quantity above the stock (menu path) is now refused like the Flow already did: the line is taken off the list, the team is told. (3) The unusable-line note in a quote_list form now reads the new sentence instead of 'I couldn't add: X (out of stock)'. Two old tests asserted the old wording and were updated.\n\nDesign choices to confirm: the 'New order' request uses the existing handover reason custom_order and part requests use unavailable_variant (no new reason, so no migration); the Place order buttons are menu taps, so the feature needs the WhatsApp menu on (like Get quotation), and menu ids expire after 30 minutes (the typed words still work later); a quotation with tax gets the tax as one 'Tax' line so the order total equals the quotation total; the dashboard link in staff alerts is the Handovers page (there is no tenant orders page). The part-alert dedupe key is per tenant-local day and part, so a failed alert is not retried by a repeat tap the same day (it stays visible as failed and can be re-notified from the Handovers page). A typed bare number to a menu-tapped item (quotation_flow) is not checked against the stock, as before. saas.quotations._fetch_quotation now also returns source_product_id / source_variant_id on each line (additive, no schema change).\n\nNot covered by an automated end-to-end test: the real webhook with real WhatsApp delivery (nothing is sent in tests); the dispatch of the second message after the PDF and the typed-words hook are covered with the send helpers replaced. Please try it once on staging with the switch ON for one tenant."
+}
