@@ -404,6 +404,19 @@ class ListAndFlowTests(Base):
         self.assertIn("out of stock", reply.text)
         self.assertEqual(self.items(), [])
 
+    def test_another_number_rechecks_stock_and_availability(self):
+        self.option(HEADLAMP)
+        self.world.variant(HEADLAMP)[1]["availability"] = "OUT_OF_STOCK"
+        reply = self.step("qmore", HEADLAMP)
+        self.assertIn("out of stock", reply.text)
+        self.assertNotIn("Type how many", reply.text)
+        self.assertEqual(self.items(), [])
+        self.option(OIL_FILTER)
+        self.world.variant(OIL_FILTER)[1]["is_active"] = False
+        reply = self.step("qmore", OIL_FILTER)
+        self.assertIn("no longer available", reply.text)
+        self.assertEqual(self.items(), [])
+
     def test_request_a_quotation_with_an_open_request_shows_the_same_list(self):
         self.option(HEADLAMP)
         self.qty(HEADLAMP, 2)

@@ -527,6 +527,10 @@ def _qmore(ctx: "menu.MenuContext", arg: str | None, *, now: float | None) -> "m
             return _gone(ctx, arg, "That option is no longer available, so I took it off "
                          "your list.", now=now)
         return refusal  # type: ignore[return-value]
+    if str(variant.get("availability") or "") == "OUT_OF_STOCK":
+        return _gone(ctx, str(variant["id"]), f"Sorry, {product.get('name')} – "
+                     f"{variant.get('name')} is out of stock right now, so I took it off "
+                     "your list.", now=now)
     if not ask_for(ctx, str(variant["id"])):
         return _browse_reply(ctx, "That list has changed. Please choose the product again.",
                              now=now)
