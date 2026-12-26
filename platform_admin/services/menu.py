@@ -75,9 +75,19 @@ STEPS = frozenset(
         "more",
         "similar",
         "flow",
+        # T1094: build a quotation with taps (see menu_quote.py).
+        "qty",
+        "qmore",
+        "qadd",
+        "qget",
+        "qchg",
+        "qrm",
+        "qnew",
     }
 )
 
+#: T1094: the taps owned by ``menu_quote`` (kept in step with ``menu_quote.STEPS``).
+_QUOTE_STEPS = frozenset({"qty", "qmore", "qadd", "qget", "qchg", "qrm", "qnew"})
 OTHER_CATEGORY = "other-products"
 PAGE_SIZE = 9
 
@@ -746,13 +756,18 @@ def split_more(value: str | None) -> tuple[str, str, int] | None:
         return None
 
 
-def _page(items: list[Any], page: int) -> tuple[list[Any], int | None]:
-    """One page of at most ten rows, reserving the last row for "more" when needed."""
-    offset = max(0, page) * PAGE_SIZE
+def _page(items: list[Any], page: int, *, reserve: int = 0) -> tuple[list[Any], int | None]:
+    """One page of at most ten rows, reserving the last row for "more" when needed.
+
+    ``reserve`` keeps that many rows free for a fixed row of the caller (T1094: "All categories");
+    pages then hold ``PAGE_SIZE - reserve`` products, so a page number always maps to one offset.
+    """
+    size = PAGE_SIZE - reserve
+    offset = max(0, page) * size
     remaining = items[offset:]
-    if len(remaining) <= MAX_LIST_ROWS:
+    if len(remaining) <= MAX_LIST_ROWS - reserve:
         return remaining, None
-    visible = remaining[: MAX_LIST_ROWS - 1]
+    visible = remaining[:size]
     return visible, page + 1
 
 
@@ -1212,6 +1227,10 @@ def _render_step(ctx: MenuContext, selection: Selection, *, now: float | None) -
         return _more(ctx, selection.arg, now=now)
     if step == "similar":
         return _similar(ctx, selection.arg, now=now)
+    if step in _QUOTE_STEPS:
+        from . import menu_quote  # noqa: PLC0415 - menu_quote imports this module
+
+        return menu_quote.handle(ctx, step, selection.arg, now=now)
     return None
 
 
@@ -1259,7 +1278,8 @@ def _product_rows(
     return [
         {
             "id": make_action("prod", str(product["id"]), now=now),
-            "title": str(product.get("name") or "Product"),
+            # WhatsApp rejects a row title over 24 characters (T1094: product names can be long).
+            "title": _short(str(product.get("name") or "Product"), MAX_ROW_TITLE),
             "description": _price_summary(ctx, product),
         }
         for product in products
@@ -1418,8 +1438,11 @@ def _browse_text(ctx: MenuContext, *, page: int = 0, now: float | None = None) -
 
 
 def _category(
-    ctx: MenuContext, arg: str | None, *, page: int = 0, now: float | None = None
+    ctx: MenuContext, arg: str | None, *, page: int = 0, now: float | None = None,
+    back: bool = False,
 ) -> MenuReply:
+    """A category's products. ``back`` (T1094, "Add another item") adds an "All categories" row
+    to every page, and its "More products" rows keep it (kind ``prodb``)."""
     products = _catalogue(ctx)
     if products is None:
         return _buttons(
@@ -1467,7 +1490,7 @@ def _category(
             _bottom_buttons(include_browse=True),
             header=category,
         )
-    visible, next_offset = _page(in_category, page)
+    visible, next_offset = _page(in_category, page, reserve=1 if back else 0)
     if not visible:
         return _buttons(
             f"There are no more products in {category}.",
@@ -1476,7 +1499,11 @@ def _category(
         )
     rows = _product_rows(ctx, visible, now=now)
     if next_offset is not None:
-        rows.append(_more_row("prod", token, next_offset, title="More products", now=now))
+        rows.append(_more_row("prodb" if back else "prod", token, next_offset,
+                              title="More products", now=now))
+    if back:
+        rows.append({"id": make_action("browse", now=now), "title": "All categories",
+                     "description": "Go back to the categories"})
     body = f"Choose a product in {category}."
     if page:
         body = f"More products in {category}."
@@ -1504,6 +1531,9 @@ def _more(
         return _browse(ctx, page=offset, now=now)
     if kind == "prod":
         return _category(ctx, None if context == "-" else context, page=offset, now=now)
+    if kind == "prodb":
+        return _category(ctx, None if context == "-" else context, page=offset, now=now,
+                         back=True)
     if kind == "faq":
         return _faqs(ctx, page=offset, now=now)
     if kind == "opt":
@@ -1793,9 +1823,10 @@ def _similar(ctx: MenuContext, arg: str | None, *, now: float | None = None) -> 
 def _option(ctx: MenuContext, variant_id: str | None, *, now: float | None = None) -> MenuReply:
     """The customer tapped one exact option.
 
-    With quotations on, the exact option is put on the customer's quotation request and
-    we ask how many; their next message goes through the normal quotation flow, which
-    prices it from the catalogue and issues the quotation. Nothing else is sent here.
+    With quotations on, the exact option is put on the customer's quotation request and we ask
+    how many with a list of quantities (T1094). The tapped quantity carries the exact option; a
+    typed number answers this option (``asked``). Nothing is quoted here: the customer taps "Get
+    quotation" after seeing the list.
     """
     product, variant, refusal = _find_option(ctx, variant_id)
     if product is None or variant is None:
@@ -1832,15 +1863,12 @@ def _option(ctx: MenuContext, variant_id: str | None, *, now: float | None = Non
             escape,
             header=header,
         ))
+    from . import menu_quote  # noqa: PLC0415 - menu_quote imports this module
+
     try:
-        conversation_id = str(ctx.conversation["id"])  # type: ignore[index]
-        quotation_service.start_brief(ctx.settings, ctx.tenant_id, conversation_id, ctx.wa_id)
-        # The exact option name only (no size): the resolver matches it exactly, so an
-        # option such as "1.5 kg" is never rounded to another size.
-        quotation_service.update_brief(
-            ctx.settings, ctx.tenant_id, conversation_id, ctx.wa_id,
-            {"items": [{"product_name": product_name[:200], "variant": option_name[:100]}]},
-        )
+        # The exact option goes on the request (never merged with another option of the same
+        # product), and it becomes the item the customer is asked about (T1094).
+        outcome = menu_quote.add_option(ctx, product, variant)
     except Exception:  # noqa: BLE001 - a storage failure must not look like success
         logger.exception("Menu option could not be added to the request for tenant %s",
                          ctx.tenant_id)
@@ -1850,12 +1878,9 @@ def _option(ctx: MenuContext, variant_id: str | None, *, now: float | None = Non
             escape,
             header=header,
         ))
-    return _with_photo(ctx, product, _buttons(
-        f"You chose:\n{chosen}\n\nHow many would you like? Reply with a number, for "
-        "example 1.",
-        escape,
-        header=header,
-    ))
+    if outcome == "full":
+        return menu_quote._full_reply(ctx, now=now)  # noqa: SLF001
+    return menu_quote.quantity_reply(ctx, product, variant, now=now)
 
 
 # ---------------------------------------------------------------------------
@@ -2028,6 +2053,13 @@ def _request_quote(ctx: MenuContext, prefill: dict[str, str] | None = None) -> M
             "add or change (the size or option, how many), and I'll prepare your quotation. "
             "The price comes from our saved catalogue."
         )
+    elif (isinstance(started, dict) and started.get("resumed") is True
+          and any(isinstance(i, dict) and i.get("product_name")
+                  for i in (started.get("brief") or {}).get("items") or [])):
+        # T1094: an open request shows the same list and buttons as after a quantity.
+        from . import menu_quote  # noqa: PLC0415
+
+        return menu_quote.summary_reply(ctx, note="Your quotation request is still open.")
     elif isinstance(started, dict) and started.get("resumed") is True:
         # Audit fix D9: the open request is kept; say what we already have.
         items = [i for i in ((started.get("brief") or {}).get("items") or [])

@@ -67,6 +67,7 @@ from ..services import outbound_dispatch
 from ..services import playground as playground_service
 from ..services import booking_flow as booking_flow_service
 from ..services import quotation_flow
+from ..services import menu_quote
 from ..services import whatsapp_catalogue as whatsapp_catalogue_service
 from ..services import quotations as quotation_service
 from ..services import audit_export as audit_export_service
@@ -1552,6 +1553,43 @@ def _staff_handover(
         return False
 
 
+def _quotation_menu_turn(
+    settings, *, step, document: dict, tenant_id: str, channel: dict, channel_id: str,
+    phone_number_id: str, conversation: dict, customer: dict | None, customer_key: str,
+    message_id: str, conversation_id: str,
+):
+    """Send a ``quotation_flow`` "menu" step (T1094) the way a menu tap reply is sent. None when
+    the tenant's menu is off or the screen cannot be built: the caller then sends ``step.text``."""
+    if not menu_service.is_enabled(document):
+        return None
+    try:
+        ctx = menu_service.MenuContext(
+            settings=settings, tenant_id=tenant_id, wa_id=customer_key, document=document,
+            channel=channel, phone_number_id=phone_number_id, customer=customer,
+            conversation=conversation, message_id=message_id)
+        reply = menu_quote.render_for_flow(ctx, step.details)
+    except Exception as error:  # noqa: BLE001 - the plain text still answers
+        logger.error("Quotation menu screen failed tenant=%s error=%s", tenant_id,
+                     type(error).__name__)
+        return None
+    if reply is None:
+        return None
+    outbox_row, outbox_state = _record_menu_outbound(
+        settings, tenant_id, channel_id, conversation_id, message_id, reply)
+    if outbox_state == "already_sent":
+        whatsapp_service.update_event(
+            settings, tenant_id, message_id, "processed",
+            response_message_id=(outbox_row or {}).get("provider_message_id"))
+        return jsonify(ok=True, menu=True, duplicate_reply=True)
+    if outbox_state == "ambiguous":
+        whatsapp_service.update_event(settings, tenant_id, message_id, "failed", "ambiguous_send")
+        return jsonify(ok=True, ambiguous=True)
+    return _dispatch_menu_reply(
+        settings, channel=channel, phone_number_id=phone_number_id, tenant_id=tenant_id,
+        conversation=conversation, customer_key=customer_key, menu_reply=reply,
+        outbox_row=outbox_row, inbound_message_id=message_id)
+
+
 def _quotation_or_delivery_turn(
     settings,
     *,
@@ -1624,6 +1662,14 @@ def _quotation_or_delivery_turn(
             provider=context().bot_provider,
             brief=brief,
         )
+        if step is not None and step.kind == "menu":
+            # T1094: the list so far / the quantity list / the change list, as a menu message
+            # (plain text when the tenant's menu is off).
+            handled = _quotation_menu_turn(
+                settings, step=step, document=document, **common,
+                customer=customer, conversation_id=conversation_id)
+            if handled is not None:
+                return handled
         if step is not None:
             reply = step.text
             if step.kind == "staff":
@@ -3386,6 +3432,21 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
         elif flow_tap:
             reply = menu_service.handle_flow_reply(ctx, flow_response)
         else:
+            if (conversation and parsed is not None and parsed.selection is not None
+                    and parsed.selection.step == "qget"
+                    and quotation_flow.has_active_request(
+                        settings, tenant_id, str(conversation["id"])) is not None):
+                # T1094 "Get quotation": run as if the customer asked for it in words, so the
+                # quotation, its PDF and the follow-ups are exactly those of a typed request
+                # (idempotency key = this tap's message id).
+                issued = _quotation_or_delivery_turn(
+                    settings, tenant_id=tenant_id, channel=channel, channel_id=channel_id,
+                    phone_number_id=event["phone_number_id"], conversation=conversation,
+                    customer=customer, customer_key=event["customer_key"],
+                    message_id=event["message_id"], text=menu_quote.GET_QUOTATION_TEXT,
+                    profile_name=event.get("profile_name"))
+                if issued is not None:
+                    return issued
             reply = menu_service.handle_action(ctx, action_id)
         if reply is None:
             whatsapp_service.update_event(
