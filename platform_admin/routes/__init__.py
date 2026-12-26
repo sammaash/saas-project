@@ -40,6 +40,7 @@ from ..services import catalogue_import as catalogue_import_service
 from ..services import bot_config as bot_config_service
 from ..services import bookings as bookings_admin_service
 from ..services import channels as channel_service
+from ..services import channel_access_key as access_key_service
 from ..services import channel_activation as activation_service
 from ..services import customers as customer_service
 from ..services import coexistence as coexistence_service
@@ -5495,8 +5496,14 @@ def _render_whatsapp(tenant: dict, status: int = 200, live_channel: str | None =
         except ServiceError as error:
             report = {"error": error.message}
         readiness[str(channel["id"])] = report
+    key_states = {}
+    for channel in channels:
+        if channel["status"] != "active":
+            key_states[str(channel["id"])] = access_key_service.key_status(
+                settings, tenant["id"], str(channel["id"]))
     return render_template(
         "tenant_whatsapp.html", tenant=tenant, channels=channels, tab="whatsapp",
+        key_states=key_states,
         history_imports=(coexistence_service.import_status(settings, tenant["id"])
                          if coexistence_service.enabled() else []),
         import_labels=coexistence_service.IMPORT_LABELS,
@@ -5541,6 +5548,32 @@ def channel_check(tenant_id, channel_id):
     if not any(str(c["id"]) == channel_id for c in channel_service.list_channels(context().settings, tenant["id"])):
         abort(404)  # not a channel of the URL's tenant
     return _render_whatsapp(tenant, live_channel=channel_id)
+
+
+@admin_bp.post("/tenants/<tenant_id>/whatsapp/<channel_id>/access-key")
+@admin_required
+def channel_access_key(tenant_id, channel_id):
+    """Save the WhatsApp access key of a hand-recorded channel (verified read-only at Meta first).
+
+    The key is read from the form here and handed to the service; it is never flashed, logged or
+    rendered back, and the page after an error is rendered without any submitted value.
+    """
+    tenant = _tenant(tenant_id)
+    try:
+        channel_id = str(uuid.UUID(channel_id))
+    except ValueError:
+        abort(404)
+    if not any(str(c["id"]) == channel_id for c in channel_service.list_channels(context().settings, tenant["id"])):
+        abort(404)  # not a channel of the URL's tenant
+    try:
+        access_key_service.save_access_key(
+            context().settings, g.admin_id, tenant["id"], channel_id,
+            request.form.get("access_key", ""), request.form.get("confirm_last4", ""))
+    except ServiceError as error:
+        flash(error.message, "error")
+        return _render_whatsapp(tenant, error.status)
+    flash("Access key saved. It is stored encrypted and is never shown again.", "ok")
+    return redirect(url_for("admin.tenant_whatsapp", tenant_id=tenant["id"]))
 
 
 @admin_bp.post("/tenants/<tenant_id>/whatsapp/<channel_id>/activate")
