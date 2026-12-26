@@ -60,6 +60,13 @@ _PLACE_ORDER_RE = re.compile(
 _CANCEL_WORDS = frozenset({"cancel", "no", "stop", "hapana", "acha"})
 _NOT_A_PLACE = frozenset({"yes", "ok", "okay", "ndiyo", "sawa", "hi", "hello", "menu", "thanks",
                           "thank you", "asante", "quotation", "quote"})
+#: A question or a change of mind while the place is awaited ("how much is delivery?", "bei gani") is not
+#: a place: it goes on as today and the place question stays open.
+_NOT_PLACE_RE = re.compile(
+    r"^(how|what|whats|when|where|who|why|which|can|could|do|does|did|is|are|will|would|may|should"
+    r"|i\s+(want|need|would|don|dont|do|have|changed)|change|remove|add|cancel|wait"
+    r"|je|naweza|unaweza|mnaweza|mna|mko|iko|kuna|nataka|naomba|badilisha|ongeza|ondoa|subiri|hapana)\b"
+    r"|\b(how\s+much|how\s+long|bei|ngapi|gani|lini|pick\s*up)\b")
 MAX_LOCATION = 200
 
 
@@ -227,6 +234,18 @@ def _live(index: tuple[dict, dict], line: Mapping[str, Any]) -> tuple[Any, Any] 
     return found or by_sku.get(str(line.get("sku") or "").strip().casefold())
 
 
+def _line_label(line: Mapping[str, Any], found: tuple[Any, Any] | None) -> str:
+    """The short name of a quoted line ("Product – Option"): the quotation's own description also
+    carries the product description, which is too long for a chat message or a staff alert."""
+    if found is not None:
+        product, variant = found
+        name, option = str(product.get("name") or "").strip(), str(variant.get("name") or "").strip()
+        if name:
+            return (f"{name} – {option}" if option and option.casefold() != name.casefold()
+                    else name)[:200]
+    return str(line.get("description") or line.get("sku") or "An item")[:200]
+
+
 def check(ctx: "menu.MenuContext", quotation: Mapping[str, Any]) -> tuple[str, list[str]]:
     """``("ok", [])`` or ``(kind, what changed)`` with kind ``invalid`` / ``expired`` /
     ``changed`` / ``unreadable``. Prices are compared with the quotation's own line prices."""
@@ -243,8 +262,8 @@ def check(ctx: "menu.MenuContext", quotation: Mapping[str, Any]) -> tuple[str, l
     currency = quotation.get("currency")
     problems: list[str] = []
     for line in lines:
-        label = str(line.get("description") or line.get("sku") or "An item")
         found = _live(index, line)
+        label = _line_label(line, found)
         if found is None:
             problems.append(f"{label} is no longer available")
             continue
@@ -294,6 +313,7 @@ def _create_order(ctx: "menu.MenuContext", quotation: Mapping[str, Any], fulfilm
     digits = re.sub(r"\D", "", wa_id)
     phone = digits if digits and not whatsapp_service.is_bsuid(wa_id) else None
     name = ((ctx.customer or {}).get("name") or quotation.get("customer_name") or None)
+    index = _variant_index(ctx) or ({}, {})
     try:
         with tenant_admin(ctx.tenant_id, ctx.settings.app_database_url) as ta:
             order = ta.get_order_by_idempotency_key(key)
@@ -305,7 +325,7 @@ def _create_order(ctx: "menu.MenuContext", quotation: Mapping[str, Any], fulfilm
                 fulfilment=fulfilment, delivery_location=location)
             for line in quotation["lines"]:
                 ta.add_order_item(
-                    order_id, name=str(line.get("description") or line.get("sku"))[:200],
+                    order_id, name=_line_label(line, _live(index, line)),
                     quantity=int(line["quantity"]), unit_price=_decimal(line["unit_price"]),
                     product_id=line.get("source_product_id"),
                     variant_id=line.get("source_variant_id"), sku=line.get("sku"))
@@ -622,7 +642,8 @@ def handle_text(ctx: "menu.MenuContext", text: str, *, now: float | None = None
             return menu._text("Okay, I haven't placed an order. Your quotation is still above; "  # noqa: SLF001
                               "reply \"place order\" whenever you're ready.")
         place_text = " ".join(str(text or "").split())
-        if (len(words) < 2 or words in _NOT_A_PLACE or not re.search(r"[^\W\d_]", words)
+        if (len(words) < 2 or words in _NOT_A_PLACE or "?" in place_text
+                or _NOT_PLACE_RE.search(words) or not re.search(r"[^\W\d_]", words)
                 or menu.is_menu_word(text)):
             return None
         return place(ctx, str(state["quotation_id"]), "delivery", place_text[:MAX_LOCATION],

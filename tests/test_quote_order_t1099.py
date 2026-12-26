@@ -323,6 +323,39 @@ class PlaceOrderTests(OrderBase):
             self.assertIsNone(self.say_text(text), text)
         self.assertEqual(self.orders.created, 0)
 
+    def test_a_question_while_the_place_is_awaited_never_places_an_order(self):
+        self.fulfil("d")
+        for text in ("How much is delivery?", "how much is delivery", "do you deliver to Thika?",
+                     "Thika?", "bei ya delivery ni gani", "can I pick up instead", "I want to change the list",
+                     "cancel my order", "remove the bulbs", "delivery ni ngapi"):
+            with self.subTest(text=text):
+                self.assertIsNone(self.say_text(text))
+        self.assert_nothing_created()
+        # the question stays open: a real place still completes the order
+        self.assertIn("Order ORD-0001 received", self.say_text("Thika town").text)
+        self.assertEqual(self.orders.created, 1)
+
+    def test_ordinary_places_are_accepted(self):
+        for text in ("Westlands", "No. 5 Ngong Road", "Thika town, near the stadium", "Nakuru CBD",
+                     "Delivery to Kasarani", "I'm in Ruiru", "Industrial Area, Enterprise Rd"):
+            with self.subTest(text=text):
+                self.orders.orders.clear()
+                self.orders.created = 0
+                self.fulfil("d")
+                self.assertIn("received", self.say_text(text).text)
+
+    def test_items_are_named_shortly_not_with_the_whole_description(self):
+        long = "Sample part. Fit is checked with the chassis number before sale."
+        q = quotation()
+        for line in q["lines"]:
+            line["description"] += f": {long}"
+        self.quotes[QID] = q
+        reply = self.fulfil("p")
+        self.assertIn("1 x Toyota Axio headlamp, 2012 to 2018 – Left, 2 x H4 headlamp bulb – Single",
+                      reply.text)
+        self.assertNotIn("Sample part", reply.text)
+        self.assertNotIn("Sample part", self.alerts[0]["text"])
+
     def test_double_tap_and_duplicate_webhook_give_one_order_and_one_alert(self):
         first = self.fulfil("p")
         second = self.fulfil("p")
