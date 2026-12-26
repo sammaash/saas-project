@@ -1,0 +1,43 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1092",
+  "revision": 0,
+  "status": "completed",
+  "summary": "A customer who asks about a product and then says \"nataka nne, nitumie quotation\" is now asked to check \"4 x H4 headlamp bulb at KES 650.00 each. Shall I prepare the quotation?\" and gets the PDF after yes/ndio/ndiyo/sawa/ok. No migration, env var or dependency was added.\n\nCause A: the Swahili/Sheng request words (nataka, nahitaji, ningependa, nipe, nipatie, nitumie, nitumieni, tuma, niandikie, ya, za, kwa, na and the typo nitumue) are now one list, REQUEST_WORDS in saas/quotation_intent.py, so such a sentence no longer counts as an unknown product, no extraction call runs and it is not handed to staff. Cause B: when no full name matches, a short name (\"H4 bulbs\") is accepted only if its words, in order and next to each other, fit exactly ONE product (two product words, or one model code like h4). \"bulbs\"/\"headlamp\" fit several, so the customer is asked which (numbered list); one generic word never selects a product. Full-name matches are unchanged and win. Cause C: when an explicit quotation request names no product and no request is open, the last 6 messages / 30 minutes of this conversation (tenant- and conversation-scoped query) are read; only the newest CUSTOMER message that names a product counts, assistant text never chooses, and a staff message stops the look-back. One product -> check question, several -> ask which, none -> ask what to quote. Cause D: a quantity after the name (\"H4 headlamp bulb nne\", \"... 4\") is read; Swahili sita/saba/nane/tisa/kumi added; model codes, 12V, 55W, \"2 kg\" and years 1980-2035 are never quantities. Cause E: the staff reply no longer repeats the customer's sentence: it names the item only if it is at most 5 words and not a request phrase, otherwise it says \"I couldn't match that to our price list...\"; \"standard menu\" became \"price list\".\n\nThe waiting state (pending_confirm / pending_choice) lives inside the existing quotation_briefs.brief JSON, so no migration was needed. The check question shows the catalogue price from the resolved variant; out-of-stock or insufficient stock is said before asking. A yes only issues when the request is complete; \"no\" clears the guess; \"make it 6\" or another product changes the request and asks again; an unrelated question is answered by the AI and the request stays open; a state older than 30 minutes is dropped, so a late \"ndio\" never issues. The inbound message id is still the idempotency key, so a message delivered twice issues one quotation.",
+  "changes": [
+    "saas/quotation_intent.py",
+    "saas/interpretation.py",
+    "saas/quotations.py",
+    "platform_admin/services/quotation_flow.py",
+    "tests/test_quotation_context_t1092.py"
+  ],
+  "tests": [
+    {
+      "command": "python -m pytest -q tests/test_quotation_context_t1092.py (disposable local PostgreSQL 16, migrations + seed applied)",
+      "passed": true,
+      "summary": "45 passed (36 of them fail on the base code)",
+      "output_tail": "45 passed in 16.80s"
+    },
+    {
+      "command": "python -m pytest -q tests/test_quotation_context_t1092.py tests/test_stage3_quotations.py tests/test_whatsapp_quotations.py tests/test_option_picking.py tests/test_cindy_fixes_edge_cases.py tests/test_whatsapp_flow_t1063.py tests/test_s4_quotation_settings.py tests/test_catalogue_imports_and_quotations.py",
+      "passed": true,
+      "summary": "294 passed, 113 subtests passed; the existing quotation tests pass unchanged",
+      "output_tail": "294 passed, 113 subtests passed in 61.04s (0:01:01)"
+    },
+    {
+      "command": "python -m pytest -q tests/test_automations.py",
+      "passed": true,
+      "summary": "72 passed (two restock tests failed once inside the full run but pass alone and with their neighbours; see notes)",
+      "output_tail": "72 passed, 14 subtests passed in 15.31s"
+    },
+    {
+      "command": "python -m pytest -q tests (full suite, same local PostgreSQL)",
+      "passed": false,
+      "summary": "26 failed, 5729 passed, 368 skipped, 106 errors, 3055 subtests passed. None is in quotation code: the 106 errors are test_migration_00NN_path tests whose initdb cannot run as root in this sandbox; 24 failures (catalogue_sync_skip_t1088, plan_followups_t1049, saas_catalogue, saas_isolation, saas_migration_runner, whatsapp_catalogue_switch_t1090) fail identically on the unchanged base commit; the other 2 are test_automations restock tests that pass when run alone.",
+      "output_tail": "26 failed, 5729 passed, 368 skipped, 106 errors, 3055 subtests passed in 681.26s (0:11:21)"
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "Assertions changed: none in existing tests. The old \"standard menu\" wording was not asserted by any existing test; new tests assert the \"price list\" wording.\nReply safety (T1091 overlap): grounding.py is not edited. It calls unmatched_parts(), which now ignores the new request words; tests show an unlisted product (\"Nataka gearbox, nitumie quotation\", \"I want a unicorn cake\", \"2 Vanilla and a gearbox\") is still reported and only request-word/number-only sentences are not. Please re-run after T1091 lands.\nBehaviour to know: (1) a short name or a product from the chat always needs a yes, also after the customer picks from the which-one list; naming the product in full behaves as today with no extra question. (2) A bare number that is a car year 1980-2035 is no longer read as a quantity anywhere, e.g. \"2013 Vitz headlamp\". (3) \"I need 4\" / \"nataka nne\" (request words plus a number) now count as a loose quantity. (4) While the check question is open the request counts as an open quotation request (up to 24 h in the database, but the yes expires after 30 min), as for any open request, so it keeps its precedence over starting a booking. (5) Products the model extraction returns by exact catalogue name are unchanged (not asked to confirm), as before.\nMerge only on the owner's yes, after T1091 and with CI green on the updated base. Tests were run against a throwaway local PostgreSQL; no real database, WhatsApp send or production endpoint was touched."
+}

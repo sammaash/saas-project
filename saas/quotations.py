@@ -1357,6 +1357,47 @@ def fallback_customer_summary(quotation: Mapping[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 # Stored quotation documents (migration 0044) and the dashboard delivery view
 # ---------------------------------------------------------------------------
+def recent_conversation_messages(
+    settings: Any, tenant_id: str, conversation_id: str, *, limit: int = 7
+) -> list[dict[str, Any]]:
+    """The newest messages of ONE conversation, newest first (T1092).
+
+    Read only to find the product the customer was just talking about: scoped to the
+    tenant by row-level security and to the conversation and its channel by the query,
+    so another business's, conversation's or channel's messages are never returned.
+    """
+    if not conversation_id:
+        return []
+    with tenant_transaction(tenant_id, _database_url(settings)) as cursor:
+        cursor.execute(
+            """
+            select m.sender_type, m.direction, m.body_text, m.received_at,
+                   m.provider_message_id
+            from public.messages m
+            where m.tenant_id = app.current_tenant_id() and m.conversation_id = %s
+              and m.channel_id = (
+                  select c.channel_id from public.conversations c
+                  where c.id = %s and c.tenant_id = app.current_tenant_id())
+            order by m.received_at desc, m.id desc
+            limit %s
+            """,
+            (str(conversation_id), str(conversation_id), max(1, min(int(limit), 20))),
+        )
+        return [_row_dict(cursor, row) for row in cursor.fetchall()]
+
+
+def tenant_currency(settings: Any, tenant_id: str) -> str:
+    """The business's currency code, for showing a catalogue price before issuing."""
+    with tenant_transaction(tenant_id, _database_url(settings)) as cursor:
+        cursor.execute(
+            "select currency from public.tenant_settings where tenant_id = app.current_tenant_id()"
+        )
+        row = cursor.fetchone()
+    if row is None or not row[0]:
+        raise QuotationError("Tenant settings were not found.")
+    return str(row[0])
+
+
 def active_brief(
     settings: Any, tenant_id: str, conversation_id: str | None
 ) -> dict[str, Any] | None:
