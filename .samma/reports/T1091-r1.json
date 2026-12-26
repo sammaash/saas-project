@@ -1,0 +1,19 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1091",
+ "revision": 1,
+ "status": "completed",
+ "summary": "Both review findings are fixed in saas/quality/grounding.py.\n\nSpaced amp ratings: a spaced 'A' now counts as a unit when a technical word follows it (fuse, rating, amp, breaker, relay, blade, battery, charger, alternator, circuit, socket, plug, cable, wire), as well as when nothing follows it. '1/2 A fuse', '1/2 A rating' and '5/8 A relay' are no longer read as dates. Other words after a spaced A still count as a date.\n\nStated line results: a new helper, _wrong_stated_results, checks the amount written right after '=' against quantity x unit price of the line in front of it, even when that amount is also a catalogue price. '4 x Bulb H4 at KES 650 = KES 450. Total KES 2,600.' is now blocked, as are wrong results equal to other catalogue prices (3,200, 6,100). A correct line still passes.",
+ "changes": ["saas/quality/grounding.py", "tests/test_grounding_t1091.py"],
+ "tests": [
+  {"command": "python -m pytest -q tests/test_grounding_t1091.py", "passed": true, "summary": "18 passed, 40 subtests passed", "output_tail": "..................  [100%]\n18 passed, 40 subtests passed"},
+  {"command": "python -m pytest -q --continue-on-collection-errors -p no:cacheprovider", "passed": false, "summary": "23 failed, 1364 passed, 1456 skipped, 195 errors on one run; 21 failures on the compared runs. NOT green. The set of failing tests is identical on base commit 33fe0d4 (compared by diff), so they are not caused by this change. They are in test_catalogue_token_t1084, test_inbox_fragment, test_lead_qualification, test_t1056_evaluation_fixes, test_t1083_booking_fixes and test_whatsapp_catalogue_t1055. The errors are mostly the missing PostgreSQL in the sandbox. I did not confirm the cause of each failure.", "output_tail": "23 failed, 1364 passed, 1456 skipped, 195 errors, 657 subtests passed in 20.81s"}
+ ],
+ "findings_addressed": [
+  {"title": "Spaced `A` amp ratings are still treated as dates when followed by a word", "action": "fixed", "reason": "Allowlist of technical words after a spaced A; tests for '1/2 A fuse', '1/2 A rating', '1/2A fuse', '5/8 A relay'."},
+  {"title": "Incorrect stated line totals can pass when the wrong amount is also a catalogue price", "action": "fixed", "reason": "_wrong_stated_results validates the amount after '=' against quantity x unit price even when it is a catalogue price; regression tests added."},
+  {"title": "Independent review did not pass", "action": "fixed", "reason": "Both major findings above are addressed."}
+ ],
+ "blocked_reason": "",
+ "notes": "No migration, env var or dependency change. The full suite is not green in the sandbox (no PostgreSQL, blocked network, flask and other packages missing or not installable); the failing set matches the base commit. Please confirm on CI with a database. Not merged: merge only on the owner's explicit yes."
+}
