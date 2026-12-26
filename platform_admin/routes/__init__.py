@@ -67,6 +67,7 @@ from ..services import outbound_dispatch
 from ..services import playground as playground_service
 from ..services import booking_flow as booking_flow_service
 from ..services import quotation_flow
+from ..services import catalogue_ask as catalogue_ask_service
 from ..services import menu_quote
 from ..services import whatsapp_catalogue as whatsapp_catalogue_service
 from ..services import quotations as quotation_service
@@ -388,6 +389,7 @@ def _record_menu_outbound(
     reply: "menu_service.MenuReply",
     message_key: str | None = None,
     reply_to: str | None = None,
+    extra_payload: dict | None = None,
 ) -> tuple[dict | None, str]:
     """Record the outbound intent before sending, reusing the existing message service.
 
@@ -412,6 +414,8 @@ def _record_menu_outbound(
         "payload": ({"menu": {"kind": reply.kind}} if not message_key
                     else {"menu": {"kind": reply.kind}, "message_key": message_key}),
     }
+    if extra_payload:
+        common["payload"] = {**common["payload"], **extra_payload}
     try:
         try:
             row = customer_service.save_message(
@@ -1715,6 +1719,192 @@ def _quotation_menu_turn(
         settings, channel=channel, phone_number_id=phone_number_id, tenant_id=tenant_id,
         conversation=conversation, customer_key=customer_key, menu_reply=reply,
         outbox_row=outbox_row, inbound_message_id=message_id)
+
+
+def _catalogue_ask_context(
+    settings, *, tenant_id: str, channel: dict, phone_number_id: str, conversation: dict,
+    customer: dict | None, customer_key: str, message_id: str,
+):
+    return menu_service.MenuContext(
+        settings=settings, tenant_id=tenant_id, wa_id=customer_key, document={},
+        channel=channel, phone_number_id=phone_number_id, customer=customer,
+        conversation=conversation, message_id=message_id)
+
+
+def _catalogue_ask_load(settings, tenant_id: str):
+    return lambda: menu_service.load_document(settings, tenant_id) or {}
+
+
+def _catalogue_ask_turn(
+    settings, *, tenant_id: str, channel: dict, channel_id: str, phone_number_id: str,
+    conversation: dict, customer: dict | None, customer_key: str, message_id: str, text: str,
+):
+    """T1093: continue an open catalogue question before the model runs. None = not ours, carry on.
+
+    * the number of a choice from our numbered list (a tenant without the WhatsApp menu): exactly as
+      a tap would;
+    * a typed follow-up that continues the request we asked about and still does not settle it (or a
+      year nothing covers): one deterministic handover with everything known, or the year answer, so
+      the outcome never depends on the model calling the handover tool a second time.
+
+    A first-time product request is decided by ``_catalogue_gate`` only when the AI is about to record
+    a product handover, so a message the AI can answer is never touched; a follow-up that settles the
+    request, and a new unrelated request, pass to the AI.
+    """
+    followup = not catalogue_ask_service.is_number_reply(text)
+    if followup and not catalogue_ask_service.eligible(text):
+        return None
+    conversation_id = str(conversation["id"])
+    try:
+        menu_ctx = _catalogue_ask_context(
+            settings, tenant_id=tenant_id, channel=channel, phone_number_id=phone_number_id,
+            conversation=conversation, customer=customer, customer_key=customer_key,
+            message_id=message_id)
+        result = catalogue_ask_service.plan(
+            menu_ctx, text, message_id=message_id, conversation_id=conversation_id,
+            load_document=_catalogue_ask_load(settings, tenant_id), followup_only=followup)
+    except Exception:  # noqa: BLE001 - a failure here must never block the normal path
+        logger.exception("Catalogue ask failed tenant=%s", tenant_id)
+        return None
+    if result.action in ("pass", "answer"):
+        return None  # "answer": the AI replies with the one matching option, no handover
+    return _deliver_catalogue_plan(
+        settings, result, menu_ctx, tenant_id=tenant_id, channel=channel, channel_id=channel_id,
+        phone_number_id=phone_number_id, conversation=conversation, customer=customer,
+        customer_key=customer_key, message_id=message_id, text=text)
+
+
+def _catalogue_gate(
+    settings, *, tenant_id: str, channel: dict, phone_number_id: str, conversation: dict | None,
+    customer: dict | None, customer_key: str, message_id: str, text: str, holder: dict,
+):
+    """The ``catalogue_gate`` the AI turn gets (T1093): called when the AI is about to record a product
+    handover (unlisted_product / unavailable_variant). If the customer's own words fit the catalogue
+    but a detail is missing, the plan is kept in ``holder`` and True stops the handover; the webhook
+    then sends the list. If they fit exactly one option, ``{"answer": ...}`` stops it and the model
+    answers with that option. False records the handover exactly as before."""
+    if conversation is None or not customer_key:
+        return None
+
+    def gate(_arguments: dict) -> bool:
+        if "plan" in holder:
+            return True
+        menu_ctx = _catalogue_ask_context(
+            settings, tenant_id=tenant_id, channel=channel, phone_number_id=phone_number_id,
+            conversation=conversation, customer=customer, customer_key=customer_key,
+            message_id=message_id)
+        result = catalogue_ask_service.plan(
+            menu_ctx, text, message_id=message_id, conversation_id=str(conversation["id"]),
+            load_document=_catalogue_ask_load(settings, tenant_id))
+        if result.action in ("reply", "handover", "duplicate"):
+            holder["plan"] = result
+            holder["ctx"] = menu_ctx
+            return True
+        if result.action == "answer":
+            return {"answer": result.answer}
+        return False
+
+    return gate
+
+
+def _deliver_catalogue_plan(
+    settings, result, menu_ctx, *, tenant_id: str, channel: dict, channel_id: str,
+    phone_number_id: str, conversation: dict, customer: dict | None, customer_key: str,
+    message_id: str, text: str,
+):
+    """Send what ``catalogue_ask.plan`` decided: a list or question (recorded first, through the same
+    outbox and dispatch boundary as every menu reply), a continuation of a tap, or one handover."""
+    conversation_id = str(conversation["id"])
+    document = menu_ctx.document
+    menu_on = menu_service.is_enabled(document)
+    reply, marker = result.reply, result.marker
+    if result.action == "duplicate":
+        return jsonify(ok=True, catalogue_ask=True, duplicate_reply=True)
+    if result.action == "choose":
+        try:
+            reply, marker = _catalogue_ask_choice(menu_ctx, result, menu_on=menu_on)
+        except Exception:  # noqa: BLE001 - a failure here must never block the normal path
+            logger.exception("Catalogue ask choice failed tenant=%s", tenant_id)
+            return None
+        if reply is None:
+            return None
+    common = dict(
+        tenant_id=tenant_id, channel=channel, channel_id=channel_id,
+        phone_number_id=phone_number_id, conversation=conversation,
+        customer_key=customer_key, message_id=message_id,
+    )
+    if result.action == "handover":
+        handover = result.handover or {}
+        team = str(document.get("business_name") or "").strip()
+        team = f"the {team} team" if team else "our team"
+        try:
+            notified, _ = handover_service.request_staff_assistance(
+                settings, tenant_id=tenant_id, channel=channel,
+                phone_number_id=phone_number_id, customer_key=customer_key, customer=customer,
+                conversation=conversation, message_id=message_id, settings_document=document,
+                business_name=team, source="catalogue_ask",
+                requested_product=str(handover.get("request") or text)[:200],
+                reason=str(handover.get("reason") or "unavailable_variant"),
+                details=handover.get("details") or {})
+        except Exception:  # noqa: BLE001 - say so honestly rather than claim the team was told
+            logger.exception("Catalogue ask handover failed tenant=%s", tenant_id)
+            reply_text = STAFF_HANDOVER_FAILED_TEXT
+        else:
+            about = f" for the {handover['product']}" if handover.get("product") else ""
+            reply_text = (
+                f"Thanks! I've {'passed' if notified else 'logged'} your request{about} to {team} "
+                "with the details you gave. A member of staff will reply here soon to help you.")
+        sent = _send_platform_text(settings, text=reply_text, kind="catalogue_ask_handover",
+                                   **common)
+        _record_platform_turn(settings, tenant_id=tenant_id, customer_key=customer_key,
+                              message_id=message_id, customer_text=text, reply_text=reply_text,
+                              sent=sent)
+        return jsonify(ok=True, catalogue_ask="handover", reply=sent.get("state"))
+    # A question or a list (or the continuation of one): recorded first, then sent.
+    try:
+        history = whatsapp_service.conversation_history(settings, tenant_id, customer_key)
+        history.extend([{"role": "user", "text": text[:1000]},
+                        {"role": "assistant", "text": reply.full_text[:1000]}])
+        whatsapp_service.save_conversation(settings, tenant_id, customer_key, history)
+    except Exception as error:  # noqa: BLE001 - history is context only
+        logger.error("Catalogue ask history not saved tenant=%s error=%s", tenant_id,
+                     type(error).__name__)
+    outbox_row, outbox_state = _record_menu_outbound(
+        settings, tenant_id, channel_id, conversation_id, message_id, reply,
+        extra_payload=marker)
+    if outbox_state == "already_sent":
+        whatsapp_service.update_event(
+            settings, tenant_id, message_id, "processed",
+            response_message_id=(outbox_row or {}).get("provider_message_id"))
+        return jsonify(ok=True, catalogue_ask=True, duplicate_reply=True)
+    if outbox_state == "ambiguous":
+        whatsapp_service.update_event(settings, tenant_id, message_id, "failed", "ambiguous_send")
+        return jsonify(ok=True, ambiguous=True)
+    return _dispatch_menu_reply(
+        settings, channel=channel, phone_number_id=phone_number_id, tenant_id=tenant_id,
+        conversation=conversation, customer_key=customer_key, menu_reply=reply,
+        outbox_row=outbox_row, inbound_message_id=message_id)
+
+
+def _catalogue_ask_choice(menu_ctx, result, *, menu_on: bool):
+    """The customer typed the number of a choice: continue through the menu's own steps.
+
+    Returns ``(reply, marker)``; ``(None, None)`` when the choice is stale (the normal path runs).
+    A tenant without the menu gets plain text only (a product pick shows its options as numbers).
+    """
+    if result.product_id:
+        product, options = catalogue_ask_service.narrowed_options(
+            menu_ctx, result.product_id, result.years)
+        if product is None or not options:
+            return None, None
+        reply, choices = catalogue_ask_service.options_reply(
+            menu_ctx, product, options, menu_on=False)
+        return reply, catalogue_ask_service.marker(result.words, "options", 2, choices)
+    reply = menu_service.handle_action(
+        menu_ctx, menu_service.make_action(str(result.step), result.arg))
+    if reply is None:
+        return None, None
+    return (reply if menu_on else catalogue_ask_service.as_text(reply)), None
 
 
 def _quotation_or_delivery_turn(
@@ -3886,6 +4076,16 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
         if handled is not None:
             return handled
 
+    # T1093: the number of a choice from our own numbered list (a tenant without the menu).
+    if conversation and customer and not booking_open:
+        handled = _catalogue_ask_turn(
+            settings, tenant_id=tenant_id, channel=channel, channel_id=channel_id,
+            phone_number_id=event["phone_number_id"], conversation=conversation,
+            customer=customer, customer_key=customer_key, message_id=event["message_id"],
+            text=event["text"])
+        if handled is not None:
+            return handled
+
     # Deterministic quotation workflow and delivery enquiries (Stage 3). Each returns a
     # response when it handled the message, or None to let the AI answer it.
     if conversation and not (booking_open and quotation_intent.is_quote_request(event["text"])):
@@ -3940,6 +4140,7 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
                 )
                 brief = None
         _db_gate("pre_model")
+        ask_holder: dict = {}
         response = BotResponseEngine(
             TenantBotContextLoader(settings.app_database_url), provider
         ).respond(
@@ -3954,10 +4155,25 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
             customer_name=(customer or {}).get("name"),
             send_enabled=settings.whatsapp_send_enabled,
             brief=brief,
+            catalogue_gate=_catalogue_gate(
+                settings, tenant_id=tenant_id, channel=channel,
+                phone_number_id=event["phone_number_id"], conversation=conversation,
+                customer=customer, customer_key=customer_key, message_id=event["message_id"],
+                text=event["text"], holder=ask_holder),
         )
         # A tool or context read that hit an unavailable database must not let the
         # model's text out: its answer was produced without the state it needed.
         _db_gate("model_turn")
+        # T1093: the AI was about to record a product handover but the customer's words fit the
+        # catalogue and only a detail is missing: nothing was recorded, a list goes out instead.
+        if getattr(response, "catalogue_ask", False) is True and "plan" in ask_holder:
+            delivered = _deliver_catalogue_plan(
+                settings, ask_holder["plan"], ask_holder["ctx"], tenant_id=tenant_id,
+                channel=channel, channel_id=channel_id, phone_number_id=event["phone_number_id"],
+                conversation=conversation, customer=customer, customer_key=customer_key,
+                message_id=event["message_id"], text=event["text"])
+            if delivered is not None:
+                return delivered
         handover_outcome: dict = {}
         reply_marker: dict = {}
         # A turn that needs a human handover is answered with wording the platform owns,

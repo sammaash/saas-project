@@ -1,0 +1,39 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1091",
+ "revision": 4,
+ "status": "completed",
+ "summary": "Fixed both revision 3 findings in saas/quality/grounding.py, and one regression found while fixing them.\n\nYears and other non-quantity numbers: a single helper, _quantities_in, now decides which numbers can be quantities, for the customer's messages and for the reply. A year (1950-2049) counts only with explicit quantity wording (pieces, pcs, units, 'of them', 'x', qty). Numbers with a leading zero ('Vitz 08'), ratings and sizes ('12 V', '22 inch', '1500 cc'), times and dates, money amounts and numbers inside a product name ('Mazda 3 headlamp') no longer count as customer quantities. '2008 of them would be KES 12,248,800' after 'Vitz headlamp for 2008?' is blocked.\n\n'1/2 in. thread': the sentence splitter no longer ends a sentence at the 'in.' of a slash size followed by a size word, so check_booking_slots sees the size word; '1/2in.' glued is accepted too. '24/12' beside a size and '1/2 in. the morning' are still dates.\n\nRegression found: the r2/r3 total check blocked correct plain prices beside a year ('Toyota Vitz headlamp ya 2008 ni KES 6,100'), because 2008 was read as a quantity in the reply. The live version allows them. They pass again; explicit quantities with a wrong total that is another catalogue price stay blocked.",
+ "changes": [
+  "saas/quality/grounding.py",
+  "tests/test_grounding_t1091.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m unittest discover -s tests -p test_grounding_t1091.py",
+   "passed": true,
+   "summary": "24 tests, OK",
+   "output_tail": "Ran 24 tests\nOK"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p <module>.py for: test_booking_flow_unit test_booking_tools test_bq_studio_routes test_bq_unit test_first_contact_menu_t1052 test_t1033_booking_flow_fixes test_t1054_photos_templates test_t1056_evaluation_fixes test_whatsapp_catalogue_t1055 test_whatsapp_menu test_bq_rules_drafts test_bq_vertical_slice",
+   "passed": true,
+   "summary": "Every module OK, with the same counts as revision 3 on the same machine (Windows, no PostgreSQL). test_bq_rules_drafts and test_bq_vertical_slice were skipped (they need PostgreSQL). The full suite was not run here; it is left to CI.",
+   "output_tail": "680 tests, OK (5 skipped, plus 2 modules skipped)"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Customer years and other non-quantity numbers can support totals",
+   "action": "fixed",
+   "reason": "_quantities_in excludes years and other non-quantity numbers; regression tests combine short part/year requests with total claims, in the current and the previous message."
+  },
+  {
+   "title": "`in.` size abbreviation is not handled through sentence-based date checks",
+   "action": "fixed",
+   "reason": "Sentence splitting keeps '1/2 in. <size word>' together; tests go through check_booking_slots."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "Owner-requested revision 4. No migration, env var or dependency. A genuine order of about 1950-2049 items without words such as 'pieces' is treated as a year, so its total is not confirmed by the bot (safe side). Merge only on the owner's explicit yes."
+}

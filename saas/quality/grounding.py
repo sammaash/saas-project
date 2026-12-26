@@ -45,7 +45,13 @@ UNCERTAINTY_TEXT = (
     "person\" and a member of our team will help you."
 )
 
-_SENTENCE_RE = re.compile(r"[^.!?\n]+[.!?]?")
+# Words that make "in." after a slash pair the abbreviation of inch ("1/2 in. thread"), not the end of a sentence.
+_SIZE_WORDS = (r"(?:thread(?:ed)?|bolt|nut|pipe|hose|socket|drive|fitting|size|wide|long|thick|bore|"
+               r"spanner|wrench|plug|cable|wire|bulb)")
+# The full stop in "1/2 in. thread" does not end a sentence (T1091).
+_SENTENCE_RE = re.compile(
+    r"(?:[^.!?\n]"
+    r"|(?:(?<=/\d in)|(?<=/\d\d in)|(?<=/\din)|(?<=/\d\din))\.(?=[ \t]+" + _SIZE_WORDS + r"\b))+[.!?]?")
 _DELIVERY_RE = re.compile(r"\b(deliver\w*|ship|ships|shipped|shipping|shipment\w*|transport\w*|rider|"
                           r"courier|dispatch\w*|send (?:it|them) to|usafirishaji|kuleta|kufikisha|"
                           r"kusafirisha)\b", re.I)
@@ -370,6 +376,89 @@ def _has_success(tool_results: Sequence[Mapping[str, Any]]) -> bool:
     return any(r.get("ok") and r.get("tool") in SUCCESS_TOOLS for r in tool_results or ())
 
 
+def _active(row: Mapping[str, Any]) -> bool:
+    return row.get("is_active") is not False
+
+
+def _named_active_products(text: str, catalogue: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    low = normalise(text)
+    return [p for p in catalogue or ()
+            if _active(p) and (name := normalise(p.get("name"))) and re.search(
+                r"(?<![a-z0-9])" + re.escape(name) + r"(?![a-z0-9])", low)]
+
+
+# Swahili part words and the English words a product must carry for them (T1091).
+_PART_PHRASES = (
+    ("taa ya mbele", ("headlamp", "head lamp", "headlight", "head light")),
+    ("taa ya nyuma", ("tail lamp", "taillamp", "tail light", "taillight")),
+    ("kioo cha pembeni", ("side mirror", "wing mirror")),
+)
+_REQUEST_WORDS = frozenset({
+    "iko", "mko", "mna", "kuna", "ipo", "zipo", "bei", "gani", "price", "stock", "available", "availability",
+    "buy", "sell", "sale", "cost", "show", "send", "need", "looking", "look", "find", "check", "tafuta",
+    "nataka", "naomba", "kwa", "ya", "wa", "za", "la", "cha", "vya", "ni", "na",
+}) | _GENERIC_WORDS
+
+
+# A number the customer gives as a quantity in an availability question ("I need 2 headlamps", "2 x ...").
+_ASKED_QTY_RE = re.compile(
+    r"(?:^|\b(?:need|want|have|buy|get|order|nataka|naomba|nahitaji|ninahitaji)\s+)([1-9]\d?)(?:\s+x)?(?=\s)"
+    r"|\b([1-9]\d?)\s+(?:pcs?|pieces?|units?|vipande)\b")
+
+
+def _model_words(text: str) -> list[str]:
+    """The words of a request that must fit the product, numbers and single letters included ("Mazda 3",
+    "BMW 320", "C class"). Left out: model years ("2008", "08"), a quantity asked for, and the end of a
+    contraction ("what's")."""
+    text = _ASKED_QTY_RE.sub(" ", re.sub(r"'[a-z]+", " ", plain_quotes(text)))
+    return [w for w in re.findall(r"[a-z0-9]+", text)
+            if not (w.isdigit() and (1950 <= int(w) <= 2049 or w.startswith("0")))]
+
+
+def _covered_by_one_product(sentence: str, sentences: list[str], unlisted: list[str],
+                            catalogue: Sequence[Mapping[str, Any]]) -> bool:
+    """True when the reply names exactly ONE listed active product in full, in ``sentence`` or the one
+    directly after it, and every distinctive word of the customer's unmatched request is in that
+    product's name or description (years, a quantity, request words and the Swahili part words aside). A word that
+    fits nothing keeps the affirmation blocked, and so does a request with no distinctive word at all."""
+    from .text import STOP_WORDS  # noqa: PLC0415
+
+    at = sentences.index(sentence) if sentence in sentences else -1
+    if at < 0:
+        return False
+    products = _named_active_products(" ".join(sentences[at:at + 2]), catalogue)
+    if len(products) != 1:
+        return False
+    product = products[0]
+    haystack = normalise(f"{product.get('name')} {product.get('description') or ''}")
+    hay_words = set(re.findall(r"[a-z0-9]+", haystack))
+    name_words = set(re.findall(r"[a-z0-9]+", normalise(product.get("name"))))  # "3 clips" is no model
+
+    def has(word: str) -> bool:
+        return word in hay_words or (word.endswith("s") and word[:-1] in hay_words) or word + "s" in hay_words
+
+    distinctive = 0
+    for part in unlisted:
+        text = normalise(part)
+        for phrase, english in _PART_PHRASES:
+            if phrase in text:
+                if not any(e in haystack for e in english):
+                    return False
+                text = text.replace(phrase, " ")
+                distinctive += 1
+        for word in _model_words(text):
+            if word in STOP_WORDS or word in _REQUEST_WORDS:
+                continue
+            if word.isdigit() or len(word) == 1:
+                if word not in name_words:
+                    return False  # "Mazda 3" is not the "Mazda 6" that is listed
+                continue          # a number alone does not say what the customer wants
+            distinctive += 1
+            if not has(word):
+                return False
+    return distinctive > 0
+
+
 def _availability_findings(
     reply: str, customer_message: str, catalogue: Sequence[Mapping[str, Any]]
 ) -> list[Finding]:
@@ -388,7 +477,11 @@ def _availability_findings(
         # request unless ITS OWN CLAUSE names a listed product and shares no distinctive word with that request:
         # "Yes, we have it, and the Vanilla Cake is also available" still affirms "it" (review round 1).
         part_words = {w for part in unlisted for w in _content_words(part)}
-        hits = [c for c in _affirming_clauses(affirming)
+        # T1091: an affirmation is fine when the reply names exactly one listed product in full and that
+        # product covers every distinctive word the customer used ("Iko taa ya mbele ya Vitz 2008?").
+        sentences = _sentences(reply)
+        counted = [s for s in affirming if not _covered_by_one_product(s, sentences, unlisted, catalogue)]
+        hits = [c for c in _affirming_clauses(counted)
                 if not _names_listed_product(c, catalogue) or (_content_words(c) & part_words)]
         if hits:
             findings.append(Finding(
@@ -430,6 +523,45 @@ _MONTH_DAY_RE = re.compile(r"\b(" + _MONTH_PATTERN + r")\.?\s+(\d{1,2})(?:st|nd|
 _SLASH_DATE_RE = re.compile(r"(?<![\d/])(\d{1,2})/(\d{1,2})(?:/\d{2,4})?(?![\d/])")
 _ISO_RE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?")
 
+# T1091: "12V 60/55W", "12/24V", "1/2 inch", "5/8 inch" are ratings and sizes, not dates. A slash pair is
+# ignored when neither number can be a month, or when a technical unit follows it. When unsure it stays a date.
+# A spaced "A" is amps only at the end of the phrase or before an electrical word: in "24/12 A slot is free"
+# it is the article after a real date.
+_AMP_WORDS = (r"(?:fuses?|fused|rating|rated|amps?|breakers?|relays?|blade|batter(?:y|ies)|chargers?|alternators?|"
+              r"circuit|sockets?|plugs?|cables?|wires?|bulbs?|lamps?|lights?|motors?|pumps?|supply|leads?|"
+              r"switch(?:es)?|inverters?|adapt[eo]rs?|power|dc|ac|globes?|leds?|headlights?|headlamps?|fans?|"
+              r"heaters?|transformers?|compressors?|horns?|starters?|solenoids?|coils?|regulators?|connectors?)")
+_SLASH_UNIT_RE = re.compile(
+    r"(?:[VWA]\b|Ah\b|[vw]\b)"                                              # glued to the numbers
+    r"|\s(?:[VW]\b|A(?=\s*(?:$|[.,;:!?)]))|A(?=\s+(?i:" + _AMP_WORDS + r")\b)|Ah\b|AH\b)"
+    r"|\s?in\.\s+" + _SIZE_WORDS + r"\b")
+_SLASH_UNIT_RE_I = re.compile(r"(?:mm|cm|inch(?:es)?)\b|\s(?:mm|cm|inch(?:es)?)\b", re.I)
+
+
+_DATE_PREP_BEFORE_RE = re.compile(r"\b(?:on|date|by|until|till|from|for|before|after|siku|tarehe)\s*$", re.I)
+
+
+def _slash_dates(text: str):
+    """The slash pairs in ``text`` that can be dates, as (match, day, month): ``60/55W`` and ``1/2 inch``
+    are skipped (see above)."""
+    for m in _SLASH_DATE_RE.finditer(text):
+        day, month = int(m.group(1)), int(m.group(2))
+        if not (1 <= day <= 12 or 1 <= month <= 12):
+            continue  # neither number can be a month: a rating such as 60/55
+        tail = text[m.end():m.end() + 24]
+        unit = _SLASH_UNIT_RE.match(tail)
+        if unit and tail[:2] in (" A", "\tA") and _DATE_PREP_BEFORE_RE.search(text[:m.start()]):
+            unit = None  # "on 1/2 A customer ...": a date followed by the article, not an amp rating
+        if unit or _SLASH_UNIT_RE_I.match(tail):
+            continue
+        # The inch sign (1/2") counts only when no quote is open before the pair: in `"12/25"` the quote
+        # after the pair closes a quoted date.
+        before = text[:m.start()]
+        if (tail[:1] in ('"', "\u2033", "\u201d") and before.count('"') % 2 == 0
+                and before.count("\u201c") <= before.count("\u201d")):
+            continue
+        yield m, day, month
+
 
 @dataclass
 class BookingFacts:
@@ -448,8 +580,8 @@ def _date_mentions(text: str) -> tuple[set[int], set[tuple[int, int]]]:
         pairs.add((_MONTHS[m.group(2).lower()], int(m.group(1))))
     for m in _MONTH_DAY_RE.finditer(text):
         pairs.add((_MONTHS[m.group(1).lower()], int(m.group(2))))
-    for m in _SLASH_DATE_RE.finditer(text):
-        pairs.add((int(m.group(2)), int(m.group(1))))  # day/month, as written in Kenya
+    for _m, day, month in _slash_dates(text):
+        pairs.add((month, day))  # day/month, as written in Kenya
     for m in _ISO_RE.finditer(text):
         try:
             day = date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
@@ -713,8 +845,8 @@ def _date_groups(sentence: str, today: date | None) -> list[tuple[int, int, Any]
         for m in regex.finditer(sentence):
             pair = (_MONTHS[m.group(month_group).lower()], int(m.group(day_group)))
             spans.append((m.start(), m.end(), "date", lambda d, p=pair: (d.month, d.day) == p))
-    for m in _SLASH_DATE_RE.finditer(sentence):
-        pair = (int(m.group(2)), int(m.group(1)))
+    for m, day, month in _slash_dates(sentence):
+        pair = (month, day)
         spans.append((m.start(), m.end(), "date", lambda d, p=pair: (d.month, d.day) == p))
     for m in _ISO_RE.finditer(sentence):
         try:

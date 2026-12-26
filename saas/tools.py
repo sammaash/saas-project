@@ -33,6 +33,8 @@ from .tenant_admin import tenant_admin
 logger = logging.getLogger("saas.tools")
 
 MAX_TOOL_CALLS = 5
+#: T1093: the handover reasons that may be answered with a list to tap instead (see ToolContext).
+_CATALOGUE_ASK_REASONS = frozenset({"unlisted_product", "unavailable_variant"})
 TOOL_TIMEOUT_SECONDS = 10.0
 
 _TOOL_CALL_PREFIX = "TOOL_CALL:"
@@ -115,6 +117,13 @@ class ToolContext:
     customer_wa_id: str | None = None
     #: Server-resolved from ``configuration.bookings.enabled`` (Phase 4a). Closed by default.
     bookings_enabled: bool = False
+    #: T1093: set by a host that can ask the customer to choose (a tap list). Called once with the
+    #: handover arguments BEFORE a product handover (unlisted_product / unavailable_variant) is
+    #: recorded; True means the host has taken the turn (a list or a question goes out instead) and
+    #: nothing is recorded; ``{"answer": text}`` means the catalogue lists exactly what was asked, so
+    #: nothing is recorded and the model answers with ``text``; anything else records as always.
+    #: None (every other host, and the Playground) records as always.
+    catalogue_gate: Any = None
 
     def require_staff(self) -> None:
         if not self.is_staff:
@@ -296,6 +305,19 @@ class RequestStaffHandoverTool:
             reason == _handover.BOOKING_REQUEST and not context.bookings_enabled
         ):
             reason = "unlisted_product"
+        if context.catalogue_gate is not None and reason in _CATALOGUE_ASK_REASONS:
+            try:
+                intercepted = context.catalogue_gate(dict(arguments))
+            except Exception:  # noqa: BLE001 - a failing check must never stop the handover
+                logger.exception("Catalogue check failed for tenant %s", tenant_id)
+                intercepted = False
+            if isinstance(intercepted, dict) and intercepted.get("answer"):
+                # The catalogue lists exactly what the customer asked for: nothing is handed over
+                # and the model answers with it (the text is the platform's, from the catalogue).
+                return ToolResult(ok=True, data={
+                    "recorded": False, "catalogue_match": str(intercepted["answer"])[:500]})
+            if intercepted is True:
+                return ToolResult(ok=True, data={"recorded": False, "catalogue_ask": True})
         details = {
             field: str(arguments.get(field)).strip()[:200]
             for field in self.DETAIL_FIELDS

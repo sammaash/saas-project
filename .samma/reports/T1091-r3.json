@@ -1,0 +1,44 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1091",
+ "revision": 3,
+ "status": "completed",
+ "summary": "Fixed both review findings in saas/quality/grounding.py.\n\nGrand total: a clause worded as a grand total (total, jumla, altogether, sum) that does not itself state a quantity line is now accepted only when it equals the sum of ALL stated lines (plus an approved, stated delivery fee). Before, it was also accepted when it equalled any single line total, so 'Total KES 900' after lines of 2,600 and 900 passed. Line results written with '=' or 'comes to' and quantity-bearing clauses are still checked as single lines.\n\nSpaced A unit: an uppercase 'A' after a slash pair ('1/2 A fan', '5/8 A heater') is now a unit regardless of the following noun, instead of an allowlist. To stay safe for real dates, it stays a date when a date preposition (on, by, from, until, for, siku, tarehe...) directly precedes the pair, e.g. 'on 1/2 A customer'. 'A.M.'-style 'A.' is not treated as a unit.",
+ "changes": [
+  "saas/quality/grounding.py",
+  "tests/test_grounding_t1091.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m pytest -q tests/test_grounding_t1091.py",
+   "passed": true,
+   "summary": "21 passed, 54 subtests passed",
+   "output_tail": "21 passed, 54 subtests passed in 0.08s"
+  },
+  {
+   "command": "python -m pytest -q --continue-on-collection-errors",
+   "passed": true,
+   "summary": "486 passed, 796 skipped; 20 failed and 142 collection errors, identical with and without this change (verified with git stash); all from the sandbox lacking psycopg/PostgreSQL",
+   "output_tail": "20 failed, 486 passed, 796 skipped, 142 errors, 277 subtests passed in 11.45s"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Wrong grand total can pass when it equals an individual line total",
+   "action": "fixed",
+   "reason": "Grand-total clauses must equal the sum of all stated lines; regression tests cover wrong totals equal to first and second line totals (Total/Jumla/Altogether)."
+  },
+  {
+   "title": "Spaced `A` unit exception remains allowlist-based rather than matching the specified unit rule",
+   "action": "fixed",
+   "reason": "Spaced A is now a unit with any following noun; guarded by a date-preposition check so 'on 1/2 A ...' stays a date. Tests added for fan, heater, transformer."
+  },
+  {
+   "title": "Independent review did not pass",
+   "action": "fixed",
+   "reason": "Both listed findings addressed and tests run."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "No migration, env var or dependency. The pre-existing 20 failures / 142 collection errors need psycopg and PostgreSQL, which this sandbox lacks, so DB-backed tests were not run here. Merge only on the owner's explicit yes."
+}

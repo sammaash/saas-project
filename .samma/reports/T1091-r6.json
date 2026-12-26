@@ -1,0 +1,28 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1091",
+ "revision": 6,
+ "status": "completed",
+ "summary": "Owner's decision: totals are taken out of this task. Requirement 2 of the brief (let a correct total through) is WITHDRAWN by the owner after five review rounds, because a total worked out in free text cannot be checked safely (the revision 5 finding, \"headlamp for BMW 320\" read as 320 pieces, is the latest example). All of that code is removed: check_reply is the live version again, saas/bot.py and saas/quality/checks.py are no longer changed by this branch, and a total written by the AI is judged exactly as it is in production today (an amount that is not in the catalogue or a tool result is blocked). Correct sums will come from code in a separate task.\n\nWhat stays, as reviewed: ratings and sizes such as \"12V 60/55W\" and \"1/2 inch\" are not dates, and an availability question that uses a short or Swahili name is answered when the reply names the one listed product that covers it.\n\nTwo further holes found while re-testing were closed: a model number must now be in the product's NAME (a description such as \"Fixed with 3 clips\" no longer makes \"Mazda 3\" match \"Mazda 6 headlamp\"), and \"24/12 A slot is free\" stays a date (a spaced A is amps only at the end of a phrase or before an electrical word).\n\nThe current base branch was merged in.",
+ "changes": [
+  "saas/quality/grounding.py",
+  "tests/test_grounding_t1091.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m unittest discover -s tests -p <module>.py, one run per module: test_booking_flow_unit test_booking_tools test_bq_rules_drafts test_bq_studio_routes test_bq_unit test_bq_vertical_slice test_first_contact_menu_t1052 test_grounding_t1091 test_quotation_context_t1092 test_stage3_quotations test_t1033_booking_flow_fixes test_t1056_evaluation_fixes test_whatsapp_catalogue_t1055 test_whatsapp_menu",
+   "passed": true,
+   "summary": "Run on Windows against a throwaway local PostgreSQL 16 with the migrations applied. Only these related modules were run here; the full suite is left to CI.",
+   "output_tail": "test_booking_flow_unit: 118 tests, OK\ntest_booking_tools: 91 tests, OK\ntest_bq_rules_drafts: 8 tests, OK\ntest_bq_studio_routes: 30 tests, OK\ntest_bq_unit: 90 tests, OK\ntest_bq_vertical_slice: 1 tests, OK\ntest_first_contact_menu_t1052: 85 tests, OK\ntest_grounding_t1091: 16 tests, OK\ntest_quotation_context_t1092: 45 tests, OK\ntest_stage3_quotations: 45 tests, OK\ntest_t1033_booking_flow_fixes: 40 tests, OK\ntest_t1056_evaluation_fixes: 53 tests, OK\ntest_whatsapp_catalogue_t1055: 82 tests, OK\ntest_whatsapp_menu: 79 tests, OK"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Totals: a model number such as BMW 320 is accepted as a quantity (revision 5, and the earlier totals findings)",
+   "action": "fixed",
+   "reason": "The totals code is removed by the owner's decision, so no quantity is read from any message and the amount check equals production. Tests assert that wrong and correct AI totals are both still blocked, and that a plain catalogue price beside a year still passes."
+  }
+ ],
+ "notes": "Scope change by the owner: requirement 2 (totals) is out of scope; please do not count its absence as an incomplete implementation. No migration, env var or dependency. Merge only on the owner's explicit yes.",
+ "blocked_reason": ""
+}

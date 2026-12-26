@@ -1,0 +1,50 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1091",
+ "revision": 2,
+ "status": "completed",
+ "summary": "Fixed the two review findings in saas/quality/grounding.py.\n\nWrong totals: an amount presented as a total or result (\"so KES 450 in total\", \"the total is\", \"comes to\", \"jumla ... ni\") is now checked against the stated line (quantity x current unit price) even when that amount is also a catalogue price. Before, only amounts after '=' were checked, so a wrong total that matched another catalogue price passed. A unit price written \"each/per/kila\" is not treated as a total, and a total with no stated line behaves as before.\n\nSpaced 'A' unit: \"1/2 A bulb\", \"1/2 A motor\", \"5/8 A lamp\" and similar are no longer read as dates; the allowed noun list was widened (bulb, lamp, light, motor, pump, supply, lead, switch, inverter, adapter and others). A bare 'A' with an unrelated following word stays a date, as before.\n\nNew tests cover both points.",
+ "changes": [
+  "saas/quality/grounding.py",
+  "tests/test_grounding_t1091.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m pytest tests/test_grounding_t1091.py -q",
+   "passed": true,
+   "summary": "19 passed, 47 subtests passed",
+   "output_tail": "19 passed, 47 subtests passed in 0.10s"
+  },
+  {
+   "command": "python -m pytest -q tests -k \"ground or quality or booking or t1091\"",
+   "passed": true,
+   "summary": "635 passed, 482 skipped, 1 error (PostgreSQL migration test, no PostgreSQL in sandbox)",
+   "output_tail": "635 passed, 482 skipped, 5082 deselected, 1 error, 107 subtests passed in 15.45s"
+  },
+  {
+   "command": "python -m pytest -q (full suite, before vs after my change)",
+   "passed": true,
+   "summary": "3032 passed; 164 failed/errored tests, the identical set with and without my change (diffed). These need PostgreSQL or network access (graph.facebook.com is blocked) which the sandbox lacks.",
+   "output_tail": "39 failed, 3032 passed, 3023 skipped, 125 errors, 1162 subtests passed in 113.69s"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Wrong totals still pass when the wrong amount is another catalogue price and not written after `=`",
+   "action": "fixed",
+   "reason": "Added _claims_total/_has_stated_line; a catalogue-priced amount presented as a total is validated with _total_supported when a quantity line is stated. Tests added."
+  },
+  {
+   "title": "Spaced `A` unit handling is still narrower than the specified unit exception",
+   "action": "fixed",
+   "reason": "Widened the nouns allowed after a spaced A and added tests for bulb, motor and lamp."
+  },
+  {
+   "title": "Independent review did not pass",
+   "action": "fixed",
+   "reason": "Both listed findings addressed and tests run."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "No migration, env var or dependency change. The sandbox needed pip install of requirements to run tests; nothing was changed in the repo for that. Merge only on the owner's explicit yes."
+}
