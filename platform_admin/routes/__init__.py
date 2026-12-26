@@ -1573,13 +1573,20 @@ def _catalogue_ask_turn(
     settings, *, tenant_id: str, channel: dict, channel_id: str, phone_number_id: str,
     conversation: dict, customer: dict | None, customer_key: str, message_id: str, text: str,
 ):
-    """T1093: the customer typed the number of a choice from our numbered list (a tenant without the
-    WhatsApp menu): continue exactly as a tap would. None = not ours, carry on as before.
+    """T1093: continue an open catalogue question before the model runs. None = not ours, carry on.
 
-    Everything else (a product request missing a detail) is decided by ``_catalogue_gate`` only when
-    the AI is about to record a product handover, so a message the AI can answer is never touched.
+    * the number of a choice from our numbered list (a tenant without the WhatsApp menu): exactly as
+      a tap would;
+    * a typed follow-up that continues the request we asked about and still does not settle it (or a
+      year nothing covers): one deterministic handover with everything known, or the year answer, so
+      the outcome never depends on the model calling the handover tool a second time.
+
+    A first-time product request is decided by ``_catalogue_gate`` only when the AI is about to record
+    a product handover, so a message the AI can answer is never touched; a follow-up that settles the
+    request, and a new unrelated request, pass to the AI.
     """
-    if not catalogue_ask_service.is_number_reply(text):
+    followup = not catalogue_ask_service.is_number_reply(text)
+    if followup and not catalogue_ask_service.eligible(text):
         return None
     conversation_id = str(conversation["id"])
     try:
@@ -1589,12 +1596,12 @@ def _catalogue_ask_turn(
             message_id=message_id)
         result = catalogue_ask_service.plan(
             menu_ctx, text, message_id=message_id, conversation_id=conversation_id,
-            load_document=_catalogue_ask_load(settings, tenant_id))
+            load_document=_catalogue_ask_load(settings, tenant_id), followup_only=followup)
     except Exception:  # noqa: BLE001 - a failure here must never block the normal path
         logger.exception("Catalogue ask failed tenant=%s", tenant_id)
         return None
-    if result.action == "pass":
-        return None
+    if result.action in ("pass", "answer"):
+        return None  # "answer": the AI replies with the one matching option, no handover
     return _deliver_catalogue_plan(
         settings, result, menu_ctx, tenant_id=tenant_id, channel=channel, channel_id=channel_id,
         phone_number_id=phone_number_id, conversation=conversation, customer=customer,

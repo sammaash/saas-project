@@ -276,8 +276,13 @@ def _staff_note(decision: match.Decision, said: list[str]) -> dict[str, Any]:
 def plan(
     ctx: "menu_service.MenuContext", text: str, *, message_id: str, conversation_id: str,
     load_document: Callable[[], dict[str, Any]], now: float | None = None,
+    followup_only: bool = False,
 ) -> Plan:
     """Decide what to do with one ordinary customer message (see the module docstring).
+
+    ``followup_only`` is the pre-model call: it acts only when a question of ours is open AND the
+    message continues that request (a typed detail or an unclear answer); a new request, and
+    anything the AI should answer, passes untouched.
 
     The tenant's settings are read (through ``load_document``, into ``ctx.document``) only once the
     message is known to be ours, so ordinary chat never reads them.
@@ -313,6 +318,11 @@ def plan(
 
     if match.is_excluded(text):
         return PASS
+    early: Pending | None = None
+    if followup_only:
+        early = read_pending(settings, ctx.tenant_id, conversation_id)
+        if early is None or not early.words:
+            return PASS
     products = menu_service._catalogue(ctx)  # noqa: SLF001
     if products is None:
         return PASS
@@ -322,7 +332,7 @@ def plan(
     if alone.kind == "none" and len(text.split()) > MAX_ANSWER_WORDS:
         return PASS
 
-    pending = read_pending(settings, ctx.tenant_id, conversation_id)
+    pending = early if followup_only else read_pending(settings, ctx.tenant_id, conversation_id)
     if pending is not None and pending.reply_to and pending.reply_to == message_id:
         return Plan("duplicate")  # a redelivery of the message we already asked about
     continuing = False
@@ -341,6 +351,8 @@ def plan(
             continuing = True
             pending = dataclasses.replace(pending, kind="unclear")
     if not continuing:
+        if followup_only:
+            return PASS  # a new request: the AI answers, and the gate decides if it needs a handover
         combined = text
         decision = alone
 

@@ -186,12 +186,31 @@ def _ctx(document=None):
 class PlanTests(unittest.TestCase):
     """What is sent, with the catalogue and the open question faked."""
 
-    def plan(self, text, *, pending=None, menu_on=True, catalogue=CATALOGUE, message_id="wamid.in-2"):
+    def plan(self, text, *, pending=None, menu_on=True, catalogue=CATALOGUE, message_id="wamid.in-2",
+             followup_only=False):
         document = {"configuration": {"menu": {"enabled": menu_on}}}
         with patch.object(menu, "_catalogue", return_value=catalogue), \
                 patch.object(ask, "read_pending", return_value=pending):
             return ask.plan(_ctx(), text, message_id=message_id, conversation_id="conversation-1",
-                            load_document=lambda: document)
+                            load_document=lambda: document, followup_only=followup_only)
+
+    def test_pre_model_follow_up_hands_over_without_the_model(self):
+        pending = self.pending("Headlamp toyota axio 2013")
+        for text in ("not sure", "any", "dunno"):
+            result = self.plan(text, pending=pending, followup_only=True)
+            self.assertEqual(result.action, "handover", text)
+            self.assertIn(text, result.handover["details"]["customer_said"])
+
+    def test_pre_model_follow_up_leaves_everything_else_to_the_ai(self):
+        pending = self.pending("Headlamp toyota axio 2013")
+        # no open question: nothing is touched, even a request the gate would act on later
+        self.assertEqual(self.plan("Headlamp toyota axio 2013", followup_only=True).action, "pass")
+        self.assertEqual(self.plan("not sure", followup_only=True).action, "pass")
+        # settles it (the AI answers), a new request, an unrelated question, a complaint
+        self.assertEqual(self.plan("left", pending=pending, followup_only=True).action, "answer")
+        for text in ("chocolate cake", "Honda Fit side mirror", "what time do you open?",
+                     "I want a refund for my axio headlamp"):
+            self.assertEqual(self.plan(text, pending=pending, followup_only=True).action, "pass", text)
 
     @staticmethod
     def pending(words, kind="options", n=1, choices=(), reply_to="wamid.in-1"):
@@ -779,6 +798,18 @@ class CatalogueAskWebhookDbTests(SaasDatabaseTestCase):
         reply = self.send_text.call_args.kwargs["text"]
         self.assertNotIn("confirm whether we can make it", reply)
         self.assertIn("Toyota Axio headlamp", reply)
+
+    def test_the_second_unclear_message_is_handed_over_even_if_the_model_would_not(self):
+        self.say("Headlamp toyota axio", _handover_call("Headlamp toyota axio"))
+        self.send_list.assert_called_once()
+        self.provider.requests.clear()
+        self.say("not sure", "Sure, which side would you like?")  # the model never calls the tool
+        self.assertEqual(self.provider.requests, [])  # decided before the model
+        self.send_list.assert_called_once()  # not asked twice
+        rows = self.handovers()
+        self.assertEqual(len(rows), 1)
+        self.assertIn("not sure", rows[0][2]["customer_said"])
+        self.assertNotIn("confirm whether we can make it", self.send_text.call_args.kwargs["text"])
 
     def test_an_answer_that_settles_it_is_not_a_handover(self):
         self.say("Headlamp toyota axio 2013", self.INCIDENT)
