@@ -7,7 +7,7 @@ Three layers:
 * ``ToolGateTests`` -- the handover tool asks the host before it records a product handover;
 * ``CatalogueAskWebhookDbTests`` -- the real webhook, the real bot engine (a scripted model that
   records a handover, as the live model did), the real catalogue and database (skipped without
-  ``SAAS_TEST_DATABASE_URL``): list -> tap -> quantity -> quotation, handover rows and staff alerts,
+  ``SAAS_TEST_DATABASE_URL``): list -> tap -> quantity -> Get quotation, handover rows and staff alerts,
   repeats, paused chats, tenant isolation.
 
 Every phone number is a made-up digit string and every WhatsApp send is patched: nothing is sent.
@@ -688,13 +688,20 @@ class CatalogueAskWebhookDbTests(SaasDatabaseTestCase):
 
         # Tap "left": the existing option step asks how many.
         self.tap(rows[0]["id"])
-        asked = str(self.send_buttons.call_args or self.send_text.call_args)
+        asked = str(self.last_list())
         self.assertIn("2012 to 2018 Left", asked)
         self.assertIn("How many", asked)
 
-        # "2": the quotation flow prices 2 x that exact option (4,700.00 each).
+        # "2": the list so far (T1094), 2 x that exact option (4,700.00 each); nothing is quoted yet.
         self.send_text.reset_mock()
+        self.send_buttons.reset_mock()
         self.say("2")
+        self.send_text.assert_not_called()
+        summary = self.send_buttons.call_args.kwargs
+        self.assertIn("2 x Toyota Axio headlamp", summary["body"])
+        self.assertIn("9,400.00", summary["body"])
+        get_quotation = next(b for b in summary["buttons"] if b["title"] == "Get quotation")
+        self.tap(get_quotation["id"], "button_reply")
         quotation_text = self.send_text.call_args.kwargs["text"]
         self.assertIn("2 x Toyota Axio headlamp - 2012 to 2018 Left", quotation_text)
         self.assertIn("9400.00", quotation_text)

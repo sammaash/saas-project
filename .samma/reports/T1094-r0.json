@@ -1,0 +1,39 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1094",
+  "revision": 0,
+  "status": "completed",
+  "summary": "A customer can now go from a tapped option to one quotation using taps only. After an option tap the menu sends a list \"How many would you like?\" (1, 2, 3, 4, 5, 6, 10, Another number, Other options, Talk to staff; exactly 10 rows). Each quantity row is a normal signed, expiring menu action that carries the exact option id, so it can only change that line. After a quantity the customer sees the list so far (quantity, product, option, line total, total, all priced from the live catalogue on every screen) with three buttons: Add another item, Get quotation, Change list. Nothing is quoted until Get quotation is tapped or the customer asks in words.\n\nThe bug is fixed at its cause: the item the customer was last asked about is marked (`asked`) on the stored request, and a typed bare number goes to that item instead of the first item missing a quantity (headlamp, then bulb, then 2 -> bulb 2; the headlamp is then asked for by name with the same quantity list). Options are matched by exact option id, so the same option tapped twice never duplicates a line and two options of one product are two lines.\n\nAdd another item reopens the category of the last tapped item with an All categories row kept on every page. Change list shows one row per item (tap removes it), Start again and Add another item; an empty list returns to browsing. Typed 'remove the oil filter' removes that item; 'cancel the quotation' / 'futa quotation' clears the open request and confirms (booking and order cancellations are not matched). Request a Quotation with an open request shows the same list and buttons. Get quotation is run through the existing quotation flow as if typed, so the quotation, PDF, follow-ups and consent prompt are those of a typed request, with the tap's message id as idempotency key. Typed requests in words work as before. No migration, no new env vars, no new dependencies, no change to prices, consent, plan limits, webhook signature handling or permissions.",
+  "changes": [
+    "platform_admin/services/menu_quote.py",
+    "platform_admin/services/menu.py",
+    "platform_admin/services/quotation_flow.py",
+    "platform_admin/routes/__init__.py",
+    "tests/test_menu_quote_t1094.py",
+    "tests/test_option_picking.py",
+    "tests/test_t1054_photos_templates.py"
+  ],
+  "tests": [
+    {
+      "command": "python -m pytest -q -p no:cacheprovider tests/test_menu_quote_t1094.py",
+      "passed": true,
+      "summary": "76 passed",
+      "output_tail": "........................................................................ [ 94%]\n....                                                                     [100%]\n76 passed in 2.98s\n"
+    },
+    {
+      "command": "python -m pytest -q -p no:cacheprovider tests/test_whatsapp_menu.py tests/test_menu_simulator.py tests/test_option_picking.py tests/test_t1054_photos_templates.py tests/test_whatsapp_quotations.py tests/test_stage3_quotations.py",
+      "passed": true,
+      "summary": "204 passed, 73 skipped (skipped = need PostgreSQL)",
+      "output_tail": "204 passed, 73 skipped, 107 subtests passed in 4.79s"
+    },
+    {
+      "command": "python -m pytest -q -p no:cacheprovider tests",
+      "passed": false,
+      "summary": "3089 passed, 3023 skipped, 39 failed, 125 errors. Every failure/error is the missing PostgreSQL in the sandbox (initdb cannot run as root; SAAS_TEST_DATABASE_URL not set): test_migration_00xx_path, test_plan_followups_t1049, test_plan_limit_pause_t1048. The same 39 failed / 25 errors reproduce on the untouched base commit for the files I re-ran there (plan_followups, plan_limit_pause, migration_0058).",
+      "output_tail": "ERROR tests/test_plan_followups_t1049.py::NumberLimitTests::test_after_a_downgrade_both_numbers_keep_working_and_adding_is_blocked\nERROR tests/test_plan_followups_t1049.py::NumberLimitTests::test_business_can_add_a_second_but_not_a_third\nERROR tests/test_plan_followups_t1049.py::NumberLimitTests::test_disabled_channels_do_not_count\nERROR tests/test_plan_followups_t1049.py::NumberLimitTests::test_embedded_signup_for_an_unnamed_number_is_refused_before_any_meta_call\nERROR tests/test_plan_followups_t1049.py::NumberLimitTests::test_embedded_signup_is_refused_before_any_meta_call\nERROR tests/test_plan_followups_t1049.py::NumberLimitTests::test_enforcement_off_never_refuses\nERROR tests/test_plan_followups_t1049.py::NumberLimitTests::test_only_active_whatsapp_channels_are_counted\nERROR tests/test_plan_followups_t1049.py::NumberLimitTests::test_reconnecting_a_number_the_tenant_already_has_is_never_blocked\nERROR tests/test_plan_followups_t1049.py::NumberLimitTests::test_starter_and_growth_cannot_add_a_second_active_number\nERROR tests/test_plan_followups_t1049.py::NumberLimitTests::test_unreadable_plan_or_channels_fail_open_with_one_warning\nERROR tests/test_plan_followups_t1049.py::NumberLimitTests::test_usage_summary_lists_used_and_limit\n39 failed, 3089 passed, 3023 skipped, 125 errors, 1115 subtests passed in 140.48s (0:02:20)"
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "1) Tests that need PostgreSQL (3023 skipped, plus the 39 failed / 125 errors above) could NOT run here, including the DB-backed end-to-end quotation/consent/restock/booking suites. The new tests are database-free (in-memory store, catalogue and quotation creation, real menu/menu_quote/quotation_flow code, and webhook-level tap/typed tests with sends patched). Please let CI run the DB suites before merging.\n2) Parallel work: T1092 (origin/claude/samma-t1092, PR #123, not yet in the base) conflicts with this branch in platform_admin/services/quotation_flow.py (two small hunks near the end of run()). The base platform-admin-dashboard has no newer commits. I did not merge T1092 into this branch; whichever PR merges second resolves those two hunks. T1093 (services/menu.py) had no branch yet; my menu.py edits are small (new step names, _page/_category 'back' option, _option tail, _request_quote resume, row title truncation).\n3) Extra keys on stored request items (menu, variant_id, asked, recent) live inside the existing quotation_briefs.brief JSON; nothing else reads them. 'Start again' and 'cancel the quotation' close the request with status 'quoted' and no items (no new status value).\n4) Behaviour changes by design: after a menu tap a typed number no longer issues the quotation by itself (the list is shown first); Request a Quotation with an open request now shows the list/buttons instead of the 'still open' text; with several items missing a quantity the next one is asked by name right after a quantity is completed. Product row titles in category lists are now truncated to WhatsApp's 24-character limit (previously a long name could be rejected). Two older tests that asserted the old update_brief call and the 'Reply with a number' text were updated.\n5) Not done: remove-by-typing only acts when the words match an item on the open list (otherwise the message goes on as before); 'Another number' answers only by typing."
+}

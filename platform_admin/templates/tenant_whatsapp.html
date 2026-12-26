@@ -80,6 +80,27 @@
   {% if activation_policy != 'checked' %}
   <p class="muted">Activating channels from the dashboard is disabled in this environment.</p>
   {% endif %}
+  {% set ks = key_states.get(c.id|string) or {} %}
+  <div class="access-key" id="access-key-{{ c.id }}">
+    <h4>Access key</h4>
+    {% if ks.state == 'saved' %}
+    <p>Access key saved{% if ks.saved_on %} on {{ ks.saved_on.strftime('%Y-%m-%d') }}{% endif %}. It is stored encrypted and cannot be shown again. Saving a new key replaces it.</p>
+    {% elif ks.state == 'revoked' %}<p class="muted">The stored access key was revoked. Save a new one.</p>
+    {% elif ks.state == 'expired' %}<p class="muted">The stored access key has expired. Save a new one.</p>
+    {% else %}<p class="muted">No access key is stored for this channel.</p>{% endif %}
+    {% if ks.vault_configured is defined and not ks.vault_configured %}
+    <p class="muted">This server has no credential encryption key configured, so an access key cannot be saved.</p>
+    {% else %}
+    <form method="post" action="{{ url_for('admin.channel_access_key', tenant_id=tenant.id, channel_id=c.id) }}">
+      {{ csrf_field() }}
+      <label>WhatsApp access key (checked read-only with Meta, then stored encrypted)
+        <input type="password" name="access_key" autocomplete="off" spellcheck="false" required></label>
+      <label>Last 4 digits of the business number
+        <input name="confirm_last4" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off" required></label>
+      <button type="submit">Save access key</button>
+    </form>
+    {% endif %}
+  </div>
   <form method="post" class="inline" action="{{ url_for('admin.channel_check', tenant_id=tenant.id, channel_id=c.id) }}">
     {{ csrf_field() }}
     <button type="submit">Check with Meta</button>
