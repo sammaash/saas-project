@@ -407,6 +407,9 @@ def _flow_patch(form: SubmittedForm) -> dict[str, Any]:
     if form.submitted("menu_flow_faq_screen"):
         flow["faq_screen"] = _flow_screen(
             form.value("menu_flow_faq_screen"), "FAQ screen", allow_none=True)
+    if form.submitted("menu_flow_quote_screen"):
+        flow["quote_screen"] = _flow_screen(
+            form.value("menu_flow_quote_screen"), "Quotation screen", allow_none=True)
     return flow
 
 
@@ -821,6 +824,7 @@ def _flow_field_values(configuration: Mapping[str, Any]) -> dict[str, Any]:
         "menu_flow_faq_screen": (
             "none" if raw.get("faq_screen") == "" else (raw.get("faq_screen") or "")
         ),
+        "menu_flow_quote_screen": raw.get("quote_screen") or "",
     }
 
 

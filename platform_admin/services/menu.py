@@ -453,6 +453,8 @@ class FlowConfig:
     first_screen: str
     faq_screen: str | None
     label: str
+    #: T1097: optional Flow screen for "Request a Quotation" / "Add another item" (None = unset).
+    quote_screen: str | None = None
 
 
 def _clean_str(value: Any, limit: int) -> str:
@@ -462,7 +464,8 @@ def _clean_str(value: Any, limit: int) -> str:
 def flow_config(document: dict[str, Any] | None) -> FlowConfig | None:
     """The tenant's WhatsApp Flow settings, or None unless it is switched on with a flow id.
 
-    ``configuration.menu.flow = {enabled, flow_id, cta, body, first_screen, faq_screen, label}``.
+    ``configuration.menu.flow = {enabled, flow_id, cta, body, first_screen, faq_screen, quote_screen,
+    label}``.
     Only a stored JSON ``true`` enables it; a flow id must be digits. ``faq_screen`` defaults to
     ``FAQ``; an explicitly blank (or invalid) value means the Flow has no FAQ screen.
     """
@@ -482,6 +485,8 @@ def flow_config(document: dict[str, Any] | None) -> FlowConfig | None:
         faq_screen = faq if FLOW_SCREEN_RE.fullmatch(faq) else None
     else:
         faq_screen = DEFAULT_FLOW_FAQ_SCREEN
+    quote = _clean_str(raw.get("quote_screen"), 40)
+    quote_screen = quote if FLOW_SCREEN_RE.fullmatch(quote) else None
     return FlowConfig(
         flow_id=flow_id,
         cta=_clean_str(raw.get("cta"), MAX_FLOW_CTA) or DEFAULT_FLOW_CTA,
@@ -489,6 +494,7 @@ def flow_config(document: dict[str, Any] | None) -> FlowConfig | None:
         first_screen=first,
         faq_screen=faq_screen,
         label=_clean_str(raw.get("label"), MAX_MENU_LABEL) or DEFAULT_FLOW_LABEL,
+        quote_screen=quote_screen,
     )
 
 
@@ -903,17 +909,22 @@ def main_menu(
     # is the one dropped when there is no room for it.
     if quotations_enabled and len(entries) < MAX_MENU_OPTIONS:
         step, label, description = QUOTATION_MENU_OPTION
-        entries.insert(
-            next(
-                (
-                    index + 1
-                    for index, option in enumerate(options)
-                    if option.action == "my_order"
-                ),
-                len(entries),
+        position = next(
+            (
+                index + 1
+                for index, option in enumerate(options)
+                if option.action == "my_order"
             ),
-            (make_action(step, None, now=now), label, description),
+            len(entries),
         )
+        quote_flow = flow_config(document)
+        if quote_flow is not None and quote_flow.quote_screen:
+            # T1097: with a quotation Flow screen the row goes directly before "Talk to Staff".
+            position = next(
+                (index for index, option in enumerate(options) if option.action == "handover"),
+                position,
+            )
+        entries.insert(position, (make_action(step, None, now=now), label, description))
     flow = flow_config(document) if flow_row else None
     if flow is not None:
         # T1063: the opt-in "Explore" row always leads the list. A WhatsApp list holds ten rows,
@@ -1218,7 +1229,7 @@ def _render_step(ctx: MenuContext, selection: Selection, *, now: float | None) -
     if step == "my_order":
         return _my_order(now=now)
     if step == "quote":
-        return _request_quote(ctx)
+        return _quote_entry(ctx, now=now)
     if step in BOOKING_STEPS:
         return _booking_not_here(ctx, step)
     if step == "delivery":
@@ -2213,6 +2224,27 @@ def _faqs_entry(ctx: MenuContext, *, now: float | None) -> MenuReply:
     return _flow_reply(config, config.faq_screen, text_faqs)
 
 
+def quote_flow_config(ctx: MenuContext) -> FlowConfig | None:
+    """T1097: the Flow settings when "Request a Quotation" / "Add another item" open the Flow
+    (Flow on, ``quote_screen`` set, quotations on); otherwise None and nothing changes."""
+    config = flow_config(ctx.document)
+    if config is None or not config.quote_screen or not quotations_offered(ctx):
+        return None
+    return config
+
+
+def _quote_entry(ctx: MenuContext, *, now: float | None) -> MenuReply:
+    """The "Request a Quotation" row: today's reply, or the Flow's quotation screen (the same
+    reply is sent if Meta rejects the Flow message)."""
+    plain = _request_quote(ctx)
+    config = quote_flow_config(ctx)
+    if config is None or not (
+        getattr(ctx.settings, "whatsapp_send_enabled", False) and ctx.conversation and ctx.wa_id
+    ):
+        return plain
+    return _flow_reply(config, config.quote_screen, plain)
+
+
 def _faq_bold(question: str) -> str:
     return "*" + question.replace("*", "").strip() + "*"
 
@@ -2485,7 +2517,11 @@ FLOW_FIELD_LIMITS = {
 }
 FLOW_CHOICE_RE = re.compile(r"^[a-z0-9_]{1,40}$")
 FLOW_PLAN_PREFIX = "plan_"
-FLOW_CHOICES = ("quote_request", "demo_request", "audit_request", "talk_to_team")
+FLOW_CHOICES = ("quote_request", "quote_list", "part_request", "demo_request", "audit_request",
+                "talk_to_team")
+#: T1097: a multi-part form holds 1 to 20 ticked option codes, each with its own quantity.
+FLOW_MAX_PARTS = 20
+FLOW_CODE_MAX = 60
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f\u2028\u2029]+")
 _EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,100}\.[^@\s]{2,20}$")
 
@@ -2497,6 +2533,8 @@ class FlowResponse:
     choice: str
     fields: dict[str, str]
     consent: bool | None = None
+    #: T1097 ``quote_list`` only: ``(option code, quantity as sent)`` per ticked part, in order.
+    parts: tuple[tuple[str, str], ...] = ()
 
     def summary(self) -> str:
         """A short, safe label for the conversation record (no form values)."""
@@ -2534,6 +2572,14 @@ def parse_flow_response(raw: Any) -> FlowResponse | None:
             continue
         if text:
             fields[key] = text
+    if choice == "quote_list":
+        # T1097: only the ticked codes, their quantities and the note are read; a name, price
+        # or any other value of the form is dropped.
+        return FlowResponse(
+            choice=choice,
+            fields={k: v for k, v in fields.items() if k == "details"},
+            parts=_flow_parts(data),
+        )
     phone = data.get("phone")
     if isinstance(phone, (str, int)) and not isinstance(phone, bool):
         digits = re.sub(r"\D", "", str(phone))[:20]
@@ -2548,6 +2594,38 @@ def parse_flow_response(raw: Any) -> FlowResponse | None:
     elif consent is False or (isinstance(consent, str) and consent.strip().lower() == "false"):
         consent_flag = False
     return FlowResponse(choice=choice, fields=fields, consent=consent_flag)
+
+
+def _flow_code(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    return _CONTROL_RE.sub(" ", value).strip()[:FLOW_CODE_MAX]
+
+
+def _flow_parts(data: dict[str, Any]) -> tuple[tuple[str, str], ...]:
+    """``parts`` (1 to 20 codes; one string counts as a list of one) with the quantity of each
+    from the ``sN`` / ``qN`` pairs. A pair for a code that is not in ``parts`` is ignored; a
+    quantity that is missing or not text/number is kept as "" (asked for later)."""
+    raw = data.get("parts")
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, list) or not 1 <= len(raw) <= FLOW_MAX_PARTS:
+        return ()
+    codes: list[str] = []
+    for entry in raw:
+        code = _flow_code(entry)
+        if code and code.casefold() not in {c.casefold() for c in codes}:
+            codes.append(code)
+    quantities: dict[str, str] = {}
+    for number in range(1, FLOW_MAX_PARTS + 1):
+        code = _flow_code(data.get(f"s{number}"))
+        quantity = data.get(f"q{number}")
+        key = code.casefold()
+        if (not code or key not in {c.casefold() for c in codes} or key in quantities
+                or isinstance(quantity, bool) or not isinstance(quantity, (str, int, float))):
+            continue
+        quantities[key] = _CONTROL_RE.sub(" ", str(quantity)).strip()[:20]
+    return tuple((code, quantities.get(code.casefold(), "")) for code in codes)
 
 
 def _prefill_quotation(ctx: MenuContext, prefill: dict[str, str] | None) -> str:
@@ -2788,6 +2866,22 @@ def handle_flow_reply(
         return _staff(
             ctx, source="whatsapp_flow", requested_product="Quotation request (from the Flow)",
             details=details,
+        )
+    if choice == "quote_list":
+        if quotations_offered(ctx):
+            from . import menu_quote  # noqa: PLC0415 - menu_quote imports this module
+
+            return menu_quote.flow_list(ctx, response, now=now)
+        return _staff(
+            ctx, source="whatsapp_flow", requested_product="Quotation request (from the Flow)",
+            details={**details, **({"parts": ", ".join(c for c, _q in response.parts)[:200]}
+                                   if response.parts else {})},
+        )
+    if choice == "part_request":
+        return _staff(
+            ctx, source="whatsapp_flow",
+            requested_product="Part not in the list (from the Flow)",
+            details={k: details[k] for k in ("item", "details") if k in details},
         )
     if choice == "demo_request":
         return _staff(
