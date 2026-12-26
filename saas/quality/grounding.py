@@ -248,6 +248,10 @@ def check_reply(
         long_context = " ".join(all_sentences[max(0, s_index - 6):s_index + 1])
         # Clause by clause (review B4): "The cake is KSh 1,500 and delivery is KSh 1,500"
         # checks the delivery amount on its own; a product price can't cover it.
+        # A stated line "4 x Bulb at KES 650 = KES 450" must be right even when KES 450 is a catalogue price.
+        for wrong in _wrong_stated_results(context, sentence, catalogue, customer_numbers):
+            result.findings.append(Finding(
+                "unsupported_amount", sentence[:200], f"{wrong} is not quantity x unit price as stated"))
         for clause in _clauses(sentence):
             is_delivery = bool(_DELIVERY_RE.search(clause))
             amounts = [(m.start(), a) for m, a in _money_matches(clause)]
@@ -395,6 +399,27 @@ def _stated_lines(context: str, catalogue: Sequence[Mapping[str, Any]], customer
                 all_ok = False  # a quantity beside a price that is not a verified unit price
         previous_units = units_here if not had_quantity else []
     return totals, all_ok
+
+
+def _wrong_stated_results(context: str, sentence: str, catalogue: Sequence[Mapping[str, Any]],
+                          customer_numbers: set[int]) -> list[Decimal]:
+    """Amounts written right after ``=`` in ``sentence`` that are not the quantity x unit price of the line
+    in front of them. Only a line with a quantity and a money amount is judged; the check also covers an
+    amount that happens to be another catalogue price."""
+    wrong: list[Decimal] = []
+    parts = sentence.split("=")
+    for i in range(1, len(parts)):
+        right = next(_money_matches(parts[i].lstrip()[:40]), None)
+        if right is None or right[0].start() != 0:
+            continue
+        left = re.split(r"[.;+]|(?<!\d),|,(?!\d)", parts[i - 1])[-1]
+        if not _QTY_RE.search(left) or not list(_money_matches(left)):
+            continue
+        prior = context[:max(0, len(context) - len(sentence))]
+        totals, all_ok = _stated_lines(f"{prior} {left}".strip(), catalogue, customer_numbers)
+        if not all_ok or right[1] not in totals:
+            wrong.append(right[1])
+    return wrong
 
 
 def _total_supported(amount: Decimal, context: str, long_context: str, catalogue: Sequence[Mapping[str, Any]],
@@ -617,9 +642,11 @@ _ISO_RE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?")
 # ignored when neither number can be a month, or when a technical unit follows it. When unsure it stays a date.
 _SIZE_WORDS = (r"(?:thread(?:ed)?|bolt|nut|pipe|hose|socket|drive|fitting|size|wide|long|thick|bore|"
                r"spanner|wrench|plug|cable|wire|bulb)")
+_AMP_WORDS = (r"(?:fuses?|fused|rating|rated|amps?|breaker|relay|blade|battery|charger|alternator|"
+              r"circuit|socket|plug|cable|wire)")
 _SLASH_UNIT_RE = re.compile(
     r"(?:[VWA]\b|Ah\b|[vw]\b)"                                              # glued to the numbers
-    r"|\s(?:[VW]\b|A\b(?!\s+[A-Za-z])|Ah\b|AH\b|in\.\s+" + _SIZE_WORDS + r"\b)")
+    r"|\s(?:[VW]\b|A\b(?!\s+[A-Za-z])|A\s+" + _AMP_WORDS + r"\b|Ah\b|AH\b|in\.\s+" + _SIZE_WORDS + r"\b)")
 _SLASH_UNIT_RE_I = re.compile(r"(?:mm|cm|inch(?:es)?)\b|\s(?:mm|cm|inch(?:es)?)\b", re.I)
 
 

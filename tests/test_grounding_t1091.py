@@ -47,7 +47,8 @@ class RatingsAreNotDates(unittest.TestCase):
     def test_ratings_and_sizes_pass(self):
         for text in ("The 12V 60/55W bulb is KES 650.", "We have 12/24V ones.", "A 1/2 inch hose.",
                      "A 5/8 inch hose.", "A 12/24 V charger.", 'A 1/2" pipe.', "A 60/55 W bulb.",
-                     "A 3/4mm cable and 5/8cm strip."):
+                     "A 3/4mm cable and 5/8cm strip.", "A 1/2 A fuse.", "A 1/2 A rating.", "A 1/2A fuse.",
+                     "A 5/8 A relay."):
             with self.subTest(text=text):
                 self.assertTrue(slots(text).passed, slots(text).as_dict())
 
@@ -99,6 +100,16 @@ class Totals(unittest.TestCase):
                      "4 x Wiper blade at KES 999 = KES 3,996."):    # inactive option's price
             with self.subTest(text=text):
                 self.assertFalse(self.total(text).passed)
+
+    def test_wrong_line_total_that_is_another_catalogue_price_fails(self):
+        # KES 450 is the Wiper blade price, but 4 x 650 is not 450; the right total in the next sentence
+        # must not rescue the wrong line.
+        for text in ("4 x Bulb H4 at KES 650 = KES 450. Total KES 2,600.",
+                     "4 x Bulb H4 at KES 650 = KES 3,200.",
+                     "4 x Bulb H4 at KES 650 = KES 6,100."):
+            with self.subTest(text=text):
+                self.assertFalse(self.total(text).passed)
+        self.assertTrue(self.total("4 x Bulb H4 at KES 650 = KES 2,600. Total KES 2,600.").passed)
 
     def test_quantity_must_come_from_the_customer_or_be_an_example(self):
         text = "5 x Bulb H4 at KES 650 = KES 3,250."
