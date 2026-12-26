@@ -1,0 +1,39 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1090",
+ "revision": 2,
+ "status": "completed",
+ "summary": "Fixed the review finding. A switched-off item that was live in the linked catalogue is sent once as out of stock. It is now also counted in the 'excluded' summary key, as well as in 'pushed' and 'unavailable'. The first sync after switching a product off now says, for example, 'Sync finished. 2 items were sent. 2 are switched off for WhatsApp.' Items skipped because the catalogue never held them, and items unchanged as out of stock, were already counted as excluded, so every switched-off option is now counted exactly once.\n\nTests updated: the live-then-switched-off test now expects (pushed, unavailable, excluded, skipped) = (2, 2, 2, 0) and checks the message. The force test checks the counts. The real-sync message test expects the switched-off part on the first sync after switching off. Nothing else changed.",
+ "changes": [
+  "platform_admin/services/whatsapp_catalogue.py",
+  "tests/test_whatsapp_catalogue_switch_t1090.py"
+ ],
+ "tests": [
+  {
+   "command": "pytest -q tests/test_whatsapp_page_status_ui1.py tests/test_whatsapp_catalogue_switch_t1090.py tests/test_ui6_pages.py tests/test_catalogue_sync_skip_t1088.py tests/test_catalogue_grant_t1085.py tests/test_plan_tiers.py tests/test_whatsapp_catalogue_t1055.py tests/test_catalogue_workspace.py (local PostgreSQL 16 with migrations and seed, SAAS_REQUIRE_TEST_DATABASE=1), run before updating the real-sync message test",
+   "passed": false,
+   "summary": "1 failed, 311 passed: the real-sync message test still expected the old wording; fixed in this revision",
+   "output_tail": "FAILED tests/test_whatsapp_catalogue_switch_t1090.py::SyncTests::test_the_message_after_a_real_sync\n1 failed, 311 passed, 151 subtests passed in 51.45s"
+  },
+  {
+   "command": "pytest -q tests (full suite, local PostgreSQL 16 with migrations and seed, SAAS_REQUIRE_TEST_DATABASE=1), after the fix",
+   "passed": false,
+   "summary": "5703 passed, 4 failed, 106 errors, 368 skipped. All failures and errors are in tests/test_migration_00xx_path.py, tests/test_admin_paging_t1031.py and tests/test_saas_migration_runner.py: they start extra PostgreSQL servers with initdb as root in this sandbox, which fails. The 4 runner failures are identical with my change stashed. None touch this task.",
+   "output_tail": "ERROR tests/test_migration_0076_path.py::Migration0076PathPg16Tests::test_c07_due_tenants_until_the_summary_is_settled\n4 failed, 5703 passed, 368 skipped, 106 errors, 3058 subtests passed in 718.25s (0:11:58)"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Switched-off items sent as out-of-stock are not counted in `excluded`",
+   "action": "fixed",
+   "reason": "The sync loop now increments summary['excluded'] whenever an item of a switched-off product is sent, as well as when it is skipped or unchanged. 'pushed' still counts items actually sent. Tests and expected messages updated."
+  },
+  {
+   "title": "Independent review did not pass",
+   "action": "fixed",
+   "reason": "The only major finding is fixed as described above."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "No migration, env var or dependency. The targeted T1090/T1055/T1077/T1082-T1088/UI-4/UI-6 files passed (311 passed, 1 old-wording failure fixed afterwards) and the full suite had only the sandbox initdb failures listed above. I did not re-run the targeted set after the final test fix, only the full suite, where it passes. I did not re-run ui-screenshots, because this revision changes no template or page. Revision 1 test expectation changes are unchanged; this revision also changed the expectations in test_the_message_after_a_real_sync, test_switched_off_after_being_live_is_sent_as_out_of_stock_once and test_force_resends_a_live_excluded_item_only_as_out_of_stock, which are new T1090 tests."
+}
