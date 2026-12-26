@@ -1,0 +1,61 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1090",
+  "revision": 0,
+  "status": "completed",
+  "summary": "Owners can now switch a product out of the WhatsApp catalogue. The switch is products.attributes.whatsapp_catalogue = false; no key means on, so existing businesses are unchanged. One helper, whatsapp_catalogue.included(product), decides, and only the JSON value false means off (null, \"false\", 0 and anything else count as included). The key is added to the names bot._prompt_attributes leaves out, so it never reaches the AI prompt. A photo save, an Excel import and an admin edit without the marker all keep the key.\n\nWhere it is changed: on the business Catalogue page each product has a 'Show in WhatsApp catalogue' checkbox with its own Save button (plain form, no JavaScript, no inline handlers or styles, owner only), posting to a new owner_required, CSRF-protected, tenant-scoped route that locks the product and keeps the other attributes (same pattern as catalogue_product_image); a repeat save writes nothing and another business's product is a 404. A product that is off shows 'Not in WhatsApp catalogue', and the line 'Meta does not allow subscriptions or digital products in a WhatsApp catalogue.' appears once per page. The admin catalogue workspace editor has the same checkbox plus a hidden marker (whatsapp_catalogue_present); the value only changes when that marker was posted.\n\nSync: every option of a switched-off product is treated like a hidden one using the T1088 rules (build_item marks it not live and 'excluded'). If the linked catalogue never held it, it is not sent, is never an error (even with a missing image) and is counted under the new summary key 'excluded'. If it may be live in the linked catalogue it is sent as out of stock once (nothing is ever deleted in Meta); switched on again it is sent as a normal item. Switched-off options are counted as 'excluded' instead of 'skipped' (also on later syncs while they sit out of stock in Meta), so the counts stay separate. In chat, _synced_retailer_ids now joins the product and ignores switched-off products even when their row is still 'ok', which covers browse_sections, single_product_retailer and product_card_for_ai; browse_sections also checks the product it is given. The text menu, Samma AI, quotations and cart orders are untouched and still offer the product.\n\nsync_message now says what was sent in plain words, leaving out zero parts, with correct singular/plural, e.g. 'Sync finished. 9 items were sent. 3 are switched off for WhatsApp. 6 hidden or out-of-stock items were not sent. Items that need attention are listed below.' and 'Sync finished. Nothing new to send.' (items sent as out of stock count as sent). list_catalogues now sets connected_to_whatsapp to True, False or None: None when Meta refused or failed the listing of the WhatsApp account's catalogues, False only when that listing was really read (non-empty with the catalogue-only token, or any successful read with the business token) and the catalogue is not in it. The template shows the 'connect this catalogue' note only for False.",
+  "changes": [
+    "platform_admin/services/whatsapp_catalogue.py",
+    "platform_admin/services/catalogue.py",
+    "platform_admin/routes/tenant_dashboard.py",
+    "platform_admin/templates/tenant/catalogue.html",
+    "platform_admin/templates/tenant/whatsapp_catalogue.html",
+    "platform_admin/templates/tenant_catalogue.html",
+    "saas/bot.py",
+    "tests/test_whatsapp_catalogue_switch_t1090.py",
+    "tests/test_catalogue_grant_t1085.py",
+    "tests/test_catalogue_sync_skip_t1088.py",
+    "tests/test_plan_tiers.py"
+  ],
+  "tests": [
+    {
+      "command": "pytest -q tests/test_whatsapp_catalogue_t1055.py tests/test_whatsapp_catalogue_access_t1082.py tests/test_catalogue_token_t1084.py tests/test_catalogue_grant_t1085.py tests/test_catalogue_diagnosis_t1086.py tests/test_catalogue_assigned_t1087.py tests/test_catalogue_sync_skip_t1088.py tests/test_whatsapp_catalogue_switch_t1090.py tests/test_ui6_pages.py tests/test_plan_tiers.py tests/test_catalogue_workspace.py tests/test_t1054_catalogue_image.py tests/test_saas_bot.py tests/test_whatsapp_menu.py (local PostgreSQL 16, SAAS_REQUIRE_TEST_DATABASE=1)",
+      "passed": true,
+      "summary": "492 passed, 165 subtests passed (T1055, T1077/T1082, T1084-T1088, UI-4/UI-6 incl. the no-inline-handlers/styles test, plan tiers, catalogue workspace, T1090)",
+      "output_tail": "....................................................................... [ 85%]\n............................................................. [ 98%]\n.........                                                                [100%]\n492 passed, 165 subtests passed in 44.22s"
+    },
+    {
+      "command": "pytest -q tests/test_whatsapp_catalogue_switch_t1090.py (the new T1090 tests)",
+      "passed": true,
+      "summary": "77 passed, before the final small change that also counts unchanged switched-off options as 'excluded'; the 492-test run above includes the updated file (all pass)",
+      "output_tail": "........................................................................ [ 93%]\n.....                                                                    [100%]\n77 passed in 6.20s"
+    },
+    {
+      "command": "pytest -q tests (full suite, local PostgreSQL 16, first run, before the plan_tiers route list was updated)",
+      "passed": false,
+      "summary": "9 failed, 5698 passed, 368 skipped, 106 errors. 1 failure was mine and is fixed (test_plan_tiers route matrix needed the new endpoint). The other 8 failures and all 106 errors are sandbox-only: the migration-path tests cannot run initdb as root (106 errors, tests/test_migration_00NN_path.py), and test_s6_0047_staff_notification (4) and test_saas_migration_runner (4) need a 'postgres' superuser role / different server setup. They fail identically on the untouched base commit.",
+      "output_tail": "ERROR tests/test_migration_0076_path.py::Migration0076PathPg16Tests::test_c07_due_tenants_until_the_summary_is_settled\n9 failed, 5698 passed, 368 skipped, 106 errors, 3058 subtests passed in 624.55s (0:10:24)"
+    },
+    {
+      "command": "pytest -q tests/test_s6_0047_staff_notification.py tests/test_saas_migration_runner.py tests/test_migration_0058_path.py on the base commit (git stash), to show the sandbox failures are not mine",
+      "passed": false,
+      "summary": "Same failures without my change: 6 failed, 130 passed, 12 skipped, 6 errors (environment only: no initdb as root, no 'postgres' role).",
+      "output_tail": "ERROR tests/test_migration_0058_path.py::Migration0058PathPg16Tests::test_b06_existing_data_is_untouched\n6 failed, 130 passed, 12 skipped, 6 errors, 47 subtests passed in 12.30s"
+    },
+    {
+      "command": "pytest -q tests/test_plan_tiers.py tests/test_s6_0047_staff_notification.py tests/test_saas_migration_runner.py tests/test_whatsapp_catalogue_switch_t1090.py tests/test_catalogue_sync_skip_t1088.py tests/test_catalogue_grant_t1085.py tests/test_ui6_pages.py (after the fix, with a 'postgres' role added)",
+      "passed": false,
+      "summary": "6 failed, 322 passed: only the sandbox-only failures remain (test_s6_0047 x2, test_saas_migration_runner x4, all failing on the base commit too); test_plan_tiers now passes.",
+      "output_tail": "FAILED tests/test_saas_migration_runner.py::ZeroThirtySevenGuardTests::test_0037_refuses_a_preexisting_quotation_table\n6 failed, 322 passed, 189 subtests passed in 35.26s"
+    },
+    {
+      "command": "python scripts/ui_screenshots.py (CI ui-screenshots job steps reproduced locally: migrations, seed, local_dev_server.py with PLAN_ENFORCEMENT=1, Chromium via a wrapper)",
+      "passed": true,
+      "summary": "501 captures at 4 widths, 0 with problems, including biz_catalogue. The seeded business has no products, so I also captured the Catalogue page at 390px with two temporary products (removed afterwards): the control, the badge and the note show, scrollWidth 390 = viewport.",
+      "output_tail": "iphone  drawer                       ok\n\n501 captures, 0 with problems. Report: /tmp/ui-shots1090/report.md"
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "No migration, no new env vars, no new dependencies. Existing tests whose expectations I changed (they check replaced wording or behaviour): (1) tests/test_catalogue_sync_skip_t1088.py SyncMessageTests.test_plain_words: the message now starts with 'Nothing new to send.' when nothing was sent; (2) tests/test_catalogue_grant_t1085.py ListingTests.test_catalogue_only_grant_lists_granted_catalogue: when Meta refused both reads, connected_to_whatsapp is now None instead of False; (3) tests/test_catalogue_grant_t1085.py TemplateNoteTests: the template condition is now 'is sameas false' instead of 'not c.connected_to_whatsapp'; (4) tests/test_plan_tiers.py OPEN_ENDPOINTS: the new endpoint catalogue_product_whatsapp is listed next to catalogue_product_image.\n\nDecisions for the reviewer: a switched-off option that is also hidden counts once, as 'excluded'. A switched-off option already sent as out of stock is counted as 'excluded' on later syncs (not as 'unchanged') so the owner message stays true; this differs from hidden options, which stay uncounted once sent. The dedicated owner route treats a missing checkbox as 'off' (it is a plain form post, CSRF protected); the admin editor only changes the value when its hidden marker is posted. The 'connect this catalogue' note is now hidden whenever the connected state is unknown (None). The sync does not touch the background-sync debounce, retailer ids, batch size, tokens or link rules."
+}
