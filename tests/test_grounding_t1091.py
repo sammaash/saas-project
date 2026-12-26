@@ -48,7 +48,7 @@ class RatingsAreNotDates(unittest.TestCase):
         for text in ("The 12V 60/55W bulb is KES 650.", "We have 12/24V ones.", "A 1/2 inch hose.",
                      "A 5/8 inch hose.", "A 12/24 V charger.", 'A 1/2" pipe.', "A 60/55 W bulb.",
                      "A 3/4mm cable and 5/8cm strip.", "A 1/2 A fuse.", "A 1/2 A rating.", "A 1/2A fuse.",
-                     "A 5/8 A relay."):
+                     "A 5/8 A relay.", "A 1/2 A bulb.", "A 1/2 A motor.", "A 5/8 A lamp."):
             with self.subTest(text=text):
                 self.assertTrue(slots(text).passed, slots(text).as_dict())
 
@@ -110,6 +110,18 @@ class Totals(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertFalse(self.total(text).passed)
         self.assertTrue(self.total("4 x Bulb H4 at KES 650 = KES 2,600. Total KES 2,600.").passed)
+
+    def test_wrong_total_that_is_a_catalogue_price_without_equals_fails(self):
+        # Review r2: KES 450 (Wiper blade) and KES 3,200 (Axio mirror) are catalogue prices, but not 4 x 650.
+        for text in ("4 x Bulb H4 at KES 650 each, so KES 450 in total.",
+                     "4 x Bulb H4 at KES 650 each. The total is KES 3,200.",
+                     "Bulb H4 is KES 650 each. 4 of them come to KES 450.",
+                     "Jumla ya Bulb H4 4 kwa KES 650 kila moja ni KES 450."):
+            with self.subTest(text=text):
+                self.assertFalse(self.total(text).passed)
+        # a unit price stated as such is still fine
+        self.assertTrue(self.total("4 x Bulb H4 at KES 650 each, so KES 650 each, KES 2,600 in total.").passed)
+        self.assertTrue(reply_check("The Bulb H4 is KES 650. The total is KES 650.").passed)
 
     def test_quantity_must_come_from_the_customer_or_be_an_example(self):
         text = "5 x Bulb H4 at KES 650 = KES 3,250."

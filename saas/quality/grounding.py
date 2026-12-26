@@ -261,6 +261,17 @@ def check_reply(
             for position, amount in amounts:
                 if negated_before(clause, position):
                     continue  # "delivery is not KSh 500"
+                if (not is_delivery and (amount in prices or amount in k_amounts)
+                        and _claims_total(clause, position)
+                        and not _total_supported(amount, context, long_context, catalogue, customer_numbers,
+                                                 delivery_amounts)
+                        and _has_stated_line(context, catalogue, customer_numbers)):
+                    # Review r2: a catalogue price presented as the TOTAL of a stated line ("4 x Bulb at
+                    # KES 650 each, so KES 450 in total") must be that line's right total.
+                    result.findings.append(Finding(
+                        "unsupported_amount", sentence[:200],
+                        f"{amount} is stated as a total but is not quantity x unit price"))
+                    continue
                 if is_delivery and amount not in delivery_amounts:
                     if _total_supported(amount, context, long_context, catalogue, customer_numbers,
                                         delivery_amounts, with_delivery=True):
@@ -399,6 +410,31 @@ def _stated_lines(context: str, catalogue: Sequence[Mapping[str, Any]], customer
                 all_ok = False  # a quantity beside a price that is not a verified unit price
         previous_units = units_here if not had_quantity else []
     return totals, all_ok
+
+
+_TOTAL_BEFORE_RE = re.compile(
+    r"\b(?:total|jumla|comes? to|come to|works? out|makes?|altogether|sum|so|that'?s|thats|would be|will be|"
+    r"ni|kwa jumla)\b[^0-9]{0,25}$", re.I)
+_TOTAL_AFTER_RE = re.compile(r"^\W{0,3}(?:in\s+total|total|altogether|kwa jumla|jumla)\b", re.I)
+_EACH_AFTER_RE = re.compile(r"^\W{0,3}(?:each|per|a piece|kila|apiece)\b", re.I)
+
+
+def _claims_total(clause: str, position: int) -> bool:
+    """Whether the amount at ``position`` is presented as a total or result ("so KES 450 in total",
+    "jumla ni KES ...", "comes to KES ..."), and not as a unit price ("KES 650 each")."""
+    before = clause[:position]
+    match = next(_money_matches(clause[position:]), None)
+    end = position + (match[0].end() if match else 0)
+    after = clause[end:]
+    if _EACH_AFTER_RE.match(after):
+        return False
+    return bool(_TOTAL_BEFORE_RE.search(before) or _TOTAL_AFTER_RE.match(after))
+
+
+def _has_stated_line(context: str, catalogue: Sequence[Mapping[str, Any]], customer_numbers: set[int]) -> bool:
+    """Whether ``context`` states a quantity beside a price (a line whose total can be judged)."""
+    totals, all_ok = _stated_lines(context, catalogue, customer_numbers)
+    return bool(totals) or not all_ok
 
 
 def _wrong_stated_results(context: str, sentence: str, catalogue: Sequence[Mapping[str, Any]],
@@ -643,7 +679,8 @@ _ISO_RE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?")
 _SIZE_WORDS = (r"(?:thread(?:ed)?|bolt|nut|pipe|hose|socket|drive|fitting|size|wide|long|thick|bore|"
                r"spanner|wrench|plug|cable|wire|bulb)")
 _AMP_WORDS = (r"(?:fuses?|fused|rating|rated|amps?|breaker|relay|blade|battery|charger|alternator|"
-              r"circuit|socket|plug|cable|wire)")
+              r"circuit|socket|plug|cable|wire|bulbs?|lamps?|lights?|motors?|pumps?|supply|lead|switch|"
+              r"inverter|adapter|adaptor|power|dc|ac|globe|led|headlight|headlamp)")
 _SLASH_UNIT_RE = re.compile(
     r"(?:[VWA]\b|Ah\b|[vw]\b)"                                              # glued to the numbers
     r"|\s(?:[VW]\b|A\b(?!\s+[A-Za-z])|A\s+" + _AMP_WORDS + r"\b|Ah\b|AH\b|in\.\s+" + _SIZE_WORDS + r"\b)")
