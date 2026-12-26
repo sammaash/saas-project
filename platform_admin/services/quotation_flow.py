@@ -413,13 +413,19 @@ def run(
     text: str,
     provider: Any = None,
     brief: Mapping[str, Any] | None = None,
+    flow_request: bool = False,
 ) -> FlowStep | None:
     """Advance the conversation's quotation request by one customer message.
 
     Returns None when the message is not about the request (the AI answers it and the
     request stays open). ``brief`` is the active request (``active_brief``), if any.
+
+    ``flow_request`` (T1095): a WhatsApp Flow "Get my quotation" completion. The items were
+    already validated against the live catalogue and saved in the request, so this is an
+    explicit request to quote it: the same evaluation, question and issue steps run, but no
+    text is read and nothing is extracted from free text.
     """
-    explicit = intent.is_quote_request(text)
+    explicit = flow_request or intent.is_quote_request(text)
     try:
         products = CatalogueService(tenant_id, settings.app_database_url).list_active_products()
     except Exception as error:  # noqa: BLE001 - never price without the catalogue
@@ -492,7 +498,8 @@ def run(
     # ("2 Black Forest and a unicorn cake") also gets the extraction call, so the unknown
     # part goes to staff instead of being silently dropped.
     leftover = intent.unmatched_parts(text, products) if match.items else []
-    if explicit and ((not match.items and intent.mentions_unknown_item(text)) or leftover):
+    if explicit and not flow_request and (
+            (not match.items and intent.mentions_unknown_item(text)) or leftover):
         extraction = _extract(provider, text, products, items)
         if extraction is not None:
             if extraction.items and not match.items:
@@ -567,7 +574,9 @@ def run(
         return FlowStep("unavailable", UNAVAILABLE_TEXT)
 
     name = typed_name or customer_name
-    document = {"items": items, **({"customer_name": typed_name} if typed_name else {})}
+    document = {"items": items, **({"customer_name": typed_name} if typed_name else {}),
+                # T1095: the Flow's "details" note stays on the request for the team.
+                **({"notes": stored["notes"]} if stored.get("notes") else {})}
     if evaluation["needs_staff"]:
         request = ", ".join(str(i.get("product_name")) for i in items if i.get("product_name"))
         try:
