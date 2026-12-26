@@ -213,6 +213,8 @@
         <div class="cw-form-actions">
           <button type="button" class="secondary small" data-cw-add-row hidden>Add another option</button>
           <label class="checkbox"><input type="checkbox" name="shown" value="1" {{ 'checked' if product.is_active else '' }}> Show to customers</label>
+          <input type="hidden" name="whatsapp_catalogue_present" value="1">
+          <label class="checkbox"><input type="checkbox" name="whatsapp_catalogue" value="1" {{ 'checked' if product.whatsapp_catalogue else '' }}> Show in WhatsApp catalogue</label>
           <button type="submit">Save changes</button>
         </div>
       </form>

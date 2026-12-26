@@ -183,7 +183,8 @@ class ListingTests(unittest.TestCase):
     def test_catalogue_only_grant_lists_granted_catalogue(self):
         self.waba = {CAT: refused(), BIZ: refused()}
         rows, given = self.listing()
-        self.assertEqual([(r["id"], r["connected_to_whatsapp"]) for r in rows], [("555", False), ("111", False)])
+        # T1090: Meta refused both reads, so Samma cannot know whether they are connected (None, not False).
+        self.assertEqual([(r["id"], r["connected_to_whatsapp"]) for r in rows], [("555", None), ("111", None)])
         self.assertTrue(given)
 
     def test_permission_refusal_with_catalogue_token_falls_back_to_business_token(self):
@@ -290,7 +291,7 @@ class TemplateNoteTests(unittest.TestCase):
         html = (Path(__file__).resolve().parent.parent / "platform_admin/templates/tenant/whatsapp_catalogue.html").read_text()
         self.assertIn("Connected to Samma. To show it inside WhatsApp, connect this catalogue to your "
                       "WhatsApp account in WhatsApp Manager &gt; Catalogue.", html)
-        self.assertIn("not c.connected_to_whatsapp", html)
+        self.assertIn("c.connected_to_whatsapp is sameas false", html)  # T1090: None (unknown) shows no note
         for secret in ("token",):
             self.assertNotIn("catalogue_token }}", html)
 

@@ -61,14 +61,14 @@ Samma copies your products to your WhatsApp catalogue. Changes made in the Whats
     </label>
     <button class="button" type="submit">Link this catalogue</button>
   </form>
-  {% for c in data.catalogs if c.connected_to_whatsapp is defined and not c.connected_to_whatsapp %}
+  {% for c in data.catalogs if c.connected_to_whatsapp is sameas false %}
   <p class="muted catalogue-not-in-whatsapp">{{ c.name or c.id }}: Connected to Samma. To show it inside WhatsApp, connect this catalogue to your WhatsApp account in WhatsApp Manager &gt; Catalogue.</p>{% endfor %}
   <p class="muted">Linking changes nothing in WhatsApp until you press Sync now.</p>
 </div>
 {% else %}
 <div class="card">
   <h2>Linked catalogue</h2>
-  {% for c in data.catalogs if c.id == data.link.catalog_id and c.connected_to_whatsapp is defined and not c.connected_to_whatsapp %}
+  {% for c in data.catalogs if c.id == data.link.catalog_id and c.connected_to_whatsapp is sameas false %}
   <p class="muted catalogue-not-in-whatsapp">Connected to Samma. To show it inside WhatsApp, connect this catalogue to your WhatsApp account in WhatsApp Manager &gt; Catalogue.</p>{% endfor %}
   <p>Status: <strong>{{ data.labels.get(data.link.sync_status, data.link.sync_status) }}</strong>
     {% if data.link.last_synced_at %}<span class="muted">last synced {{ fmt_time(data.link.last_synced_at) }}</span>{% endif %}</p>

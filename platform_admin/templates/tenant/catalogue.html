@@ -14,12 +14,13 @@
 </div>
 {% if products %}
 <div class="card product-list">
+  {% if is_owner %}<p class="muted" id="whatsapp-catalogue-note">Meta does not allow subscriptions or digital products in a WhatsApp catalogue.</p>{% endif %}
   {% for product in products %}
   {% set photo = (product.attributes or {}).image_url or '' %}
   <section class="product-row{{ ' inactive' if not product.is_active }}">
     {% if photo.startswith('https://') %}<img src="{{ photo }}" alt="" width="56" height="56" loading="lazy" referrerpolicy="no-referrer">{% endif %}
     <div class="product-main">
-      <h2>{{ product.name }}{% if not product.is_active %} <span class="badge">Hidden</span>{% endif %}</h2>
+      <h2>{{ product.name }}{% if not product.is_active %} <span class="badge">Hidden</span>{% endif %}{% if is_owner and not wa_included(product) %} <span class="badge">Not in WhatsApp catalogue</span>{% endif %}</h2>
       {% if product.category %}<p class="muted">{{ product.category|replace('-', ' ')|capitalize }}</p>{% endif %}
       {% if product.description %}<p class="muted">{{ product.description }}</p>{% endif %}
       <ul class="option-list">
@@ -33,6 +34,11 @@
         {% endfor %}
       </ul>
       {% if is_owner %}
+      <form method="post" action="{{ url_for('tenant_dashboard.catalogue_product_whatsapp', tenant_id=g.tenant_id, product_id=product.id) }}" class="inline-form whatsapp-catalogue-form">
+        {{ csrf_field() }}
+        <label class="check"><input type="checkbox" name="whatsapp_catalogue" value="1" {% if wa_included(product) %}checked{% endif %}> Show in WhatsApp catalogue</label>
+        <button type="submit" class="secondary">Save</button>
+      </form>
       <details>
         <summary>{{ 'Change photo' if photo else 'Add photo' }}</summary>
         <form method="post" action="{{ url_for('tenant_dashboard.catalogue_product_image', tenant_id=g.tenant_id, product_id=product.id) }}" class="inline-form">

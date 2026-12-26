@@ -6,6 +6,7 @@ import json
 import os
 import secrets
 import time
+import re
 import uuid
 from unittest.mock import patch
 
@@ -167,5 +168,7 @@ class WhatsAppPageStatusTests(DashboardTestCase):
         self.assertNotIn("username ID", detail)
         page = self.page(path="/catalogue")
         self.assertRegex(page, r'<span class="price">KES [0-9,]+</span>')
-        self.assertNotIn("IN_STOCK", page)
-        self.assertNotIn("SKU", page)
+        # CSRF tokens are random base64 and can contain "SKU" by chance; look at the wording only.
+        words = re.sub(r'(name="csrf_token" value=")[^"]*', r'\1', page)
+        self.assertNotIn("IN_STOCK", words)
+        self.assertNotIn("SKU", words)

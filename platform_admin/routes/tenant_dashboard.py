@@ -555,6 +555,26 @@ def catalogue_product_image(tenant_id, product_id):
     return redirect(url_for("tenant_dashboard.catalogue", tenant_id=g.tenant_id))
 
 
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/catalogue/products/<uuid:product_id>/whatsapp-catalogue")
+@owner_required
+def catalogue_product_whatsapp(tenant_id, product_id):
+    """T1090: the owner switches one product in or out of the WhatsApp catalogue. Samma AI, the text
+    menu and quotations keep offering it; only the next sync and product cards change."""
+    include = request.form.get("whatsapp_catalogue") == "1"
+    try:
+        catalogue_service.set_whatsapp_catalogue(
+            context().settings, g.tenant_id, str(product_id), include)
+    except ServiceError as error:
+        if error.status == 404:
+            abort(404)
+        flash(error.message, "error")
+    else:
+        flash("This product will be included in your WhatsApp catalogue at the next sync." if include
+              else "This product will not be sent to your WhatsApp catalogue. "
+                   "Customers still see it in the menu and from Samma AI.")
+    return redirect(url_for("tenant_dashboard.catalogue", tenant_id=g.tenant_id))
+
+
 @tenant_dashboard_bp.get("/t/<uuid:tenant_id>/enquiries")
 @member_required
 def enquiries(tenant_id):
@@ -1684,6 +1704,7 @@ def _coexistence_context(channels) -> dict:
 tenant_dashboard_bp.add_app_template_global(owner_text.contact_label)
 tenant_dashboard_bp.add_app_template_global(owner_text.money_label)
 tenant_dashboard_bp.add_app_template_global(owner_text.availability_label)
+tenant_dashboard_bp.add_app_template_global(wa_catalogue_service.included, name="wa_included")
 tenant_dashboard_bp.add_app_template_global(lambda: owner_text.SENDING_PAUSED, "sending_paused")
 
 

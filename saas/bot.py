@@ -677,7 +677,7 @@ class BotResponseEngine:
         return {
             str(key): item
             for key, item in value.items()
-            if str(key).lower() not in {"image", "images", "image_url"} and item not in (None, "")
+            if str(key).lower() not in {"image", "images", "image_url", "whatsapp_catalogue"} and item not in (None, "")
         }
 
     @staticmethod
