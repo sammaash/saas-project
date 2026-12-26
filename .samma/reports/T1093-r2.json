@@ -1,0 +1,51 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1093",
+ "revision": 2,
+ "status": "completed",
+ "summary": "Fixed the review finding: after one catalogue question (including the 'which detail' text question), any further message that still leaves several options now produces one handover with everything known, instead of a second question or list. Removed the ask_detail exemption in platform_admin/services/catalogue_ask.py and changed the test that had encoded the old behaviour so it asserts a handover on the second unsettled message.",
+ "changes": [
+  "platform_admin/services/catalogue_ask.py",
+  "tests/test_catalogue_ask_t1093.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m unittest discover -s tests -p test_catalogue_ask_t1093.py",
+   "passed": true,
+   "summary": "37 tests, OK (skipped=1)",
+   "output_tail": "Ran 37 tests\nOK (skipped=1)"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p test_whatsapp_menu.py",
+   "passed": true,
+   "summary": "79 tests OK",
+   "output_tail": "Ran 79 tests\nOK"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p test_first_contact_menu_t1052.py",
+   "passed": true,
+   "summary": "70 tests OK (skipped=2)",
+   "output_tail": "Ran 70 tests\nOK (skipped=2)"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p test_handover_flow.py",
+   "passed": true,
+   "summary": "12 tests OK (skipped=7)",
+   "output_tail": "Ran 12 tests\nOK (skipped=7)"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Follow-up can ask a second question/list for the same request",
+   "action": "fixed",
+   "reason": "Removed the ask_detail exception; any continuing request that still needs asking is handed over once with accumulated details. Test updated."
+  },
+  {
+   "title": "Independent review did not pass",
+   "action": "fixed",
+   "reason": "Caused by the major finding above; addressed."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "This sandbox has no PostgreSQL, so DB-backed tests (skipped in the modules above, plus the end-to-end webhook tests in the T1093 module and test_whatsapp_quotations/test_stage3_quotations) were not run in this revision; they passed at revision 0 and need CI. The full suite was not re-run; only the T1093 module and the menu, first-contact and handover suites were."
+}
