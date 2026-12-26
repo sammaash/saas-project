@@ -1,0 +1,45 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1095",
+ "revision": 1,
+ "status": "completed",
+ "summary": "Finding 1: _flow_quote now always saves the valid part of the request (product, quantity, note) even when the option is disabled or does not match on a product with a single option. The option itself is never filled in (the saved item has no variant), and the reply issues nothing, so the customer is not quoted an option they did not choose; their reply with the listed option can complete the kept request without retyping the product or quantity.\n\nFinding 2: the Flow webhook call now passes event.get('profile_name') to _flow_quotation_turn (the same value the other quotation turn uses), so a customer with no saved name no longer gets an extra name question when WhatsApp gave a profile name.\n\nTests: the disabled-option test now asserts the product and quantity are kept with no variant; a new test checks the follow-up option completes the kept request and issues one PDF with the right quantity.",
+ "changes": [
+  "platform_admin/services/menu.py",
+  "platform_admin/routes/__init__.py",
+  "tests/test_flow_quotation_t1095.py"
+ ],
+ "tests": [
+  {
+   "command": "python3 -m pytest -q (full suite, with the change)",
+   "passed": false,
+   "summary": "39 failed, 3029 passed, 3078 skipped, 125 errors. The same 39 failed / 125 errors occur without my change (git stash baseline: 39 failed, 3029 passed, 3077 skipped, 125 errors); they are in test_plan_followups_t1049 and test_plan_limit_pause_t1048 and other DB-backed tests, caused by no PostgreSQL in the sandbox.",
+   "output_tail": "39 failed, 3029 passed, 3078 skipped, 125 errors, 1115 subtests passed in 126.23s"
+  },
+  {
+   "command": "python3 -m pytest -q tests/test_flow_quotation_t1095.py tests/test_whatsapp_flow_t1063.py",
+   "passed": true,
+   "summary": "95 passed, 30 skipped. The database-backed Flow quotation tests, including the two changed/added this revision, are SKIPPED here because there is no PostgreSQL, so they were not executed.",
+   "output_tail": "95 passed, 30 skipped in 3.09s"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Valid Flow request state is not saved for single-option option mismatches",
+   "action": "fixed",
+   "reason": "Removed the skip around start_brief/update_brief; valid product, quantity and note are always saved while the option is left unset and nothing is issued. Test added, but it could not run without PostgreSQL."
+  },
+  {
+   "title": "Flow quotation turn has profile_name support but caller does not pass it",
+   "action": "partially_fixed",
+   "reason": "The webhook now passes event.get('profile_name'). No dedicated test for the profile-name case was added because it needs the database-backed webhook path."
+  },
+  {
+   "title": "Independent review did not pass",
+   "action": "fixed",
+   "reason": "Addressed the listed findings."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "No migration, env vars or dependencies. Caveat: the new and changed DB-backed tests were skipped in this sandbox, so please rely on CI with PostgreSQL. On a single-option product the kept item has no variant, so on the customer's next message the normal quotation path (unchanged) will treat that sole option as resolvable; the quotation is not issued by this reply. The base branch was not re-merged in this revision."
+}
