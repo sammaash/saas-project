@@ -621,11 +621,26 @@ _REQUEST_WORDS = frozenset({
 }) | _GENERIC_WORDS
 
 
+# A number the customer gives as a quantity in an availability question ("I need 2 headlamps", "2 x ...").
+_ASKED_QTY_RE = re.compile(
+    r"(?:^|\b(?:need|want|have|buy|get|order|nataka|naomba|nahitaji|ninahitaji)\s+)([1-9]\d?)(?:\s+x)?(?=\s)"
+    r"|\b([1-9]\d?)\s+(?:pcs?|pieces?|units?|vipande)\b")
+
+
+def _model_words(text: str) -> list[str]:
+    """The words of a request that must fit the product, numbers and single letters included ("Mazda 3",
+    "BMW 320", "C class"). Left out: model years ("2008", "08"), a quantity asked for, and the end of a
+    contraction ("what's")."""
+    text = _ASKED_QTY_RE.sub(" ", re.sub(r"'[a-z]+", " ", plain_quotes(text)))
+    return [w for w in re.findall(r"[a-z0-9]+", text)
+            if not (w.isdigit() and (1950 <= int(w) <= 2049 or w.startswith("0")))]
+
+
 def _covered_by_one_product(sentence: str, sentences: list[str], unlisted: list[str],
                             catalogue: Sequence[Mapping[str, Any]]) -> bool:
     """True when the reply names exactly ONE listed active product in full, in ``sentence`` or the one
     directly after it, and every distinctive word of the customer's unmatched request is in that
-    product's name or description (years, request words and the Swahili part words aside). A word that
+    product's name or description (years, a quantity, request words and the Swahili part words aside). A word that
     fits nothing keeps the affirmation blocked, and so does a request with no distinctive word at all."""
     from .text import STOP_WORDS  # noqa: PLC0415
 
@@ -651,9 +666,13 @@ def _covered_by_one_product(sentence: str, sentences: list[str], unlisted: list[
                     return False
                 text = text.replace(phrase, " ")
                 distinctive += 1
-        for word in re.findall(r"[a-z0-9]+", text):
-            if (len(word) < 2 or word.isdigit() or word in STOP_WORDS or word in _REQUEST_WORDS):
+        for word in _model_words(text):
+            if word in STOP_WORDS or word in _REQUEST_WORDS:
                 continue
+            if word.isdigit() or len(word) == 1:
+                if word not in hay_words:
+                    return False  # "Mazda 3" is not the "Mazda 6" that is listed
+                continue          # a number alone does not say what the customer wants
             distinctive += 1
             if not has(word):
                 return False
@@ -754,7 +773,9 @@ def _slash_dates(text: str):
             continue
         # The inch sign (1/2") counts only when no quote is open before the pair: in `"12/25"` the quote
         # after the pair closes a quoted date.
-        if tail[:1] in ('"', "\u2033", "\u201d") and text[:m.start()].count('"') % 2 == 0:
+        before = text[:m.start()]
+        if (tail[:1] in ('"', "\u2033", "\u201d") and before.count('"') % 2 == 0
+                and before.count("\u201c") <= before.count("\u201d")):
             continue
         yield m, day, month
 

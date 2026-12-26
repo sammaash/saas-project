@@ -70,6 +70,14 @@ class RatingsAreNotDates(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertFalse(slots(text).passed)
 
+    def test_a_date_in_smart_quotes_stays_a_date(self):
+        # Review r4: the closing quote is not an inch sign; an inch sign written as a smart quote still is
+        self.assertFalse(slots("Is \u201c12/25\u201d fine?").passed)
+        self.assertEqual(grounding._date_mentions("Is \u201c1/2\u201d fine?")[1], {(2, 1)})
+        self.assertTrue(grounding._date_groups("Is \u201c12/25\u201d fine?", TODAY))
+        self.assertTrue(slots("A 1/2\u201d pipe.").passed)
+        self.assertEqual(grounding._date_mentions("A 1/2\u201d pipe")[1], set())
+
     def test_spaced_a_after_a_date_preposition_stays_a_date(self):
         self.assertEqual(grounding._date_mentions("Come on 1/2 A customer will wait")[1], {(2, 1)})
 
@@ -239,6 +247,36 @@ class ShortProductNames(unittest.TestCase):
         customer = "Side mirror for Honda Fit 2015"
         self.assertFalse(reply_check("Yes, we have it.", customer=customer).passed)
         self.assertFalse(reply_check("Yes, we have it. Toyota Axio mirror is KES 3,200.", customer=customer).passed)
+
+    def test_another_model_number_stays_blocked(self):
+        # Review r4: only a YEAR may be ignored; "3" and "320" say which car the customer has.
+        def product(name, description=""):
+            return {"name": name, "description": description, "is_active": True, "variants": [variant("Left", "9000")]}
+
+        catalogue = [product("Mazda 6 headlamp"), product("BMW 520 headlamp"), product("Mercedes E class headlamp"),
+                     product("Toyota Vitz headlamp", "Front lamp")]
+
+        def check(name, customer):
+            return grounding.check_reply(f"Yes, we have it. {name} is KES 9,000.", customer_message=customer,
+                                         catalogue=catalogue, today=TODAY)
+
+        for name, customer in (("Mazda 6 headlamp", "Do you have a Mazda 3 headlamp?"),
+                               ("Mazda 6 headlamp", "Mazda 3 2015 headlamp"),
+                               ("BMW 520 headlamp", "Do you have a BMW 320 headlamp?"),
+                               ("Mercedes E class headlamp", "Mercedes C class headlamp")):
+            with self.subTest(customer=customer):
+                self.assertIn("unlisted_product_affirmed", {f.kind for f in check(name, customer).findings})
+        for name, customer in (("Mazda 6 headlamp", "Do you have a headlamp for a Mazda 6 2015?"),
+                               ("BMW 520 headlamp", "Iko headlamp ya BMW 520?"),
+                               ("Toyota Vitz headlamp", "I need 2 headlamps for Vitz 2008"),
+                               ("Toyota Vitz headlamp", "Do you have 2 Vitz headlamps?"),
+                               ("Toyota Vitz headlamp", "nataka 2 headlamp za Vitz 2008"),
+                               ("Toyota Vitz headlamp", "2 x Vitz headlamp"),
+                               ("Toyota Vitz headlamp", "headlamp for Vitz 08"),
+                               ("Toyota Vitz headlamp", "what\u2019s the price of a Vitz headlamp")):
+            with self.subTest(customer=customer):
+                result = check(name, customer)
+                self.assertTrue(result.passed, result.as_dict())
 
     def test_two_products_named_stays_blocked(self):
         reply = "Ndiyo, ipo. Toyota Vitz headlamp is KES 6,100 and Toyota Axio mirror is KES 3,200."
