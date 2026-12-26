@@ -282,6 +282,9 @@ class CarrotCakeFlow(CindyCatalogueBase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("How many would you like?", json.dumps(self.sends))
         self._post("2")
+        # T1094: a quantity shows the list so far; nothing is quoted until "Get quotation".
+        self.assertEqual(len(self._quotations()), 0)
+        self.assertEqual(self._tap(menu.make_action("qget")).status_code, 200)
         lines = self._quoted()
         self.assertIn("3 kg – Whipping Cream", lines[0][0])
         self.assertEqual(int(lines[0][1]), 2)
