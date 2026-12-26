@@ -82,9 +82,13 @@ def _save(ctx: "menu.MenuContext", items: list[dict[str, Any]], name: str | None
             ctx.settings, ctx.tenant_id, {"items": items}).get("missing") or [])
     except saas_quotations.QuotationError:
         missing = ["quantity"]
+    # T1095: a note given in a Flow stays on the request while its list is changed.
+    notes = ((saas_quotations.active_brief(ctx.settings, ctx.tenant_id, _conversation_id(ctx))
+              or {}).get("brief") or {}).get("notes")
     saas_quotations.save_brief(
         ctx.settings, ctx.tenant_id, _conversation_id(ctx), ctx.wa_id,
-        {"items": items, **({"customer_name": name} if name else {})},
+        {"items": items, **({"customer_name": name} if name else {}),
+         **({"notes": notes} if notes else {})},
         status=status, missing=missing if items else ["items"],
     )
 

@@ -1557,6 +1557,133 @@ def _staff_handover(
         return False
 
 
+def _send_quotation_step(
+    settings, step, *, text: str, configuration: dict, common: dict, tenant_id: str,
+    channel: dict, channel_id: str | None, phone_number_id: str, conversation: dict,
+    customer: dict | None, customer_key: str, message_id: str,
+):
+    """Send what a quotation step decided (T1095: shared by chat text and Flow completions).
+
+    The reply, the PDF through the delivery ledger, the follow-ups and the staff handover are
+    exactly what a typed request does; only the customer's inbound text differs.
+    """
+    reply = step.text
+    if step.kind == "staff":
+        if not _staff_handover(
+            settings, tenant_id=tenant_id, channel=channel,
+            phone_number_id=phone_number_id, customer_key=customer_key,
+            customer=customer, conversation=conversation, message_id=message_id,
+            source="quotation_flow", request=step.request or text[:150],
+            reason=step.reason or "custom_order", details=step.details,
+        ):
+            reply = STAFF_HANDOVER_FAILED_TEXT
+    if step.kind == "quotation" and step.quotation:
+        # Optional feedback line (T1035), off unless the owner switched it on.
+        reply = feedback_service.with_prompt_line(reply, configuration)
+    sent = _send_platform_text(settings, text=reply, kind=f"quotation_{step.kind}",
+                               **common)
+    delivery = None
+    if step.kind == "quotation" and step.quotation:
+        try:
+            delivery = _deliver_quotation_pdf(
+                settings,
+                tenant_id=tenant_id,
+                channel=channel,
+                channel_id=channel_id,
+                conversation=conversation,
+                customer_key=customer_key,
+                quotation=step.quotation,
+                inbound_message_id=message_id,
+                pdf=step.pdf,
+                caption=f"Quotation {step.quotation.get('quotation_number')}",
+                phone_number_id=phone_number_id,
+            )
+        except Exception as error:  # noqa: BLE001 - recorded on the ledger
+            logger.error(
+                "Quotation document delivery failed tenant=%s error=%s",
+                tenant_id,
+                type(error).__name__,
+            )
+            delivery = {"outcome": "failed"}
+    _record_platform_turn(
+        settings, tenant_id=tenant_id, customer_key=customer_key,
+        message_id=message_id, customer_text=text, reply_text=reply, sent=sent,
+    )
+    if step.kind == "quotation" and step.quotation and sent.get("state") == "sent":
+        _schedule_followups(settings, tenant_id, quotation=step.quotation,
+                            delivery=delivery, conversation=conversation,
+                            customer=customer, channel_id=channel_id)
+        _maybe_ask_consent(
+            settings, tenant_id=tenant_id, channel=channel, channel_id=channel_id,
+            phone_number_id=phone_number_id, conversation=conversation,
+            customer=customer, customer_key=customer_key,
+        )
+    elif step.kind == "staff" and sent.get("state") == "sent":
+        restock_service.maybe_offer(
+            settings, tenant_id, conversation=conversation, customer=customer,
+            channel=channel, channel_id=channel_id, phone_number_id=phone_number_id,
+            customer_key=customer_key, text=text,
+            dispatch=outbound_dispatch.dispatch_reply,
+            send_buttons=whatsapp_service.send_buttons,
+        )
+    return jsonify(
+        ok=True,
+        quotation_step=step.kind,
+        quotation_number=(step.quotation or {}).get("quotation_number"),
+        reply=sent.get("state"),
+        document=(delivery or {}).get("outcome"),
+    )
+
+
+def _flow_quotation_turn(
+    settings, reply, *, tenant_id: str, channel: dict, channel_id: str, phone_number_id: str,
+    conversation: dict, customer: dict | None, customer_key: str, message_id: str,
+    document: dict, profile_name: str | None = None,
+):
+    """T1095: a Flow "Get my quotation" whose item is saved in the open request.
+
+    Continues through ``quotation_flow.run``, the one path that prices from the live catalogue
+    and issues the PDF; the webhook claim already makes a repeated delivery a no-op, and the
+    quotation and its delivery are keyed by this message id as well. The Flow's own text is
+    never read here.
+    """
+    configuration = (document or {}).get("configuration") or {}
+    conversation_id = str(conversation["id"])
+    step = quotation_flow.run(
+        settings, tenant_id=tenant_id, conversation_id=conversation_id,
+        customer_key=customer_key,
+        customer_name=(customer or {}).get("name") or profile_name,
+        message_id=message_id, text="", provider=None,
+        brief=quotation_flow.has_active_request(settings, tenant_id, conversation_id),
+        flow_request=True,
+    )
+    if step is None:
+        step = quotation_flow.FlowStep(
+            "ask",
+            "Thanks, I've noted your request. Tell me anything you'd like to add or change "
+            "and I'll prepare your quotation. The price comes from our saved catalogue.")
+    if step.kind in ("ask", "menu") and getattr(reply, "quote_lead", ""):
+        step = dataclasses.replace(step, text=f"{reply.quote_lead} {step.text}")
+    common = dict(
+        tenant_id=tenant_id, channel=channel, channel_id=channel_id,
+        phone_number_id=phone_number_id, conversation=conversation,
+        customer_key=customer_key, message_id=message_id,
+    )
+    if step.kind == "menu":
+        # An item the customer tapped earlier (T1094) still needs its quantity: ask with the
+        # same quantity list as after a tap (plain text when the tenant's menu is off).
+        handled = _quotation_menu_turn(
+            settings, step=step, document=document, **common, customer=customer,
+            conversation_id=conversation_id)
+        if handled is not None:
+            return handled
+    return _send_quotation_step(
+        settings, step, text="Flow completed: quote_request", configuration=configuration,
+        common=common, tenant_id=tenant_id, channel=channel, channel_id=channel_id,
+        phone_number_id=phone_number_id, conversation=conversation, customer=customer,
+        customer_key=customer_key, message_id=message_id)
+
+
 def _quotation_menu_turn(
     settings, *, step, document: dict, tenant_id: str, channel: dict, channel_id: str,
     phone_number_id: str, conversation: dict, customer: dict | None, customer_key: str,
@@ -1861,72 +1988,11 @@ def _quotation_or_delivery_turn(
             if handled is not None:
                 return handled
         if step is not None:
-            reply = step.text
-            if step.kind == "staff":
-                if not _staff_handover(
-                    settings, tenant_id=tenant_id, channel=channel,
-                    phone_number_id=phone_number_id, customer_key=customer_key,
-                    customer=customer, conversation=conversation, message_id=message_id,
-                    source="quotation_flow", request=step.request or text[:150],
-                    reason=step.reason or "custom_order", details=step.details,
-                ):
-                    reply = STAFF_HANDOVER_FAILED_TEXT
-            if step.kind == "quotation" and step.quotation:
-                # Optional feedback line (T1035), off unless the owner switched it on.
-                reply = feedback_service.with_prompt_line(reply, configuration)
-            sent = _send_platform_text(settings, text=reply, kind=f"quotation_{step.kind}",
-                                       **common)
-            delivery = None
-            if step.kind == "quotation" and step.quotation:
-                try:
-                    delivery = _deliver_quotation_pdf(
-                        settings,
-                        tenant_id=tenant_id,
-                        channel=channel,
-                        channel_id=channel_id,
-                        conversation=conversation,
-                        customer_key=customer_key,
-                        quotation=step.quotation,
-                        inbound_message_id=message_id,
-                        pdf=step.pdf,
-                        caption=f"Quotation {step.quotation.get('quotation_number')}",
-                        phone_number_id=phone_number_id,
-                    )
-                except Exception as error:  # noqa: BLE001 - recorded on the ledger
-                    logger.error(
-                        "Quotation document delivery failed tenant=%s error=%s",
-                        tenant_id,
-                        type(error).__name__,
-                    )
-                    delivery = {"outcome": "failed"}
-            _record_platform_turn(
-                settings, tenant_id=tenant_id, customer_key=customer_key,
-                message_id=message_id, customer_text=text, reply_text=reply, sent=sent,
-            )
-            if step.kind == "quotation" and step.quotation and sent.get("state") == "sent":
-                _schedule_followups(settings, tenant_id, quotation=step.quotation,
-                                    delivery=delivery, conversation=conversation,
-                                    customer=customer, channel_id=channel_id)
-                _maybe_ask_consent(
-                    settings, tenant_id=tenant_id, channel=channel, channel_id=channel_id,
-                    phone_number_id=phone_number_id, conversation=conversation,
-                    customer=customer, customer_key=customer_key,
-                )
-            elif step.kind == "staff" and sent.get("state") == "sent":
-                restock_service.maybe_offer(
-                    settings, tenant_id, conversation=conversation, customer=customer,
-                    channel=channel, channel_id=channel_id, phone_number_id=phone_number_id,
-                    customer_key=customer_key, text=text,
-                    dispatch=outbound_dispatch.dispatch_reply,
-                    send_buttons=whatsapp_service.send_buttons,
-                )
-            return jsonify(
-                ok=True,
-                quotation_step=step.kind,
-                quotation_number=(step.quotation or {}).get("quotation_number"),
-                reply=sent.get("state"),
-                document=(delivery or {}).get("outcome"),
-            )
+            return _send_quotation_step(
+                settings, step, text=text, configuration=configuration, common=common,
+                tenant_id=tenant_id, channel=channel, channel_id=channel_id,
+                phone_number_id=phone_number_id, conversation=conversation,
+                customer=customer, customer_key=customer_key, message_id=message_id)
 
     if configuration.get("delivery_available") is False:
         return None
@@ -3621,6 +3687,14 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
             reply = menu_service.promo_fallback(ctx)
         elif flow_tap:
             reply = menu_service.handle_flow_reply(ctx, flow_response)
+            if reply is not None and reply.issue_quotation:
+                return _flow_quotation_turn(
+                    settings, reply, tenant_id=tenant_id, channel=channel,
+                    channel_id=channel_id, phone_number_id=event["phone_number_id"],
+                    conversation=conversation, customer=customer,
+                    customer_key=event["customer_key"], message_id=event["message_id"],
+                    document=document,
+                    profile_name=event.get("profile_name"))
         else:
             if (conversation and parsed is not None and parsed.selection is not None
                     and parsed.selection.step == "qget"

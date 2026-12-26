@@ -39,6 +39,7 @@ from typing import Any
 
 from saas import plans as plan_service
 from saas import quotations as quotation_service
+from saas.catalogue import CatalogueService
 from saas.tenant_admin import tenant_admin
 
 from ..config import Settings
@@ -333,6 +334,11 @@ class MenuReply:
     flow: dict[str, str] | None = None
     #: T1063: what to send instead when a Flow message is definitely rejected.
     fallback: "MenuReply | None" = None
+    #: T1095: the open quotation request is complete enough to continue through the normal
+    #: quotation path (``quotation_flow.run``), which prices from the live catalogue and issues
+    #: the PDF. ``quote_lead`` is a short sentence put before the question if one is still needed.
+    issue_quotation: bool = False
+    quote_lead: str = ""
 
     @property
     def full_text(self) -> str:
@@ -2570,6 +2576,178 @@ def _prefill_quotation(ctx: MenuContext, prefill: dict[str, str] | None) -> str:
     return f"{entry['quantity']} x {item}" if "quantity" in entry else item
 
 
+_FLOW_QUANTITY_RE = re.compile(r"[0-9]{1,7}")
+
+
+def _flow_quantity(value: str | None) -> int | None:
+    """A whole number from 1 to the quotation limit, else None ("two", "1.5", "-1", "0")."""
+    text = (value or "").strip()
+    if not _FLOW_QUANTITY_RE.fullmatch(text):
+        return None
+    number = int(text)
+    return number if 1 <= number <= quotation_service.MAX_QUANTITY else None
+
+
+def _flow_stock_problem(variant: dict[str, Any], quantity: int | None, label: str) -> str:
+    availability = variant.get("availability")
+    if availability == "OUT_OF_STOCK":
+        return f"Sorry, {label} is out of stock right now."
+    stock = variant.get("stock_quantity")
+    if (availability == "IN_STOCK" and quantity is not None and stock is not None
+            and quantity > stock):
+        return f"Sorry, we only have {stock} of {label} in stock right now."
+    return ""
+
+
+def _save_flow_item(ctx: MenuContext, conversation_id: str, entry: dict[str, Any],
+                    patch: dict[str, Any]) -> None:
+    """Add the Flow's item to the open request.
+
+    ``update_brief`` keeps one line per product, but a tapped list (T1094) can hold several options
+    of one product. When such a line is open, the Flow's item updates only the line of the same
+    option (or an untapped line of the product) and is otherwise added as its own line, so it never
+    replaces another option the customer tapped.
+    """
+    stored = (quotation_service.load_brief(ctx.settings, ctx.tenant_id, conversation_id)
+              or {}).get("brief") or {}
+    items = [dict(i) for i in stored.get("items") or [] if isinstance(i, dict)]
+    norm = quotation_service._normalize_name  # noqa: SLF001 - the matcher quotations use
+    same = [i for i in items if norm(i.get("product_name")) == norm(entry["product_name"])]
+    if not any(i.get("menu") for i in same):
+        quotation_service.update_brief(
+            ctx.settings, ctx.tenant_id, conversation_id, ctx.wa_id, patch)
+        return
+    option = entry.get("variant")
+    target = next((i for i in same if option and norm(i.get("variant")) == norm(option)), None) \
+        or next((i for i in same if not i.get("menu")), None)
+    if target is None:
+        if len(items) >= quotation_service.MAX_BRIEF_ITEMS:
+            raise quotation_service.QuotationError("The request is full.")
+        target = {"product_name": None, "variant": None, "weight_kg": None, "quantity": None}
+        items.append(target)
+    target.update(entry)
+    if entry.get("quantity") is not None:
+        target.pop("asked", None)
+    document = {**stored, "items": items}
+    if patch.get("notes"):
+        document["notes"] = str(patch["notes"])[:1000]
+    if patch.get("customer_name"):
+        document["customer_name"] = str(patch["customer_name"])[:200]
+    evaluation = quotation_service.evaluate_brief(ctx.settings, ctx.tenant_id, document)
+    quotation_service.save_brief(
+        ctx.settings, ctx.tenant_id, conversation_id, ctx.wa_id, document,
+        status="collecting", missing=evaluation["missing"])
+
+
+def _flow_quote(ctx: MenuContext, details: dict[str, str]) -> MenuReply:
+    """T1095: a Flow "Get my quotation" with a product goes on to the PDF without typing.
+
+    The product, option, price and stock come only from the live catalogue (a price sent by
+    the Flow is never read). What is valid is kept in the open request; what is missing is
+    asked for (the quotation path asks); a complete, in-stock item is returned with
+    ``issue_quotation`` so the webhook continues through the same path that issues
+    quotations from chat. Without a readable catalogue it behaves as before (open the request).
+    """
+    item = details.get("item")
+    if (not item or not ctx.conversation or not ctx.wa_id
+            or not getattr(ctx.settings, "whatsapp_send_enabled", False)):
+        return _request_quote(ctx, prefill=details)
+    try:
+        products = CatalogueService(
+            ctx.tenant_id, getattr(ctx.settings, "app_database_url", None)
+        ).list_active_products()
+    except Exception:  # noqa: BLE001 - never decide from a catalogue we could not read
+        logger.info("Flow quotation catalogue read failed for tenant %s", ctx.tenant_id)
+        return _request_quote(ctx, prefill=details)
+    norm = quotation_service._normalize_name  # noqa: SLF001 - the matcher quotations use
+    matches = [p for p in products if norm(p.get("name")) == norm(item)]
+    unknown_buttons = [
+        {"id": make_action("browse"), "title": "Browse products"},
+        {"id": make_action("staff"), "title": "Talk to staff"},
+        {"id": make_action("main"), "title": "Main menu"},
+    ]
+    if len(matches) != 1:
+        return _buttons(
+            f"I couldn't find \"{item[:80]}\" in our catalogue, so I haven't started a "
+            "quotation for it. You can browse our products or talk to our team.",
+            unknown_buttons, header="Request a Quotation",
+        )
+    product = matches[0]
+    product_name = str(product.get("name"))
+    variants = [v for v in product.get("variants") or [] if isinstance(v, dict)]
+    option = details.get("size") or ""
+    chosen: dict[str, Any] | None = None
+    if option:
+        wanted = norm(option)
+        found = [v for v in variants
+                 if wanted and wanted in {norm(v.get("name")), norm(v.get("code"))}]
+        chosen = found[0] if len(found) == 1 else None
+    elif len(variants) == 1:
+        chosen = variants[0]
+    quantity = _flow_quantity(details.get("quantity"))
+
+    problem = ""
+    if chosen is not None:
+        label = (f"{product_name} ({chosen.get('name')})" if len(variants) > 1
+                 else product_name)
+        problem = _flow_stock_problem(chosen, quantity, label)
+    elif option:
+        # Never pick another option for the customer, even when only one is left.
+        problem = f"I couldn't match \"{option[:60]}\" to an option of {product_name}."
+    quantity_note = ""
+    if details.get("quantity") and quantity is None:
+        quantity_note = (
+            f"\"{details['quantity'][:20]}\" isn't a quantity I can use: please send a whole "
+            f"number from 1 to {quotation_service.MAX_QUANTITY}.")
+
+    entry: dict[str, Any] = {"product_name": product_name}
+    if chosen is not None and not problem:
+        entry["variant"] = str(chosen.get("name"))
+    if quantity is not None:
+        entry["quantity"] = quantity
+    patch: dict[str, Any] = {"items": [entry]}
+    if details.get("details"):
+        patch["notes"] = details["details"]  # the team's note: never a product or a price
+    if details.get("name"):
+        patch["customer_name"] = details["name"]
+    conversation_id = str(ctx.conversation["id"])
+    # What is valid (product, quantity, note) is always kept, so the customer's reply with the
+    # missing option completes the same request. The option itself is never filled in here
+    # (``entry`` has no variant when there is a problem), and this reply issues nothing.
+    try:
+        quotation_service.start_brief(
+            ctx.settings, ctx.tenant_id, conversation_id, ctx.wa_id)
+        _save_flow_item(ctx, conversation_id, entry, patch)
+    except Exception:  # noqa: BLE001 - a storage failure must not look like success
+        logger.exception("Flow quotation request failed for tenant %s", ctx.tenant_id)
+        return _text(
+            "I couldn't start a quotation just now. Please reply STAFF and our team "
+            "will help."
+        )
+    if problem:
+        others = [str(v.get("name")) for v in variants
+                  if v is not chosen and v.get("availability") != "OUT_OF_STOCK"]
+        text = problem
+        if others:
+            text += " These options are available:\n" + "\n".join(
+                f"- {name}" for name in others[:10]
+            ) + "\nReply with the option you'd like, or talk to our team."
+        else:
+            text += " Our team can help with other options."
+        if quantity_note:
+            text += " " + quantity_note
+        return _buttons(
+            text,
+            [
+                {"id": make_action("staff"), "title": "Talk to staff"},
+                {"id": make_action("main"), "title": "Main menu"},
+            ],
+            header="Request a Quotation",
+        )
+    return MenuReply(text="Preparing your quotation...", issue_quotation=True,
+                     quote_lead=quantity_note)
+
+
 def _detail_lines(response: FlowResponse) -> dict[str, str]:
     order = ("name", "business", "phone", "email", "item", "size", "quantity", "details",
              "date", "time")
@@ -2606,7 +2784,7 @@ def handle_flow_reply(
         return _staff(ctx, source="whatsapp_flow")
     if choice == "quote_request":
         if quotations_offered(ctx):
-            return _request_quote(ctx, prefill=details)
+            return _flow_quote(ctx, details)
         return _staff(
             ctx, source="whatsapp_flow", requested_product="Quotation request (from the Flow)",
             details=details,

@@ -662,6 +662,49 @@ class FlowWebhookTests(unittest.TestCase):
         self.send_list.assert_not_called()
         self.send_text.assert_not_called()
 
+    def test_a_paused_chat_gets_no_quotation_from_a_complete_flow_request(self):
+        """T1095: staff takeover / paused chats are honoured before anything is issued."""
+        self.document["configuration"]["quotations"] = {"enabled": True}
+        raw = _response(choice="quote_request", item="Toyota Axio headlamp",
+                        size="2012 to 2018, Left", quantity="2")
+        with patch("platform_admin.routes.conversation_control.get_state",
+                   return_value=("human", False)), \
+                patch("platform_admin.routes._flow_quotation_turn") as turn, \
+                patch("platform_admin.services.menu._flow_quote") as quote:
+            self._post(self._payload(raw))
+        turn.assert_not_called()
+        quote.assert_not_called()
+        self.send_buttons.assert_not_called()
+        self.send_text.assert_not_called()
+
+    def test_a_complete_quote_request_continues_through_the_quotation_path(self):
+        """T1095: the webhook hands a complete request to the quotation turn, once."""
+        self.document["configuration"]["quotations"] = {"enabled": True}
+        raw = _response(choice="quote_request", item="Toyota Axio headlamp",
+                        size="2012 to 2018, Left", quantity="2", price="1")
+        ready = menu.MenuReply(text="Preparing", issue_quotation=True)
+        with patch("platform_admin.services.menu._flow_quote", return_value=ready) as quote, \
+                patch("platform_admin.routes._flow_quotation_turn",
+                      return_value=("done", 200)) as turn:
+            response = self._post(self._payload(raw))
+        self.assertEqual(response.status_code, 200)
+        quote.assert_called_once()
+        self.assertEqual(quote.call_args.args[1].get("quantity"), "2")
+        turn.assert_called_once()
+        self.assertEqual(turn.call_args.kwargs["tenant_id"], "tenant-1")
+        self.assertEqual(turn.call_args.kwargs["message_id"], "wamid.flow-1")
+        self.send_buttons.assert_not_called()
+        self.staff.assert_not_called()
+
+    def test_a_redelivered_quote_request_issues_nothing(self):
+        self.document["configuration"]["quotations"] = {"enabled": True}
+        self.claim.return_value = False
+        with patch("platform_admin.routes._flow_quotation_turn") as turn:
+            response = self._post(self._payload(_response(
+                choice="quote_request", item="Toyota Axio headlamp", quantity="2")))
+        self.assertTrue(response.json.get("duplicate"))
+        turn.assert_not_called()
+
     def test_a_redelivered_completion_is_dropped(self):
         self.claim.return_value = False
         response = self._post(self._payload(_response(choice="demo_request")))

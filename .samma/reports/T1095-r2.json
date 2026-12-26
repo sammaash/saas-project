@@ -1,0 +1,24 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1095",
+ "revision": 2,
+ "status": "completed",
+ "summary": "Merged the current base branch, which now contains T1094 (build a quotation with taps only), and joined the two features. The only text conflict was in platform_admin/routes/__init__.py, where both sides are kept.\n\nThree things had to be handled for the two features to work together:\n1. A Flow request while a tapped item still has no quantity now asks for it with T1094's quantity list, instead of a step the Flow path did not know.\n2. update_brief keeps one line per product, but a tapped list can hold several options of one product. A Flow item now updates only the line of the same option, and is otherwise added as its own line, so a customer who tapped the left headlamp and then asks for the right one in the Flow gets both, and the left line is never replaced (_save_flow_item in menu.py). Requests without tapped items go through update_brief as before.\n3. The Flow's \"details\" note is kept when the customer later changes the tapped list (menu_quote.py).",
+ "changes": [
+  "platform_admin/routes/__init__.py",
+  "platform_admin/services/menu.py",
+  "platform_admin/services/menu_quote.py",
+  "tests/test_flow_quotation_t1095.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m unittest discover -s tests -p <module>.py, one run per module: test_flow_quotation_t1095 test_menu_quote_t1094 test_option_picking test_quotation_context_t1092 test_stage3_quotations test_whatsapp_flow_t1063 test_whatsapp_menu test_whatsapp_quotations",
+   "passed": true,
+   "summary": "Run on Windows against a throwaway local PostgreSQL 16 with the migrations applied. Only these related modules were run here; the full suite is left to CI. The database-backed Flow quotation tests, skipped in revision 1, ran here.",
+   "output_tail": "test_flow_quotation_t1095: 28 tests, OK\ntest_menu_quote_t1094: 77 tests, OK\ntest_option_picking: 29 tests, OK\ntest_quotation_context_t1092: 45 tests, OK\ntest_stage3_quotations: 45 tests, OK\ntest_whatsapp_flow_t1063: 102 tests, OK\ntest_whatsapp_menu: 79 tests, OK\ntest_whatsapp_quotations: 33 tests, OK"
+  }
+ ],
+ "findings_addressed": [],
+ "notes": "Revision 1 was never reviewed: the pull request conflicted with the base, so CI did not start. No migration, env var or dependency. Merge only on the owner's explicit yes.",
+ "blocked_reason": ""
+}

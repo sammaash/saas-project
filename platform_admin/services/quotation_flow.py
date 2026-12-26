@@ -692,13 +692,19 @@ def run(
     text: str,
     provider: Any = None,
     brief: Mapping[str, Any] | None = None,
+    flow_request: bool = False,
 ) -> FlowStep | None:
     """Advance the conversation's quotation request by one customer message.
 
     Returns None when the message is not about the request (the AI answers it and the
     request stays open). ``brief`` is the active request (``active_brief``), if any.
+
+    ``flow_request`` (T1095): a WhatsApp Flow "Get my quotation" completion. The items were
+    already validated against the live catalogue and saved in the request, so this is an
+    explicit request to quote it: the same evaluation, question and issue steps run, but no
+    text is read and nothing is extracted from free text.
     """
-    explicit = intent.is_quote_request(text)
+    explicit = flow_request or intent.is_quote_request(text)
     try:
         products = CatalogueService(tenant_id, settings.app_database_url).list_active_products()
     except Exception as error:  # noqa: BLE001 - never price without the catalogue
@@ -719,6 +725,12 @@ def run(
         # An old guess is never kept: drop the unconfirmed products with it.
         guessed = {str(n) for n in (stored["pending_confirm"] or {}).get("names") or []}
         items = [i for i in items if str(i.get("product_name")) not in guessed]
+    if flow_request:
+        # T1095: an unconfirmed guess from the chat is never quoted along with the Flow's
+        # explicit choice; the customer can ask for it again.
+        guessed = {str(n) for n in ((pending_confirm or {}).get("names") or [])}
+        items = [i for i in items if str(i.get("product_name")) not in guessed]
+        pending_confirm = pending_choice = None
     confirmed = False
     # A name the customer typed is kept on the request; a profile/record name is not.
     typed_name = stored.get("customer_name")
@@ -884,7 +896,7 @@ def run(
     leftover = [part for part in leftover
                 if not (lambda m: m.partial or m.ambiguous)(intent.match_items(part, products))]
     named_short = bool(guessed_names or ask_which or pending_choice or confirmed)
-    if explicit and not named_short and (
+    if explicit and not flow_request and not named_short and (
             (not match.items and intent.mentions_unknown_item(text)) or leftover):
         extraction = _extract(provider, text, products, items)
         if extraction is not None:
@@ -981,6 +993,8 @@ def run(
 
     name = typed_name or customer_name
     document = {"items": items, **({"customer_name": typed_name} if typed_name else {}),
+                # T1095: the Flow's "details" note stays on the request for the team.
+                **({"notes": stored["notes"]} if stored.get("notes") else {}),
                 **extra}
     if evaluation["needs_staff"]:
         request = ", ".join(str(i.get("product_name")) for i in items if i.get("product_name"))
