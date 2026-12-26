@@ -1154,8 +1154,6 @@ class BotResponseEngine:
                 business_hours=context.settings.get("business_hours"),
                 business_rules=context.settings.get("business_rules"),
                 tool_results=turn_results,
-                previous_customer_message=next(
-                    (t.text for t in reversed(request.history) if t.role == "user"), None),
             )
             if quality["grounding_guard"] and not grounding_result.passed:
                 final_text, output_blocked = _grounding.UNCERTAINTY_TEXT, "ungrounded_claim"

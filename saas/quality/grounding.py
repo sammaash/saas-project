@@ -48,10 +48,9 @@ UNCERTAINTY_TEXT = (
 # Words that make "in." after a slash pair the abbreviation of inch ("1/2 in. thread"), not the end of a sentence.
 _SIZE_WORDS = (r"(?:thread(?:ed)?|bolt|nut|pipe|hose|socket|drive|fitting|size|wide|long|thick|bore|"
                r"spanner|wrench|plug|cable|wire|bulb)")
-# A full stop between two digits ("KES 650.50") is a decimal point, not the end of a sentence (T1091), and
-# neither is the one in "1/2 in. thread".
+# The full stop in "1/2 in. thread" does not end a sentence (T1091).
 _SENTENCE_RE = re.compile(
-    r"(?:[^.!?\n]|(?<=\d)\.(?=\d)"
+    r"(?:[^.!?\n]"
     r"|(?:(?<=/\d in)|(?<=/\d\d in)|(?<=/\din)|(?<=/\d\din))\.(?=[ \t]+" + _SIZE_WORDS + r"\b))+[.!?]?")
 _DELIVERY_RE = re.compile(r"\b(deliver\w*|ship|ships|shipped|shipping|shipment\w*|transport\w*|rider|"
                           r"courier|dispatch\w*|send (?:it|them) to|usafirishaji|kuleta|kufikisha|"
@@ -209,7 +208,6 @@ def check_reply(
     business_rules: Any = None,
     tool_results: Sequence[Mapping[str, Any]] = (),
     today: date | None = None,
-    previous_customer_message: str | None = None,
 ) -> GroundingResult:
     today = today or date.today()
     reply = plain_quotes(reply)  # "don’t" must negate like "don't" (real-model run 1)
@@ -245,19 +243,9 @@ def check_reply(
         for sentence in _sentences(item.body)
         for clause in _clauses(sentence)
     )
-    all_sentences = _sentences(reply)
-    customer_numbers = _numbers_in(customer_message, catalogue) | _numbers_in(previous_customer_message, catalogue)
-    for s_index, sentence in enumerate(all_sentences):
-        # T1091: the sentence itself and the one directly before it may state "4 x KES 650".
-        context = " ".join(all_sentences[max(0, s_index - 1):s_index + 1])
-        # A SUM may add lines stated in the few sentences before it (each line is still checked).
-        long_context = " ".join(all_sentences[max(0, s_index - 6):s_index + 1])
+    for sentence in _sentences(reply):
         # Clause by clause (review B4): "The cake is KSh 1,500 and delivery is KSh 1,500"
         # checks the delivery amount on its own; a product price can't cover it.
-        # A stated line "4 x Bulb at KES 650 = KES 450" must be right even when KES 450 is a catalogue price.
-        for wrong in _wrong_stated_results(context, sentence, catalogue, customer_numbers):
-            result.findings.append(Finding(
-                "unsupported_amount", sentence[:200], f"{wrong} is not quantity x unit price as stated"))
         for clause in _clauses(sentence):
             is_delivery = bool(_DELIVERY_RE.search(clause))
             amounts = [(m.start(), a) for m, a in _money_matches(clause)]
@@ -267,28 +255,11 @@ def check_reply(
             for position, amount in amounts:
                 if negated_before(clause, position):
                     continue  # "delivery is not KSh 500"
-                if (not is_delivery and (amount in prices or amount in k_amounts)
-                        and _claims_total(clause, position)
-                        and not _total_supported(amount, context, long_context, catalogue, customer_numbers,
-                                                 delivery_amounts, grand_total=_is_grand_total(clause))
-                        and _has_stated_line(context, catalogue, customer_numbers)):
-                    # Review r2: a catalogue price presented as the TOTAL of a stated line ("4 x Bulb at
-                    # KES 650 each, so KES 450 in total") must be that line's right total.
-                    result.findings.append(Finding(
-                        "unsupported_amount", sentence[:200],
-                        f"{amount} is stated as a total but is not quantity x unit price"))
-                    continue
                 if is_delivery and amount not in delivery_amounts:
-                    if _total_supported(amount, context, long_context, catalogue, customer_numbers,
-                                        delivery_amounts, with_delivery=True):
-                        continue
                     result.findings.append(Finding(
                         "unsupported_delivery_fee", sentence[:200],
                         f"{amount} is not a delivery amount in approved knowledge"))
                 elif not is_delivery and amount not in prices and amount not in k_amounts:
-                    if _total_supported(amount, context, long_context, catalogue, customer_numbers, delivery_amounts,
-                                        grand_total=_is_grand_total(clause)):
-                        continue
                     result.findings.append(Finding(
                         "unsupported_amount", sentence[:200],
                         f"{amount} is not a catalogue price or an approved amount"))
@@ -323,209 +294,6 @@ def check_reply(
     result.findings.extend(_availability_findings(reply, customer_message, catalogue))
     return result
 
-
-
-# ---------------------------------------------------------------------------
-# Totals (T1091): quantity x a catalogue unit price
-# ---------------------------------------------------------------------------
-#
-# An amount that is not a catalogue price is allowed only when the same sentence, or the one directly before
-# it, states the quantity and the unit price of a named product, the unit price is the current price of an
-# active option of that product, the quantity comes from the customer (or is an example), and
-# quantity x unit price is exactly the amount. A sum of several such lines is allowed only when every line
-# stated is correct. Delivery fees and discounts are never part of this: a delivery fee is added only when it
-# is an approved delivery amount stated in the same context.
-
-_NUMBER_WORDS = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
-                 "ten": 10}
-_EXAMPLE_RE = re.compile(r"\b(?:for example|for instance|e\.g|say|suppose|kwa mfano)\b", re.I)
-_QTY_RE = re.compile(r"(?<![\d.,/a-z-])(\d{1,4})(?![\d.,/]\d|\d|[a-z])")
-_LINE_SPLIT_RE = re.compile(r"=|\+|;|(?<!\d),|,(?!\d)|\b(?:and|plus|while|so)\b")
-
-
-# A number that is not a quantity: a rating, size, time or date ("12 v", "22 inch", "1500 cc", "10 am", "24 dec").
-_NOT_QTY_AFTER_RE = re.compile(
-    r"\s*(?:%|(?:v|w|volts?|watts?|ah|amps?|mm|cm|inch(?:es)?|cc|kms?|am|pm|"
-    r"(?:of )?(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|june?|july?|aug(?:ust)?|sept?(?:ember)?|"
-    r"oct(?:ober)?|nov(?:ember)?|dec(?:ember)?))\b)")
-# Wording that makes even a year-like number a quantity: "2000 pieces", "2008 of them", "2008 x Bulb H4" (but
-# "2008 x trail" is a car).
-_QTY_AFTER_RE = re.compile(
-    r"\s*(?:(?:pcs?|pieces?|units?|vipande|of (?:them|these|those))\b|x(?!\w|\s?-?\s?trail))")
-_QTY_BEFORE_RE = re.compile(r"\b(?:qty|quantity|idadi)\s*[:=]?\s*$")
-
-
-def _quantities_in(low: str) -> set[int]:
-    """The numbers in ``low`` (normalised text) that can be quantities. A model year ("Vitz 2008", "2012 to
-    2018", "08") is not one, unless the wording says so ("2000 pieces"); neither is a rating, size, time or
-    date. Used for the customer's words and for the reply, so a year can neither authorise a total nor make
-    a plain price ("headlamp ya 2008 ni KES 6,100") look like a wrong line."""
-    found: set[int] = set()
-    for m in _QTY_RE.finditer(low):
-        digits, tail = m.group(1), low[m.end():]
-        if digits.startswith("0") or _NOT_QTY_AFTER_RE.match(tail):
-            continue
-        if (1950 <= int(digits) <= 2049 and not _QTY_AFTER_RE.match(tail)
-                and not _QTY_BEFORE_RE.search(low[:m.start()])):
-            continue
-        found.add(int(digits))
-    found.update(n for w, n in _NUMBER_WORDS.items() if re.search(rf"\b{w}\b", low))
-    return found
-
-
-def _numbers_in(text: str | None, catalogue: Sequence[Mapping[str, Any]] = ()) -> set[int]:
-    """The quantities in a customer's message. An amount of money ("under KES 650") and a number inside a
-    product's name ("Mazda 3 headlamp") are not quantities."""
-    low = normalise(MONEY_RE.sub(" ", text or ""))
-    for product in _named_active_products(low, catalogue):
-        low = low.replace(normalise(product.get("name")), " ")
-    return _quantities_in(low)
-
-
-def _active(row: Mapping[str, Any]) -> bool:
-    return row.get("is_active") is not False
-
-
-def _named_active_products(text: str, catalogue: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-    low = normalise(text)
-    return [p for p in catalogue or ()
-            if _active(p) and (name := normalise(p.get("name"))) and re.search(
-                r"(?<![a-z0-9])" + re.escape(name) + r"(?![a-z0-9])", low)]
-
-
-def _unit_prices(product: Mapping[str, Any]) -> set[Decimal]:
-    prices: set[Decimal] = set()
-    for variant in product.get("variants") or ():
-        if not _active(variant):
-            continue
-        try:
-            prices.add(_canon(Decimal(str(variant.get("price")))))
-        except Exception:  # noqa: BLE001
-            continue
-    return prices
-
-
-def _stated_lines(context: str, catalogue: Sequence[Mapping[str, Any]], customer_numbers: set[int]
-                  ) -> tuple[list[Decimal], bool]:
-    """The line totals (quantity x unit price) of the correct lines stated in ``context`` (one or two
-    sentences) and whether EVERY line-like clause (a quantity next to a money amount) was correct.
-    A clause that names a product and its current price gives the unit price; a clause with a quantity but
-    no product ("4 of them come to KES 2,600") takes the unit price of the sentence directly before it."""
-    totals: list[Decimal] = []
-    all_ok = True
-    example = bool(_EXAMPLE_RE.search(context))
-    previous_units: list[Decimal] = []     # unit prices stated in the sentence before, with no quantity
-    for sentence in _sentences(context):
-        units_here: list[Decimal] = []
-        had_quantity = False
-        for clause in _LINE_SPLIT_RE.split(sentence):
-            if not clause.strip() or _DELIVERY_RE.search(clause):
-                continue
-            money = list(_money_matches(clause))
-            products = _named_active_products(clause, catalogue)
-            rest = normalise(clause)
-            for product in products:
-                rest = rest.replace(normalise(product.get("name")), " ")
-                for variant in product.get("variants") or ():
-                    if variant.get("name"):
-                        rest = rest.replace(normalise(variant.get("name")), " ")
-            for match, _amount in money:
-                rest = rest.replace(normalise(match.group(0)), " ")
-            quantities = _quantities_in(rest)
-            unit_prices = [a for _m, a in money if any(a in _unit_prices(p) for p in products)]
-            if unit_prices and not quantities:
-                units_here.extend(unit_prices)
-                continue
-            if not quantities or not money:
-                continue  # a plain price, a total or just a number: not a line
-            if len(quantities) == 1 and not products and len(previous_units) == 1:
-                unit_prices = previous_units          # "4 of them come to KES 2,600"
-            if (len(quantities) == 1 and unit_prices
-                    and (next(iter(quantities)) in customer_numbers or example)):
-                totals.append(_canon(Decimal(next(iter(quantities))) * unit_prices[0]))
-                had_quantity = True
-            else:
-                all_ok = False  # a quantity beside a price that is not a verified unit price
-        previous_units = units_here if not had_quantity else []
-    return totals, all_ok
-
-
-_TOTAL_BEFORE_RE = re.compile(
-    r"\b(?:total|jumla|comes? to|come to|works? out|makes?|altogether|sum|so|that'?s|thats|would be|will be|"
-    r"ni|kwa jumla)\b[^0-9]{0,25}$", re.I)
-_TOTAL_AFTER_RE = re.compile(r"^\W{0,3}(?:in\s+total|total|altogether|kwa jumla|jumla)\b", re.I)
-_EACH_AFTER_RE = re.compile(r"^\W{0,3}(?:each|per|a piece|kila|apiece)\b", re.I)
-
-
-def _claims_total(clause: str, position: int) -> bool:
-    """Whether the amount at ``position`` is presented as a total or result ("so KES 450 in total",
-    "jumla ni KES ...", "comes to KES ..."), and not as a unit price ("KES 650 each")."""
-    before = clause[:position]
-    match = next(_money_matches(clause[position:]), None)
-    end = position + (match[0].end() if match else 0)
-    after = clause[end:]
-    if _EACH_AFTER_RE.match(after):
-        return False
-    return bool(_TOTAL_BEFORE_RE.search(before) or _TOTAL_AFTER_RE.match(after))
-
-
-def _has_stated_line(context: str, catalogue: Sequence[Mapping[str, Any]], customer_numbers: set[int]) -> bool:
-    """Whether ``context`` states a quantity beside a price (a line whose total can be judged)."""
-    totals, all_ok = _stated_lines(context, catalogue, customer_numbers)
-    return bool(totals) or not all_ok
-
-
-def _wrong_stated_results(context: str, sentence: str, catalogue: Sequence[Mapping[str, Any]],
-                          customer_numbers: set[int]) -> list[Decimal]:
-    """Amounts written right after ``=`` in ``sentence`` that are not the quantity x unit price of the line
-    in front of them. Only a line with a quantity and a money amount is judged; the check also covers an
-    amount that happens to be another catalogue price."""
-    wrong: list[Decimal] = []
-    parts = sentence.split("=")
-    for i in range(1, len(parts)):
-        right = next(_money_matches(parts[i].lstrip()[:40]), None)
-        if right is None or right[0].start() != 0:
-            continue
-        left = re.split(r"[.;+]|(?<!\d),|,(?!\d)", parts[i - 1])[-1]
-        if not _QTY_RE.search(left) or not list(_money_matches(left)):
-            continue
-        prior = context[:max(0, len(context) - len(sentence))]
-        totals, all_ok = _stated_lines(f"{prior} {left}".strip(), catalogue, customer_numbers)
-        if not all_ok or right[1] not in totals:
-            wrong.append(right[1])
-    return wrong
-
-
-_GRAND_RE = re.compile(r"\b(?:total|grand|jumla|altogether|sum)\b", re.I)
-
-
-def _is_grand_total(clause: str) -> bool:
-    """A clause worded as a grand total ("Total KES 900") that is not itself a stated line with its result."""
-    rest = clause
-    for match, _amount in _money_matches(clause):
-        rest = rest.replace(match.group(0), " ")
-    return bool(_GRAND_RE.search(clause)) and not _quantities_in(normalise(rest))
-
-
-def _total_supported(amount: Decimal, context: str, long_context: str, catalogue: Sequence[Mapping[str, Any]],
-                     customer_numbers: set[int], delivery_amounts: set[Decimal], *,
-                     with_delivery: bool = False, grand_total: bool = False) -> bool:
-    """Whether ``amount`` is a correct line total (lines stated in ``context``: the sentence and the one
-    before), a correct sum of ALL lines stated in ``long_context``, or (only with an approved delivery
-    fee stated there) such a sum plus that fee. In a delivery clause (``with_delivery``) only the sum plus
-    the approved fee is accepted: a line total is never a fee. A clause that claims a GRAND total
-    (``grand_total``) must equal the sum of all stated lines, never just one line's total."""
-    allowed: set[Decimal] = set()
-    if not with_delivery and not grand_total:
-        allowed.update(_stated_lines(context, catalogue, customer_numbers)[0])
-    totals, all_ok = _stated_lines(long_context, catalogue, customer_numbers)
-    if totals and all_ok:
-        total = _canon(sum(totals, Decimal(0)))
-        if not with_delivery:
-            allowed.add(total)
-        stated = {a for c in _clauses(long_context) if _DELIVERY_RE.search(c) for _m, a in _money_matches(c)}
-        allowed.update(_canon(total + fee) for fee in stated & delivery_amounts)
-    return amount in allowed
 
 def _clauses(sentence: str) -> list[str]:
     # A comma between digits is a thousands separator ("KSh 1,500"), not a clause break.
@@ -608,6 +376,17 @@ def _has_success(tool_results: Sequence[Mapping[str, Any]]) -> bool:
     return any(r.get("ok") and r.get("tool") in SUCCESS_TOOLS for r in tool_results or ())
 
 
+def _active(row: Mapping[str, Any]) -> bool:
+    return row.get("is_active") is not False
+
+
+def _named_active_products(text: str, catalogue: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    low = normalise(text)
+    return [p for p in catalogue or ()
+            if _active(p) and (name := normalise(p.get("name"))) and re.search(
+                r"(?<![a-z0-9])" + re.escape(name) + r"(?![a-z0-9])", low)]
+
+
 # Swahili part words and the English words a product must carry for them (T1091).
 _PART_PHRASES = (
     ("taa ya mbele", ("headlamp", "head lamp", "headlight", "head light")),
@@ -653,6 +432,7 @@ def _covered_by_one_product(sentence: str, sentences: list[str], unlisted: list[
     product = products[0]
     haystack = normalise(f"{product.get('name')} {product.get('description') or ''}")
     hay_words = set(re.findall(r"[a-z0-9]+", haystack))
+    name_words = set(re.findall(r"[a-z0-9]+", normalise(product.get("name"))))  # "3 clips" is no model
 
     def has(word: str) -> bool:
         return word in hay_words or (word.endswith("s") and word[:-1] in hay_words) or word + "s" in hay_words
@@ -670,7 +450,7 @@ def _covered_by_one_product(sentence: str, sentences: list[str], unlisted: list[
             if word in STOP_WORDS or word in _REQUEST_WORDS:
                 continue
             if word.isdigit() or len(word) == 1:
-                if word not in hay_words:
+                if word not in name_words:
                     return False  # "Mazda 3" is not the "Mazda 6" that is listed
                 continue          # a number alone does not say what the customer wants
             distinctive += 1
@@ -745,12 +525,15 @@ _ISO_RE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?")
 
 # T1091: "12V 60/55W", "12/24V", "1/2 inch", "5/8 inch" are ratings and sizes, not dates. A slash pair is
 # ignored when neither number can be a month, or when a technical unit follows it. When unsure it stays a date.
-_AMP_WORDS = (r"(?:fuses?|fused|rating|rated|amps?|breaker|relay|blade|battery|charger|alternator|"
-              r"circuit|socket|plug|cable|wire|bulbs?|lamps?|lights?|motors?|pumps?|supply|lead|switch|"
-              r"inverter|adapter|adaptor|power|dc|ac|globe|led|headlight|headlamp)")
+# A spaced "A" is amps only at the end of the phrase or before an electrical word: in "24/12 A slot is free"
+# it is the article after a real date.
+_AMP_WORDS = (r"(?:fuses?|fused|rating|rated|amps?|breakers?|relays?|blade|batter(?:y|ies)|chargers?|alternators?|"
+              r"circuit|sockets?|plugs?|cables?|wires?|bulbs?|lamps?|lights?|motors?|pumps?|supply|leads?|"
+              r"switch(?:es)?|inverters?|adapt[eo]rs?|power|dc|ac|globes?|leds?|headlights?|headlamps?|fans?|"
+              r"heaters?|transformers?|compressors?|horns?|starters?|solenoids?|coils?|regulators?|connectors?)")
 _SLASH_UNIT_RE = re.compile(
     r"(?:[VWA]\b|Ah\b|[vw]\b)"                                              # glued to the numbers
-    r"|\s(?:[VW]\b|A\b(?!\.)|Ah\b|AH\b)"
+    r"|\s(?:[VW]\b|A(?=\s*(?:$|[.,;:!?)]))|A(?=\s+(?i:" + _AMP_WORDS + r")\b)|Ah\b|AH\b)"
     r"|\s?in\.\s+" + _SIZE_WORDS + r"\b")
 _SLASH_UNIT_RE_I = re.compile(r"(?:mm|cm|inch(?:es)?)\b|\s(?:mm|cm|inch(?:es)?)\b", re.I)
 

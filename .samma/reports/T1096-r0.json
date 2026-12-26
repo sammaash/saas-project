@@ -1,0 +1,37 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1096",
+  "revision": 0,
+  "status": "completed",
+  "summary": "A platform admin can now connect a number added by hand and take it live from the dashboard. On the admin WhatsApp page, every pending or disabled channel has an 'Access key' block: a password-type field (autocomplete off) and the last 4 digits of the business number. POST /tenants/<tenant>/whatsapp/<channel>/access-key is platform-admin only and CSRF protected (global before_request); a channel that is not in the URL's tenant gives 404; an active channel is refused (409).\n\nOrder of work in the new service platform_admin/services/channel_access_key.py: channel/tenant check, status check, last-4 check, key shape check, vault keyring check (no configured vault key -> refuse, never plain text), then two read-only GETs through meta_graph with the submitted key (phone number status; subscribed_apps of the recorded WABA). Meta refusing the key (codes 190/102/463/467), a key that cannot see the number or account, a different number reported by Meta, or a timeout/network error store nothing and show a fixed plain sentence (Meta's own error text is never repeated). Only then credential_vault.encrypt(kind='business_token') and app.platform_store_credential (0040), which rotates (revokes) the previous key and writes its own audit row. The page shows only 'Access key saved on <date>' (date from that audit row; state from the vault accessor, never the key).\n\nSending: whatsapp.access_token now lets a channel with credentials_ref NULL send only when _vault_business_token finds a live vault key for that exact channel of that tenant (revoked/expired -> VaultError, refused). NULL ref with no vault key stays refused and the WHATSAPP_ACCESS_TOKEN_<TENANT> variable is not consulted for it; a non-null ref that does not match is refused before the vault is looked at; matching-ref (environment and Embedded Signup) behaviour is unchanged. channel_activation is untouched.\n\nPLACES THE KEY PASSES THROUGH: (1) the browser form field 'access_key' over HTTPS POST body (type=password, never in a URL, never re-rendered); (2) Flask request.form in the route channel_access_key, passed straight to save_access_key; (3) _clean_key (format check only; error text does not echo it); (4) the Authorization: Bearer header of the two read-only Meta GETs via meta_graph.transport (urllib, HTTPS to graph.facebook.com); (5) credential_vault.encrypt (AES-256-GCM, bound to channel+kind); (6) only the ciphertext, nonce, key_ref and SHA-256 fingerprint are sent to app.platform_store_credential and stored in public.channel_credentials. The platform audit row of that function holds channel id, kind, key_ref, expiry and previous-credential id (no key, no fingerprint). Not in: flash messages (fixed text), exceptions (every handler re-raises a fixed ServiceError 'from None'), logs (the module logs only fixed strings), HTML, URLs, audit rows. Later, when sending, the key is decrypted in memory by the existing vault read path into the Authorization header only, as for Embedded Signup channels.\n\nNo new env vars, dependencies or migration.",
+  "changes": [
+    "platform_admin/services/channel_access_key.py",
+    "platform_admin/services/whatsapp.py",
+    "platform_admin/routes/__init__.py",
+    "platform_admin/templates/tenant_whatsapp.html",
+    "tests/test_channel_access_key_t1096.py"
+  ],
+  "tests": [
+    {
+      "command": "python -m unittest discover -s tests -p test_channel_access_key_t1096.py",
+      "passed": true,
+      "summary": "29 passed (real PostgreSQL 16, Meta faked)",
+      "output_tail": "Ran 29 tests in 16.374s\n\nOK"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p test_platform_admin_channel_activation.py",
+      "passed": true,
+      "summary": "40 passed (run before the change as baseline; also part of the full run)",
+      "output_tail": "Ran 40 tests in 20.880s\n\nOK"
+    },
+    {
+      "command": "python -m unittest discover -s tests -p 'test_*.py'  (full suite, local PostgreSQL 16 migrated with db/run_migrations.py --include-local --seed)",
+      "passed": false,
+      "summary": "Ran 5784 tests, 21 errors, 51 skipped. All 21 are tests that start their own throwaway PostgreSQL clusters (test_migration_0058..0076_path setUpClass x17, and 4 in test_saas_migration_runner): initdb fails because the sandbox runs as root. They are environmental and unrelated to this change; every other test passes, including all test_whatsapp*, channel, activation, credential-vault and platform-admin tests. These 21 must be confirmed green in CI.",
+      "output_tail": "Ran 5784 tests in 766.828s\n\nFAILED (errors=21, skipped=51)"
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "The full-suite entry is marked passed:false because 21 tests could not run in this sandbox (initdb refuses root); CI (which has PG 16/17/18 and a non-root user) should be checked for those. The new tests fail without the whatsapp.py change (6 errors verified).\nDesign choices to review: (a) Meta payment error 141006 on a verification read is treated as 'Meta answered', as activation does; (b) saving does not require the app subscription to be present (activation still blocks on it), only that the key can read the account; (c) the form is hidden when the server has no vault keyring, with an explanatory line; (d) a race where a channel is activated between the page check and the store is not re-checked in the DB function (0040 does not check channel status) - harmless, the key is simply stored for an active channel; (e) the readiness section (and so this form) is not shown for a channel if the readiness evaluation itself errors. Merge only on the owner's explicit yes."
+}

@@ -1,4 +1,4 @@
-"""T1091: the reply safety check no longer blocks part ratings, correct totals or a short product name.
+"""T1091: the reply safety check no longer blocks part ratings or a short product name.
 
 No database, no network. All names, prices and numbers are made up.
 """
@@ -30,13 +30,12 @@ CATALOGUE = [
      "variants": [variant("Pair", "2000", availability="OUT_OF_STOCK")]},
     {"name": "Gone item", "description": "", "is_active": False, "variants": [variant("x", "100")]},
 ]
-DELIVERY = [{"id": "k", "kind": "delivery_rule", "title": "Delivery", "body": "Delivery costs KSh 300.",
-             "status": "active"}]
 
 
-def reply_check(reply, customer="hello", previous=None, knowledge=(), **kw):
+
+def reply_check(reply, customer="hello", knowledge=(), **kw):
     return grounding.check_reply(reply, customer_message=customer, catalogue=CATALOGUE, knowledge=knowledge,
-                                 previous_customer_message=previous, today=TODAY, **kw)
+                                 today=TODAY, **kw)
 
 
 def slots(reply, tool_results=(), **kw):
@@ -78,6 +77,14 @@ class RatingsAreNotDates(unittest.TestCase):
         self.assertTrue(slots("A 1/2\u201d pipe.").passed)
         self.assertEqual(grounding._date_mentions("A 1/2\u201d pipe")[1], set())
 
+    def test_the_article_after_a_date_is_not_amps(self):
+        for text in ("24/12 A slot is free.", "We are free 24/12 A specialist will help you.", "Thursday 24/12 A team member"):
+            with self.subTest(text=text):
+                self.assertFalse(slots(text).passed)
+        for text in ("We have it in 1/2 A.", "It is 1/2 A, sold singly.", "A 1/2 A horn."):
+            with self.subTest(text=text):
+                self.assertTrue(slots(text).passed, slots(text).as_dict())
+
     def test_spaced_a_after_a_date_preposition_stays_a_date(self):
         self.assertEqual(grounding._date_mentions("Come on 1/2 A customer will wait")[1], {(2, 1)})
 
@@ -96,135 +103,21 @@ class RatingsAreNotDates(unittest.TestCase):
         self.assertTrue(slots("The 60/55W bulb fits. On 22/12 at 10:30 the slot is available.", results).passed)
 
 
-class Totals(unittest.TestCase):
-    def total(self, reply, customer="I need 4. How much is that in total?", **kw):
-        return reply_check(reply, customer=customer, **kw)
+class TotalsStayAsTheyWere(unittest.TestCase):
+    """Totals worked out by the AI are out of scope (owner's decision): the amount check is the live one."""
 
-    def test_correct_total_passes(self):
-        for text in ("4 x Bulb H4 at KES 650 = KES 2,600.",
-                     "4 x Bulb H4 at KES 650.00 each = KES 2,600.00.",
-                     "Bulb H4 is KES 650 each. 4 of them come to KES 2600.",
-                     "Jumla ya Bulb H4 4 kwa KES 650 kila moja ni KES 2,600.",
-                     "4 x Bulb H4 at KES 650 each, so KES 2,600 in total."):
+    def test_a_total_that_is_not_a_catalogue_price_stays_blocked(self):
+        for text in ("4 x Bulb H4 at KES 650 = KES 2,600.", "Bulb H4 is KES 650 each. 4 of them come to KES 2,600.",
+                     "Toyota Vitz headlamp is KES 6,100. 2008 of them would be KES 12,248,800."):
             with self.subTest(text=text):
-                self.assertTrue(self.total(text).passed, self.total(text).as_dict())
+                result = reply_check(text, customer="I need 4 for a Vitz 2008")
+                self.assertIn("unsupported_amount", {f.kind for f in result.findings})
 
-    def test_wrong_or_unproven_totals_fail(self):
-        for text in ("4 x Bulb H4 at KES 650 = KES 2,500.",
-                     "4 x Bulb H4 at KES 700 = KES 2,800.",          # right product, wrong unit price
-                     "That comes to KES 2,600 for 4.",              # no unit price
-                     "4 x KES 650 = KES 2,600.",                    # no product named
-                     "4 x Gone item at KES 100 = KES 400.",         # inactive product
-                     "4 x Wiper blade at KES 999 = KES 3,996."):    # inactive option's price
-            with self.subTest(text=text):
-                self.assertFalse(self.total(text).passed)
-
-    def test_wrong_line_total_that_is_another_catalogue_price_fails(self):
-        # KES 450 is the Wiper blade price, but 4 x 650 is not 450; the right total in the next sentence
-        # must not rescue the wrong line.
-        for text in ("4 x Bulb H4 at KES 650 = KES 450. Total KES 2,600.",
-                     "4 x Bulb H4 at KES 650 = KES 3,200.",
-                     "4 x Bulb H4 at KES 650 = KES 6,100."):
-            with self.subTest(text=text):
-                self.assertFalse(self.total(text).passed)
-        self.assertTrue(self.total("4 x Bulb H4 at KES 650 = KES 2,600. Total KES 2,600.").passed)
-
-    def test_wrong_total_that_is_a_catalogue_price_without_equals_fails(self):
-        # Review r2: KES 450 (Wiper blade) and KES 3,200 (Axio mirror) are catalogue prices, but not 4 x 650.
-        for text in ("4 x Bulb H4 at KES 650 each, so KES 450 in total.",
-                     "4 x Bulb H4 at KES 650 each. The total is KES 3,200.",
-                     "Bulb H4 is KES 650 each. 4 of them come to KES 450.",
-                     "Jumla ya Bulb H4 4 kwa KES 650 kila moja ni KES 450."):
-            with self.subTest(text=text):
-                self.assertFalse(self.total(text).passed)
-        # a unit price stated as such is still fine
-        self.assertTrue(self.total("4 x Bulb H4 at KES 650 each, so KES 650 each, KES 2,600 in total.").passed)
-        self.assertTrue(reply_check("The Bulb H4 is KES 650. The total is KES 650.").passed)
-
-    def test_quantity_must_come_from_the_customer_or_be_an_example(self):
-        text = "5 x Bulb H4 at KES 650 = KES 3,250."
-        self.assertFalse(self.total(text).passed)
-        self.assertTrue(self.total(text, previous="Do you have 5 of them?").passed)
-        self.assertTrue(self.total("For example, 5 x Bulb H4 at KES 650 would be KES 3,250.").passed)
-
-    def test_a_year_or_other_number_in_the_question_is_not_a_quantity(self):
-        # Review r3: the model year must not authorise "2008 of them".
-        many = "Toyota Vitz headlamp is KES 6,100. 2008 of them would be KES 12,248,800."
-        for customer in ("Do you have Toyota Vitz headlamp for 2008?", "Iko taa ya mbele ya Vitz 2008?",
-                         "Vitz 2008-2012 headlamp", "2008 x trail or Vitz headlamp"):
-            with self.subTest(customer=customer):
-                self.assertFalse(self.total(many, customer=customer).passed)
-                self.assertFalse(self.total(many, customer="And the price?", previous=customer).passed)
-        for quantity, amount, customer in (
-                (2008, "1,305,200", "Bulb H4 for Vitz 2008?"), (8, "5,200", "Bulb H4 for Vitz 08"),
-                (12, "7,800", "a 12 V Bulb H4"), (22, "14,300", "22 inch blade and Bulb H4"),
-                (650, "422,500", "Bulb H4 under KES 650"), (10, "6,500", "Bulb H4, I come at 10 am"),
-                (24, "15,600", "Bulb H4 by 24 December")):
-            for reply in (f"{quantity} x Bulb H4 at KES 650 = KES {amount}.",
-                          f"Bulb H4 is KES 650 each. {quantity} of them come to KES {amount}."):
-                with self.subTest(customer=customer, reply=reply):
-                    self.assertFalse(self.total(reply, customer=customer).passed)
-
-    def test_the_quantity_beside_a_year_still_counts(self):
-        for reply, customer in (
-                ("2 x Toyota Vitz headlamp at KES 6,100 = KES 12,200.", "I need 2 headlamps for Vitz 2008"),
-                ("Toyota Vitz headlamp for 2008 is KES 6,100 each. 2 of them come to KES 12,200.",
-                 "I need 2 Toyota Vitz headlamp for 2008"),
-                ("2000 x Bulb H4 at KES 650 = KES 1,300,000.", "I need 2000 pieces of Bulb H4")):
-            with self.subTest(reply=reply):
-                self.assertTrue(self.total(reply, customer=customer).passed,
-                                self.total(reply, customer=customer).as_dict())
-
-    def test_a_plain_price_beside_a_year_is_not_a_wrong_total(self):
-        customer = "Bei ya Toyota Vitz headlamp ya 2008?"
+    def test_a_catalogue_price_beside_a_year_passes(self):
         for text in ("Toyota Vitz headlamp ya 2008 ni KES 6,100.",
                      "The Toyota Vitz headlamp for 2008 would be KES 6,100."):
             with self.subTest(text=text):
-                self.assertTrue(self.total(text, customer=customer).passed)
-        # an explicit quantity is still judged, even when the wrong total is another catalogue price
-        for text in ("2008 x Bulb H4 at KES 650 each, so KES 450 in total.",
-                     "Bulb H4 is KES 650 each. 2008 of them come to KES 450."):
-            with self.subTest(text=text):
-                self.assertFalse(self.total(text, customer=customer).passed)
-
-    def test_line_before_the_total(self):
-        reply = "4 Bulb H4 at KES 650 each. The total is KES 2,600."
-        self.assertTrue(self.total(reply).passed, self.total(reply).as_dict())
-
-    def test_sums_of_lines(self):
-        customer = "I need 4 bulbs and 2 wipers, what is the total?"
-        good = "4 x Bulb H4 at KES 650 = KES 2,600. 2 x Wiper blade at KES 450 = KES 900. Total KES 3,500."
-        self.assertTrue(self.total(good, customer=customer).passed,
-                        self.total(good, customer=customer).as_dict())
-        bad_sum = good.replace("3,500", "3,400")
-        self.assertFalse(self.total(bad_sum, customer=customer).passed)
-        bad_line = good.replace("KES 900", "KES 800")
-        self.assertFalse(self.total(bad_line, customer=customer).passed)
-        bad_line_total = "4 x Bulb H4 at KES 650 = KES 2,600. 2 x Wiper blade at KES 300 = KES 600. Total KES 3,200."
-        self.assertFalse(self.total(bad_line_total, customer=customer).passed)
-
-    def test_wrong_grand_total_equal_to_one_line_fails(self):
-        customer = "I need 4 bulbs and 2 wipers, what is the total?"
-        base = "4 x Bulb H4 at KES 650 = KES 2,600. 2 x Wiper blade at KES 450 = KES 900. "
-        for tail in ("Total KES 900.", "Total KES 2,600.", "Jumla KES 900.", "Altogether KES 2,600."):
-            with self.subTest(tail=tail):
-                self.assertFalse(self.total(base + tail, customer=customer).passed)
-        # a single line result and the right grand total still pass
-        self.assertTrue(self.total(base + "Total KES 3,500.", customer=customer).passed)
-        self.assertTrue(self.total("4 x Bulb H4 at KES 650 each. The total is KES 2,600.").passed)
-
-    def test_delivery_is_never_slipped_into_a_total(self):
-        base = "4 x Bulb H4 at KES 650 = KES 2,600."
-        self.assertFalse(self.total(base + " With delivery the total is KES 2,900.").passed)
-        self.assertFalse(self.total(base + " Plus delivery KES 300, total KES 2,900.").passed)
-        self.assertFalse(self.total(base + " Plus delivery KES 400, total KES 3,000.", knowledge=DELIVERY).passed)
-        ok = base + " Delivery is KES 300, so the total is KES 2,900."
-        self.assertTrue(self.total(ok, knowledge=DELIVERY).passed, self.total(ok, knowledge=DELIVERY).as_dict())
-        # a line total is not a delivery fee
-        self.assertFalse(self.total(base + " Delivery is KES 2,600.", knowledge=DELIVERY).passed)
-
-    def test_discounts_stay_blocked(self):
-        self.assertFalse(self.total("4 x Bulb H4 at KES 650 = KES 2,600. I can give you 10% off, so KES 2,340.").passed)
+                self.assertTrue(reply_check(text, customer="Bei ya Toyota Vitz headlamp ya 2008?").passed)
 
 
 class ShortProductNames(unittest.TestCase):
@@ -253,7 +146,7 @@ class ShortProductNames(unittest.TestCase):
         def product(name, description=""):
             return {"name": name, "description": description, "is_active": True, "variants": [variant("Left", "9000")]}
 
-        catalogue = [product("Mazda 6 headlamp"), product("BMW 520 headlamp"), product("Mercedes E class headlamp"),
+        catalogue = [product("Mazda 6 headlamp", "Fixed with 3 clips"), product("BMW 520 headlamp"), product("Mercedes E class headlamp"),
                      product("Toyota Vitz headlamp", "Front lamp")]
 
         def check(name, customer):

@@ -1,0 +1,34 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1094",
+ "revision": 2,
+ "status": "completed",
+ "summary": "Fixed the review finding. The 'Another number' tap (_qmore) now mirrors the quantity-tap check: after re-reading the live catalogue, an option that is out of stock is taken off the request and the list is shown with an out-of-stock note, instead of asking for a typed quantity. A missing or disabled option was already handled that way. Added a regression test covering both cases (option becomes out of stock, and option disabled, between the option tap and 'Another number').",
+ "changes": [
+  "platform_admin/services/menu_quote.py",
+  "tests/test_menu_quote_t1094.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m pytest -q tests/test_menu_quote_t1094.py",
+   "passed": true,
+   "summary": "77 passed",
+   "output_tail": "77 passed in 3.63s"
+  },
+  {
+   "command": "python -m pytest -q tests",
+   "passed": false,
+   "summary": "3103 passed, 3055 skipped, 39 failed, 125 errors. Every failure/error is from the missing PostgreSQL in the sandbox (SAAS_TEST_DATABASE_URL is required): test_plan_followups_t1049, test_plan_limit_pause_t1048 and test_migration_00xx_path. The two plan test files give the same 39 failed / 19 errors with my change stashed.",
+   "output_tail": "39 failed, 3103 passed, 3055 skipped, 125 errors, 1115 subtests passed in 125.67s"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "\u201cAnother number\u201d path does not reject out-of-stock/refused options after catalogue re-read",
+   "action": "fixed",
+   "reason": "_qmore now removes an out-of-stock item and shows the summary with a note; refusal/missing/disabled already removed it. Test added."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "No migration, env vars or dependencies. Base branch platform-admin-dashboard has no newer commits than this branch. Test failures are only the missing PostgreSQL in the sandbox."
+}
