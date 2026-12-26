@@ -1,0 +1,39 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1091",
+ "revision": 5,
+ "status": "completed",
+ "summary": "Fixed the revision 4 findings in saas/quality/grounding.py.\n\nModel numbers: _covered_by_one_product skipped every number in the customer's request; it now skips only model years (1950-2049, or written '08') and a quantity asked for ('I need 2 headlamps', '2 x', '2 pieces'). Any other number, and a single letter, must be a word of the listed product's name or description: 'Mazda 3' no longer matches 'Mazda 6 headlamp', nor 'BMW 320' 'BMW 520', nor 'Mercedes C class' 'E class'. A number alone never counts as the distinctive word.\n\nSmart-quoted dates: check_booking_slots already blocked '“12/25”' at revision 4, because the reply passes through plain_quotes first; the finding applied to the _slash_dates helper called directly. The helper now also treats a closing smart quote after an opening one as a quote, not an inch sign. Tests cover the helper and the public check.",
+ "changes": [
+  "saas/quality/grounding.py",
+  "tests/test_grounding_t1091.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m unittest discover -s tests -p test_grounding_t1091.py",
+   "passed": true,
+   "summary": "26 tests, OK",
+   "output_tail": "Ran 26 tests\nOK"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p <module>.py for: test_booking_flow_unit test_booking_tools test_bq_studio_routes test_bq_unit test_first_contact_menu_t1052 test_t1033_booking_flow_fixes test_t1054_photos_templates test_t1056_evaluation_fixes test_whatsapp_catalogue_t1055 test_whatsapp_menu test_bq_rules_drafts test_bq_vertical_slice",
+   "passed": true,
+   "summary": "Every module OK, with the same counts as revision 4 on the same machine (Windows, no PostgreSQL). test_bq_rules_drafts and test_bq_vertical_slice were skipped (they need PostgreSQL). The full suite was not run here; it is left to CI.",
+   "output_tail": "680 tests, OK (5 skipped, plus 2 modules skipped)"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Short-name availability matching ignores all numeric tokens, not just years",
+   "action": "fixed",
+   "reason": "Only years and an asked-for quantity are ignored; regression tests for Mazda 3/6, BMW 320/520 and Mercedes C/E, and for requests that must still pass."
+  },
+  {
+   "title": "Smart-quoted real slash dates can be mistaken for inch sizes",
+   "action": "fixed",
+   "reason": "The helper now recognises smart quotes; the public check already blocked them through plain_quotes. Tests for both."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "Owner-requested revision 5. No migration, env var or dependency. Merge only on the owner's explicit yes."
+}
