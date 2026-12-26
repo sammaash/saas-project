@@ -288,16 +288,16 @@ class PlanTests(unittest.TestCase):
         self.assertIn("side", handover["details"]["notes"])
         self.assertEqual(handover["details"]["year"], "2013")
 
-    def test_the_question_for_a_missing_detail_may_be_followed_by_one_list(self):
+    def test_a_second_unsettled_message_after_the_detail_question_is_a_handover(self):
         many = [_product(n, f"Toyota Model{n} headlamp", LR) for n in range(10, 22)]
         first = self.plan("headlamp", catalogue=many)
         self.assertEqual(first.reply.kind, "text")
         self.assertEqual(first.marker["catalogue_ask"]["kind"], "ask_detail")
         pending = self.pending("headlamp", "ask_detail", 1)
+        # Narrowed, but still several options: we already asked once, so staff get everything known.
         second = self.plan("model10", pending=pending, catalogue=many)
-        self.assertEqual(second.action, "reply")
-        self.assertEqual(second.marker["catalogue_ask"]["n"], 2)
-        # ... but a third unclear message is a handover.
+        self.assertEqual(second.action, "handover")
+        self.assertIn("model10", second.handover["details"]["customer_said"])
         again = self.plan("not sure", pending=self.pending("headlamp model10", "options", 2),
                           catalogue=many)
         self.assertEqual(again.action, "handover")

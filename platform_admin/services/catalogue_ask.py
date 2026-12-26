@@ -356,7 +356,7 @@ def plan(
     if not decision.asks:
         return PASS  # nothing fits (or no price to quote): handed over as before
 
-    if continuing and not (pending.kind == "ask_detail" and pending.n < 2):
+    if continuing:
         # Already asked once for this request and it is still not settled: one handover.
         said = [pending.words, text]
         names = [str(p.get("name") or "") for p in decision.products]
