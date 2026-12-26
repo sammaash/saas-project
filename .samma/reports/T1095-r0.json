@@ -1,0 +1,37 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1095",
+  "revision": 0,
+  "status": "completed",
+  "summary": "A WhatsApp Flow quote_request that names exactly one active catalogue product, one of its options (case-insensitive exact match on name/code, or the only option when none is sent) and a whole quantity from 1 to the existing quotation limit now continues through the same deterministic path that issues quotations from chat (quotation_flow.run -> create_quotation_from_brief -> PDF delivery ledger). The customer gets the summary and the PDF with no typing.\n\nmenu._flow_quote validates the item against the live catalogue only: the Flow's price/total fields are never read, and the price comes from the variant at issue time. Valid parts are saved in the open request and only the missing part is asked for (option list, or 'How many ...'). Unknown product: nothing is saved, Browse/Talk to staff/Main menu offered. Unmatched option: never substituted, even when only one option is left; the live options are listed. Out of stock / not enough stock: said plainly, the other in-stock options and Talk to staff offered. 'details' is stored as the request note only. If the catalogue cannot be read, behaviour is as before (request opened, customer types).\n\nThe webhook (routes/__init__.py) hands a MenuReply flagged issue_quotation to a new _flow_quotation_turn. The block that sends the reply/PDF/follow-ups was moved unchanged out of _quotation_or_delivery_turn into _send_quotation_step so chat and Flow share it. quotation_flow.run gained flow_request=True (explicit request, no text reading or extraction; unconfirmed chat guesses are dropped) and now keeps the request note when it re-saves the request. Existing gates are untouched: quotation switch (staff handover as today), sending switch, paused/staff chats (checked before the Flow reply is handled), consent follow-up, plan limits, webhook claim (a repeated delivery is dropped) plus the message-id idempotency of the quotation and its delivery.",
+  "changes": [
+    "platform_admin/services/menu.py",
+    "platform_admin/services/quotation_flow.py",
+    "platform_admin/routes/__init__.py",
+    "tests/test_flow_quotation_t1095.py",
+    "tests/test_whatsapp_flow_t1063.py"
+  ],
+  "tests": [
+    {
+      "command": "pytest -q tests/test_flow_quotation_t1095.py (real PostgreSQL 16, local throwaway DB, migrations + seed applied)",
+      "passed": true,
+      "summary": "22 passed, 6 subtests passed",
+      "output_tail": "22 passed, 6 subtests passed in 4.79s"
+    },
+    {
+      "command": "pytest -q tests -p no:cacheprovider --ignore-glob='tests/test_migration_*_path*.py' -rf (after merging origin/platform-admin-dashboard @92659a8; real PostgreSQL 16)",
+      "passed": false,
+      "summary": "5773 passed, 34 skipped, 4 failed. The 4 failures are tests/test_saas_migration_runner.py (VariantA x2, VariantB, ZeroThirtySeven): initdb refuses to run as root in this sandbox. The same 4 fail identically on the untouched base commit.",
+      "output_tail": "FAILED tests/test_saas_migration_runner.py::VariantAForwardMigrationTests::test_a_variant_a_database_applies_0037_and_records_its_checksum\nFAILED tests/test_saas_migration_runner.py::VariantAForwardMigrationTests::test_the_variant_a_plus_0037_database_reports_no_mismatch\nFAILED tests/test_saas_migration_runner.py::VariantBLedgerRejectionTests::test_variant_b_ledger_is_rejected_before_any_pending_migration_runs\nFAILED tests/test_saas_migration_runner.py::ZeroThirtySevenGuardTests::test_0037_refuses_a_preexisting_quotation_table\n4 failed, 5773 passed, 34 skipped, 3064 subtests passed in 893.84s (0:14:53)"
+    },
+    {
+      "command": "pytest -q tests/test_migration_*_path*.py (full-suite first run)",
+      "passed": false,
+      "summary": "Not runnable here: these start their own throwaway PostgreSQL clusters with initdb, which refuses to run as root in this sandbox (106 errors, none related to this change; no migration was added). Excluded from the run above.",
+      "output_tail": "subprocess.CalledProcessError: Command '[.../initdb, -D, ..., -U, supabase_admin, ...]' returned non-zero exit status 1."
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "Failing tests above are sandbox-only (running as root); CI with PostgreSQL 16/17/18 should run them. No migration, env var or dependency was added; no linter is configured in the repo.\n\nBehaviour choices for the reviewer: (1) With another incomplete item already open, nothing is issued; the incomplete item is asked for by name and the customer gets ONE quotation once all items are complete (no partial quotation that would force a second one). (2) Adding the same product with a different option to an open request replaces that item's option/quantity (the existing brief merge keys items by product name); a different product is added. (3) Option questions are numbered text lists ('Reply with the number or the name'), as in the existing chat path, because list-row ids would need new routed actions. (4) If the customer has no readable name (no profile name, no Flow name) the existing 'What name should I put on the quotation?' question is asked. (5) An unconfirmed product guess from earlier chat is dropped when the Flow completes. Base branch was merged in (T1092 conflict in quotation_flow.py resolved; T1093/T1094 touch menu.py and are not yet in the base, so re-merge when they land)."
+}
