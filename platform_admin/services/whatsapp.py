@@ -678,6 +678,14 @@ def access_token(
     phone_number_id: str | None = None,
 ) -> str:
     expected_ref = f"tenants/{tenant_id}/whatsapp"
+    if credentials_ref is None and phone_number_id:
+        # A channel recorded by hand (T1096) has no credentials_ref. It may send ONLY with a live
+        # vault key for this exact channel of this tenant; a revoked or expired key raises
+        # VaultError (409), and "no vault key" stays refused: the environment-variable path is
+        # never opened to a channel without a reference.
+        vaulted = _vault_business_token(settings, tenant_id, phone_number_id)
+        if vaulted is not None:
+            return vaulted
     if credentials_ref != expected_ref:
         raise ServiceError("WhatsApp credentials are not configured for this tenant.", 503)
     if phone_number_id:

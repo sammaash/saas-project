@@ -466,11 +466,12 @@ class PromoButtonRoutingTests(unittest.TestCase):
         ctx, p = _ctx([_product()], quotes=True)
         self.addCleanup(p.stop)
         ctx.conversation = {"id": "conv"}
-        with patch.object(menu_service.quotation_service, "start_brief") as start, \
-                patch.object(menu_service.quotation_service, "update_brief") as update:
+        from platform_admin.services import menu_quote  # T1094: the request is built here
+
+        with patch.object(menu_quote, "add_option", return_value="added") as add:
             reply = menu_service.handle_action(ctx, f"p1.order.{P1}")
-        start.assert_called_once()
-        self.assertEqual(update.call_args.args[-1]["items"][0]["product_name"], "Chocolate Cake")
+        add.assert_called_once()
+        self.assertEqual(add.call_args.args[1]["name"], "Chocolate Cake")
         self.assertIn("How many", reply.text)
 
     def test_stale_and_unknown_get_the_main_menu(self):

@@ -15,8 +15,9 @@ from unittest.mock import patch
 from flask import Flask
 
 from platform_admin import routes
-from platform_admin.services import menu
+from platform_admin.services import menu, menu_quote
 from saas import quotations as service
+from saas.catalogue import CatalogueService
 from saas_test_support import TENANT_ONE_ID, TENANT_TWO_ID
 
 try:
@@ -306,6 +307,65 @@ class OpenRequestTests(FlowQuotationTestCase):
         self.assertEqual(len(quotations), 1)
         self.assertEqual(len(self._lines(quotations[0][0])), 2)
         self.assertEqual(quotations[0][1], Decimal("37000.00"))
+
+    # -- together with a tapped list (T1094) -------------------------------------------
+    def _tap(self, product_name, option_name, quantity=None):
+        product = next(p for p in CatalogueService(
+            TENANT_ONE_ID, self.settings.app_database_url).list_active_products()
+            if p["name"] == product_name)
+        variant = next(v for v in product["variants"] if v["name"] == option_name)
+        ctx = self._ctx()
+        self.assertIn(menu_quote.add_option(ctx, product, variant), ("added", "again"))
+        if quantity:
+            self.assertTrue(menu_quote.set_quantity(ctx, str(variant["id"]), quantity))
+
+    def _quoted(self):
+        quotations = self._quotations()
+        self.assertEqual(len(quotations), 1)
+        return quotations[0][1], sorted(
+            (int(q), p) for _d, q, p in self._lines(quotations[0][0]))
+
+    def test_another_option_of_a_tapped_product_is_added_and_never_replaces_it(self):
+        self._tap(AXIO, AXIO_LEFT, 1)
+        self._complete(_flow_json(item=AXIO, size=AXIO_RIGHT, quantity="2"))
+        self.assertEqual(self._quoted(), (Decimal("26700.00"), [
+            (1, Decimal("8500.00")), (2, Decimal("9100.00"))]))
+
+    def test_the_same_option_as_a_tapped_line_updates_that_line_only(self):
+        self._tap(AXIO, AXIO_LEFT, 1)
+        self._tap(AXIO, AXIO_RIGHT, 1)
+        self._complete(_flow_json(item=AXIO, size=AXIO_RIGHT, quantity="3"))
+        self.assertEqual(self._quoted(), (Decimal("35800.00"), [
+            (1, Decimal("8500.00")), (3, Decimal("9100.00"))]))
+
+    def test_an_unknown_option_never_changes_a_tapped_line(self):
+        self._tap(AXIO, AXIO_LEFT, 1)
+        reply, _, docs = self._complete(_flow_json(item=AXIO, size="Centre", quantity="4"))
+        self.assertFalse(reply.issue_quotation)
+        self.assertEqual((self._quotations(), docs), ([], []))
+        first = self._brief()["brief"]["items"][0]
+        self.assertEqual((first["variant"], first["quantity"]), (AXIO_LEFT, 1))
+
+    def test_a_tapped_item_without_a_quantity_is_asked_for_with_the_quantity_list(self):
+        self._tap(BUMPER, "Standard")
+        with patch("platform_admin.routes._quotation_menu_turn",
+                   return_value="shown") as shown:
+            _, sent, docs = self._complete(
+                _flow_json(item=AXIO, size=AXIO_LEFT, quantity="2"))
+        self.assertEqual((self._quotations(), sent, docs), ([], [], []))
+        step = shown.call_args.kwargs["step"]
+        self.assertEqual((step.kind, step.details["screen"]), ("menu", "qty"))
+        screen = menu_quote.render_for_flow(self._ctx(), step.details)
+        self.assertIn(BUMPER, screen.text)
+        self.assertIn("How many would you like?", screen.text)
+
+    def test_the_flow_note_survives_a_change_of_the_tapped_list(self):
+        self._tap(BUMPER, "Standard")
+        with patch("platform_admin.routes._quotation_menu_turn", return_value="shown"):
+            self._complete(_flow_json(item=AXIO, size=AXIO_LEFT, quantity="2",
+                                      details="Chassis NZE141"))
+        self._tap(BUMPER, "Standard", 1)
+        self.assertEqual(self._brief()["brief"]["notes"], "Chassis NZE141")
 
     def test_an_incomplete_other_item_is_asked_for_by_name_and_nothing_is_issued(self):
         self._open_request([{"product_name": MIRROR, "quantity": 1}])  # option missing

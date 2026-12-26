@@ -1,0 +1,40 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1094",
+  "revision": 1,
+  "status": "completed",
+  "summary": "Fixed the one CI failure (isolation-tests: test_option_picking.CarrotCakeFlow.test_menu_tap_then_quantity_issues_the_exact_option). The test was written for the old behaviour in which a typed quantity after a menu tap issued the quotation immediately. By design (requirement 3) a quantity now shows the list so far and nothing is quoted until \"Get quotation\" is tapped. The test now taps an option, types 2, asserts no quotation exists yet, taps Get quotation, then asserts one quotation with the exact option at quantity 2. No product code changed for this fix; it only ran on PostgreSQL in CI, which is why r0 (no database) skipped it.\n\nThe base branch gained T1092 (PR #123) after r0, touching quotation_flow.py. I merged it into this branch (merge commit, no history rewrite) and resolved one conflict in quotation_flow.py by keeping both blocks: T1092's confirm-a-guessed-product step runs first, then T1094's menu-path rule that nothing is quoted until Get quotation.",
+  "changes": [
+    "tests/test_option_picking.py",
+    "platform_admin/services/quotation_flow.py"
+  ],
+  "tests": [
+    {
+      "command": "python db/run_migrations.py --include-local --seed (against a throwaway local PostgreSQL 16 started in the sandbox)",
+      "passed": true,
+      "summary": "migrations complete on the sandbox database only",
+      "output_tail": "seed   0002_cindy_bakes_catalogue.sql\nmigrations complete"
+    },
+    {
+      "command": "python -m pytest -q -p no:cacheprovider tests/test_option_picking.py tests/test_menu_quote_t1094.py (before merge, with PostgreSQL)",
+      "passed": true,
+      "summary": "105 passed, 0 skipped (includes the previously failing DB test)",
+      "output_tail": "105 passed in 6.59s"
+    },
+    {
+      "command": "python -m pytest -q -p no:cacheprovider tests/test_whatsapp_menu.py tests/test_menu_simulator.py tests/test_option_picking.py tests/test_t1054_photos_templates.py tests/test_whatsapp_quotations.py tests/test_stage3_quotations.py tests/test_menu_quote_t1094.py tests/test_quotation_context_t1092.py plus every tests/test_*.py matching consent|restock|booking|catalogue|quotation (after merging the base, with PostgreSQL)",
+      "passed": false,
+      "summary": "1786 passed, 4 failed, 636 subtests passed. All 4 failures are in tests/test_bookings_db.py (FlagOffTests::test_every_entry_point_refuses_when_the_flag_is_absent_or_false x3 subtests, RemovalTests::test_both_refuse_when_the_flag_is_off: BookingsDisabled not raised). That file is untouched by this task and the same 4 fail identically on the unmodified base commit 92659a8 in this sandbox; they passed in the earlier CI run.",
+      "output_tail": "FAILED tests/test_bookings_db.py::RemovalTests::test_both_refuse_when_the_flag_is_off\n4 failed, 1786 passed, 636 subtests passed in 219.30s (0:03:39)"
+    }
+  ],
+  "findings_addressed": [
+    {
+      "title": "CI isolation-tests: test_menu_tap_then_quantity_issues_the_exact_option",
+      "action": "fixed",
+      "reason": "Test updated to the specified flow: tap, typed quantity shows the list with no quotation, then Get quotation issues the one quotation with the exact option and quantity 2."
+    }
+  ],
+  "blocked_reason": "",
+  "notes": "The full repository suite was not re-run (it takes about 28 minutes in CI); the targeted run above covers menu, quotation, option, consent, restock, booking and catalogue tests plus the new and T1092 tests. The 4 test_bookings_db.py failures are unexplained but reproduce on the base in this sandbox, so they look environmental (the sandbox PostgreSQL or clock); please rely on CI for that file. During the run the sandbox proxy blocked 5 outbound connections to graph.facebook.com that some test attempted; nothing was delivered. No migration, env var or dependency changes."
+}

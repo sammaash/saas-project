@@ -40,6 +40,7 @@ from ..services import catalogue_import as catalogue_import_service
 from ..services import bot_config as bot_config_service
 from ..services import bookings as bookings_admin_service
 from ..services import channels as channel_service
+from ..services import channel_access_key as access_key_service
 from ..services import channel_activation as activation_service
 from ..services import customers as customer_service
 from ..services import coexistence as coexistence_service
@@ -66,6 +67,7 @@ from ..services import outbound_dispatch
 from ..services import playground as playground_service
 from ..services import booking_flow as booking_flow_service
 from ..services import quotation_flow
+from ..services import menu_quote
 from ..services import whatsapp_catalogue as whatsapp_catalogue_service
 from ..services import quotations as quotation_service
 from ..services import audit_export as audit_export_service
@@ -1656,18 +1658,63 @@ def _flow_quotation_turn(
             "ask",
             "Thanks, I've noted your request. Tell me anything you'd like to add or change "
             "and I'll prepare your quotation. The price comes from our saved catalogue.")
-    if step.kind == "ask" and getattr(reply, "quote_lead", ""):
+    if step.kind in ("ask", "menu") and getattr(reply, "quote_lead", ""):
         step = dataclasses.replace(step, text=f"{reply.quote_lead} {step.text}")
     common = dict(
         tenant_id=tenant_id, channel=channel, channel_id=channel_id,
         phone_number_id=phone_number_id, conversation=conversation,
         customer_key=customer_key, message_id=message_id,
     )
+    if step.kind == "menu":
+        # An item the customer tapped earlier (T1094) still needs its quantity: ask with the
+        # same quantity list as after a tap (plain text when the tenant's menu is off).
+        handled = _quotation_menu_turn(
+            settings, step=step, document=document, **common, customer=customer,
+            conversation_id=conversation_id)
+        if handled is not None:
+            return handled
     return _send_quotation_step(
         settings, step, text="Flow completed: quote_request", configuration=configuration,
         common=common, tenant_id=tenant_id, channel=channel, channel_id=channel_id,
         phone_number_id=phone_number_id, conversation=conversation, customer=customer,
         customer_key=customer_key, message_id=message_id)
+
+
+def _quotation_menu_turn(
+    settings, *, step, document: dict, tenant_id: str, channel: dict, channel_id: str,
+    phone_number_id: str, conversation: dict, customer: dict | None, customer_key: str,
+    message_id: str, conversation_id: str,
+):
+    """Send a ``quotation_flow`` "menu" step (T1094) the way a menu tap reply is sent. None when
+    the tenant's menu is off or the screen cannot be built: the caller then sends ``step.text``."""
+    if not menu_service.is_enabled(document):
+        return None
+    try:
+        ctx = menu_service.MenuContext(
+            settings=settings, tenant_id=tenant_id, wa_id=customer_key, document=document,
+            channel=channel, phone_number_id=phone_number_id, customer=customer,
+            conversation=conversation, message_id=message_id)
+        reply = menu_quote.render_for_flow(ctx, step.details)
+    except Exception as error:  # noqa: BLE001 - the plain text still answers
+        logger.error("Quotation menu screen failed tenant=%s error=%s", tenant_id,
+                     type(error).__name__)
+        return None
+    if reply is None:
+        return None
+    outbox_row, outbox_state = _record_menu_outbound(
+        settings, tenant_id, channel_id, conversation_id, message_id, reply)
+    if outbox_state == "already_sent":
+        whatsapp_service.update_event(
+            settings, tenant_id, message_id, "processed",
+            response_message_id=(outbox_row or {}).get("provider_message_id"))
+        return jsonify(ok=True, menu=True, duplicate_reply=True)
+    if outbox_state == "ambiguous":
+        whatsapp_service.update_event(settings, tenant_id, message_id, "failed", "ambiguous_send")
+        return jsonify(ok=True, ambiguous=True)
+    return _dispatch_menu_reply(
+        settings, channel=channel, phone_number_id=phone_number_id, tenant_id=tenant_id,
+        conversation=conversation, customer_key=customer_key, menu_reply=reply,
+        outbox_row=outbox_row, inbound_message_id=message_id)
 
 
 def _quotation_or_delivery_turn(
@@ -1742,6 +1789,14 @@ def _quotation_or_delivery_turn(
             provider=context().bot_provider,
             brief=brief,
         )
+        if step is not None and step.kind == "menu":
+            # T1094: the list so far / the quantity list / the change list, as a menu message
+            # (plain text when the tenant's menu is off).
+            handled = _quotation_menu_turn(
+                settings, step=step, document=document, **common,
+                customer=customer, conversation_id=conversation_id)
+            if handled is not None:
+                return handled
         if step is not None:
             return _send_quotation_step(
                 settings, step, text=text, configuration=configuration, common=common,
@@ -3451,6 +3506,21 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
                     document=document,
                     profile_name=event.get("profile_name"))
         else:
+            if (conversation and parsed is not None and parsed.selection is not None
+                    and parsed.selection.step == "qget"
+                    and quotation_flow.has_active_request(
+                        settings, tenant_id, str(conversation["id"])) is not None):
+                # T1094 "Get quotation": run as if the customer asked for it in words, so the
+                # quotation, its PDF and the follow-ups are exactly those of a typed request
+                # (idempotency key = this tap's message id).
+                issued = _quotation_or_delivery_turn(
+                    settings, tenant_id=tenant_id, channel=channel, channel_id=channel_id,
+                    phone_number_id=event["phone_number_id"], conversation=conversation,
+                    customer=customer, customer_key=event["customer_key"],
+                    message_id=event["message_id"], text=menu_quote.GET_QUOTATION_TEXT,
+                    profile_name=event.get("profile_name"))
+                if issued is not None:
+                    return issued
             reply = menu_service.handle_action(ctx, action_id)
         if reply is None:
             whatsapp_service.update_event(
@@ -5561,8 +5631,14 @@ def _render_whatsapp(tenant: dict, status: int = 200, live_channel: str | None =
         except ServiceError as error:
             report = {"error": error.message}
         readiness[str(channel["id"])] = report
+    key_states = {}
+    for channel in channels:
+        if channel["status"] != "active":
+            key_states[str(channel["id"])] = access_key_service.key_status(
+                settings, tenant["id"], str(channel["id"]))
     return render_template(
         "tenant_whatsapp.html", tenant=tenant, channels=channels, tab="whatsapp",
+        key_states=key_states,
         history_imports=(coexistence_service.import_status(settings, tenant["id"])
                          if coexistence_service.enabled() else []),
         import_labels=coexistence_service.IMPORT_LABELS,
@@ -5607,6 +5683,32 @@ def channel_check(tenant_id, channel_id):
     if not any(str(c["id"]) == channel_id for c in channel_service.list_channels(context().settings, tenant["id"])):
         abort(404)  # not a channel of the URL's tenant
     return _render_whatsapp(tenant, live_channel=channel_id)
+
+
+@admin_bp.post("/tenants/<tenant_id>/whatsapp/<channel_id>/access-key")
+@admin_required
+def channel_access_key(tenant_id, channel_id):
+    """Save the WhatsApp access key of a hand-recorded channel (verified read-only at Meta first).
+
+    The key is read from the form here and handed to the service; it is never flashed, logged or
+    rendered back, and the page after an error is rendered without any submitted value.
+    """
+    tenant = _tenant(tenant_id)
+    try:
+        channel_id = str(uuid.UUID(channel_id))
+    except ValueError:
+        abort(404)
+    if not any(str(c["id"]) == channel_id for c in channel_service.list_channels(context().settings, tenant["id"])):
+        abort(404)  # not a channel of the URL's tenant
+    try:
+        access_key_service.save_access_key(
+            context().settings, g.admin_id, tenant["id"], channel_id,
+            request.form.get("access_key", ""), request.form.get("confirm_last4", ""))
+    except ServiceError as error:
+        flash(error.message, "error")
+        return _render_whatsapp(tenant, error.status)
+    flash("Access key saved. It is stored encrypted and is never shown again.", "ok")
+    return redirect(url_for("admin.tenant_whatsapp", tenant_id=tenant["id"]))
 
 
 @admin_bp.post("/tenants/<tenant_id>/whatsapp/<channel_id>/activate")

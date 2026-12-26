@@ -170,29 +170,35 @@ class MenuOptionListTests(unittest.TestCase):
         self.assertIn("No options are listed", reply.text)
 
     def test_tap_seeds_the_request_with_the_exact_option(self):
-        with mock.patch.object(menu.quotation_service, "start_brief") as start, \
-                mock.patch.object(menu.quotation_service, "update_brief") as update:
+        # T1094: the exact option goes on the request (menu_quote) and the customer is asked how
+        # many with a list of quantities that each carry that exact option.
+        from platform_admin.services import menu_quote
+
+        with mock.patch.object(menu_quote, "add_option", return_value="added") as add:
             reply = menu._option(_ctx(), "00000000-0000-4000-8000-000000000001", now=1000)
-        start.assert_called_once()
-        patch = update.call_args.args[4]
-        self.assertEqual(patch, {"items": [{"product_name": "Carrot Cake",
-                                             "variant": "1 kg – Whipping Cream"}]})
+        product, variant = add.call_args.args[1:3]
+        self.assertEqual((product["name"], variant["name"]),
+                         ("Carrot Cake", "1 kg – Whipping Cream"))
+        self.assertEqual(reply.kind, "list")
         self.assertIn("How many would you like?", reply.text)
+        first = menu.parse_action(reply.sections[0]["rows"][0]["id"], now=1000).selection
+        self.assertEqual((first.step, first.arg),
+                         ("qty", "1-00000000-0000-4000-8000-000000000001"))
 
     def test_tap_without_quotations_explains_how_to_order(self):
         ctx = _ctx(document={"currency": "KES", "configuration": {}})
-        with mock.patch.object(menu.quotation_service, "update_brief") as update:
+        with mock.patch.object(menu.quotation_service, "start_brief") as start:
             reply = menu._option(ctx, "00000000-0000-4000-8000-000000000001", now=1000)
-        update.assert_not_called()
+        start.assert_not_called()
         self.assertIn("To order this", reply.text)
 
     def test_out_of_stock_and_removed_options_are_refused_politely(self):
         sold_out = _carrot()
         sold_out["variants"][0]["availability"] = "OUT_OF_STOCK"
         with mock.patch.object(menu, "_catalogue", return_value=[sold_out]), \
-                mock.patch.object(menu.quotation_service, "update_brief") as update:
+                mock.patch.object(menu.quotation_service, "start_brief") as start:
             reply = menu._option(_ctx(), "00000000-0000-4000-8000-000000000000", now=1000)
-            update.assert_not_called()
+            start.assert_not_called()
             self.assertIn("out of stock", reply.text)
             gone = menu._option(_ctx(), "00000000-0000-4000-8000-0000000000ff", now=1000)
             self.assertIn("no longer available", gone.text)
@@ -276,6 +282,9 @@ class CarrotCakeFlow(CindyCatalogueBase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("How many would you like?", json.dumps(self.sends))
         self._post("2")
+        # T1094: a quantity shows the list so far; nothing is quoted until "Get quotation".
+        self.assertEqual(len(self._quotations()), 0)
+        self.assertEqual(self._tap(menu.make_action("qget")).status_code, 200)
         lines = self._quoted()
         self.assertIn("3 kg – Whipping Cream", lines[0][0])
         self.assertEqual(int(lines[0][1]), 2)
