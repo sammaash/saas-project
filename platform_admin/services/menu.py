@@ -43,6 +43,7 @@ from saas.tenant_admin import tenant_admin
 
 from ..config import Settings
 from . import booking_flow
+from . import catalogue_match
 from . import conversation_control
 from . import handover as handover_service
 from . import whatsapp_catalogue
@@ -1202,7 +1203,8 @@ def _render_step(ctx: MenuContext, selection: Selection, *, now: float | None) -
     if step == "cat":
         return _category(ctx, selection.arg, now=now)
     if step == "prod":
-        return _product(ctx, selection.arg, now=now)
+        product_id, years = split_product_arg(selection.arg)
+        return _product(ctx, product_id, now=now, years=years)
     if step == "opt":
         return _option(ctx, selection.arg, now=now)
     if step == "order":
@@ -1537,7 +1539,8 @@ def _more(
     if kind == "faq":
         return _faqs(ctx, page=offset, now=now)
     if kind == "opt":
-        return _product(ctx, context, page=offset, now=now)
+        product_id, years = split_product_arg(context)
+        return _product(ctx, product_id, page=offset, now=now, years=years)
     return _text("That option is no longer available. Reply MENU to start again.")
 
 
@@ -1555,10 +1558,15 @@ def _short(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
-def _active_variants(product: dict[str, Any]) -> list[dict[str, Any]]:
+def _active_variants(
+    product: dict[str, Any], years: tuple[int, ...] = ()
+) -> list[dict[str, Any]]:
+    """The product's active options; with ``years`` only those whose year range covers one of them
+    (an option with no year range always stays)."""
     return [
         variant for variant in (product.get("variants") or [])
         if variant.get("is_active") is not False
+        and (not years or catalogue_match.option_covers_year(variant, years))
     ]
 
 
@@ -1609,12 +1617,23 @@ def _find_product(
     return product, None
 
 
+def split_product_arg(arg: str | None) -> tuple[str | None, tuple[int, ...]]:
+    """A ``prod`` argument is a product id, or ``<product id>_<year>`` (T1093: the customer already
+    gave a year, so only the options covering it are listed)."""
+    if arg and "_" in arg:
+        product_id, _sep, year = arg.rpartition("_")
+        if re.fullmatch(r"(?:19|20)\d{2}", year):
+            return product_id, (int(year),)
+    return arg, ()
+
+
 def _product(
-    ctx: MenuContext, product_id: str | None, *, page: int = 0, now: float | None = None
+    ctx: MenuContext, product_id: str | None, *, page: int = 0, now: float | None = None,
+    years: tuple[int, ...] = (),
 ) -> MenuReply:
     """A product and its options; a single-option product becomes a WhatsApp product card when the
     tenant's catalogue is linked and synced (T1055), with the text reply kept as the fallback."""
-    reply = _product_text(ctx, product_id, page=page, now=now)
+    reply = _product_text(ctx, product_id, page=page, now=now, years=years)
     if page:
         return reply
     try:
@@ -1623,7 +1642,7 @@ def _product(
         if link is None:
             return reply
         product, _refusal = _find_product(ctx, product_id)
-        variants = _active_variants(product) if product else []
+        variants = _active_variants(product, years) if product else []
         if len(variants) != 1:
             return reply  # several options: the option list is still needed
         retailer = whatsapp_catalogue.single_product_retailer(
@@ -1638,15 +1657,17 @@ def _product(
 
 
 def _product_text(
-    ctx: MenuContext, product_id: str | None, *, page: int = 0, now: float | None = None
+    ctx: MenuContext, product_id: str | None, *, page: int = 0, now: float | None = None,
+    years: tuple[int, ...] = (),
 ) -> MenuReply:
-    """A product and its options. Each option is a row the customer can tap."""
+    """A product and its options. Each option is a row the customer can tap. With ``years`` (T1093)
+    only the options whose year range covers one of them are listed."""
     product, refusal = _find_product(ctx, product_id)
     if product is None:
         return refusal  # type: ignore[return-value]
     name = str(product.get("name") or "Product")
     description = str(product.get("description") or "").strip()[:500]
-    variants = _active_variants(product)
+    variants = _active_variants(product, years)
     if not variants:
         lines = [name] + ([description] if description else [])
         lines += ["No options are listed for this product right now.", "",
@@ -1682,8 +1703,8 @@ def _product_text(
             "description": _short(detail, MAX_ROW_DESCRIPTION),
         })
     if next_page is not None:
-        rows.append(_more_row("opt", str(product["id"]), next_page,
-                              title="More options", now=now))
+        more_context = str(product["id"]) + (f"_{years[0]}" if years else "")
+        rows.append(_more_row("opt", more_context, next_page, title="More options", now=now))
     other_rows = [
         {"id": make_action("staff", now=now), "title": "Talk to staff",
          "description": "A person from our team will reply"},

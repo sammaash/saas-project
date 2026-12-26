@@ -213,6 +213,9 @@ class BotResponse:
     #: T1056: True when ``text`` is the platform's honest offer to reach a person (the model claimed a
     #: handover that was never recorded). The host sends it with a "Talk to staff" button.
     staff_offer: bool = False
+    #: T1093: True when a product handover was held back because the host (``catalogue_gate``) took
+    #: the turn to ask the customer to choose. ``text`` is then empty and nothing was recorded.
+    catalogue_ask: bool = False
 
 
 class BotResponseProvider(Protocol):
@@ -807,6 +810,7 @@ class BotResponseEngine:
         brief: dict[str, Any] | None = None,
         mode: str | None = None,
         tool_executor: Any = None,
+        catalogue_gate: Any = None,
     ) -> BotResponse:
         """One customer turn.
 
@@ -890,6 +894,7 @@ class BotResponseEngine:
             quotations_enabled=False,
             send_enabled=bool(send_enabled),
             bookings_enabled=bookings_on,
+            catalogue_gate=None if safe_test_mode else catalogue_gate,
             # Only what a human needs to read a handover: the last few short turns.
             context_turns=tuple(
                 {"role": turn.role, "text": turn.text[:400]}
@@ -931,6 +936,7 @@ class BotResponseEngine:
         budget_exhausted = False
         handover: dict[str, Any] | None = None
         handover_failed = False
+        catalogue_ask = False
         quotation: dict[str, Any] | None = None
         quotation_failed = False
         quotation_pdf: dict[str, Any] | None = None
@@ -1046,7 +1052,13 @@ class BotResponseEngine:
             )
             for entry in results:
                 if entry.get("tool") == "request_staff_handover":
-                    if entry.get("ok") and isinstance(entry.get("data"), dict):
+                    if (entry.get("ok") and isinstance(entry.get("data"), dict)
+                            and entry["data"].get("catalogue_ask") is True):
+                        catalogue_ask = True  # the host asks the customer to choose; nothing recorded
+                    elif (entry.get("ok") and isinstance(entry.get("data"), dict)
+                            and entry["data"].get("recorded") is False):
+                        pass  # T1093: the catalogue lists what was asked; the model answers, no handover
+                    elif entry.get("ok") and isinstance(entry.get("data"), dict):
                         handover = entry["data"]
                         handover_failed = False
                     elif not entry.get("ok"):
@@ -1103,6 +1115,9 @@ class BotResponseEngine:
                         quotation_pdf = payload["quotation"]
 
             turn_results.extend(results)
+            if catalogue_ask:
+                final_text = ""
+                break  # the host sends the list; the model writes nothing more this turn
             # Feed tool results back as structured assistant-visible context so the
             # model can compose a final answer from real data.
             result_lines = []
@@ -1130,7 +1145,9 @@ class BotResponseEngine:
         # does not (the host answers it with its own apology).
         output_blocked: str | None = None
         staff_offer = False
-        if budget_exhausted:
+        if catalogue_ask:
+            final_text = ""  # held back: the host's list or question goes out instead
+        elif budget_exhausted:
             final_text, output_blocked = output_safety.FALLBACK_TEXT, "tool_budget_exhausted"
         else:
             claimed_text = final_text
@@ -1145,7 +1162,8 @@ class BotResponseEngine:
         # Grounding guard (bot quality platform, D-07): computed whenever the tenant
         # enables it or the turn is an evaluation; it replaces the reply only when enabled.
         grounding_result = None
-        if not output_blocked and (quality["grounding_guard"] or effective_mode == "evaluation"):
+        if (not output_blocked and not catalogue_ask
+                and (quality["grounding_guard"] or effective_mode == "evaluation")):
             grounding_result = _grounding.check_reply(
                 final_text,
                 customer_message=customer_message,
@@ -1160,7 +1178,7 @@ class BotResponseEngine:
         # Slot grounding guard (Bookings Phase 4a). Only for a tenant with bookings enabled, in live and in
         # evaluation alike (an evaluation does not need ``quality.grounding_guard`` for it). Any date, time
         # or team member's name in the reply must come from this turn's booking tool results.
-        if bookings_on and not output_blocked:
+        if bookings_on and not output_blocked and not catalogue_ask:
             slot_result = _grounding.check_booking_slots(
                 final_text,
                 tool_results=turn_results,
@@ -1200,6 +1218,7 @@ class BotResponseEngine:
             grounding=grounding_result.as_dict() if grounding_result is not None else None,
             tool_results=tuple(turn_results),
             staff_offer=staff_offer,
+            catalogue_ask=catalogue_ask,
         )
         response_processing_ms = (time.perf_counter() - response_started) * 1_000
         logger.info(
