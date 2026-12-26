@@ -372,7 +372,7 @@ class MenuYearNarrowingTests(unittest.TestCase):
 
 # --------------------------------------------------------------------------- database
 
-SECRET = "app-secret"
+SECRET = "dummy-app-secret"
 PHONE_NUMBER_ID = "dev-phone-id-cindy-001"
 MARK = "T1093"
 
@@ -449,7 +449,7 @@ class ToolGateTests(unittest.TestCase):
 
 # --------------------------------------------------------------------------- database
 
-SECRET = "app-secret"
+SECRET = "dummy-app-secret"
 PHONE_NUMBER_ID = "dev-phone-id-cindy-001"
 MARK = "T1093"
 
