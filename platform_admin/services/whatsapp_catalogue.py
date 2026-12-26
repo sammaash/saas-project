@@ -626,7 +626,7 @@ def sync_catalogue(settings: Settings, tenant_id: str, channel: Mapping[str, Any
     with ``force`` (T1088, counted as ``skipped``): a sync never adds products customers cannot buy.
     T1090: an option of a product the owner switched off for WhatsApp follows the same rules, but is
     counted as ``excluded`` instead of ``skipped`` (also while it sits unchanged as out of stock in Meta);
-    one already live is sent as out of stock once.
+    one already live is sent as out of stock once and is counted as both ``pushed`` and ``excluded``.
     """
     channel_id = str(channel["id"])
     link = get_link(settings, tenant_id, channel_id)
@@ -690,6 +690,9 @@ def sync_catalogue(settings: Settings, tenant_id: str, channel: Mapping[str, Any
                 digest, set(previous[1] if previous else ()) | {str(catalog_id)}))
             if not item["available"]:
                 summary["unavailable"] += 1
+            if item["excluded"]:
+                # Sent as out of stock because it was live: it still counts as switched off for the owner.
+                summary["excluded"] += 1
         for vid in gone:
             head, live_in, status_known = known[vid]
             # A tombstone is an upsert of a bare {id, availability}. Push one only when this item

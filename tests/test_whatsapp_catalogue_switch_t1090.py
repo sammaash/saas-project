@@ -488,7 +488,9 @@ class SyncTests(_Fixture):
         self.fake.batches.clear()
         self.switch(False)
         summary = self.sync()
-        self.assertEqual((summary["pushed"], summary["unavailable"], summary["excluded"], summary["skipped"]), (2, 2, 0, 0))
+        self.assertEqual((summary["pushed"], summary["unavailable"], summary["excluded"], summary["skipped"]), (2, 2, 2, 0))
+        self.assertEqual(wc.sync_message(summary),
+                         "Sync finished. 2 items were sent. 2 are switched off for WhatsApp.")
         self.assertEqual([d["availability"] for d in self.sent(self.v1)], ["out of stock"])
         self.assertEqual([d["availability"] for d in self.sent(self.v2)], ["out of stock"])
         self.assertFalse(self.synced(self.v1) or self.synced(self.v2))  # no longer cards, whatever the row says
@@ -535,7 +537,8 @@ class SyncTests(_Fixture):
         self.switch(False)
         self.sync()
         self.fake.batches.clear()
-        self.sync(force=True)
+        forced = self.sync(force=True)
+        self.assertEqual((forced["pushed"], forced["excluded"]), (2, 2))
         self.assertEqual({d["availability"] for v in (self.v1, self.v2) for d in self.sent(v)}, {"out of stock"})
 
     def test_a_catalogue_that_never_held_it_gets_nothing_even_if_another_one_did(self):
@@ -579,7 +582,8 @@ class SyncTests(_Fixture):
                          "Sync finished. 2 items were sent. 1 hidden or out-of-stock item was not sent.")
         self.switch(False)
         self.assertEqual(wc.sync_message(self.sync()),
-                         "Sync finished. 2 items were sent. 1 hidden or out-of-stock item was not sent.")
+                         "Sync finished. 2 items were sent. 2 are switched off for WhatsApp. "
+                         "1 hidden or out-of-stock item was not sent.")
         self.assertEqual(wc.sync_message(self.sync()),
                          "Sync finished. Nothing new to send. 2 are switched off for WhatsApp. "
                          "1 hidden or out-of-stock item was not sent.")
