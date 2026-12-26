@@ -76,15 +76,15 @@ def _open_items(ctx: "menu.MenuContext") -> tuple[list[dict[str, Any]], str | No
 
 
 def _save(ctx: "menu.MenuContext", items: list[dict[str, Any]], name: str | None,
-          *, status: str = "collecting") -> None:
+          *, status: str = "collecting", notes_override: str | None = None) -> None:
     try:
         missing = list(saas_quotations.evaluate_brief(
             ctx.settings, ctx.tenant_id, {"items": items}).get("missing") or [])
     except saas_quotations.QuotationError:
         missing = ["quantity"]
     # T1095: a note given in a Flow stays on the request while its list is changed.
-    notes = ((saas_quotations.active_brief(ctx.settings, ctx.tenant_id, _conversation_id(ctx))
-              or {}).get("brief") or {}).get("notes")
+    notes = notes_override or ((saas_quotations.active_brief(
+        ctx.settings, ctx.tenant_id, _conversation_id(ctx)) or {}).get("brief") or {}).get("notes")
     saas_quotations.save_brief(
         ctx.settings, ctx.tenant_id, _conversation_id(ctx), ctx.wa_id,
         {"items": items, **({"customer_name": name} if name else {}),
@@ -408,8 +408,15 @@ def add_another_reply(ctx: "menu.MenuContext", *, now: float | None = None) -> "
     recent = next((i for i in items if i.get("recent")), items[-1] if items else None)
     token = _category_token(ctx, recent)
     if token is None:
-        return menu._browse(ctx, now=now)  # noqa: SLF001
-    return menu._category(ctx, token, now=now, back=True)  # noqa: SLF001
+        plain = menu._browse(ctx, now=now)  # noqa: SLF001
+    else:
+        plain = menu._category(ctx, token, now=now, back=True)  # noqa: SLF001
+    # T1097: with a quotation Flow screen, "Add another item" opens the Flow (the reopened
+    # category is sent if the Flow message cannot be).
+    config = menu.quote_flow_config(ctx)
+    if config is not None and can_quote(ctx):
+        return menu._flow_reply(config, config.quote_screen, plain)  # noqa: SLF001
+    return plain
 
 
 def _full_reply(ctx: "menu.MenuContext", *, now: float | None = None) -> "menu.MenuReply":
@@ -564,3 +571,111 @@ def _qrm(ctx: "menu.MenuContext", arg: str | None, *, now: float | None) -> "men
         return _browse_reply(ctx, f"Removed {label}. Your list is empty, so pick a category "
                                   "to start again.", now=now)
     return summary_reply(ctx, now=now, note=f"Removed {label}.")
+
+
+# ---------------------------------------------------------------------------
+# T1097: several parts from one Flow form
+# ---------------------------------------------------------------------------
+
+def _flow_note(problems: list[str]) -> str:
+    """One short note naming the lines that could not be used (within the body limit)."""
+    note = "I couldn't add: " + "; ".join(problems) + "."
+    return note if len(note) <= 300 else note[:297] + "..."
+
+
+def flow_list(ctx: "menu.MenuContext", response: "menu.FlowResponse", *,
+              now: float | None = None) -> "menu.MenuReply":
+    """A ``quote_list`` Flow completion: every usable, in-stock part goes on the open request in
+    ONE save, then the list with its three buttons is shown. Nothing is issued here.
+
+    The form is untrusted: a code is matched exactly (case-insensitive) to one active option
+    of THIS tenant's live catalogue, and the name, price and stock come from that catalogue only.
+    A part with a missing or invalid quantity stays on the list and is asked for with the usual
+    quantity list.
+    """
+    if not can_quote(ctx):
+        return menu._request_quote(ctx)  # noqa: SLF001 - says why quotations are unavailable
+    dead_end = [
+        {"id": menu.make_action("browse", now=now), "title": "Browse products"},
+        {"id": menu.make_action("staff", now=now), "title": "Talk to staff"},
+        {"id": menu.make_action("main", now=now), "title": "Main menu"},
+    ]
+    if not response.parts:
+        return menu._buttons(  # noqa: SLF001
+            "I couldn't read any parts from your form, so I haven't changed your list. You can "
+            "browse our products or talk to our team.", dead_end, header="Your quotation")
+    try:
+        products = menu._catalogue(ctx)  # noqa: SLF001 - tenant-scoped live catalogue
+        if products is None:
+            raise RuntimeError("catalogue unreadable")
+        by_code: dict[str, list[tuple[Mapping[str, Any], Mapping[str, Any]]]] = {}
+        for product in menu._active_products(products):  # noqa: SLF001
+            for variant in menu._active_variants(product):  # noqa: SLF001
+                for key in {str(variant.get(k) or "").strip().casefold() for k in ("code", "sku")}:
+                    if key:
+                        by_code.setdefault(key, []).append((product, variant))
+        usable: list[tuple[Mapping[str, Any], Mapping[str, Any], int | None]] = []
+        problems: list[str] = []
+        for code, raw_quantity in response.parts:
+            found = {str(v.get("id")): (p, v) for p, v in by_code.get(code.casefold(), [])}
+            if len(found) != 1:
+                problems.append(f"{code[:30]} (no longer listed)")
+                continue
+            product, variant = next(iter(found.values()))
+            label = f"{product.get('name')} – {variant.get('name')}"
+            quantity = menu._flow_quantity(raw_quantity)  # noqa: SLF001
+            problem = menu._flow_stock_problem(dict(variant), quantity, label)  # noqa: SLF001
+            if problem:
+                problems.append(f"{label} ({'out of stock' if 'out of stock' in problem else 'more than the stock'})")
+                continue
+            usable.append((product, variant, quantity))
+        if not usable:
+            return menu._buttons(  # noqa: SLF001
+                f"{_flow_note(problems)} None of the parts on your form could be added, so I "
+                "haven't changed your list.", dead_end, header="Your quotation")
+        saas_quotations.start_brief(ctx.settings, ctx.tenant_id, _conversation_id(ctx), ctx.wa_id)
+        items, name = _open_items(ctx)
+        asked: dict[str, Any] | None = None
+        for product, variant, quantity in usable:
+            variant_id = str(variant.get("id"))
+            product_name = str(product.get("name") or "Product")[:200]
+            option_name = str(variant.get("name") or "Option")[:100]
+            index = _find(items, variant_id, product_name, option_name)
+            if index is None:
+                if len(items) >= MAX_ITEMS:
+                    problems.append(f"{product_name} – {option_name} (the list is full)")
+                    continue
+                items.append({"product_name": product_name, "variant": option_name,
+                              "weight_kg": None, "quantity": None})
+                index = len(items) - 1
+            items[index].update({"menu": True, "variant_id": variant_id})
+            if quantity is not None:
+                items[index]["quantity"] = quantity
+            if not items[index].get("quantity") and asked is None:
+                asked = items[index]
+        for item in items:
+            item.pop("asked", None)
+            item.pop("recent", None)
+        if asked is not None:
+            asked["asked"] = True
+        else:
+            for item in reversed(items):
+                if item.get("variant_id") in {str(v.get("id")) for _p, v, _q in usable}:
+                    item["recent"] = True
+                    break
+        details = response.fields.get("details")
+        _save(ctx, items, name, notes_override=details[:1000] if details else None)
+        note = _flow_note(problems) if problems else None
+        if asked is not None:
+            reply = ask_quantity_reply(ctx, asked, now=now)
+            if reply is not None:
+                return _with_line(reply, note)
+        return summary_reply(ctx, now=now, note=note)
+    except Exception:  # noqa: BLE001 - a storage failure must not look like success
+        logger.exception("Flow quotation list failed tenant=%s", ctx.tenant_id)
+        return menu._buttons(  # noqa: SLF001
+            "I couldn't update your list just now. Please try again, or tap Talk to staff.",
+            [{"id": menu.make_action("staff", now=now), "title": "Talk to staff"},
+             {"id": menu.make_action("main", now=now), "title": "Main menu"}],
+            header="Your quotation",
+        )
