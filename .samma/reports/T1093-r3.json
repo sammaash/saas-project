@@ -1,0 +1,70 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1093",
+ "revision": 3,
+ "status": "completed",
+ "summary": "Fixed the review finding. A typed follow-up to our catalogue question is now decided before the model runs. When a catalogue question is open and the customer's next text continues that request but still does not settle it (for example 'not sure', 'any', or a detail that still leaves several options), the webhook sends the single deterministic handover with everything known. This no longer depends on the model calling the handover tool a second time, so the customer cannot be asked twice.\n\nA year that no option covers gets the plain 'ranges that exist, team offered' reply. A follow-up that settles the request, a new unrelated request, a person/complaint/order/booking message, or a message with no open question all pass to the AI untouched, and the existing gate still handles first-time requests. Implementation: catalogue_ask.plan() gained followup_only (reads the open question first and passes if none or if the text is not a continuation); the webhook's _catalogue_ask_turn now calls it for typed text as well as for number replies.",
+ "changes": [
+  "platform_admin/services/catalogue_ask.py",
+  "platform_admin/routes/__init__.py",
+  "tests/test_catalogue_ask_t1093.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m unittest discover -s tests -p test_catalogue_ask_t1093.py",
+   "passed": true,
+   "summary": "59 tests OK (incl. the new pre-model follow-up webhook test, run against a local disposable PostgreSQL 16)",
+   "output_tail": "Ran 59 tests\nOK"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p test_whatsapp_menu.py",
+   "passed": true,
+   "summary": "79 tests OK",
+   "output_tail": "Ran 79 tests\nOK"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p test_first_contact_menu_t1052.py",
+   "passed": true,
+   "summary": "85 tests OK",
+   "output_tail": "Ran 85 tests\nOK"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p test_handover_flow.py",
+   "passed": true,
+   "summary": "36 tests OK",
+   "output_tail": "Ran 36 tests\nOK"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p test_whatsapp_quotations.py",
+   "passed": true,
+   "summary": "33 tests OK",
+   "output_tail": "Ran 33 tests\nOK"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p test_stage3_quotations.py",
+   "passed": true,
+   "summary": "45 tests OK",
+   "output_tail": "Ran 45 tests\nOK"
+  },
+  {
+   "command": "python -m unittest discover -s tests",
+   "passed": false,
+   "summary": "5769 tests, 21 errors, 51 skipped. All 21 errors are in test_migration_00NN_path (Migration00xxPathPg16Tests, 17) and test_saas_migration_runner (4): they provision their own PostgreSQL clusters/ledgers and cannot run in this sandbox's single local server. None touch this change; every other test passes.",
+   "output_tail": "Ran 5769 tests in 615.124s\nFAILED (errors=21, skipped=51)"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Second unclear text follow-up is only handled if the AI calls handover again",
+   "action": "fixed",
+   "reason": "Pre-model follow-up planning for typed text when a catalogue question is open; handover is deterministic. Added plan-level tests and a webhook test where the scripted model never calls the handover tool: asserts the model is not called, one handover with both messages, and no second list."
+  },
+  {
+   "title": "Independent review did not pass",
+   "action": "fixed",
+   "reason": "Caused by the major finding above; addressed."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "No migration, env var or dependency added. The DB-backed tests ran this time against a throwaway local PostgreSQL 16 (migrations applied to that local database only). The full suite has 21 errors, all in migration-path and migration-runner tests that need their own PostgreSQL setup; they are unrelated to this change and should be confirmed in CI. T1091/T1092 files untouched; the short Swahili part-word handling is as in earlier revisions of this branch (join with T1091 on merge). Merge only on the owner's explicit yes, after T1091 and T1092, with CI green."
+}
