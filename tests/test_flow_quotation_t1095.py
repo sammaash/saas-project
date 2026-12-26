@@ -273,7 +273,24 @@ class StockTests(FlowQuotationTestCase):
         self.assertEqual(self._quotations(), [])
         self.assertEqual(docs, [])
         self.assertIn(f"- {AXIO_RIGHT}", reply.text)
-        self.assertIsNone(self._brief())
+        # What is valid is kept (product, quantity), but the sole option is not chosen for them.
+        item = self._brief()["brief"]["items"][0]
+        self.assertEqual((item["product_name"], item["quantity"]), (AXIO, 1))
+        self.assertFalse(item.get("variant"))
+
+    def test_the_option_given_next_completes_the_kept_request(self):
+        self._execute("update public.product_variants set is_active = false "
+                      "where tenant_id = %s and name = %s", (TENANT_ONE_ID, AXIO_LEFT))
+        self._complete(_flow_json(item=AXIO, size=AXIO_LEFT, quantity="2"))
+        self.assertEqual(self._quotations(), [])
+        # The customer picks the listed option: only the option is supplied, nothing retyped.
+        _, sent, docs = self._complete(
+            _flow_json(item=AXIO, size=AXIO_RIGHT, quantity="2"), message_id="wamid.flow-2")
+        quotations = self._quotations()
+        self.assertEqual(len(quotations), 1)
+        self.assertEqual(len(docs), 1)
+        lines = self._lines(quotations[0][0])
+        self.assertEqual([int(l[1]) for l in lines], [2])
 
 
 class OpenRequestTests(FlowQuotationTestCase):

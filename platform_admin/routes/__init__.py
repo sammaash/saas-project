@@ -3448,7 +3448,8 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
                     channel_id=channel_id, phone_number_id=event["phone_number_id"],
                     conversation=conversation, customer=customer,
                     customer_key=event["customer_key"], message_id=event["message_id"],
-                    document=document)
+                    document=document,
+                    profile_name=event.get("profile_name"))
         else:
             reply = menu_service.handle_action(ctx, action_id)
         if reply is None:

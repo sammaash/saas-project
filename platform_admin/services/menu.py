@@ -2618,19 +2618,20 @@ def _flow_quote(ctx: MenuContext, details: dict[str, str]) -> MenuReply:
     if details.get("name"):
         patch["customer_name"] = details["name"]
     conversation_id = str(ctx.conversation["id"])
-    # A product with a single option would otherwise complete itself with that option.
-    if not (problem and len(variants) == 1):
-        try:
-            quotation_service.start_brief(
-                ctx.settings, ctx.tenant_id, conversation_id, ctx.wa_id)
-            quotation_service.update_brief(
-                ctx.settings, ctx.tenant_id, conversation_id, ctx.wa_id, patch)
-        except Exception:  # noqa: BLE001 - a storage failure must not look like success
-            logger.exception("Flow quotation request failed for tenant %s", ctx.tenant_id)
-            return _text(
-                "I couldn't start a quotation just now. Please reply STAFF and our team "
-                "will help."
-            )
+    # What is valid (product, quantity, note) is always kept, so the customer's reply with the
+    # missing option completes the same request. The option itself is never filled in here
+    # (``entry`` has no variant when there is a problem), and this reply issues nothing.
+    try:
+        quotation_service.start_brief(
+            ctx.settings, ctx.tenant_id, conversation_id, ctx.wa_id)
+        quotation_service.update_brief(
+            ctx.settings, ctx.tenant_id, conversation_id, ctx.wa_id, patch)
+    except Exception:  # noqa: BLE001 - a storage failure must not look like success
+        logger.exception("Flow quotation request failed for tenant %s", ctx.tenant_id)
+        return _text(
+            "I couldn't start a quotation just now. Please reply STAFF and our team "
+            "will help."
+        )
     if problem:
         others = [str(v.get("name")) for v in variants
                   if v is not chosen and v.get("availability") != "OUT_OF_STOCK"]
