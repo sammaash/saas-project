@@ -1,0 +1,43 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1097",
+ "revision": 0,
+ "status": "completed",
+ "summary": "New Flow choice quote_list: the form's ticked option codes (parts, 1-20, or one string) with their sN/qN quantities are matched exactly (case-insensitive, code or SKU) to ONE active option of this tenant's live catalogue. Every valid in-stock line is merged into the open request as a tapped item (menu + variant_id) in a single save; a code already on the list gets the new quantity, other items stay, left/right stay separate lines. The reply is menu_quote.summary_reply (list, line totals, total, three buttons); nothing is issued until Get quotation, which uses the existing path (one PDF). Unusable lines (out of stock, more than stock, no longer listed/ambiguous, list full) are named in one short note above the list; a valid part with a missing/invalid quantity stays and is asked for with the existing quantity list; if nothing is usable the customer gets Browse products / Talk to staff / Main menu. Name, price and other fields are dropped; only details is kept as the note. Quotations off goes to staff handover; sending off gives today's explanation.\n\nNew Flow choice part_request sends item and details to the staff handover labelled 'Part not in the list (from the Flow)'.\n\nOptional configuration.menu.flow.quote_screen (same validation as faq_screen; editable in Bot Studio next to the FAQ screen). When set with Flow and quotations on, the 'Request a Quotation' row (placed directly before the first handover option) and 'Add another item' open the Flow at that screen, falling back to today's reply. Unset: unchanged. No migration, env var or dependency.",
+ "changes": [
+  "platform_admin/services/menu.py",
+  "platform_admin/services/menu_quote.py",
+  "platform_admin/services/bot_config.py",
+  "platform_admin/templates/tenant_studio.html",
+  "tests/test_flow_quote_list_t1097.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m unittest discover -s tests -p test_flow_quote_list_t1097.py",
+   "passed": true,
+   "summary": "40 passed (new)",
+   "output_tail": "Ran 40 tests in 0.025s\nOK"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p test_menu_quote_t1094.py / test_whatsapp_flow_t1063.py / test_whatsapp_menu.py / test_menu_simulator.py",
+   "passed": true,
+   "summary": "77 + 95 + 79 + 18 passed (1 skipped)",
+   "output_tail": "all OK"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p test_flow_quotation_t1095.py",
+   "passed": true,
+   "summary": "0 run, 5 skipped: needs PostgreSQL (SAAS_TEST_DATABASE_URL), not available in the sandbox",
+   "output_tail": "Ran 0 tests\nOK (skipped=5)"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p \"test_*.py\"",
+   "passed": false,
+   "summary": "Ran 3383, 3 failures, 88 errors, 599 skipped. All failures/errors are environmental: missing PostgreSQL (SAAS_TEST_DATABASE_URL / SAAS_DATABASE_URL not set, initdb refuses to run as root in the migration path tests, 3 database-name tests). None involve the changed code.",
+   "output_tail": "Ran 3383 tests in 108.700s\nFAILED (failures=3, errors=88, skipped=599)"
+  }
+ ],
+ "findings_addressed": [],
+ "blocked_reason": "",
+ "notes": "The full suite is not green here only because the sandbox has no PostgreSQL; the database-backed T1095 and webhook tests (including a duplicate-webhook and paused-chat run through the real webhook) were skipped, so they should be confirmed in CI. Duplicate webhook and paused chat are handled upstream of handle_flow_reply (claim_event, mode check); flow_list itself is idempotent for a repeated form. The Flow JSON itself (screens sending parts/sN/qN and choice quote_list/part_request) must be built and published in Meta separately. Not merged; awaiting the owner's explicit yes."
+}
