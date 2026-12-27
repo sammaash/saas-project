@@ -1,0 +1,34 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1103",
+  "revision": 4,
+  "status": "completed",
+  "summary": "Revision 4 fixes the one major review finding and three related gaps found while re-reading the module.\n\n1) Order reply: the finished message is no longer cut at 1024 characters. single_order._compose() fits it to WhatsApp's limit by shortening only part names (evenly, in the middle, so the part and left/right/years stay readable), then by using a shorter opening. Every line total, the total and the closing sentence are always kept. The plain-text copy keeps fuller names (up to 4000 characters).\n\n2) The old-list question and the 'something changed' notice had the same weakness with long names. Names are now bounded, so the question and 'I haven't placed an order' are never cut or rejected; more than five changes are counted.\n\n3) If more than three parts on the list cannot be ordered, the rest are now counted in the message instead of being left out silently.\n\n4) The order total now includes the business's configured tax_rate, worked out with the same functions as its quotations, shown on its own line and stored on the order through the existing tax line of quote_order._create_order. Before, tax was fixed at 0, so such a business would have shown and stored a lower total than its quotation for the same parts. No change for a business without a tax rate.",
+  "changes": [
+    "platform_admin/services/single_order.py",
+    "tests/test_find_my_part_order_t1103.py"
+  ],
+  "tests": [
+    {
+      "command": "python -m pytest -q -p no:cacheprovider tests/test_find_my_part_order_t1103.py",
+      "passed": true,
+      "summary": "46 passed, 17 subtests passed",
+      "output_tail": "46 passed, 17 subtests passed in 1.09s"
+    },
+    {
+      "command": "python -m pytest -q -p no:cacheprovider tests",
+      "passed": false,
+      "summary": "3390 passed, 3132 skipped, 39 failed, 125 errors. The failing set is identical to revision 3 without this change (39 failed, 3386 passed, 125 errors): test_migration_00NN_path.py, test_plan_followups_t1049.py and test_plan_limit_pause_t1048.py, which need a PostgreSQL this sandbox cannot run. CI is the evidence for those.",
+      "output_tail": "ERROR tests/test_plan_followups_t1049.py::NumberLimitTests::test_unreadable_plan_or_channels_fail_open_with_one_warning\nERROR tests/test_plan_followups_t1049.py::NumberLimitTests::test_usage_summary_lists_used_and_limit\n39 failed, 3390 passed, 3132 skipped, 125 errors, 1227 subtests passed in 114.96s (0:01:54)"
+    }
+  ],
+  "findings_addressed": [
+    {
+      "title": "Direct order reply can silently drop required totals before showing Place order",
+      "action": "fixed",
+      "reason": "_compose() never slices the finished message; it shortens part names and keeps all amounts, the total and the closing sentence. Tests: a 20-item list with ~150-character names shows all 20 line totals, the total and the confirmation sentence in both the button body (<= 1024) and the text; the same with 5 unusable parts; the question and the change notice with long names."
+    }
+  ],
+  "blocked_reason": "",
+  "notes": "No migration, env var or dependency. The tax line is outside the literal finding but affects the 'right total' requirement; it reuses saas.quotations._tax_configuration and _money. An invalid tax setting makes list_reply return None, so no order button is shown with an unreliable total. Merge only on the owner's explicit yes."
+}
