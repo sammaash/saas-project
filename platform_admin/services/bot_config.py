@@ -410,6 +410,12 @@ def _flow_patch(form: SubmittedForm) -> dict[str, Any]:
     if form.submitted("menu_flow_quote_screen"):
         flow["quote_screen"] = _flow_screen(
             form.value("menu_flow_quote_screen"), "Quotation screen", allow_none=True)
+    if form.submitted("menu_flow_single_part_ends_in"):
+        # T1103: only the two known values can be saved.
+        choice = str(form.value("menu_flow_single_part_ends_in") or "").strip().lower()
+        if choice not in ("quotation", "order"):
+            raise v.ServiceError("Find my part ends in must be Quotation or Place order.")
+        flow["single_part_ends_in"] = choice
     return flow
 
 
@@ -832,6 +838,8 @@ def _flow_field_values(configuration: Mapping[str, Any]) -> dict[str, Any]:
             "none" if raw.get("faq_screen") == "" else (raw.get("faq_screen") or "")
         ),
         "menu_flow_quote_screen": raw.get("quote_screen") or "",
+        "menu_flow_single_part_ends_in": (
+            "order" if raw.get("single_part_ends_in") == "order" else "quotation"),
     }
 
 

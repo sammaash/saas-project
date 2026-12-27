@@ -676,6 +676,12 @@ def _unlisted_reply(unlisted: Sequence[str]) -> str:
             "passed your request to our team. They will confirm the price with you here.")
 
 
+def _find_part_live(stored: Mapping[str, Any]) -> bool:
+    from . import single_order  # noqa: PLC0415
+
+    return single_order.find_part_live(stored)
+
+
 def applies(text: str, brief: Mapping[str, Any] | None) -> bool:
     """Should this message enter the quotation flow at all?"""
     return intent.is_quote_request(text) or brief is not None
@@ -693,6 +699,7 @@ def run(
     provider: Any = None,
     brief: Mapping[str, Any] | None = None,
     flow_request: bool = False,
+    find_part_ok: bool = True,
 ) -> FlowStep | None:
     """Advance the conversation's quotation request by one customer message.
 
@@ -992,9 +999,18 @@ def run(
         return FlowStep("unavailable", UNAVAILABLE_TEXT)
 
     name = typed_name or customer_name
+    # T1103: a Find my part request (only set when the business uses "ends in Place order")
+    # stays one until its reply is sent; only the customer asking for a quotation in words
+    # takes it to the quotation path.
+    # ``find_part_ok`` is False when the business no longer ends Find my part in an order (the
+    # switch, place_order or sending was turned off meanwhile): the marker is then ignored and
+    # dropped, and the request finishes on the quotation path exactly as before T1103.
+    find_part = (find_part_ok and _find_part_live(stored)
+                 and not intent.is_quote_request(text))
     document = {"items": items, **({"customer_name": typed_name} if typed_name else {}),
                 # T1095: the Flow's "details" note stays on the request for the team.
                 **({"notes": stored["notes"]} if stored.get("notes") else {}),
+                **({"find_part": stored["find_part"]} if find_part else {}),
                 **extra}
     if evaluation["needs_staff"]:
         request = ", ".join(str(i.get("product_name")) for i in items if i.get("product_name"))
@@ -1077,6 +1093,17 @@ def run(
         return FlowStep("ask", _check_question(evaluation, currency))
     # Confirmed (or never a guess): the waiting state ends here.
     document.pop("pending_confirm", None)
+
+    if find_part:
+        # T1103: no name question, no quotation, no PDF: the webhook sends the order reply.
+        try:
+            saas_quotations.save_brief(settings, tenant_id, conversation_id, customer_key,
+                                       document, status="ready", missing=[])
+        except Exception as error:  # noqa: BLE001
+            logger.error("Quotation request save failed tenant=%s error=%s",
+                         tenant_id, type(error).__name__)
+            return FlowStep("unavailable", UNAVAILABLE_TEXT)
+        return FlowStep("single_order", "Thanks, I've noted your part.")
 
     # T1094: on the menu path nothing is quoted until the customer taps "Get quotation" or asks
     # for it in words; a typed number only completes the list, which is then shown.

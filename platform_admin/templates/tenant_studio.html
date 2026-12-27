@@ -513,6 +513,12 @@
             <span class="hint">Type none if the Flow has no FAQ screen; the FAQs row then sends the text FAQs.</span></label>
           <label>Quotation screen <input name="menu_flow_quote_screen" maxlength="40" value="{{ fields.menu_flow_quote_screen or '' }}" placeholder="(not set)">
             <span class="hint">Optional. When set, &ldquo;Request a Quotation&rdquo; and &ldquo;Add another item&rdquo; open the Flow at this screen. Leave blank to keep the text replies.</span></label>
+          <label>Find my part ends in
+            <select name="menu_flow_single_part_ends_in">
+              <option value="quotation" {{ 'selected' if fields.menu_flow_single_part_ends_in != 'order' else '' }}>Quotation (PDF)</option>
+              <option value="order" {{ 'selected' if fields.menu_flow_single_part_ends_in == 'order' else '' }}>Place order (no PDF)</option>
+            </select>
+            <span class="hint">&ldquo;Place order&rdquo; only works when the Flow, quotations, &ldquo;Place order after a quotation&rdquo; and WhatsApp sending are all on; otherwise Find my part ends in a quotation as before. &ldquo;Request a Quotation&rdquo; always gives the PDF.</span></label>
           </div>
           <label>Message text <textarea name="menu_flow_body" rows="2" maxlength="1024" placeholder="Explore everything in one place. Tap the button below.">{{ fields.menu_flow_body or '' }}</textarea></label>
         </fieldset>
