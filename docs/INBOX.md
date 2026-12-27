@@ -194,7 +194,8 @@ marks everything already open as seen, so there is no flood of old items.
 created, last success, failure count, disabled; endpoint unique per tenant and user; at most **10 devices per
 member**, the oldest is replaced) and `push_deliveries` (primary key tenant + device + event key: one notice
 goes to one device at most once; rows older than two days are removed by a bounded clean-up). Both have forced
-tenant row level security. `app.push_active_tenants()` returns tenant ids only. The tables are NOT in the
+tenant row level security. `app.push_active_tenants()` returns tenant ids only; `app.push_release_endpoint()`
+is the one narrow cross-business write (see Access). The tables are NOT in the
 required start-up schema check. **With the migration absent, every page, the reply path and every pump work as
 before and the card says it is not set up yet.** Rollback is in the migration header.
 
@@ -208,7 +209,8 @@ the member still active; (C) with NO transaction open it sends, with a 5 s timeo
 (except the test button). Rules: an item resolved before sending is not sent; items older than **30 minutes**
 are recorded, not sent (a restart causes no late notices); **404/410** disables the device; temporary errors
 (timeouts, 429, 5xx) retry at most **3 times** (30 s, 2 min, 8 min); at most **3 separate notices per device per
-run**, then one "N chats need attention"; 10 failures in a row disable a device. A claim nobody finished is never
+run**, then one "N chats need attention". Every item in that summary is claimed, re-checked just before sending
+(resolved ones are dropped; one left is sent as an ordinary notice) and retried like any other item; 10 failures in a row disable a device. A claim nobody finished is never
 re-sent (at most once).
 
 **Endpoint safety.** The endpoint comes from the browser, so it is untrusted: https only, default port, no
@@ -219,8 +221,9 @@ keys are never logged, audited, put in an error message or rendered; they are re
 
 **Access.** Before every send the member must be active in that tenant and the business active. Signing out on a
 device removes that member's subscription there (`push.js` calls `/t/push/forget` first). If another member signs
-in on the same browser and turns notifications on, the earlier member's row for that browser in that business is
-disabled; and because the service worker asks `GET /t/<tenant>/push/check?d=<device>` (with the session cookie)
+in on the same browser and turns notifications on, the earlier member's rows for that browser, **in every business**, are
+disabled at once by `app.push_release_endpoint()` (it acts only when the caller really holds that endpoint, and only
+sets `disabled`), so the push service is sent nothing more for the earlier member; and because the service worker asks `GET /t/<tenant>/push/check?d=<device>` (with the session cookie)
 before showing any content, a browser that is signed out, signed in as someone else, or whose device was
 removed shows no content at all.
 

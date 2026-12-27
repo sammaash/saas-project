@@ -158,9 +158,10 @@ def _set_status(cursor: Any, device_id: str, key: str, status: str, *, wait: int
 
 def _plan(settings: Settings, tenant_id: str, now: datetime) -> dict[str, Any]:
     """Transaction A. Returns the work: ``jobs`` = [(device, entry, attempts)] to send separately and
-    ``summaries`` = [(device, count)]."""
+    ``summaries`` = [(device, [(entry, attempts), ...])]: the items beyond the third of a device are
+    CLAIMED like any other (so they can be revalidated and retried) and sent as one summary."""
     jobs: list[tuple[dict[str, Any], dict[str, Any], int]] = []
-    summaries: list[tuple[dict[str, Any], int]] = []
+    summaries: list[tuple[dict[str, Any], list[tuple[dict[str, Any], int]]]] = []
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
         devices = _read_devices(cursor)
         if not devices:
@@ -168,77 +169,95 @@ def _plan(settings: Settings, tenant_id: str, now: datetime) -> dict[str, Any]:
         lead_on = web_push._lead_on(settings, tenant_id, cursor)  # noqa: SLF001
         entries = attention.push_candidates(cursor, lead_on=lead_on) + web_push.recent_takeovers(cursor)
         by_key = {e["key"]: e for e in entries}
+        per_device: dict[str, list[tuple[dict[str, Any], int]]] = {d: [] for d in devices}
         for device in devices.values():
             wanted = [e for e in entries if _wants(device, e)]
-            wanted.sort(key=lambda e: _aware(e.get("at")) or datetime.min.replace(tzinfo=timezone.utc),
-                        reverse=True)
             old = [e["key"] for e in wanted if _is_old(e, now)]
             fresh = [e for e in wanted if not _is_old(e, now)]
             _claim(cursor, device["id"], old, "old")                       # recorded, not sent
-            separate, overflow = fresh[:MAX_SEPARATE], fresh[MAX_SEPARATE:]
-            # Claim all fresh keys in one statement per kind of outcome; only what this loop inserted.
-            claimed_overflow = _claim(cursor, device["id"], [e["key"] for e in overflow], "skipped")
-            won = set(_claim(cursor, device["id"], [e["key"] for e in separate], "claimed"))
-            jobs += [(device, e, 1) for e in separate if e["key"] in won]
-            if claimed_overflow:
-                summaries.append((device, len(claimed_overflow)))
+            won = set(_claim(cursor, device["id"], [e["key"] for e in fresh], "claimed"))
+            per_device[device["id"]] += [(e, 1) for e in fresh if e["key"] in won]
         for device_id, key, attempts in _claim_retries(cursor):
             device, entry = devices.get(device_id), by_key.get(key)
             if device is None or entry is None or not _wants(device, entry):
                 _set_status(cursor, device_id, key, "resolved")             # gone, off, or no longer open
                 continue
-            jobs.append((device, entry, attempts))
+            per_device[device_id].append((entry, attempts))
+        floor = datetime.min.replace(tzinfo=timezone.utc)
+        for device_id, items in per_device.items():
+            items.sort(key=lambda it: _aware(it[0].get("at")) or floor, reverse=True)
+            jobs += [(devices[device_id], e, n) for e, n in items[:MAX_SEPARATE]]
+            if items[MAX_SEPARATE:]:
+                summaries.append((devices[device_id], items[MAX_SEPARATE:]))
         return {"jobs": jobs, "summaries": summaries, "devices": len(devices)}
 
 
 def _revalidate(settings: Settings, tenant_id: str, plan: dict[str, Any]) -> dict[str, Any]:
-    """Transaction B: drop what was resolved or what no longer may be sent just before sending."""
+    """Transaction B: drop what was resolved or what no longer may be sent just before sending.
+    A summary keeps only the items that are still open and still wanted; with none left it is dropped,
+    with one left it becomes an ordinary notice."""
     if not plan["jobs"] and not plan["summaries"]:
         return plan
-    ids = list({d["id"] for d, _e, _a in plan["jobs"]} | {d["id"] for d, _n in plan["summaries"]})
+    ids = list({d["id"] for d, _e, _a in plan["jobs"]} | {d["id"] for d, _items in plan["summaries"]})
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
         live = _read_devices(cursor, ids)
         lead_on = web_push._lead_on(settings, tenant_id, cursor)  # noqa: SLF001
         keys = {e["key"] for e in attention.push_candidates(cursor, lead_on=lead_on)}
         keys |= {e["key"] for e in web_push.recent_takeovers(cursor)}
-        jobs = []
-        for device, entry, attempts in plan["jobs"]:
+
+        def still_valid(device: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any] | None:
             current = live.get(device["id"])
             if current is None:
                 _set_status(cursor, device["id"], entry["key"], "skipped")  # member removed / business off
-            elif entry["key"] not in keys or not _wants(current, entry):
+                return None
+            if entry["key"] not in keys or not _wants(current, entry):
                 _set_status(cursor, device["id"], entry["key"], "resolved")  # resolved before sending
-            else:
+                return None
+            return current
+
+        jobs = []
+        for device, entry, attempts in plan["jobs"]:
+            current = still_valid(device, entry)
+            if current is not None:
                 jobs.append((current, entry, attempts))
-        summaries = [(live[d["id"]], n) for d, n in plan["summaries"] if d["id"] in live]
+        summaries = []
+        for device, items in plan["summaries"]:
+            kept = [(e, n) for e, n in items if still_valid(device, e) is not None]
+            current = live.get(device["id"])
+            if len(kept) == 1:
+                jobs.append((current, kept[0][0], kept[0][1]))
+            elif kept:
+                summaries.append((current, kept))
     return {"jobs": jobs, "summaries": summaries, "devices": plan["devices"]}
 
 
-def _record(settings: Settings, tenant_id: str, device: dict[str, Any], key: str | None, outcome: str,
-            attempts: int) -> None:
-    """Transaction C for one send: the delivery row and the device's health."""
+def _record(settings: Settings, tenant_id: str, device: dict[str, Any],
+            items: list[tuple[str, int]], outcome: str) -> None:
+    """Transaction C for one send (one notice, or one summary covering several items): every item's
+    delivery row and the device's health."""
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
         if outcome == OK:
-            if key:
+            for key, _attempts in items:
                 _set_status(cursor, device["id"], key, "sent")
             cursor.execute(
                 "update public.push_devices set last_success_at = now(), failure_count = 0, "
                 "updated_at = now() where tenant_id = app.current_tenant_id() and id = %s", (device["id"],))
             return
         if outcome == GONE:
-            if key:
+            for key, _attempts in items:
                 _set_status(cursor, device["id"], key, "failed")
             cursor.execute(
                 "update public.push_devices set disabled = true, disabled_reason = 'gone', "
                 "updated_at = now() where tenant_id = app.current_tenant_id() and id = %s", (device["id"],))
             return
-        retryable = outcome == TEMPORARY and attempts <= len(web_push.RETRY_WAITS)
-        if key:
-            if retryable:
+        any_retry = False
+        for key, attempts in items:
+            if outcome == TEMPORARY and attempts <= len(web_push.RETRY_WAITS):
+                any_retry = True
                 _set_status(cursor, device["id"], key, "retry", wait=web_push.RETRY_WAITS[attempts - 1])
             else:
                 _set_status(cursor, device["id"], key, "failed")
-        if not retryable:
+        if not any_retry:
             cursor.execute(
                 "update public.push_devices set failure_count = failure_count + 1, "
                 "disabled = (failure_count + 1 >= %s), disabled_reason = case when failure_count + 1 >= %s "
@@ -272,13 +291,13 @@ def process_tenant(settings: Settings, tenant_id: str, *, sender: Sender | None 
             tenant_id=tenant_id, device_id=device["id"], business_name=device["business"],
             kind=entry["kind"], conversation_id=entry["conversation_id"], name=entry["name"]))
         outcome = web_push.send_payload(settings, device, payload, sender)
-        _safe_record(settings, tenant_id, device, entry["key"], outcome, attempts)
+        _safe_record(settings, tenant_id, device, [(entry["key"], attempts)], outcome)
         sent, failed = (sent + 1, failed) if outcome == OK else (sent, failed + 1)
-    for device, count in plan["summaries"]:
+    for device, items in plan["summaries"]:
         payload = web_push.summary_payload(tenant_id=tenant_id, device_id=device["id"],
-                                           business_name=device["business"], count=count)
+                                           business_name=device["business"], count=len(items))
         outcome = web_push.send_payload(settings, device, payload, sender)
-        _safe_record(settings, tenant_id, device, None, outcome, 3)
+        _safe_record(settings, tenant_id, device, [(e["key"], n) for e, n in items], outcome)
         sent, failed = (sent + 1, failed) if outcome == OK else (sent, failed + 1)
     try:
         _cleanup(settings, tenant_id)
@@ -287,10 +306,10 @@ def process_tenant(settings: Settings, tenant_id: str, *, sender: Sender | None 
     return {"sent": sent, "failed": failed, "devices": plan["devices"]}
 
 
-def _safe_record(settings: Settings, tenant_id: str, device: dict[str, Any], key: str | None,
-                 outcome: str, attempts: int) -> None:
+def _safe_record(settings: Settings, tenant_id: str, device: dict[str, Any],
+                 items: list[tuple[str, int]], outcome: str) -> None:
     try:
-        _record(settings, tenant_id, device, key, outcome, attempts)
+        _record(settings, tenant_id, device, items, outcome)
     except Exception as error:  # noqa: BLE001 - the notice was handled; the row stays 'claimed' (never re-sent)
         logger.warning("push: could not record an outcome error=%s", type(error).__name__)
 

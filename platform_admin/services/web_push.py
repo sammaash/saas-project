@@ -445,7 +445,7 @@ def subscribe(settings: Settings, *, tenant_id: str, user_id: str, subscription:
     """Turn notifications on for this member on this device (the browser asked permission first).
 
     Stores the subscription (tenant, user and endpoint are unique), switches off every other member's
-    row for the same browser in this business, keeps at most ``MAX_DEVICES_PER_MEMBER`` (the oldest are
+    row for the same browser (in any business), keeps at most ``MAX_DEVICES_PER_MEMBER`` (the oldest are
     replaced) and marks everything open now as seen. ``replaces`` is the old endpoint when the browser
     renewed its subscription: the row moves, keeping its choices."""
     _need_ready(settings, tenant_id)
@@ -469,11 +469,10 @@ def subscribe(settings: Settings, *, tenant_id: str, user_id: str, subscription:
                 "auth = excluded.auth, disabled = false, disabled_reason = null, failure_count = 0, "
                 "updated_at = now() returning id, choices, disabled", (user_id, endpoint, p256dh, auth))
             device = _device_dict(cursor.fetchone())
-            # Another member signed in on this same browser earlier: their notices stop here.
-            cursor.execute(
-                "update public.push_devices set disabled = true, disabled_reason = 'other_member', "
-                "updated_at = now() where tenant_id = app.current_tenant_id() and endpoint = %s "
-                "and user_id <> %s and not disabled", (endpoint, user_id))
+            # Another member signed in on this same browser earlier (in this or any other business):
+            # their rows for this endpoint are switched off by the narrow definer function, so the push
+            # service is never sent another of their notices for this browser.
+            cursor.execute("select app.push_release_endpoint(%s, %s)", (user_id, endpoint))
             # At most N devices per member: the oldest are replaced.
             cursor.execute(
                 "delete from public.push_devices where tenant_id = app.current_tenant_id() and id in "

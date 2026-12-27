@@ -316,6 +316,76 @@ class DeliveryTests(PushCase):
         self.run_pump()
         self.assertEqual(len(self.sender.to(endpoint)), 4)             # the two are not sent again
 
+    def live_statuses(self, endpoint):
+        return sorted(row[1] for row in self.deliveries(endpoint) if row[1] != "seen")
+
+    def _five_requests(self, endpoint):
+        """Five open 'wants a person' chats, oldest first: the newest three are sent separately and the
+        two oldest fall into the summary."""
+        ids = []
+        for i in range(5):
+            ids.append(self.person(self.chat(name=f"Fictional Many {i}")))
+            time.sleep(0.01)
+        return ids
+
+    def _resolve_after_plan(self, request_ids):
+        real = push_pump._plan
+
+        def plan_then_resolve(*args, **kwargs):
+            plan = real(*args, **kwargs)
+            for request_id in request_ids:
+                self.sql("update public.handover_requests set status = 'resolved' where id = %s", (request_id,))
+            return plan
+
+        return patch.object(push_pump, "_plan", plan_then_resolve)
+
+    def test_a_summary_item_resolved_before_sending_is_not_counted_or_sent(self):
+        endpoint = self.on()
+        ids = self._five_requests(endpoint)
+        with self._resolve_after_plan(ids[:1]):                        # one of the two summary items
+            self.run_pump()
+        bodies = [p["body"] for p in self.sender.to(endpoint)]
+        self.assertEqual(len(bodies), 4)                               # 3 + the one left, as an ordinary notice
+        self.assertFalse(any("need attention" in b or "needs attention" in b for b in bodies), bodies)
+        self.assertIn("resolved", [row[1] for row in self.deliveries(endpoint)])
+
+    def test_a_summary_whose_items_are_all_resolved_before_sending_is_not_sent(self):
+        endpoint = self.on()
+        ids = self._five_requests(endpoint)
+        with self._resolve_after_plan(ids[:2]):
+            self.run_pump()
+        bodies = [p["body"] for p in self.sender.to(endpoint)]
+        self.assertEqual(len(bodies), 3)
+        self.assertFalse(any("attention" in b and b[0].isdigit() for b in bodies), bodies)
+
+    def test_a_summary_that_fails_temporarily_is_retried_and_not_lost(self):
+        endpoint = self.on()
+        self._five_requests(endpoint)
+        self.sender.by_endpoint[endpoint] = 503
+        self.run_pump()
+        self.assertEqual(self.live_statuses(endpoint), ["retry"] * 5)
+        self.sender.by_endpoint.clear()
+        self.sql("update public.push_deliveries set next_attempt_at = now() - interval '1 second' "
+                 "where status = 'retry'")
+        self.run_pump()
+        retried = [p["body"] for p in self.sender.to(endpoint)][4:]
+        self.assertEqual(len(retried), 4)                              # 3 separate + one summary again
+        self.assertEqual(retried[-1], "2 chats need attention")
+        self.assertEqual(self.live_statuses(endpoint), ["sent"] * 5)
+        self.run_pump()
+        self.assertEqual(len(self.sender.to(endpoint)), 8)             # nothing is sent a third time
+
+    def test_a_summary_retries_at_most_three_times(self):
+        endpoint = self.on()
+        self._five_requests(endpoint)
+        self.sender.by_endpoint[endpoint] = 503
+        for _ in range(7):
+            self.run_pump()
+            self.sql("update public.push_deliveries set next_attempt_at = now() - interval '1 second' "
+                     "where status = 'retry'")
+        self.assertEqual(self.live_statuses(endpoint), ["failed"] * 5)
+        self.assertEqual(len(self.sender.to(endpoint)), 4 * 4)         # first send + 3 retries, 4 notices each
+
     def test_handed_over_goes_to_the_others_never_to_the_one_who_did_it(self):
         owner = self.on(tag="ownerdev", choices={"handover": True})
         staff = self.on(user=STAFF, tag="staffdev", choices={"handover": True})
@@ -486,6 +556,40 @@ class SettingsAndRoutesTests(PushCase):
         self.assertEqual(len(recipients), 1)
         # while the earlier member's own session would be told "no" by the worker's check
         self.assertEqual(self.client(OWNER).get(f"/t/{TENANT_ONE_ID}/push/check?d={owner_device}").status_code, 403)
+
+    def test_a_different_member_on_the_same_browser_in_another_business_stops_the_earlier_one(self):
+        shared = fake_subscription()
+        web_push.subscribe(self.settings, tenant_id=TENANT_ONE_ID, user_id=OWNER, subscription=shared)
+        # a member of ANOTHER business signs in on the same browser and turns notifications on
+        web_push.subscribe(self.settings, tenant_id=TENANT_TWO_ID, user_id=OWNER_TWO, subscription=shared)
+        rows = self.sql("select tenant_id::text, user_id::text, disabled, disabled_reason from "
+                        "public.push_devices where endpoint = %s order by tenant_id", (shared["endpoint"],))
+        by_tenant = {r[0]: r for r in rows}
+        self.assertEqual(by_tenant[TENANT_ONE_ID][2:], (True, "other_member"))
+        self.assertFalse(by_tenant[TENANT_TWO_ID][2])
+        # both businesses have something open: the push service is sent NOTHING for the earlier member
+        self.person(self.chat(name="Fictional One"))
+        self.person(self.chat(TENANT_TWO_ID, CHANNEL_TWO, name="Fictional Two"))
+        self.run_pump()
+        sent = self.sender.to(shared["endpoint"])
+        self.assertEqual([p["body"] for p in sent], ["Wants a person - Fictional Two"])
+        self.assertEqual({p["tenant"] for p in sent}, {TENANT_TWO_ID})
+
+    def test_the_release_function_only_acts_for_a_member_who_really_holds_the_endpoint(self):
+        theirs = self.on(OWNER_TWO, TENANT_TWO_ID, tag="victim")
+        # business one tries to release business two's endpoint without holding it: nothing changes
+        with self.psycopg.connect(app_backend_test_url()) as conn:
+            conn.execute("select set_config('app.tenant_id', %s, true)", (TENANT_ONE_ID,))
+            changed = conn.execute("select app.push_release_endpoint(%s, %s)", (OWNER, theirs)).fetchone()[0]
+            conn.commit()
+        self.assertEqual(changed, 0)
+        self.assertFalse(self.device_row(theirs)[0])
+        # without a business in context it does nothing at all
+        with self.psycopg.connect(app_backend_test_url()) as conn:
+            self.assertEqual(conn.execute("select app.push_release_endpoint(%s, %s)",
+                                          (OWNER, theirs)).fetchone()[0], 0)
+            conn.commit()
+        self.assertFalse(self.device_row(theirs)[0])
 
     def test_devices_per_member_are_limited_and_the_oldest_is_replaced(self):
         endpoints = [self.on(tag=f"cap{i:02d}") for i in range(12)]

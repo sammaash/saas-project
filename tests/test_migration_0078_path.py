@@ -42,10 +42,10 @@ TEMPLATE = "m78_pre"
 INJECTED = "do $inj$ begin raise exception 'INJECTED 0078 FAILURE'; end $inj$;"
 TABLE = "public.push_devices"
 TABLES = ("push_devices", "push_deliveries")
-ROLLBACK = ("drop function app.push_active_tenants()", "drop table public.push_deliveries",
+ROLLBACK = ("drop function app.push_release_endpoint(uuid, text)", "drop function app.push_active_tenants()", "drop table public.push_deliveries",
             "drop table public.push_devices")
 OTHER_FUNCTIONS = ("select p.proname, md5(p.prosrc), p.prosecdef, p.proowner::regrole::text "
-                   "from pg_proc p where p.pronamespace = 'app'::regnamespace and p.proname <> 'push_active_tenants' order by 1, 2")
+                   "from pg_proc p where p.pronamespace = 'app'::regnamespace and p.proname not in ('push_active_tenants', 'push_release_endpoint') order by 1, 2")
 OTHER_TRIGGERS = ("select tgrelid::regclass::text, tgname from pg_trigger where not tgisinternal "
                   "order by 1, 2")
 OTHER_POLICIES = ("select tablename, policyname, cmd, roles::text, qual, with_check from pg_policies "
@@ -189,7 +189,7 @@ class _Migration0078PathTests:
         self.assertEqual(
             sorted(r[0] for r in self._q(db, "select policyname from pg_policies where schemaname = 'public' "
                                               "and tablename = 'push_devices'")),
-            ["push_devices_backend_all", "push_devices_provisioner_select"])
+            ["push_devices_backend_all", "push_devices_provisioner_select", "push_devices_provisioner_update"])
         self.assertEqual(self._q(db, "select p.proowner::regrole::text, p.prosecdef, "
                                      "has_function_privilege('app_backend', p.oid, 'execute'), "
                                      "has_function_privilege('anon', p.oid, 'execute'), "
