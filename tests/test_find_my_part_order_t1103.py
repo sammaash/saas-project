@@ -572,6 +572,20 @@ class OldListTests(Base):
                 self.assertNotIn("hold", self.brief())
                 self.assertTrue(single_order.find_part_live(self.brief()))
 
+    def test_same_product_without_a_matching_option_is_not_the_same_part(self):
+        # Review finding: a multi-option product already on the old list, then the same product
+        # with no option or an unmatched option, must be held and asked about, not merged.
+        for label, kwargs in (("no option", {}), ("unmatched option", {"size": "Nonexistent"})):
+            with self.subTest(label=label):
+                self.setUp()
+                self.old_list([{"product_name": "H4 headlamp bulb", "variant": "12V", "quantity": 1}])
+                question = self.find(item="H4 headlamp bulb", quantity="2", **kwargs)
+                self.assertEqual(titles(question), ["Only this part", "Add to my list", "Main menu"])
+                self.assertEqual(self.items_on_list(), [("H4 headlamp bulb", 1)])
+                self.assertIn("hold", self.brief())
+                self.assertEqual(self.orders.created, 0)
+                self.assert_no_quotation()
+
     def test_a_part_that_cannot_be_ordered_never_joins_an_old_list(self):
         self.old_list()
         self.out_of(WIPER)

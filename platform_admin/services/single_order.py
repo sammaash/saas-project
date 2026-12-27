@@ -272,7 +272,10 @@ def _same_part(item: Mapping[str, Any], entry: Mapping[str, Any]) -> bool:
     if menu_quote._norm(item.get("product_name")) != menu_quote._norm(entry.get("product_name")):  # noqa: SLF001
         return False
     option = entry.get("variant")
-    return not option or menu_quote._norm(item.get("variant")) == menu_quote._norm(option)  # noqa: SLF001
+    # "The same part and option": a new request with no option, or one we could not match, is
+    # NOT the same part, so it is held and the customer is asked first.
+    return bool(option) and bool(item.get("variant")) and (
+        menu_quote._norm(item.get("variant")) == menu_quote._norm(option))  # noqa: SLF001
 
 
 def before_save(ctx: "menu.MenuContext", entry: dict[str, Any], patch: Mapping[str, Any], *,
