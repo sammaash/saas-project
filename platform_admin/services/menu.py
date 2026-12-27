@@ -2911,7 +2911,10 @@ def _flow_quote(ctx: MenuContext, details: dict[str, str]) -> MenuReply:
     skip_save = False
     if order_mode:
         try:
-            decision = single_order.before_save(ctx, entry, patch, problem=bool(problem))
+            # An option we could not match is still a usable request (the customer's next reply
+            # names it), so only a stock problem keeps the part off an old list.
+            decision = single_order.before_save(
+                ctx, entry, patch, problem=bool(problem) and not option_problem)
         except Exception:  # noqa: BLE001 - never guess about the customer's old list
             logger.exception("Flow old-list check failed for tenant %s", ctx.tenant_id)
             return _text("I couldn't start that just now. Please reply STAFF and our team will "

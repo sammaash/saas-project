@@ -552,6 +552,26 @@ class OldListTests(Base):
         self.assertIn("5 x Wiper blade", reply.text)
         self.assertEqual(self.items_on_list(), [("Wiper blade", 5)])
 
+    def test_old_list_then_a_part_missing_its_quantity_or_option_is_held_not_lost(self):
+        for label, kwargs in (("quantity", {"quantity": ""}),
+                              ("option", {"item": "H4 headlamp bulb", "quantity": "2"}),
+                              ("unmatched option", {"item": "H4 headlamp bulb", "quantity": "2",
+                                                    "size": "Nonexistent"})):
+            with self.subTest(label=label):
+                self.setUp()
+                self.old_list()
+                question = self.find(**kwargs)
+                self.assertEqual(titles(question), ["Only this part", "Add to my list", "Main menu"])
+                self.assertEqual(self.items_on_list(), [(HEADLAMP_NAME, 2)])
+                self.assertIn("hold", self.brief())
+                self.assert_no_quotation()
+                self.assertEqual(self.orders.created, 0)
+                asked = self.press(question, "Only this part")
+                self.assertEqual(titles(asked), ["Talk to staff", "Main menu"])
+                self.assertNotIn(HEADLAMP_NAME, self.items_on_list()[0][0])
+                self.assertNotIn("hold", self.brief())
+                self.assertTrue(single_order.find_part_live(self.brief()))
+
     def test_a_part_that_cannot_be_ordered_never_joins_an_old_list(self):
         self.old_list()
         self.out_of(WIPER)
