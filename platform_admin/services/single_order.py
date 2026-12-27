@@ -42,6 +42,9 @@ STEPS = frozenset({"dop", "dof", "fso", "fsa", "fsm"})
 STATE_TTL_SECONDS = 1800
 HEADER = "Your order"
 READY_LINE = "Our team will confirm the fit and how to pay."
+#: WhatsApp's limit for the body of a message with buttons, and a safe size for a plain text.
+BODY_LIMIT = 1024
+TEXT_LIMIT = 4000
 
 
 def _now() -> float:
@@ -175,11 +178,58 @@ def _money(ctx: "menu.MenuContext", amount: Any) -> str:
     return quote_order._money(menu._currency(ctx) or "KES", amount)  # noqa: SLF001
 
 
+def _shorten(text: str, width: int) -> str:
+    """At most ``width`` characters. The middle goes, so the start (the part) and the end (left /
+    right, the years, an amount) stay readable."""
+    if len(text) <= width:
+        return text
+    if width <= 1:
+        return "…"[:width]
+    tail = (width - 1) // 2
+    return text[:width - 1 - tail].rstrip() + "…" + text[len(text) - tail:].lstrip()
+
+
+def _compose(heads: tuple[str, ...], rows: list[tuple[str, str, str]], tail: list[str],
+             limit: int) -> str:
+    """The order message within ``limit`` characters WITHOUT ever losing a line, an amount, the
+    total or the closing sentence: only part names are shortened (evenly, in the middle), then a
+    shorter opening is used. ``rows`` are ``(before, part name, after)``; ``heads`` go from the
+    fullest opening to the shortest."""
+    def build(head: str, width: int) -> str:
+        body = [f"{before}{_shorten(name, width)}{after}" for before, name, after in rows]
+        return "\n".join(([head, ""] if head else []) + body + tail)
+
+    longest = max((len(name) for _b, name, _a in rows), default=0)
+    text = ""
+    for smallest, openings in ((24, heads[:1]), (4, heads)):
+        for head in openings:
+            for width in range(longest, min(smallest, longest) - 1, -1):
+                text = build(head, width)
+                if len(text) <= limit:
+                    return text
+    return text
+
+
+def _tax(ctx: "menu.MenuContext", subtotal: Decimal) -> Decimal:
+    """The business's tax on the list, worked out as on its quotations (0 when it has none)."""
+    rate, _treatment = saas_quotations._tax_configuration(  # noqa: SLF001
+        (ctx.document or {}).get("configuration") or {})
+    if rate is None:
+        return Decimal("0")
+    return saas_quotations._money(subtotal * rate / Decimal("100"))  # noqa: SLF001
+
+
+def _total(direct: Mapping[str, Any]) -> Decimal:
+    """The total the customer was shown for this snapshot, tax included."""
+    return sum((Decimal(l["unit_price"]) * l["quantity"] for l in direct["lines"]),
+               Decimal(str(direct.get("tax") or "0")))
+
+
 def _names(items: list[Mapping[str, Any]], limit: int = 3) -> str:
     parts = []
     for item in items[:limit]:
         quantity = item.get("quantity")
-        label = menu_quote._item_label(item)  # noqa: SLF001
+        label = _shorten(menu_quote._item_label(item), 120)  # noqa: SLF001
         parts.append(f"{quantity} x {label}" if quantity else label)
     text = ", ".join(parts)
     return text + (f" and {len(items) - limit} more" if len(items) > limit else "")
@@ -234,34 +284,47 @@ def list_reply(ctx: "menu.MenuContext", *, lead: str = "", allow_ask: bool = Fal
             "sku": variant.get("sku"), "product_name": str(product.get("name") or ""),
             "variant_name": str(variant.get("name") or ""), "label": label,
             "quantity": quantity, "unit_price": str(variant.get("price"))})
-    note = (" ".join(unusable[:3]) + (" I've left those out of your order." if lines else "")
-            if unusable else "")
+    named = " ".join(unusable[:3])
+    if len(unusable) > 3:
+        named += f" {len(unusable) - 3} more on your list can't be ordered right now either."
+    note = (named + (" I've left those out of your order." if lines else "") if unusable else "")
     head = " ".join(part for part in (lead, note) if part)
     if not lines:
-        return _escape((head + " " if head else "") +
+        return _escape((_shorten(head, 800) + " " if head else "") +
                        "None of the parts on your list can be ordered right now. Our team can "
                        "help you.", now)
+    try:
+        tax = _tax(ctx, sum((Decimal(l["unit_price"]) * l["quantity"] for l in lines), Decimal("0")))
+    except saas_quotations.QuotationError:
+        return None  # the tax setting is unusable: never show a total we cannot stand behind
     request_id = str(uuid.uuid4())
     brief.pop("find_part", None)
-    brief["direct"] = {"id": request_id, "at": int(_now()), "lines": lines}
+    direct = {"id": request_id, "at": int(_now()), "lines": lines, "tax": str(tax)}
+    brief["direct"] = direct
     try:
         _write(ctx, brief, status="ready")
     except Exception:  # noqa: BLE001 - never offer a button we could not tie to the list
         logger.exception("Order request not saved tenant=%s", ctx.tenant_id)
         return _unavailable_reply(now)
-    total = sum((Decimal(l["unit_price"]) * l["quantity"] for l in lines), Decimal("0"))
     if len(lines) == 1:
         only = lines[0]
-        body = [f"{only['quantity']} x {only['label']}",
-                f"Price each: {_money(ctx, only['unit_price'])}",
-                f"Total: {_money(ctx, total)}"]
+        rows = [(f"{only['quantity']} x ", only["label"], "")]
+        tail = [f"Price each: {_money(ctx, only['unit_price'])}"]
     else:
-        body = [f"- {l['quantity']} x {l['label']}: {_money(ctx, Decimal(l['unit_price']) * l['quantity'])}"
-                for l in lines] + [f"Total: {_money(ctx, total)}"]
-    text = "\n".join(([head, ""] if head else []) + body + ["", READY_LINE])
-    return menu._buttons(text[:1024], [  # noqa: SLF001
+        rows = [(f"- {l['quantity']} x ", l["label"],
+                 f": {_money(ctx, Decimal(l['unit_price']) * l['quantity'])}") for l in lines]
+        tail = []
+    if tax > 0:
+        tail.append(f"Tax: {_money(ctx, tax)}")
+    tail += [f"Total: {_money(ctx, _total(direct))}", "", READY_LINE]
+    heads: tuple[str, ...] = (head,)
+    if unusable:
+        heads += ((f"{len(unusable)} part{'s' if len(unusable) > 1 else ''} on your list can't be "
+                   "ordered right now, so I've left "
+                   f"{'them' if len(unusable) > 1 else 'it'} out."),)
+    return menu._buttons(_compose(heads, rows, tail, TEXT_LIMIT), [  # noqa: SLF001
         {"id": menu.make_action("dop", request_id, now=now), "title": "Place order"},
-        _staff(now), _main(now)], header=HEADER)
+        _staff(now), _main(now)], header=HEADER, body=_compose(heads, rows, tail, BODY_LIMIT))
 
 
 # ---------------------------------------------------------------------------
@@ -298,10 +361,10 @@ def before_save(ctx: "menu.MenuContext", entry: dict[str, Any], patch: Mapping[s
     brief["hold"] = {"id": hold_id, "at": int(_now()), "entry": entry,
                      "notes": patch.get("notes"), "name": patch.get("customer_name")}
     _write(ctx, brief)
-    new = menu_quote._item_label(entry)  # noqa: SLF001
+    new = _shorten(menu_quote._item_label(entry), 120)  # noqa: SLF001
     text = (f"You still have an unfinished list: {_names(items)}.\n\nDo you want to order only "
             f"{new}, or add it to that list?")
-    return menu._buttons(text[:1024], [  # noqa: SLF001
+    return menu._buttons(text, [  # noqa: SLF001
         {"id": menu.make_action("fso", hold_id, now=now), "title": "Only this part"},
         {"id": menu.make_action("fsa", hold_id, now=now), "title": "Add to my list"},
         {"id": menu.make_action("fsm", hold_id, now=now), "title": "Main menu"}],
@@ -399,10 +462,9 @@ def _pseudo(ctx: "menu.MenuContext", direct: Mapping[str, Any]) -> dict[str, Any
     lines = [{"sku": l.get("sku"), "description": l["label"], "quantity": l["quantity"],
               "unit_price": l["unit_price"], "source_variant_id": l["variant_id"],
               "source_product_id": l.get("product_id")} for l in direct["lines"]]
-    total = sum((Decimal(l["unit_price"]) * l["quantity"] for l in direct["lines"]), Decimal("0"))
     return {"id": direct["id"], "quotation_number": None, "status": "issued", "lines": lines,
-            "currency": menu._currency(ctx) or "KES", "tax_amount": "0",  # noqa: SLF001
-            "total": str(total), "expiry_date": None,
+            "currency": menu._currency(ctx) or "KES",  # noqa: SLF001
+            "tax_amount": str(direct.get("tax") or "0"), "total": str(_total(direct)), "expiry_date": None,
             "customer_name": (ctx.customer or {}).get("name")}
 
 
@@ -440,7 +502,10 @@ def _guard(ctx: "menu.MenuContext", request_id: str, now: float | None
         if kind == "unreadable":
             return None, _escape("I can't check the catalogue right now, so I haven't placed an "
                                  "order. Please try again in a moment.", now)
-        body = "Since I showed you the price:\n" + "\n".join(f"- {p}" for p in problems[:8])
+        body = "Since I showed you the price:\n" + "\n".join(
+            f"- {_shorten(p, 140)}" for p in problems[:5])
+        if len(problems) > 5:
+            body += f"\n- and {len(problems) - 5} more changes"
         return None, menu._buttons(  # noqa: SLF001
             f"{body}\n\nI haven't placed an order. Tap Find my part to look again, or talk to "
             "our team.", [menu.browse_button(ctx, now=now), _staff(now), _main(now)],
@@ -454,10 +519,9 @@ def start(ctx: "menu.MenuContext", request_id: str, *, now: float | None = None
     direct, stop = _guard(ctx, request_id, now)
     if stop is not None:
         return stop
-    total = sum((Decimal(l["unit_price"]) * l["quantity"] for l in direct["lines"]), Decimal("0"))
     rid = str(direct["id"])
     return quote_order._buttons(  # noqa: SLF001
-        f"Total {_money(ctx, total)}.\n\nWill you pick the parts up, or would you like delivery?",
+        f"Total {_money(ctx, _total(direct))}.\n\nWill you pick the parts up, or would you like delivery?",
         [{"id": menu.make_action("dof", f"p-{rid}", now=now), "title": "Pick up"},
          {"id": menu.make_action("dof", f"d-{rid}", now=now), "title": "Delivery"}])
 

@@ -613,6 +613,84 @@ class OldListTests(Base):
         self.assertIn("left those out", reply.text)
         self.assertNotIn("Toyota Axio headlamp, 2012 to 2018: KES", reply.text)
 
+    # -- the message always keeps every amount, the total and the closing sentence -------------
+    def long_list(self, count=20):
+        """``count`` orderable parts with very long names, differing only at the very end."""
+        template = copy.deepcopy(self.world.products[3])
+        items, products = [], []
+        for k in range(count):
+            product = copy.deepcopy(template)
+            name = f"Toyota Land Cruiser Prado front suspension upper control arm {'x' * 90} no {k:02d}"
+            product.update(id=f"00000000-0000-4000-8000-{k:012d}", name=name)
+            product["variants"] = [{**product["variants"][0], "price": f"{1000 + k}.00",
+                                    "id": f"00000000-0000-4000-9000-{k:012d}", "sku": f"LONG-{k}",
+                                    "code": f"LONG-{k}", "availability": "IN_STOCK",
+                                    "stock_quantity": 50}]
+            products.append(product)
+            items.append({"product_name": name, "variant": product["variants"][0]["name"],
+                          "quantity": 2})
+        self.world.products.extend(products)
+        return products, items
+
+    def test_a_long_list_shows_every_line_total_the_total_and_the_closing_sentence(self):
+        _products, items = self.long_list(19)
+        self.old_list(items)
+        reply = self.press(self.find(), "Add to my list")
+        self.assertEqual(titles(reply), ["Place order", "Talk to staff", "Main menu"])
+        self.assertLessEqual(len(reply.body), 1024)
+        self.assertLessEqual(len(reply.text), 4096)
+        total = sum(2 * (1000 + k) for k in range(19)) + 300
+        for text in (reply.body, reply.text):
+            for k in range(19):
+                self.assertIn(f"no {k:02d}: KES {2 * (1000 + k):,}.00", text)
+            self.assertIn("Wiper blade: KES 300.00", text)
+            self.assertIn(f"Total: KES {total:,}.00", text)
+            self.assertTrue(text.endswith(single_order.READY_LINE))
+
+    def test_a_long_list_with_unusable_parts_still_shows_the_total(self):
+        products, items = self.long_list(19)
+        for product in products[:5]:
+            product["variants"][0]["availability"] = "OUT_OF_STOCK"
+        self.old_list(items)
+        reply = self.press(self.find(), "Add to my list")
+        total = sum(2 * (1000 + k) for k in range(5, 19)) + 300
+        self.assertLessEqual(len(reply.body), 1024)
+        self.assertIn(f"Total: KES {total:,}.00", reply.body)
+        self.assertIn("5 parts on your list can't be ordered right now", reply.body)
+        self.assertIn("2 more on your list can't be ordered", reply.text)
+        self.assertTrue(reply.body.endswith(single_order.READY_LINE))
+
+    def test_long_names_never_cut_the_question_or_the_change_notice(self):
+        products, items = self.long_list(19)
+        self.old_list(items)
+        question = self.find()
+        self.assertLessEqual(len(question.body), 1024)
+        self.assertTrue(question.body.endswith("or add it to that list?"))
+        self.assertIn("and 16 more", question.body)
+        offer = self.press(question, "Add to my list")
+        for product in products:
+            product["variants"][0]["price"] = "9999.00"
+        changed = self.press(offer, "Place order")
+        self.assertLessEqual(len(changed.body), 1024)
+        self.assertIn("I haven't placed an order.", changed.body)
+        self.assertIn("to KES 9,999.00", changed.body)
+        self.assertIn("and 14 more changes", changed.body)
+        self.assertEqual(self.orders.created, 0)
+
+    def test_the_total_includes_the_tax_a_quotation_would_add(self):
+        configuration = {**self.ctx.document["configuration"], "tax_rate": "16"}
+        ctx = dataclasses.replace(
+            self.ctx, document={**self.ctx.document, "configuration": configuration})
+        reply = self.find(quantity="2", ctx=ctx)
+        self.assertIn("Tax: KES 96.00", reply.body)
+        self.assertIn("Total: KES 696.00", reply.body)
+        ask = self.press(reply, "Place order", ctx=ctx)
+        self.assertIn("Total KES 696.00", ask.text)
+        done = menu.handle_action(ctx, self.button(ask, "Pick up"))
+        self.assertIn("total KES 696.00", done.text)
+        self.assertEqual(self.orders.created, 1)
+        self.assert_no_quotation()
+
     def test_the_question_needs_the_setting(self):
         self.old_list()
         reply = self.find(ctx=flow_ctx(self.order_ctx(), "quotation"))
