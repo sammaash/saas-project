@@ -1,0 +1,69 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1105",
+ "revision": 0,
+ "status": "completed",
+ "summary": "Phone push notifications (notifications step 2) are implemented on branch claude/samma-t1105, on top of c9fe0b0.\n\nWhat was built: attention.push_candidates reuses the step 1 rules (same chats, same predicates, same event keys) as the only source of open items. services/web_push.py holds the VAPID key check (three optional env vars; missing or invalid = feature off, no start-up failure, private key excluded from repr), the strict endpoint allow list (https, default port, no credentials, FCM/Mozilla/Apple/WNS hosts only, no IPs, length limits, no redirects, re-checked at send time), the member's devices and four choices, the notice text (title = business name, body = fixed reason label + cleaned display name or masked number; never message text, numbers, addresses, prices or amounts) and the sender, which uses pywebpush for VAPID and aes128gcm encryption. services/push_pump.py is the loop (started only by railway_app, ~25 s plus jitter): one small statement via app.push_active_tenants() when nothing is enabled; per tenant it claims delivery rows (primary key device + event key, so several workers never send twice), re-checks the item and the member just before sending, sends with no transaction open and a 5 s timeout, then records outcomes. It records items older than 30 minutes without sending, marks everything open as seen on first turn-on or when a choice is switched on, disables a device on 404/410, retries temporary errors at most 3 times (30 s, 2 min, 8 min), sends at most 3 separate notices per device per run then one 'N chats need attention', and never re-sends an abandoned claim. 'Handed over' (off by default) uses the existing human_takeover event, goes to the other members only, and sends nothing when the actor is unknown.\n\nUI and service worker: routes/push.py (member_required, CSRF header, own-device filters) plus a 'Notifications on this device' card (templates/tenant/_push_card.html, static/push.js). The permission is asked only after 'Turn on'. Plain messages cover blocked, unsupported, iPhone-not-on-Home-Screen and not-set-up. static/sw.js gained push, notificationclick and pushsubscriptionchange without touching the caching rules or update banner. Taps open /t/<tenant>/inbox/<chat> built from two validated UUIDs only, focusing an open window. Sign-out on a device removes the subscription; the worker also asks GET /t/<tenant>/push/check before showing content, so a signed-out browser, a different member on the same browser, or a removed device never shows content. Migration 0078 (two tables with forced tenant RLS, one narrow definer function, header, pre-check, rollback note, self-check) is NOT applied by this change and is not in the start-up schema check; with it absent every page, the reply path and the pumps work as before and the card says it is not set up. docs/INBOX.md documents how it works, the choices, the limits, the exact key-creation command, the three variable names and the ordered 'Owner steps to switch on'.",
+ "changes": [
+  "db/migrations/0078_web_push_devices.sql",
+  "platform_admin/services/web_push.py",
+  "platform_admin/services/push_pump.py",
+  "platform_admin/services/attention.py",
+  "platform_admin/routes/push.py",
+  "platform_admin/routes/tenant_dashboard.py",
+  "platform_admin/app.py",
+  "platform_admin/config.py",
+  "platform_admin/railway_app.py",
+  "platform_admin/static/sw.js",
+  "platform_admin/static/push.js",
+  "platform_admin/static/app.css",
+  "platform_admin/templates/_layout.html",
+  "platform_admin/templates/_nav.html",
+  "platform_admin/templates/tenant/_push_card.html",
+  "platform_admin/templates/tenant/notifications.html",
+  "platform_admin/templates/tenant/settings.html",
+  "requirements.txt",
+  "docs/INBOX.md",
+  "tests/test_web_push_t1105.py",
+  "tests/test_migration_0078_path.py",
+  "tests/js/push_sw_harness.js",
+  "tests/saas_test_support.py",
+  "tests/test_lead_qualification.py",
+  "tests/test_catalogue_token_t1084.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m unittest tests.test_web_push_t1105",
+   "passed": true,
+   "summary": "47 passed (real PostgreSQL + fake push sender + node service-worker harness)",
+   "output_tail": "Ran 47 tests in 5.358s\nOK"
+  },
+  {
+   "command": "su postgres -c 'SAAS_REQUIRE_PG16_REGRESSION=1 python -m unittest tests.test_migration_0078_path.Migration0078PathPg16Tests'",
+   "passed": true,
+   "summary": "6 passed on PostgreSQL 16 as a non-superuser operator through the real runner (up, idempotent, additive, injected failure rolls back, RLS and grants, other tenant sees nothing, rollback note)",
+   "output_tail": "Ran 6 tests in 1.520s\nOK"
+  },
+  {
+   "command": "python -m unittest tests.test_attention_t1104 tests.test_saas_schema_structure tests.test_lead_qualification tests.test_chat_one_connection tests.test_shell_tables_ui2 tests.test_catalogue_token_t1084 tests.test_migration_numbering",
+   "passed": true,
+   "summary": "each module OK (48, 22, 64, 51 with 2 skipped, 3, 37, 5 tests): step 1 unchanged and the suites my change touched pass",
+   "output_tail": "all OK"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p 'test_chat_workspace*.py' ; ... -p 'test_onboarding_members*.py'",
+   "passed": true,
+   "summary": "56 and 53 passed (staff still gets 403 on /settings)",
+   "output_tail": "OK"
+  },
+  {
+   "command": "python -m unittest discover -s tests -p 'test_*.py'  (full suite, run BEFORE the final fixes)",
+   "passed": false,
+   "summary": "Ran 6291: 12 failures, 22 errors. 22 errors/failures are environmental: initdb refuses to run as root in this sandbox (every throwaway-cluster test: test_migration_00NN_path setUpClass and test_saas_migration_runner variants). The other failures were caused by this change and are fixed (schema inventory, lead-qualification import allow list, migration numbering test, shared font-scale CSS, owner nav, un-normalised CSRF value in the layout) and each affected module was re-run and passes (see rows above). The complete suite was NOT re-run after those fixes.",
+   "output_tail": "Ran 6291 tests in 944.967s\nFAILED (failures=12, errors=22, skipped=53)"
+  }
+ ],
+ "findings_addressed": [],
+ "blocked_reason": "",
+ "notes": "Owner decisions / risks:\n1. The migration (0078) is not applied and the three VAPID variables are not set; follow docs/INBOX.md 'Owner steps to switch on'. Do not merge without the owner's explicit yes.\n2. The Settings page stays owner-only (existing tests require staff to get 403 there), so the card is on Settings for owners and on a new Notifications page (menu entry for staff) for every member. Same card, same routes.\n3. Sign-in does not return to the tapped chat after a session ended: the app has no 'next' support today (documented); the normal sign-in is shown.\n4. Another member on the same browser: the row is disabled at once only within the same business; across businesses the service worker's /push/check refuses to show content, so nothing of the earlier member's is displayed, but the push service is still sent the (encrypted) message until that member's row is removed or fails.\n5. pywebpush>=2.0,<3 was added to requirements.txt (brings py-vapid, http-ece, aiohttp). Changing VAPID keys later means members press Turn on again.\n6. Not covered by tests: the hot-lead item end to end in the database (only its choice mapping), PostgreSQL 17/18 for the 0078 path test (binaries absent here; CI installs them), real browsers/push services (no network), the full suite after the final fixes.\n7. test_lead_qualification's allow list gained services/web_push.py (it only reads ui_state like the dashboard); tests/saas_test_support.py lists the two new tables; the catalogue numbering test now expects 0078."
+}
