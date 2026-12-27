@@ -170,6 +170,10 @@ TENANT_SCOPED_TABLES: tuple[tuple[str, str], ...] = (
     # Migration 0073: shared read state per conversation (backend only: select, insert, update; no
     # DELETE; removed with its conversation by the FK cascade).
     ("conversation_read_marks", "tenant_id"),
+    # Migration 0078: phone push subscriptions and the one-notice-per-device delivery record (backend
+    # only: select, insert, update, delete; a device goes with its member and its business).
+    ("push_devices", "tenant_id"),
+    ("push_deliveries", "tenant_id"),
     # Migration 0066: monthly usage events (backend only: select + insert, no UPDATE/DELETE).
     ("tenant_usage_events", "tenant_id"),
     # Migration 0071: extra AI replies granted by a Samma admin for one month (backend only: select +
@@ -288,6 +292,9 @@ AUTHENTICATED_INACCESSIBLE_TABLES = frozenset(
         # 0075: app_backend only.
         "whatsapp_catalogue_links",
         "whatsapp_catalogue_items",
+        # 0078: app_backend only.
+        "push_devices",
+        "push_deliveries",
     }
 )
 

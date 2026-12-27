@@ -113,6 +113,9 @@
   <button type="button" class="attn-mute" data-attn-mute aria-pressed="false">Sound on</button>
 </div>
 <script src="{{ url_for('static', filename='attention.js') }}" defer></script>
+{#- T1105: signing out on a device also turns this member's phone notifications off there. -#}
+<div id="push-signout" hidden data-forget-url="{{ url_for('push.forget') }}" data-tenant="{{ g.tenant_id }}" data-subscribe-url="{{ url_for('push.subscribe', tenant_id=g.tenant_id) }}"></div>
+<script src="{{ url_for('static', filename='push.js') }}" defer></script>
 {% endif %}
 {% block scripts %}{% endblock %}
 </body>

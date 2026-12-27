@@ -53,3 +53,10 @@ lead_alerts.start(settings)
 from platform_admin.services import history_import_pump  # noqa: E402
 
 history_import_pump.start(settings)
+
+# Phone push notifications (0078, T1105): sends Web Push for chats that need attention, only when the
+# three VAPID variables are present and valid (otherwise nothing starts) and only from here, never from
+# create_app. With migration 0078 not applied the loop idles.
+from platform_admin.services import push_pump  # noqa: E402
+
+push_pump.start(settings)

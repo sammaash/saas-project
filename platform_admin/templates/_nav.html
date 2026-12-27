@@ -50,6 +50,8 @@
 {% endif %}
 <div class="nav-section">Your business</div>
 {{ link(url_for('tenant_dashboard.tenant_home', tenant_id=t), 'insights', 'Insights', ep == 'tenant_dashboard.tenant_home') }}
+{#- T1105: owners have the card on Settings; every other member opens it here. -#}
+{% if not owner %}{{ link(url_for('push.notifications', tenant_id=t), 'settings', 'Notifications', ep == 'push.notifications') }}{% endif %}
 {% if owner %}
 {{ link(url_for('tenant_dashboard.whatsapp_connect', tenant_id=t), 'connection', 'WhatsApp connection', ep.startswith('tenant_dashboard.whatsapp')) }}
 {{ link(url_for('tenant_dashboard.settings', tenant_id=t), 'settings', 'Settings', ep == 'tenant_dashboard.settings') }}

@@ -10,7 +10,7 @@ import base64
 import json
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import unquote, urlsplit
 
 REQUIRED_ENV = (
@@ -363,6 +363,12 @@ class Settings:
     supabase_service_role_key: str | None = None
     #: Public origin of this dashboard, for invitation and password-reset links.
     public_url: str | None = None
+    #: Web Push (T1105). Three optional variables; missing or invalid values simply leave phone
+    #: notifications off (``services.web_push.vapid_state`` judges them). The private key never
+    #: appears in a repr, a log line or a page.
+    vapid_public_key: str | None = None
+    vapid_private_key: str | None = field(default=None, repr=False)
+    vapid_contact: str | None = None
 
     @property
     def auth_admin_configured(self) -> bool:
@@ -484,6 +490,9 @@ class Settings:
             startup_database_checks=startup_database_checks,
             supabase_service_role_key=service_role_key,
             public_url=public_url,
+            vapid_public_key=(environ.get("VAPID_PUBLIC_KEY") or "").strip() or None,
+            vapid_private_key=(environ.get("VAPID_PRIVATE_KEY") or "").strip() or None,
+            vapid_contact=(environ.get("VAPID_CONTACT") or "").strip() or None,
         )
 
 

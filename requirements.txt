@@ -24,3 +24,6 @@ gunicorn>=23.0
 # (platform_admin/observability.py). Log shipping to Loki needs no extra package.
 opentelemetry-sdk>=1.46,<2
 opentelemetry-exporter-otlp-proto-http>=1.46,<2
+
+# Phone push notifications (T1105): Web Push encryption and VAPID signing (never hand-written here).
+pywebpush>=2.0,<3
