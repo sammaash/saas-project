@@ -285,6 +285,7 @@ class PlaceOrderTests(OrderBase):
         self.assertEqual(row["status"], "notified")
         self.assertEqual(len(self.flagged), 1)
         self.assertTrue(self.flagged[0]["active"])
+        self.assertEqual(self.flagged[0]["source"], "order")  # T1104: the chat can say it is a new order
         self.assert_not_silenced()
 
     def test_the_chassis_note_from_the_form_goes_to_the_team(self):

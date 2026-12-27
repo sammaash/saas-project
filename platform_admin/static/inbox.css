@@ -219,3 +219,32 @@
 .lead-info .lead-quote { margin: .15rem 0 0; padding: .1rem .6rem; border-left: 3px solid var(--teal, #0f766e); color: var(--muted, #5b6770); font-size: var(--fs-sm); }
 .lead-stage-form { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-top: .75rem; }
 .lead-stage-form select { min-height: 36px; }
+
+/* Attention cards (T1104): one per open item, above the messages. Colour is never the only signal:
+   every card names its reason in words. They scroll on their own when many are open. */
+.attn-cards { display: flex; flex-direction: column; gap: .4rem; flex: none; max-height: 40vh; overflow-y: auto; padding: .5rem .75rem; background: #fff9f0; border-bottom: 1px solid #f08c00; }
+.attn-card { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .4rem .75rem; padding: .5rem .65rem; border: 1px solid #f0c27a; border-left-width: 4px; border-radius: var(--radius, 8px); background: #fff; color: #3a2400; }
+.attn-card.attn-alert_failed { border-color: #e03131; background: #fff5f5; color: #6b1515; }
+.attn-card.attn-hot_lead { border-color: #e8590c; }
+.attn-main { flex: 1 1 14rem; min-width: 0; }
+.attn-title { margin: 0; font-size: var(--fs-sm); }
+.attn-time { margin-left: .35rem; font-size: var(--fs-xs); opacity: .75; }
+.attn-text, .attn-detail { margin: .1rem 0 0; font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.attn-detail { font-size: var(--fs-xs); opacity: .85; }
+.attn-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.attn-actions .resume-ai { margin: 0; }
+.status-mark.has-attention { color: #8a4b00; }
+.mark-more { display: inline-block; padding: 0 .35rem; border-radius: var(--radius-pill); background: #f08c00; color: #fff; font-size: var(--fs-xs); font-weight: 700; }
+@media (max-width: 480px) {
+  .attn-cards { max-height: 34vh; padding: .4rem .5rem; }
+  .attn-actions .button.small, .attn-actions .resume-ai-button { min-height: 44px; }
+  .attn-actions { width: 100%; }
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .attn-cards { background: #2b2214; border-color: #a86400; }
+  :root:not([data-theme="light"]) .attn-card { background: #1f1a12; color: #ffe9c7; border-color: #7a5d1c; }
+  :root:not([data-theme="light"]) .attn-card.attn-alert_failed { background: #3a1717; color: #ffd4d4; border-color: #a33; }
+}
+:root[data-theme="dark"] .attn-cards { background: #2b2214; border-color: #a86400; }
+:root[data-theme="dark"] .attn-card { background: #1f1a12; color: #ffe9c7; border-color: #7a5d1c; }
+:root[data-theme="dark"] .attn-card.attn-alert_failed { background: #3a1717; color: #ffd4d4; border-color: #a33; }

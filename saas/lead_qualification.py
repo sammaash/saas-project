@@ -713,6 +713,7 @@ def rescore_customer(cursor: Any, customer_id: str, *, now: datetime | None = No
         manual, final_stage = False, "lost"  # STOP always wins, even over a staff choice
     else:
         final_stage = stage if manual else result.stage
+    _keep_hot_card(facts, result.temperature, previous_temperature, now)
     if (result.temperature == "hot" and previous_temperature != "hot" and tenant.alerts_on
             and plans.worker_allows_in(cursor, plans.LEAD_QUALIFICATION, what="hot lead alert queue")):
         facts[ALERT_KEY] = _alert_marker(cursor, customer_id, evidence, final_stage, result, now)
@@ -720,6 +721,22 @@ def rescore_customer(cursor: Any, customer_id: str, *, now: datetime | None = No
                                 json.dumps(facts), json.dumps(list(result.reasons)), RULES_VERSION,
                                 extracted_at, now, customer_id))
     return Result(result.score, result.temperature, final_stage, result.reasons)
+
+
+# --- hot lead card (T1104): the "Hot lead" notice in the chat, independent of the WhatsApp alert ---------------
+#: Key inside ``lead_profiles.facts``: ``{"since": <when the lead turned Hot>, "dismissed": true}``. Like
+#: ``_hot_alert`` it is not a fact (``FACT_KEYS`` does not list it, it is never shown as one) and nothing
+#: reads it into a model prompt. Scoring is not touched: this only remembers when the lead turned Hot and
+#: forgets a dismissal the moment the lead is no longer Hot, so a lead that turns Hot again shows again.
+HOT_CARD_KEY = "_hot_card"
+
+
+def _keep_hot_card(facts: dict[str, Any], temperature: str | None, previous: str | None,
+                   now: datetime) -> None:
+    if temperature != "hot":
+        facts.pop(HOT_CARD_KEY, None)
+    elif previous != "hot":
+        facts[HOT_CARD_KEY] = {"since": now.isoformat()}
 
 
 # --- hot lead alert (T1057): queue only; the sending lives in platform_admin ---------------------------------

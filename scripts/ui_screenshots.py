@@ -637,7 +637,36 @@ def _seed_chats(owner_t: str = TEST_BAKERY) -> dict[str, str]:
                     "previous_mode, new_mode) values (app.current_tenant_id(), %s, 'system', 'human_takeover', 'ai_active', 'human')",
                     (conversation_id,))
             ids[wa_id] = str(conversation_id)
+        _seed_attention_items(conn, ids.get("254700000022"))
     return ids
+
+
+def _seed_attention_items(conn, conversation_id: str | None) -> None:
+    """T1104: a new order, a part that is not available and a request for a person on Brian's chat,
+    so the attention cards, the "+2" list label and the Needs you count can be captured. Fictional
+    text only; idempotent (a request with the same dedupe key is not added twice)."""
+    if not conversation_id:
+        return
+    customer = conn.execute(
+        "select cu.id, cu.wa_id from public.conversations c join public.customers cu on cu.id = c.customer_id "
+        "where c.id = %s", (conversation_id,)).fetchone()
+    rows = (
+        ("uicheck-t1104-person", "customer_request", "Wants to talk to staff", {}),
+        ("uicheck-t1104-order", "custom_order", "New order ORD-0002",
+         {"source": "quote_order", "order_number": "ORD-0002", "total": "KES 2,900"}),
+        ("uicheck-t1104-part", "unavailable_variant", "Part not available: Honda Fit bumper",
+         {"source": "part_alert", "parts": "Honda Fit bumper", "part_keys": ["uicheck:honda-fit-bumper"]}),
+    )
+    for dedupe, reason, product, details in rows:
+        if conn.execute("select 1 from public.handover_requests where tenant_id = app.current_tenant_id() "
+                        "and dedupe_key = %s", (dedupe,)).fetchone():
+            continue
+        conn.execute(
+            "insert into public.handover_requests (tenant_id, customer_id, conversation_id, wa_id, "
+            "requested_product, product_key, details, reason, status, dedupe_key) values "
+            "(app.current_tenant_id(), %s, %s, %s, %s, %s, %s::jsonb, %s, 'notified', %s)",
+            (customer[0], conversation_id, customer[1], product, product.lower(), json.dumps(details),
+             reason, dedupe))
 
 
 def _use_plan(code: str) -> str | None:
@@ -742,6 +771,9 @@ def _chat_pages() -> tuple[Page, ...]:
         Page("biz_chat_conversation", f"{OWNER_T}/inbox/{amina}"),
         Page("biz_chat_info_panel", f"{OWNER_T}/inbox/{amina}", click="[data-info-toggle]"),
         Page("biz_chat_needs_attention", f"{OWNER_T}/inbox/{brian}"),
+        # T1104: three open items on one chat (a request for a person, a new order, a missing part).
+        Page("biz_chat_attention_cards", f"{OWNER_T}/inbox/{brian}"),
+        Page("biz_chats_needs_you_labels", f"{OWNER_T}/inbox?view=needs_you"),
         Page("biz_chat_human_with_failure", f"{OWNER_T}/inbox/{third}"),
         Page("biz_chats_archived", f"{OWNER_T}/inbox?status=archived"),
     )

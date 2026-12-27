@@ -657,15 +657,24 @@ class InboxReasonTests(unittest.TestCase):
         customer = {"id": ti.CUSTOMER_A, "name": "Customer", "wa_id": "15550001", "phone_normalized": None,
                     "email": None, "last_interaction_at": "2026-01-02 10:00:00"}
         base = "platform_admin.routes.tenant_dashboard."
+
+        def item_for(source):  # what services/attention.py derives from the flag's newest event
+            kind, text = (("plan_limit", "Samma AI is paused because your plan limit is reached. Reply to this "
+                           "customer below. Samma AI resumes when you upgrade or add extra replies.")
+                          if source == "plan_limit" else ("person", "Wants to talk to staff"))
+            return {"kind": kind, "label": kind, "key": f"{kind}:x", "at": None, "text": text,
+                    "request_id": None, "actions": (), "quotation_id": None, "reason": ""}
         for source, expected in (("plan_limit", True), ("customer_message", False)):
             with self.subTest(source=source), case._member(), case._threads(rows=[ti._thread()]), \
                     patch(base + "customers_service.get_conversation", return_value=conversation), \
                     patch(base + "customers_service.get_customer", return_value=customer), \
                     patch(base + "customers_service.latest_messages", return_value=([ti._message()], None)), \
-                    patch(base + "conversation_control.attention_source", return_value=source):
+                    patch(base + "attention_service.for_conversations", return_value={ti.CONV_A: [item_for(source)]}):
                 page = case.client.get(f"/t/{ti.TENANT_A}/inbox/{ti.CONV_A}").get_data(as_text=True)
             self.assertEqual("AI paused: plan limit reached" in page, expected, source)
-            self.assertEqual("This customer asked for a person" in page, not expected, source)
+            # T1104: any other flag source is a request for a person, in its own words (not the old banner)
+            self.assertEqual("Wants to talk to staff" in page, not expected, source)
+            self.assertNotIn("This customer asked for a person", page)
             self.assertEqual('data-attention-reason="plan_limit"' in page, expected, source)
 
 

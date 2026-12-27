@@ -1069,7 +1069,7 @@ def conversation_exists(settings: Settings, tenant_id: str, conversation_id: str
 
 
 def inbox_signature(
-    settings: Settings, tenant_id: str, conversation_id: str | None = None
+    settings: Settings, tenant_id: str, conversation_id: str | None = None, *, lead: bool = False
 ) -> str:
     """A cheap change marker for inbox polling (no message content).
 
@@ -1077,17 +1077,36 @@ def inbox_signature(
     open conversation - whenever a message is added or its delivery status changes.
     """
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        # T1104: the open records the attention cards come from change without touching the chat
+        # row (an order arrives, a part is reported, a request is marked handled, a lead turns Hot).
+        # They ride on the same statement (scalar sub-selects): the marker costs no extra round trip.
+        hot_sql = (
+            ", (select concat_ws('|', count(*) filter (where temperature = 'hot'), "
+            "count(*) filter (where facts -> '_hot_card' ->> 'dismissed' = 'true'), "
+            "coalesce(max(updated_at), 'epoch'::timestamptz)) from public.lead_profiles "
+            "where tenant_id = app.current_tenant_id() and temperature = 'hot')"
+            if lead else ", null")
         cursor.execute(
             """
             select count(*),
                    coalesce(max(greatest(last_message_at, updated_at)), 'epoch'::timestamptz),
-                   count(*) filter (where needs_attention)
+                   count(*) filter (where needs_attention),
+                   (select concat_ws('|', count(*) filter (where status <> 'resolved'),
+                                     count(*) filter (where status = 'failed'),
+                                     coalesce(max(updated_at), 'epoch'::timestamptz))
+                      from public.handover_requests
+                     where tenant_id = app.current_tenant_id() and status <> 'resolved')"""
+            + hot_sql + """
             from public.conversations
             where tenant_id = app.current_tenant_id()
             """
         )
-        threads = cursor.fetchone()
-        parts = [str(value) for value in threads]
+        row = cursor.fetchone()
+        parts = [str(value) for value in row[:3]]
+        if row[3] and not str(row[3]).startswith("0|0|"):
+            parts.extend(["h", str(row[3])])
+        if row[4] and not str(row[4]).startswith("0|0|"):
+            parts.extend(["l", str(row[4])])
         if conversation_id:
             cursor.execute(
                 """
@@ -1154,7 +1173,9 @@ INBOX_VIEWS = {
     "ai": " and not c.needs_attention and c.ai_mode = 'ai_active'",
     # Chat workspace chips: "Needs you" = asked for a person OR a person is handling it;
     # "Unread" = the customer wrote after our last outbound message (no stored read state).
-    "needs_you": " and (c.needs_attention or c.ai_mode <> 'ai_active')",
+    # T1104: also a chat whose only open item is a hot lead or a part that is not available
+    # (``attention.open_items_sql``: the one rule the counts and the live check use too).
+    "needs_you": " and (c.needs_attention or c.ai_mode <> 'ai_active' or {open_items})",
     "unread": " and {unread_exists}",
 }
 
@@ -1355,7 +1376,8 @@ _INBOX_PREVIEW = """left join lateral (
             ) preview on true"""
 
 
-def _inbox_counts_sql(simulator: str, *, use_marks: bool, use_read: bool = False) -> str:
+def _inbox_counts_sql(simulator: str, *, use_marks: bool, use_read: bool = False,
+                      open_items: str = "false") -> str:
     """Whole-inbox figures: every chat, the archived ones, and the ones waiting for a reply.
     With migration 0065 the waiting test is a plain join to the stored marks (one pass over the
     tenant's conversations); without it, the per-conversation look into ``messages``."""
@@ -1375,7 +1397,8 @@ def _inbox_counts_sql(simulator: str, *, use_marks: bool, use_read: bool = False
     return f"""
             select count(*),
                    count(*) filter (where c.status = 'archived'),
-                   count(*) filter (where c.status <> 'archived' and {waiting})
+                   count(*) filter (where c.status <> 'archived' and {waiting}),
+                   count(*) filter (where c.status <> 'archived' and {open_items})
             from public.conversations c
             join public.customers cu on cu.id = c.customer_id{marks_join}
             where c.tenant_id = app.current_tenant_id(){simulator}
@@ -1502,8 +1525,11 @@ def inbox_threads(
         if exclude_archived and not status:
             where += " and c.status <> 'archived'"
         if view:
+            from . import attention  # noqa: PLC0415 - imported late: attention reads this module's helpers
+
             where += INBOX_VIEWS[view].format(
-                unread_exists=_unread_predicate(use_marks, use_read=use_read))
+                unread_exists=_unread_predicate(use_marks, use_read=use_read),
+                open_items=attention.open_items_sql(lead))
         if lead and temperature:
             where += " and lp.temperature = %s"
             params.append(temperature)
@@ -1547,16 +1573,21 @@ def inbox_threads(
         return rows, total
 
 
-def inbox_counts(settings: Settings, tenant_id: str, *, hide_simulator: bool = True) -> dict[str, int]:
+def inbox_counts(settings: Settings, tenant_id: str, *, hide_simulator: bool = True,
+                 lead: bool = False) -> dict[str, int]:
     """Whole-inbox figures for the chat workspace (ignoring any filter): every conversation,
-    the archived ones, and how many are waiting for a reply. One read-only tenant query."""
+    the archived ones, how many are waiting for a reply, and (``needs``, T1104) how many have an
+    open attention item: the same rule as the "Needs you" filter. One read-only tenant query."""
+    from . import attention  # noqa: PLC0415
     simulator = SIMULATOR_CUSTOMER_FILTER.format(alias="cu.") if hide_simulator else ""
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
         use_marks = _marks_available(cursor)
         cursor.execute(_inbox_counts_sql(simulator, use_marks=use_marks,
-                                         use_read=read_marks_available(cursor)))
-        total, archived, unread = cursor.fetchone()
-    return {"total": int(total), "archived": int(archived), "unread": int(unread)}
+                                         use_read=read_marks_available(cursor),
+                                         open_items=attention.open_items_sql(lead)))
+        total, archived, unread, needs = cursor.fetchone()
+    return {"total": int(total), "archived": int(archived), "unread": int(unread),
+            "needs": int(needs)}
 
 
 #: The newest live (not imported) message time of a conversation: the point a chat is read up to.
@@ -1703,7 +1734,9 @@ EVENT_CHIP_LABELS = {
     "human_takeover": "A person took over this chat",
     "ai_resumed": "Samma AI resumed",
     "ai_paused": "Samma AI paused",
-    "needs_attention_set": "Customer asked for a person",
+    # T1104: the wording follows the event's source (see ``chip_label``); this one is the neutral
+    # text for an event with no source (a staff toggle, or one written before sources existed).
+    "needs_attention_set": "Needs your attention",
     "needs_attention_cleared": "Removed from Needs you",
 }
 
@@ -1718,13 +1751,13 @@ def conversation_events(
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
         cursor.execute(
             """
-            select event_type, created_at from public.conversation_control_events
+            select event_type, created_at, metadata ->> 'source' from public.conversation_control_events
             where conversation_id = %s and tenant_id = app.current_tenant_id()
             order by created_at desc limit %s
             """,
             (conversation_id, max(1, min(int(limit), 200))),
         )
-        rows = [{"event_type": r[0], "created_at": r[1]} for r in cursor.fetchall()]
+        rows = [{"event_type": r[0], "created_at": r[1], "source": r[2]} for r in cursor.fetchall()]
     rows.reverse()
     return rows
 

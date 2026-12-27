@@ -343,7 +343,7 @@ class RouteMatrixTests(GateCase):
 
 OPEN_ENDPOINTS = [
     "tenant_dashboard." + n for n in (
-        "automations", "automations_starter_templates", "bookings_cancel", "bookings_cancel_confirm", "bookings_closure_add",
+        "attention_live", "automations", "automations_starter_templates", "bookings_cancel", "bookings_cancel_confirm", "bookings_closure_add",
         "bookings_create", "bookings_detail", "bookings_home", "bookings_list", "bookings_new",
         "bookings_note", "bookings_reschedule", "bookings_reschedule_form",
         "bookings_service_create", "bookings_service_detail", "bookings_service_new",
@@ -355,8 +355,8 @@ OPEN_ENDPOINTS = [
         "bookings_time_off_remove", "bookings_time_off_remove_confirm",
         "bookings_time_off_save", "catalogue", "catalogue_out_of_stock_settings", "catalogue_product_image", "catalogue_product_whatsapp",
         "conversation_detail", "customer_detail",
-        "enquiries", "handovers", "home", "inbox", "inbox_consent", "inbox_conversation", "inbox_fragment",
-        "inbox_mark_unread", "inbox_reply", "inbox_set_attention", "inbox_set_mode", "inbox_template",
+        "enquiries", "handovers", "home", "inbox", "inbox_alert_again", "inbox_consent", "inbox_conversation", "inbox_fragment",
+        "inbox_mark_handled", "inbox_mark_unread", "inbox_reply", "inbox_set_attention", "inbox_set_mode", "inbox_template",
         "inbox_template_send", "inbox_updates", "insights_feedback", "insights_feedback_prompt",
         "promotions",
         "response_times", "settings", "tenant_home", "whatsapp_catalogue", "whatsapp_catalogue_link", "whatsapp_catalogue_sending", "whatsapp_catalogue_sync", "whatsapp_catalogue_unlink", "whatsapp_catalogue_visibility", "whatsapp_connect",

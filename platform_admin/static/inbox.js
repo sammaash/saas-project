@@ -120,6 +120,12 @@
       if (opener) opener.focus();
       return;
     }
+    var reply = event.target.closest("[data-focus-composer]");
+    if (reply) {   // "Reply" on an attention card: put the cursor in the reply box (T1104)
+      var box = document.getElementById("composer-input");
+      if (box && !box.disabled) { event.preventDefault(); box.focus(); box.scrollIntoView({ block: "nearest" }); }
+      return;
+    }
     var copy = event.target.closest("[data-copy]");
     if (copy && navigator.clipboard) {
       navigator.clipboard.writeText(copy.getAttribute("data-copy")).then(function () {
@@ -259,6 +265,8 @@
     quiet = 0;
     etag = frag.getAttribute("data-etag");
     var skipped = swap(doc);
+    // A change was applied: let the live notice check at once (it throttles itself, T1104).
+    if (window.SammaAttention) window.SammaAttention.ping();
     have = parseHave(frag.getAttribute("data-regions"));
     if (!skipped) { have = {}; etag = ""; return; } // a held item went missing: ask for everything next time
     skipped.forEach(function (name) { delete have[name]; });

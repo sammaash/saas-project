@@ -34,9 +34,30 @@ EMPTY_FILTER_TEXT = {
 #: Text labels for the three conversation states. Colour is never the only signal.
 STATUS_MARKS = {
     "green": ("Samma AI replying", "Samma AI is replying"),
-    "orange": ("Needs you", "Needs you: the customer asked for a person"),
+    "orange": ("Needs you", "Needs you"),
     "red": ("You're handling", "You're handling this"),
 }
+
+
+#: ``needs_attention_set`` wording by source (``conversation_control_events.metadata.source``).
+ATTENTION_SET_BY_SOURCE = {
+    "order": "New order, needs your attention",
+    "plan_limit": "Samma AI paused: plan limit reached",
+}
+#: Sources that are not a customer asking for a person, so they never get the "asked for a person" chip.
+_NOT_A_PERSON_SOURCES = frozenset(ATTENTION_SET_BY_SOURCE)
+
+
+def chip_label(event_type: Any, source: Any, labels: dict[str, str] | None = None) -> str | None:
+    """The chip text of a control event. A flag raised by a customer's request for a person says so;
+    one raised by an order or the plan limit says that; one with no known source stays neutral."""
+    labels = labels or {}
+    if event_type == "needs_attention_set" and source:
+        if source in ATTENTION_SET_BY_SOURCE:
+            return ATTENTION_SET_BY_SOURCE[source]
+        if source not in _NOT_A_PERSON_SOURCES:
+            return "Customer asked for a person"
+    return labels.get(str(event_type))
 
 
 def active_chip(view: str | None, status: str | None) -> str:
@@ -192,7 +213,8 @@ def build_timeline(
     labels = event_labels or {}
     chips: list[dict[str, Any]] = []
     for event in events or []:
-        text = labels.get(str(event.get("event_type")))
+        text = (chip_label(event.get("event_type"), event.get("source"), labels)
+                if event_labels is not None else labels.get(str(event.get("event_type"))))
         if text:
             chips.append({"text": text, "at": event.get("created_at")})
     chips.extend(extra_chips or [])
@@ -217,10 +239,26 @@ def build_timeline(
     return out
 
 
-def thread_view(thread: dict[str, Any], *, zone: tzinfo, now: datetime, indicator: str) -> dict[str, Any]:
-    """Extra fields for one row of the chat list (the original row keys stay available)."""
+def attention_mark(items: list[dict[str, Any]]) -> tuple[str, str, str]:
+    """``(label, tooltip, "+N")`` of a chat with open attention items (T1104): the most important
+    reason is the label, ``+N`` counts the others."""
+    top = items[0]
+    more = f"+{len(items) - 1}" if len(items) > 1 else ""
+    tip = "; ".join(item["text"] for item in items[:4])
+    return top["label"], tip + (f"; and {len(items) - 4} more" if len(items) > 4 else ""), more
+
+
+def thread_view(thread: dict[str, Any], *, zone: tzinfo, now: datetime, indicator: str,
+                attention: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Extra fields for one row of the chat list (the original row keys stay available).
+
+    ``attention`` (T1104): the chat's open items. With any, the status label is the most important
+    reason (never "asked for a person" unless that is the reason) and ``mark_more`` holds ``+N``."""
     name = display_name(thread.get("customer_name"), thread.get("wa_id"))
     mark_label, mark_title = STATUS_MARKS[indicator]
+    mark_more = ""
+    if attention:
+        mark_label, mark_title, mark_more = attention_mark(attention)
     preview = thread.get("preview_text")
     direction = thread.get("preview_direction")
     return {
@@ -234,4 +272,6 @@ def thread_view(thread: dict[str, Any], *, zone: tzinfo, now: datetime, indicato
         "unread": int(thread.get("unread_count") or 0),
         "mark_label": mark_label,
         "mark_title": mark_title,
+        "mark_more": mark_more,
+        "attention": attention or [],
     }

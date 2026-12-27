@@ -332,6 +332,12 @@ class PrototypeSafetyTests(_InboxTestCase):
                 # Hot lead alert (T1057): the owner's on/off checkbox. Changes one setting, sends
                 # nothing itself; plan-gated like lead qualification.
                 "/t/<uuid:tenant_id>/inbox/lead-alerts",
+                # Attention cards (T1104): mark ONE handover request handled, dismiss a hot lead
+                # notice, send a failed staff alert again. None sends anything to a customer or
+                # changes ai_mode (tests/test_attention_t1104.py).
+                "/t/<uuid:tenant_id>/inbox/<uuid:conversation_id>/handled",
+                "/t/<uuid:tenant_id>/inbox/<uuid:conversation_id>/hot-dismiss",
+                "/t/<uuid:tenant_id>/inbox/<uuid:conversation_id>/alert-again",
             },
         )
 

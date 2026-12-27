@@ -422,16 +422,25 @@ class ConversationTests(_Workspace):
         self.assertIn("Resume Samma AI</button>", body)
 
     def test_needs_attention_flag_and_banner(self):
+        # T1104: the flag alone stores no reason, so a flag nothing else explains says so neutrally
+        # (it used to claim "Customer asked for a person" for every flag, even a new order).
         body = self._open(mode="paused", needs_attention=True)
-        self.assertIn("Customer asked for a person", body)
+        self.assertIn("Needs your attention", body)
+        self.assertNotIn("Customer asked for a person", body)
         self.assertIn('name="value" value="0"', body)  # the flag is already on: the button clears it
         self.assertIn("Remove from Needs you", body)
 
-    def test_banner_says_why_the_customer_was_passed_on(self):
-        with patch(f"{ROUTES}.handover_store.open_request_for_conversation",
-                   return_value={"reason": "custom_order", "requested_product": "<b>Wedding cake</b>"}):
+    def test_card_says_why_the_customer_was_passed_on(self):
+        # T1104: one card per open item (services/attention.py) replaces the single orange banner; a name
+        # from the catalogue or the customer is escaped.
+        item = {"kind": "part", "label": "Part not available", "key": "part:r1", "at": None,
+                "text": "Looking for: <b>Wedding cake</b> (not available)", "request_id": str(uuid.uuid4()),
+                "actions": ("reply", "handled"), "quotation_id": None, "reason": ""}
+        with patch(f"{ROUTES}.attention_service.for_conversations", return_value={CONV_A: [item]}):
             body = self._open(mode="paused", needs_attention=True)
-        self.assertIn("Samma AI has stopped replying. Reason: custom order. About: &lt;b&gt;Wedding cake&lt;/b&gt;.", body)
+        self.assertIn("Looking for: &lt;b&gt;Wedding cake&lt;/b&gt; (not available)", body)
+        self.assertIn("Mark handled", body)
+        self.assertNotIn("<b>Wedding cake</b>", body)
 
     def test_outgoing_bubbles_show_sender_tags_and_delivery_state_and_failure_reason(self):
         messages = [

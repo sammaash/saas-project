@@ -105,6 +105,15 @@
   <span>A new version of Samma is available.</span>
   <button type="button" class="button small" data-update-reload>Reload</button>
 </div>
+{% if has_tabs %}
+{#- T1104: live notice on every business page: pop-ups (role=status), optional sound with a mute button,
+    the count in the tab title. static/attention.js asks one light endpoint; it needs nothing else. -#}
+<div class="attn-live" id="attn-live" data-url="{{ url_for('tenant_dashboard.attention_live', tenant_id=g.tenant_id) }}" data-tenant="{{ g.tenant_id }}" data-needs-url="{{ url_for('tenant_dashboard.inbox', tenant_id=g.tenant_id, view='needs_you') }}">
+  <div class="attn-toasts" role="status" aria-live="polite" aria-atomic="false"></div>
+  <button type="button" class="attn-mute" data-attn-mute aria-pressed="false">Sound on</button>
+</div>
+<script src="{{ url_for('static', filename='attention.js') }}" defer></script>
+{% endif %}
 {% block scripts %}{% endblock %}
 </body>
 </html>
