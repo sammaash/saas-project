@@ -135,7 +135,7 @@ with the list. Chats a person is handling therefore count too, as they always we
 
 **Optional sources.** If the lead table is missing (`attention.lead_source_available`) the lead rule is
 left out of the list, counts and live check; a lead read that fails runs inside a savepoint, so the
-order, person, part and plan-limit items still load. **Mark handled** clears `needs_attention` only when
+order, person, part and plan-limit items still load. The same holds for the inbox change marker (`customers.inbox_signature`, used by the page and the fragment poll's ETag): its lead part runs after the availability probe, in its own savepoint, and is simply left out on failure; a failed probe rolls back its savepoint so the transaction stays usable. **Mark handled** clears `needs_attention` only when
 no person request, order, failed alert, plan-limit pause or independent flag (a staff toggle, an old event
 without a source) is left; a flag raised by an order goes with its last order. An order with no quotation
 (Find my part) has a View order button that opens the Quotations list.
@@ -145,7 +145,7 @@ pop-ups (`role="status"`, name + reason, opens the chat; "and N more"), an optio
 Mute button (remembered per device in `localStorage`; before the first click browsers block sound and the
 script stays silent, never an error) and `(N)` in the tab title. It asks `GET /t/<tenant>/attention/live`
 every 30 s whether the tab is visible or hidden: one database connection (membership included), no page
-rendering, JSON with an ETag, `304` when nothing changed; the Chats page may ask once more (at most every
+rendering (the open chat `?c=` is checked in that same transaction: another tenant's id is a `404`), JSON with an ETag, `304` when nothing changed; the Chats page may ask once more (at most every
 5 s) right after its own refresh applied a change. A `401/403`, a redirect or a non-JSON answer ends the
 check for good. No spam: one notice per event key and device (keys kept in `localStorage`, so a reload or
 a second tab stays quiet), none for the first answer after the page opened, none for the chat that is open

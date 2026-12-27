@@ -131,6 +131,14 @@ def lead_source_available(cursor: Any) -> bool:
         return found
     except Exception:  # noqa: BLE001 - optional source: never break the inbox
         logger.warning("attention: lead source probe failed")
+        # PostgreSQL leaves the transaction aborted until the savepoint is rolled back: do it, so
+        # the caller can go on without lead items. (If the savepoint was never created this fails
+        # too; then the transaction is gone anyway and the caller's own error handling applies.)
+        try:
+            cursor.execute("rollback to savepoint attention_lead_probe")
+            cursor.execute("release savepoint attention_lead_probe")
+        except Exception:  # noqa: BLE001
+            logger.warning("attention: lead source probe rollback failed")
         return False
 
 
@@ -333,11 +341,20 @@ def _needs_count(cursor: Any, lead_on: bool) -> int:
 LIVE_MAX_CHATS = 60
 
 
-def live_notices(settings: Settings, tenant_id: str, *, lead_on: bool = False) -> dict[str, Any]:
+def live_notices(settings: Settings, tenant_id: str, *, lead_on: bool = False,
+                 open_chat_id: str | None = None) -> dict[str, Any]:
     """What the live check answers: the number of chats that need the business and, for the newest
     of them, each open item with the customer's display name (masked number when unnamed) and the
-    short reason. Never message text, never a full number. ONE tenant transaction."""
+    short reason. Never message text, never a full number. ONE tenant transaction.
+
+    ``open_chat_id`` (the chat the browser has open) is checked in that same transaction: a chat that
+    is not this tenant's raises a 404 ``ServiceError`` (another tenant's id looks like a missing one)."""
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        if open_chat_id is not None:
+            cursor.execute("select 1 from public.conversations where id = %s "
+                           "and tenant_id = app.current_tenant_id()", (open_chat_id,))
+            if cursor.fetchone() is None:
+                raise ServiceError("Conversation not found.", 404)
         lead_on = lead_on and lead_source_available(cursor)
         count = _needs_count(cursor, lead_on)
         cursor.execute(

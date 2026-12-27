@@ -1068,6 +1068,34 @@ def conversation_exists(settings: Settings, tenant_id: str, conversation_id: str
         return cursor.fetchone() is not None
 
 
+def _lead_signature_part(cursor: Any) -> str | None:
+    """The hot-lead part of the inbox marker. The lead table is optional: when it is missing or the
+    query fails, this part is left out (inside a savepoint, so the transaction stays usable) and the
+    inbox still loads with the other items."""
+    from . import attention  # local import: attention imports modules that import this one
+
+    if not attention.lead_source_available(cursor):
+        return None
+    try:
+        cursor.execute("savepoint attention_lead_sig")
+        cursor.execute(
+            "select concat_ws('|', count(*) filter (where temperature = 'hot'), "
+            "count(*) filter (where facts -> '_hot_card' ->> 'dismissed' = 'true'), "
+            "coalesce(max(updated_at), 'epoch'::timestamptz)) from public.lead_profiles "
+            "where tenant_id = app.current_tenant_id() and temperature = 'hot'")
+        value = cursor.fetchone()[0]
+        cursor.execute("release savepoint attention_lead_sig")
+        return str(value) if value else None
+    except Exception:  # noqa: BLE001 - optional source: never break the inbox
+        logger.warning("inbox signature: lead part failed")
+        try:
+            cursor.execute("rollback to savepoint attention_lead_sig")
+            cursor.execute("release savepoint attention_lead_sig")
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+
+
 def inbox_signature(
     settings: Settings, tenant_id: str, conversation_id: str | None = None, *, lead: bool = False
 ) -> str:
@@ -1080,12 +1108,6 @@ def inbox_signature(
         # T1104: the open records the attention cards come from change without touching the chat
         # row (an order arrives, a part is reported, a request is marked handled, a lead turns Hot).
         # They ride on the same statement (scalar sub-selects): the marker costs no extra round trip.
-        hot_sql = (
-            ", (select concat_ws('|', count(*) filter (where temperature = 'hot'), "
-            "count(*) filter (where facts -> '_hot_card' ->> 'dismissed' = 'true'), "
-            "coalesce(max(updated_at), 'epoch'::timestamptz)) from public.lead_profiles "
-            "where tenant_id = app.current_tenant_id() and temperature = 'hot')"
-            if lead else ", null")
         cursor.execute(
             """
             select count(*),
@@ -1096,7 +1118,7 @@ def inbox_signature(
                                      coalesce(max(updated_at), 'epoch'::timestamptz))
                       from public.handover_requests
                      where tenant_id = app.current_tenant_id() and status <> 'resolved')"""
-            + hot_sql + """
+            + """
             from public.conversations
             where tenant_id = app.current_tenant_id()
             """
@@ -1105,8 +1127,9 @@ def inbox_signature(
         parts = [str(value) for value in row[:3]]
         if row[3] and not str(row[3]).startswith("0|0|"):
             parts.extend(["h", str(row[3])])
-        if row[4] and not str(row[4]).startswith("0|0|"):
-            parts.extend(["l", str(row[4])])
+        lead_marker = _lead_signature_part(cursor) if lead else None
+        if lead_marker and not lead_marker.startswith("0|0|"):
+            parts.extend(["l", lead_marker])
         if conversation_id:
             cursor.execute(
                 """

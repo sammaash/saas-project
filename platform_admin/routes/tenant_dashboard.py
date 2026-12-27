@@ -1655,10 +1655,14 @@ def attention_live(tenant_id):
             chat = str(uuid.UUID(chat))
         except ValueError:
             abort(400)
-        if not customers_service.conversation_exists(settings, g.tenant_id, chat):
+    try:
+        # The open chat is checked inside the same single transaction as the notices.
+        data = attention_service.live_notices(
+            settings, g.tenant_id, lead_on=_lead_state(settings) == "on", open_chat_id=chat)
+    except ServiceError as error:
+        if error.status == 404:
             abort(404)  # another tenant's id looks exactly like a missing one
-    data = attention_service.live_notices(
-        settings, g.tenant_id, lead_on=_lead_state(settings) == "on")
+        raise
     for item in data["items"]:
         item["url"] = url_for("tenant_dashboard.inbox_conversation", tenant_id=g.tenant_id,
                               conversation_id=item["conversation_id"])

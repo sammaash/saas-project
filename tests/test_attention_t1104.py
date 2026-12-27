@@ -393,6 +393,99 @@ class HotLeadCardTests(AttentionDatabaseCase):
         with patch.object(attention, "_add_hot_leads", boom):
             self.assertEqual(self.kinds(chat, lead_on=True), ["order"])
 
+    def test_the_inbox_marker_survives_a_missing_or_failing_lead_source(self):
+        """inbox_signature (page render + ETag of the fragment poll) must not break on the optional table."""
+        from contextlib import contextmanager
+        chat = self.chat()
+        self.order(chat)
+        with patch.object(attention, "lead_source_available", return_value=False):
+            missing = customers.inbox_signature(self.settings, TENANT_ONE_ID, chat["conversation"], lead=True)
+        self.assertTrue(missing)
+
+        class Boom:
+            """A cursor proxy that fails only the lead_profiles statement of the marker."""
+            def __init__(self, inner):
+                self.inner = inner
+            def execute(self, sql, *args, **kwargs):
+                if "from public.lead_profiles" in str(sql):
+                    return self.inner.execute("select * from public.table_that_does_not_exist")
+                return self.inner.execute(sql, *args, **kwargs)
+            def __getattr__(self, name):
+                return getattr(self.inner, name)
+
+        real_tx = customers.tenant_transaction
+
+        @contextmanager
+        def failing(tenant_id, url):
+            with real_tx(tenant_id, url) as cursor:
+                yield Boom(cursor)
+
+        with patch.object(customers, "tenant_transaction", failing):
+            failed = customers.inbox_signature(self.settings, TENANT_ONE_ID, chat["conversation"], lead=True)
+        self.assertEqual(failed, missing)
+        with patch.object(attention, "lead_source_available", return_value=False):
+            self.assertIn("New order", self.page(chat, lead=True))
+
+    def test_a_failing_lead_probe_rolls_back_its_savepoint_and_the_caller_continues(self):
+        from contextlib import contextmanager
+        chat = self.chat()
+        self.order(chat)
+
+        class ProbeBoom:
+            def __init__(self, inner):
+                self.inner = inner
+            def execute(self, sql, *args, **kwargs):
+                if "to_regclass" in str(sql):
+                    return self.inner.execute("select * from public.table_that_does_not_exist")
+                return self.inner.execute(sql, *args, **kwargs)
+            def __getattr__(self, name):
+                return getattr(self.inner, name)
+
+        real_tx = attention.tenant_transaction
+
+        @contextmanager
+        def failing(tenant_id, url):
+            with real_tx(tenant_id, url) as cursor:
+                yield ProbeBoom(cursor)
+
+        with patch.object(attention, "tenant_transaction", failing):
+            live = attention.live_notices(self.settings, TENANT_ONE_ID, lead_on=True)
+        self.assertIn(chat["conversation"], {i["conversation_id"] for i in live["items"]})
+
+    def test_the_live_check_uses_one_transaction_even_with_an_open_chat(self):
+        from contextlib import contextmanager
+        chat = self.chat()
+        self.order(chat)
+        opened = []
+        real_attention, real_customers = attention.tenant_transaction, customers.tenant_transaction
+
+        @contextmanager
+        def counting_a(tenant_id, url):
+            opened.append("attention")
+            with real_attention(tenant_id, url) as cursor:
+                yield cursor
+
+        @contextmanager
+        def counting_c(tenant_id, url):
+            opened.append("customers")
+            with real_customers(tenant_id, url) as cursor:
+                yield cursor
+
+        other = self.chat(tenant=TENANT_TWO_ID, channel=CHANNEL_TWO)
+        with patch.object(attention, "tenant_transaction", counting_a), \
+                patch.object(customers, "tenant_transaction", counting_c):
+            response = self.client().get(f"/t/{TENANT_ONE_ID}/attention/live?c={chat['conversation']}")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(opened, ["attention"])
+            del opened[:]
+            self.assertEqual(self.client().get(
+                f"/t/{TENANT_ONE_ID}/attention/live?c={other['conversation']}").status_code, 404)
+            # the check itself is one transaction; anything after it is the error page's own shell
+            self.assertEqual(opened.count("attention"), 1)
+            self.assertEqual(opened[0], "attention")
+        with self.assertRaises(ServiceError):
+            attention.live_notices(self.settings, TENANT_ONE_ID, open_chat_id=other["conversation"])
+
     def test_the_savepoint_survives_a_failing_lead_statement(self):
         chat = self.chat()
         self.order(chat)
