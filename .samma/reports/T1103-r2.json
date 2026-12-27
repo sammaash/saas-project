@@ -1,0 +1,39 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1103",
+ "revision": 2,
+ "status": "completed",
+ "summary": "Revision 2 fixes the one major review finding.\n\nA Find my part request whose option could not be matched (for example the customer typed an option the part does not have) used to be skipped when an old unfinished list existed: the part was neither held nor saved, so the customer's next reply could not complete it. Only a real stock problem (out of stock / more than the stock) now keeps the part off the old list, with the usual T1099 team alert and buttons. An unmatched option is treated like a missing option: the new part is held (not on the list), the old-list question is asked, and after the customer's answer the usual question for the option comes, ending in the order reply, not a PDF. Missing quantity and missing option with an old list already worked this way; they now have regression tests too.\n\nOne small change in platform_admin/services/menu.py and one new test; no migration, env var or dependency.",
+ "changes": [
+  "platform_admin/services/menu.py",
+  "tests/test_find_my_part_order_t1103.py"
+ ],
+ "tests": [
+  {
+   "command": "python3 -m pytest tests/test_find_my_part_order_t1103.py -q -p no:cacheprovider",
+   "passed": true,
+   "summary": "41 passed, 15 subtests passed",
+   "output_tail": "41 passed, 15 subtests passed in 0.73s (the new test fails for the unmatched-option case with the fix reverted)"
+  },
+  {
+   "command": "python3 -m pytest -q -p no:cacheprovider (full suite)",
+   "passed": true,
+   "summary": "3385 passed, 3132 skipped; 39 failed + 125 errors, identical set to the r1 baseline, all caused by the missing PostgreSQL in the sandbox: test_migration_00NN_path.py, test_plan_followups_t1049.py, test_plan_limit_pause_t1048.py",
+   "output_tail": "39 failed, 3385 passed, 3132 skipped, 125 errors, 1225 subtests passed in 107.54s (0:01:47)"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Old-list protection drops incomplete Find-my-part items before the missing quantity/option can be answered",
+   "action": "fixed",
+   "reason": "menu._flow_quote now passes problem=True to single_order.before_save only for a stock problem, not for an unmatched option. Missing quantity, missing option and unmatched option with an old list are all held and asked about, then end in the order reply. Test: test_old_list_then_a_part_missing_its_quantity_or_option_is_held_not_lost."
+  },
+  {
+   "title": "Independent review did not pass",
+   "action": "fixed",
+   "reason": "The only major functional finding is fixed and tested."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "No migration. After the old-list answer for an unmatched option, the customer sees the option question; the earlier 'couldn't match' wording is replaced by the old-list question first. Merge only on the owner's explicit yes."
+}
