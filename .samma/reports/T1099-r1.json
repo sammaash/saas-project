@@ -1,0 +1,46 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1099",
+ "revision": 1,
+ "status": "completed",
+ "summary": "Place order is now gated by the single tenant switch configuration.quotations.place_order (plus quotations on and sending on), as the task specified. The general WhatsApp menu switch (configuration.menu.enabled) is no longer required: quote_order.enabled() no longer checks it, the post-PDF Place order / Change list / Talk to staff offer no longer checks it, and the interactive-tap gate in the webhook now lets the qop/qof/qcl taps through when place_order is on even if the menu is off (other taps with the menu off are ignored exactly as before). With place_order OFF nothing changes.\n\nTests: the old test that asserted 'menu off means no buttons' was changed to assert the new behaviour (buttons sent, consent question waits); the unit test for 'off' cases no longer lists menu-off; a new test proves the whole flow (Place order, Pick up, one order, typed 'place order' returns the same order) with the menu off. Added MyOrderTests: the existing My order lookup (menu._order_status) finds the quotation order for the same customer and returns 'couldn't find' for another customer and another tenant.",
+ "changes": [
+  "platform_admin/services/quote_order.py",
+  "platform_admin/routes/__init__.py",
+  "tests/test_quote_order_t1099.py",
+  "tests/test_quote_order_routes_t1099.py"
+ ],
+ "tests": [
+  {
+   "command": "python3 -m pytest tests/test_quote_order_t1099.py tests/test_quote_order_routes_t1099.py -q",
+   "passed": true,
+   "summary": "61 passed",
+   "output_tail": "61 passed in 0.89s"
+  },
+  {
+   "command": "python3 -m pytest tests -q -p no:cacheprovider",
+   "passed": true,
+   "summary": "3287 passed, 3132 skipped; 39 failed + 125 errors, the identical set (164 ids) before and after this change (compared with git stash); the ones inspected are database tests that need SAAS_TEST_DATABASE_URL (PostgreSQL), which this sandbox does not have. No new failures.",
+   "output_tail": "39 failed, 3287 passed, 3132 skipped, 125 errors, 1174 subtests passed in 130.79s (0:02:10)"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Place order is gated by the WhatsApp menu switch despite the one-switch requirement",
+   "action": "fixed",
+   "reason": "Removed the menu.is_enabled dependency from quote_order.enabled(), the post-PDF offer in routes, and the interactive tap gate; tests updated and added."
+  },
+  {
+   "title": "'My order' requirement is not directly tested",
+   "action": "fixed",
+   "reason": "Added MyOrderTests exercising the existing _order_status path against the quotation order: found for same customer, not for another customer or tenant."
+  },
+  {
+   "title": "Independent review did not pass",
+   "action": "fixed",
+   "reason": "Both listed findings are addressed; tests run as above."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "The 39 failures and 125 errors in the full suite are the same before and after; I confirmed the cause for the sampled ones (missing PostgreSQL / SAAS_TEST_DATABASE_URL) but did not inspect all 164 individually. The tap-gate change in the webhook has no direct webhook-level test (the route is large); it is covered by the service-level tests and review of the diff. No migration, env var or dependency was added."
+}
