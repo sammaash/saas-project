@@ -585,7 +585,7 @@ def reopen(ctx: "menu.MenuContext", quotation_id: str, *, now: float | None = No
     if not items:
         return _buttons("None of the parts on that quotation can be quoted right now. You can "
                         "browse our products or talk to our team.",
-                        [{"id": menu.make_action("browse", now=now), "title": "Browse products"},
+                        [menu.browse_button(ctx, now=now),
                          _staff_button(now)])
     previous = ((_brief(ctx) or {}).get("brief") or {})
     saas_quotations.start_brief(ctx.settings, ctx.tenant_id, str(ctx.conversation["id"]), ctx.wa_id)

@@ -601,7 +601,7 @@ def flow_list(ctx: "menu.MenuContext", response: "menu.FlowResponse", *,
     if not can_quote(ctx):
         return menu._request_quote(ctx)  # noqa: SLF001 - says why quotations are unavailable
     dead_end = [
-        {"id": menu.make_action("browse", now=now), "title": "Browse products"},
+        menu.browse_button(ctx, now=now),
         {"id": menu.make_action("staff", now=now), "title": "Talk to staff"},
         {"id": menu.make_action("main", now=now), "title": "Main menu"},
     ]
