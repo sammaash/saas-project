@@ -1,0 +1,47 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1104",
+  "revision": 3,
+  "status": "completed",
+  "summary": "Fixed the one major review finding: the live check (/attention/live) no longer resolves the lead-qualification state on a separate step in the route.\n\nattention.live_notices now accepts a callable for lead_on. The route passes a resolver that is called with the check's own tenant-transaction cursor, so the lead state (flag, table probe, tenant switch) is read inside the same transaction as the notices and the open-chat ownership check. The plan lookup inside it joins the request's shared connection (the route runs inside member_required_shared's scope). The resolver is supplied by the route, not imported in the service, so the existing rule that the reply path does not know lead qualification still holds (my first attempt imported it in the service; the existing structure test caught it and I changed it).\n\nA new test counts every connection opened through tenant_context.connect for /attention/live with and without ?c=, with the feature on and off, after clearing the lead-state and plan caches (cold cache): exactly one each time.",
+  "changes": [
+    "platform_admin/services/attention.py",
+    "platform_admin/routes/tenant_dashboard.py",
+    "tests/test_attention_t1104.py",
+    "docs/INBOX.md"
+  ],
+  "tests": [
+    {
+      "command": "python -m pytest -q tests/test_attention_t1104.py (real PostgreSQL 16, throwaway local cluster, all migrations applied)",
+      "passed": true,
+      "summary": "48 passed",
+      "output_tail": "48 passed in 3.13s"
+    },
+    {
+      "command": "node tests/js/attention_harness.js platform_admin/static/attention.js",
+      "passed": true,
+      "summary": "ok",
+      "output_tail": "ok"
+    },
+    {
+      "command": "python -m pytest -q tests --deselect tests/test_saas_migration_runner.py --ignore-glob='tests/test_migration_00*_path.py' (full suite, real PostgreSQL 16)",
+      "passed": true,
+      "summary": "6198 passed, 34 skipped, 43 deselected, 0 failed",
+      "output_tail": "6198 passed, 34 skipped, 43 deselected, 3137 subtests passed in 905.55s (0:15:05)"
+    }
+  ],
+  "findings_addressed": [
+    {
+      "title": "Live check still may use a second DB connection for lead-state resolution",
+      "action": "fixed",
+      "reason": "Lead state is resolved inside live_notices' single transaction via a route-supplied resolver using that cursor; a test counts all connection opens on a cold cache (with/without ?c=, feature on/off) and expects exactly one."
+    },
+    {
+      "title": "Independent review did not pass",
+      "action": "fixed",
+      "reason": "The single major finding above is fixed; full suite passes."
+    }
+  ],
+  "blocked_reason": "",
+  "notes": "No migration, env var or dependency. The 43 deselected tests (migration runner and migration path tests) need a fresh/real migration target and were deselected as in earlier revisions. Screenshots were not produced in this revision."
+}

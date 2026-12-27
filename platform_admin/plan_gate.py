@@ -48,6 +48,8 @@ ENDPOINT_FEATURES: dict[str, str] = {
     "tenant_dashboard.bot_quality_compare": plans.BOT_QUALITY_COMPARE,
     "tenant_dashboard.inbox_lead_stage": plans.LEAD_QUALIFICATION,
     "tenant_dashboard.inbox_lead_alerts": plans.LEAD_QUALIFICATION,
+    # T1104: dismissing the hot lead notice only exists where lead qualification does.
+    "tenant_dashboard.inbox_hot_dismiss": plans.LEAD_QUALIFICATION,
 }
 
 #: Endpoints whose feature depends on the ``<kind>`` in the URL (messaging automations). The

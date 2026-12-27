@@ -435,7 +435,7 @@ def _alert_staff(ctx: "menu.MenuContext", order: Mapping[str, Any], quotation: M
     try:  # the orange inbox flag; the conversation stays in AI mode
         conversation_control.set_needs_attention(
             ctx.settings, actor_user_id=None, tenant_id=ctx.tenant_id,
-            conversation_id=str(ctx.conversation["id"]), active=True)
+            conversation_id=str(ctx.conversation["id"]), active=True, source="order")
     except Exception:  # noqa: BLE001
         logger.warning("New-order inbox flag not set tenant=%s", ctx.tenant_id)
     return notified

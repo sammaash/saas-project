@@ -20,6 +20,7 @@
      data-regions="{{ region_hashes }}"
      data-fragment-url="{{ url_for('tenant_dashboard.inbox_fragment', tenant_id=g.tenant_id, c=selected.id if selected else None) }}"
      data-unread="{{ unread_total }}"
+     data-open-chat="{{ selected.id if selected else '' }}"
      data-login-url="{{ url_for('tenant_auth.login') }}">
 
   {#- ---- Column 1: the chat list ---------------------------------------------------- #}

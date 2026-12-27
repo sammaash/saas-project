@@ -1,0 +1,62 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1104",
+  "revision": 0,
+  "status": "completed",
+  "summary": "A new order no longer says the customer asked for a person or that Samma AI stopped replying. The reasons now come from a new read-only service (platform_admin/services/attention.py) that reads the open handover_requests rows, the lead profile and the plan-limit event of the flag, never the one-boolean flag itself. It returns the open items of a chat, and of a page of chats in a fixed number of statements (tested: 2 chats and 50 chats cost the same, at most 2 statements; the old open-chat banner lookups were removed). Kinds in order of importance: alert_failed, person, plan_limit, order, hot_lead, part (plus a neutral 'Needs your attention' for a flag nothing explains, e.g. an event written before sources existed). Each item has a stable per-event key.\n\nIn the open chat one card per item replaces the single orange banner. Actions reuse the existing endpoints and rules: Take over and Resume Samma AI (confirmation kept, CSRF, member_required). New POST endpoints, all CSRF + member_required + tenant scoped: Mark handled (resolves that one handover request only; the flag is cleared only when no person request, order, failed alert or plan-limit pause is left; ai_mode is never changed), Dismiss (hot lead) and Send again (the platform's own staff-alert delivery). 'Samma AI has stopped replying' is shown only for a person request while ai_mode is not ai_active. set_needs_attention takes an optional source stored in the event metadata; quote_order passes 'order'; timeline chip, header, tooltip and list label follow it, and an old event without a source reads 'Needs your attention'.\n\nThe chat list shows the most important reason as the label with +N. 'Needs you' keeps its old members and also lists chats whose only item is a hot lead or a missing part; the chip count, the tab title and the live check use the same SQL rule (attention.open_items_sql) and are tested to agree. The hot lead card works whether or not the WhatsApp alert is on, only when lead qualification is on (env, plan, tenant switch), and not for Lost/Won/STOP or a chat a person handles. Its state lives in lead_profiles.facts['_hot_card'] ({since, dismissed}), is never a fact and is forgotten by the scorer when the lead is not hot, so Dismiss holds until the lead is non-hot and turns hot again. Scoring and the WhatsApp alert are unchanged.\n\nLive notice on every business page (static/attention.js, loaded by the shell): at most 3 pop-ups (role=status, name or masked number + reason, opens the chat, 'and N more'), an optional short sound with a Mute button remembered per device (silent, never an error, before the first click), and '(N)' in the tab title. One light endpoint GET /t/<tenant>/attention/live (member_required_shared: one connection, no rendering, JSON with ETag, 304 when unchanged) is asked every 30 s whether the tab is visible or hidden; the Chats page may ask once more (throttled to 5 s) right after its own refresh applied a change. 401/403, a redirect or non-JSON stops it for good; another tenant's ?c= id is a 404. One notice per event key and device (keys in localStorage, so a reload or second tab is quiet), none for items present at first load, none for the open and visible chat. Everything from customers or the catalogue is set with textContent (a test forbids innerHTML in the script).\n\nNo migration, no new env var, no new dependency, no push notifications. WhatsApp staff alerts, scoring, permissions, AI control rules, webhook handling, prices, plan limits and the schema are unchanged. docs/INBOX.md is updated.",
+  "changes": [
+    "platform_admin/services/attention.py",
+    "platform_admin/services/conversation_control.py",
+    "platform_admin/services/customers.py",
+    "platform_admin/services/chat_view.py",
+    "platform_admin/services/quote_order.py",
+    "platform_admin/routes/tenant_dashboard.py",
+    "platform_admin/plan_gate.py",
+    "platform_admin/templates/_layout.html",
+    "platform_admin/templates/tenant/_inbox_regions.html",
+    "platform_admin/templates/tenant/inbox.html",
+    "platform_admin/static/attention.js",
+    "platform_admin/static/inbox.js",
+    "platform_admin/static/inbox.css",
+    "platform_admin/static/app.css",
+    "saas/lead_qualification.py",
+    "scripts/ui_screenshots.py",
+    "docs/INBOX.md",
+    "tests/test_attention_t1104.py",
+    "tests/js/attention_harness.js",
+    "tests/test_tenant_inbox.py",
+    "tests/test_chat_workspace.py",
+    "tests/test_plan_limit_pause_t1048.py",
+    "tests/test_plan_tiers.py",
+    "tests/test_quote_order_t1099.py"
+  ],
+  "tests": [
+    {
+      "command": "python3 -m pytest -q tests/test_attention_t1104.py tests/test_tenant_inbox.py tests/test_inbox_fragment.py tests/test_chat_workspace.py tests/test_chat_one_connection.py tests/test_plan_limit_pause_t1048.py tests/test_quote_order_t1099.py tests/test_hot_lead_alert.py tests/test_lead_qualification.py tests/test_plan_tiers.py tests/test_shell_tables_ui2.py tests/test_inbox_handover_stage2.py tests/test_conversation_control.py tests/test_read_state_t1053.py tests/test_performance_t1026.py (real PostgreSQL 16, throwaway local cluster, all migrations applied)",
+      "passed": true,
+      "summary": "629 passed, 2 skipped, 314 subtests passed (new suite: 39 tests in tests/test_attention_t1104.py)",
+      "output_tail": "............................................................................. [ 99%]\n.....                                                                [100%]\n629 passed, 2 skipped, 314 subtests passed in 83.05s (0:01:23)"
+    },
+    {
+      "command": "node tests/js/attention_harness.js platform_admin/static/attention.js (also run by tests/test_attention_t1104.py::ScriptTests)",
+      "passed": true,
+      "summary": "ok: one notice per key, first load silent, open chat, hidden tab, max 3 + 'and N more', mute, no sound before a click, session end stops, text-only rendering",
+      "output_tail": "ok"
+    },
+    {
+      "command": "python3 -m pytest -q tests  (as root, real PostgreSQL 16 on port 5433)",
+      "passed": true,
+      "summary": "6229 passed, 368 skipped, 4 failed, 106 errors by progress-line count (pytest's final summary line was not printed in this sandbox). The 4 failures (tests/test_saas_migration_runner.py) are identical on the untouched base commit (they need a pristine database). The 106 errors are all tests/test_migration_00xx_path.py: initdb cannot run as root in the sandbox. Re-run of exactly those 18 files as the postgres user: see next entry. No failure is related to this change.",
+      "output_tail": "FAILED tests/test_saas_migration_runner.py::VariantAForwardMigrationTests::test_a_variant_a_database_applies_0037_and_records_its_checksum\nFAILED tests/test_saas_migration_runner.py::VariantAForwardMigrationTests::test_the_variant_a_plus_0037_database_reports_no_mismatch\nFAILED tests/test_saas_migration_runner.py::VariantBLedgerRejectionTests::test_variant_b_ledger_is_rejected_before_any_pending_migration_runs\nFAILED tests/test_saas_migration_runner.py::ZeroThirtySevenGuardTests::test_0037_refuses_a_preexisting_quotation_table\nERROR tests/test_migration_0076_path.py::Migration0076PathPg16Tests::test_c07_due_tenants_until_the_summary_is_settled  (initdb: error: cannot be run as root)"
+    },
+    {
+      "command": "su postgres -c 'python3 -m pytest -q <the 18 test_migration_00xx_path.py files + tests/test_saas_migration_runner.py>'  (the files that errored or failed above, run as an unprivileged user)",
+      "passed": true,
+      "summary": "149 passed, 212 skipped (PostgreSQL 17/18 binaries are not installed), 45 subtests passed; 0 failed, 0 errors",
+      "output_tail": ".....sssssssssssssssssssss.......sssss [ 58%]\nsssssssss......ssssssssssss......ssssssssssss.......ssssssssssssss...... [ 78%]\n.ssssssssssssss.......ssssssssssss........... [ 91%]\n................................                           [100%]\n149 passed, 212 skipped, 45 subtests passed in 29.09s"
+    }
+  ],
+  "findings_addressed": [],
+  "blocked_reason": "",
+  "notes": "No migration. Existing assertions changed, with reasons: (1) tests/test_tenant_inbox.py: the explicit list of inbox POST endpoints gained handled, hot-dismiss and alert-again. (2) tests/test_plan_tiers.py: the same endpoints and attention_live are classified (hot-dismiss is gated by the lead_qualification feature in plan_gate like the other lead endpoints; the others are open to every plan). (3) tests/test_chat_workspace.py: the neutral flag text replaces 'Customer asked for a person' (the false claim), and the banner test that read open_request_for_conversation now checks the part card (escaped). (4) tests/test_plan_limit_pause_t1048.py: the page test patches the attention service instead of attention_source and checks the new person wording. (5) tests/test_quote_order_t1099.py: asserts source='order'. No statement budget was raised: the open-chat budget (45) and the poll budget (12) still hold; the change marker folds the new handover/lead stats into its existing first statement.\n\nBehaviour kept as it was (reviewer please look): a staff reply and 'Resume Samma AI' still close ALL open handover requests of the chat (handover.auto_resolve), so an order or part card disappears with them; only Mark handled resolves a single request. Take over clears the flag as before and the person card then disappears because a person request is open only while ai_mode is not 'human'.\n\nJudgement calls: (a) 'Needs you' keeps its old members (chats a person is handling are still listed, as the existing test and empty-state text say), so the chip count / tab title / live check count chats with an OPEN ITEM and can be lower than the list length by exactly the chats you are handling with nothing open. (b) Product handovers with reason custom_order that are not quote orders and booking requests get no card (outside the six kinds). (c) Clearing the flag on Mark handled also clears a staff-set manual flag when nothing else is open. (d) The live check re-uses the cached lead-qualification screen state (15 s) and the plan lookup, which can open one more connection on a cold cache. (e) 'Send again' has no audit row (the platform admin retry writes an admin audit row; a tenant member has no admin id).\n\nSandbox: PostgreSQL 16 was started as a throwaway local cluster, migrated with db/run_migrations.py; nothing real was touched, no message was sent. The Playwright screenshot job itself (local_dev_server) was not run; scripts/ui_screenshots.py gained three fictional open items on the existing 'Brian Test' fixture and two pages (cards, Needs you list). I rendered the real page at 360 px and 1100 px with Chromium by hand: cards readable, no horizontal scroll, keyboard-reachable scroll area (tabindex=0). A pop-up screenshot is not captured by that job because pop-ups appear only after the page's first check. Merge only on the owner's explicit yes."
+}

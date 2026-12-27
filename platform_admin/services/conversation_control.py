@@ -20,7 +20,8 @@ rejected: human ownership already implies automation stays silent.
 
 Inbox states (no extra column; derived from ``ai_mode`` + ``needs_attention``):
     green  AI_ACTIVE        ai_mode = ai_active, no alert
-    orange HUMAN_REQUESTED  needs_attention (the customer asked for a person;
+    orange HUMAN_REQUESTED  needs_attention (someone needs the business: the customer asked for a
+                            person, a new order ...; the reason is in ``services.attention``.
                             ``request_human`` also moves ai_active -> paused)
     red    HUMAN_HANDLING   ai_mode in (paused, human), no alert
 Staff taking over (or replying) and Resume AI clear the alert.
@@ -82,7 +83,7 @@ def indicator(ai_mode: str | None, needs_attention: bool | None) -> str:
 
 INDICATOR_LABELS = {
     "green": "AI active",
-    "orange": "Customer asked for a person",
+    "orange": "Needs your attention",
     "red": "Human handling - AI paused",
 }
 
@@ -393,8 +394,13 @@ def set_needs_attention(
     tenant_id: str,
     conversation_id: str,
     active: bool,
+    source: str | None = None,
 ) -> str:
-    """Mark or clear the needs-attention flag. Returns ``"changed"``/``"unchanged"``."""
+    """Mark or clear the needs-attention flag. Returns ``"changed"``/``"unchanged"``.
+
+    ``source`` (T1104) says what raised the flag (for example ``"order"``); it is stored in the event
+    metadata like ``flag_plan_limit`` does, so the chat can say why. Without one (a staff toggle, or an
+    event written before this change) the chat uses neutral wording."""
     try:
         with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
             cursor.execute(
@@ -423,6 +429,7 @@ def set_needs_attention(
                 event_type="needs_attention_set" if active else "needs_attention_cleared",
                 previous_mode=None,
                 new_mode=None,
+                metadata={"source": str(source)[:60]} if source else None,
             )
             return "changed"
     except ServiceError:

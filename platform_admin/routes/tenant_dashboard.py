@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import logging
 import re
 import threading
@@ -61,6 +62,7 @@ from ..services import (
     automations as automations_service,
     booking_reminders as booking_reminders_service,
     booking_staff_alerts as booking_staff_alerts_service,
+    attention as attention_service,
     broadcast_pump,
     chat_view,
     feedback as feedback_service,
@@ -1216,19 +1218,24 @@ def _inbox_context(settings, selected_id: str | None, *, fragment: bool = False,
     )
     zone = _tenant_zone(settings)
     now = datetime.now(timezone.utc)
+    # T1104: why each chat needs the business, for the whole page in a fixed number of statements
+    # (never one per chat). A failure shows the chats without reasons; it never hides them.
+    lead_on = lead_state == "on"
+    wanted = [str(t["id"]) for t in threads] + ([selected_id] if selected_id else [])
+    open_items = _safe("attention items", lambda: attention_service.for_conversations(
+        settings, g.tenant_id, wanted, lead_on=lead_on), {}) if wanted else {}
     for thread in threads:
         thread["indicator"] = conversation_control.indicator(
             thread.get("ai_mode"), thread.get("needs_attention")
         )
-        thread.update(chat_view.thread_view(thread, zone=zone, now=now, indicator=thread["indicator"]))
+        thread.update(chat_view.thread_view(
+            thread, zone=zone, now=now, indicator=thread["indicator"],
+            attention=open_items.get(str(thread["id"]))))
     selected = None
     messages: list = []
     older = None
     customer = None
     indicator = None
-    attention_source = None
-    handover_alert_failed = None
-    handover_request = None
     upcoming_booking = None
     before = (request.args.get("before") or "").strip() or None
     if selected_id is not None:
@@ -1249,21 +1256,11 @@ def _inbox_context(settings, selected_id: str | None, *, fragment: bool = False,
         if customer is not None:
             upcoming_booking = _try_bookings(
                 bookings_service.next_booking_for_customer, str(customer["id"]))
-        # What the customer is waiting for, and whether the staff alert reached the team (T1071).
-        handover_request = _safe(
-            "open handover request",
-            lambda: handover_store.open_request_for_conversation(
-                g.tenant_id, str(selected_id), settings.app_database_url), None)
-        handover_alert_failed = (handover_request or {}).get("alert_error")
-        if indicator == "orange":
-            # Why the alert is up (T1048: "plan_limit" = the AI paused at 150% of the plan).
-            attention_source = _safe(
-                "attention source",
-                lambda: conversation_control.attention_source(
-                    settings, g.tenant_id, str(selected_id)), None)
     if signature is None:
-        signature = customers_service.inbox_signature(settings, g.tenant_id, selected_id)
-    counts = _safe("inbox counts", lambda: customers_service.inbox_counts(settings, g.tenant_id), None)
+        signature = customers_service.inbox_signature(settings, g.tenant_id, selected_id,
+                                                      lead=lead_on)
+    counts = _safe("inbox counts", lambda: customers_service.inbox_counts(
+        settings, g.tenant_id, lead=lead_on), None)
     filtered = bool(search or status or view or temp)
     if counts is not None:
         no_messages = counts["total"] == 0
@@ -1359,9 +1356,8 @@ def _inbox_context(settings, selected_id: str | None, *, fragment: bool = False,
         before=before,
         customer=customer,
         indicator=indicator,
-        attention_source=attention_source,
-        handover_alert_failed=handover_alert_failed,
-        handover_summary=owner_text.handover_summary(handover_request),
+        attention_items=open_items.get(str(selected_id), []) if selected_id else [],
+        needs_total=int(counts.get("needs") or 0) if counts else 0,
         indicator_labels=conversation_control.INDICATOR_LABELS,
         search=search,
         status=status,
@@ -1466,7 +1462,8 @@ def inbox_fragment(tenant_id):
             abort(400)
         if not customers_service.conversation_exists(settings, g.tenant_id, selected_id):
             abort(404)  # another tenant's id looks exactly like a missing one
-    signature = customers_service.inbox_signature(settings, g.tenant_id, selected_id)
+    signature = customers_service.inbox_signature(settings, g.tenant_id, selected_id,
+                                                  lead=_lead_state(settings) == "on")
     etag = _inbox_etag(signature, selected_id, settings)
     if request.if_none_match.contains_weak(etag):
         response = make_response("", 304)
@@ -1594,6 +1591,94 @@ def inbox_set_attention(tenant_id, conversation_id):
     return redirect(
         url_for("tenant_dashboard.inbox_conversation", tenant_id=g.tenant_id, conversation_id=conversation_id)
     )
+
+
+def _back_to_chat(conversation_id):
+    return redirect(url_for("tenant_dashboard.inbox_conversation", tenant_id=g.tenant_id,
+                            conversation_id=conversation_id))
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/inbox/<uuid:conversation_id>/handled")
+@member_required
+def inbox_mark_handled(tenant_id, conversation_id):
+    """"Mark handled" on one attention card (T1104): resolves THAT handover request only. The
+    needs-attention flag is cleared only when no other open item needs it; ``ai_mode`` never changes.
+    CSRF-protected POST, tenant scoped (another tenant's ids are a 404)."""
+    request_id = (request.form.get("request_id") or "").strip()
+    result = attention_service.mark_handled(
+        context().settings, tenant_id=g.tenant_id, conversation_id=str(conversation_id),
+        request_id=request_id, actor_user_id=g.tenant_user_id)
+    flash("Marked as handled." if result == "handled" else "That was already handled.")
+    return _back_to_chat(conversation_id)
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/inbox/<uuid:conversation_id>/hot-dismiss")
+@member_required
+def inbox_hot_dismiss(tenant_id, conversation_id):
+    """"Dismiss" on the hot lead card (T1104): hidden until the lead is not Hot and turns Hot again."""
+    settings = context().settings
+    if _lead_state(settings) != "on":
+        abort(404)
+    attention_service.dismiss_hot_lead(
+        settings, tenant_id=g.tenant_id, conversation_id=str(conversation_id))
+    flash("Hot lead notice dismissed.")
+    return _back_to_chat(conversation_id)
+
+
+@tenant_dashboard_bp.post("/t/<uuid:tenant_id>/inbox/<uuid:conversation_id>/alert-again")
+@member_required
+def inbox_alert_again(tenant_id, conversation_id):
+    """"Send again" on the failed staff alert card (T1104): the platform's own retry of the alert."""
+    request_id = (request.form.get("request_id") or "").strip()
+    attention_service.send_again(
+        context().settings, tenant_id=g.tenant_id, conversation_id=str(conversation_id),
+        request_id=request_id)
+    flash("Your team was alerted again.")
+    return _back_to_chat(conversation_id)
+
+
+@tenant_dashboard_bp.get("/t/<uuid:tenant_id>/attention/live")
+@member_required_shared
+def attention_live(tenant_id):
+    """The light check behind the pop-up, sound and tab count (T1104), on every business page.
+
+    ONE database connection (membership included), no page rendering. The answer is a small JSON
+    document with the number of chats that need the business and the open items (key, short reason,
+    customer's display name, chat id): never message text, never a full phone number. It carries an
+    ETag of its own content, so nothing changed is a ``304`` without a body. A signed-out browser is
+    redirected (the script treats that as the end of the session and stops); ``?c=`` (the open chat)
+    must belong to this tenant, else 404."""
+    settings = context().settings
+    chat = (request.args.get("c") or "").strip() or None
+    if chat is not None:
+        try:
+            chat = str(uuid.UUID(chat))
+        except ValueError:
+            abort(400)
+    try:
+        # The open chat and the lead-qualification state are resolved inside the same single
+        # transaction as the notices (lead_on callable), never on a connection of their own.
+        data = attention_service.live_notices(
+            settings, g.tenant_id, open_chat_id=chat,
+            lead_on=lambda cursor: lead_qualification.ui_state(
+                g.tenant_id, settings.app_database_url, cursor) == "on")
+    except ServiceError as error:
+        if error.status == 404:
+            abort(404)  # another tenant's id looks exactly like a missing one
+        raise
+    for item in data["items"]:
+        item["url"] = url_for("tenant_dashboard.inbox_conversation", tenant_id=g.tenant_id,
+                              conversation_id=item["conversation_id"])
+    body = json.dumps(data, separators=(",", ":"), sort_keys=True)
+    etag = hashlib.sha256(body.encode()).hexdigest()[:20]
+    if request.if_none_match.contains_weak(etag):
+        response = make_response("", 304)
+    else:
+        response = make_response(body)
+        response.headers["Content-Type"] = "application/json"
+    response.set_etag(etag)
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @tenant_dashboard_bp.post("/t/<uuid:tenant_id>/inbox/<uuid:conversation_id>/unread")

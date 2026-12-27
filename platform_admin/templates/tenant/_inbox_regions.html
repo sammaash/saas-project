@@ -34,6 +34,69 @@
 </div>
 {% endmacro %}
 
+{#- One card per open attention item (T1104), above the messages. The words say what happened; "Samma AI
+    has stopped replying" appears only when ai_mode is not ai_active. Actions reuse the existing
+    endpoints (mode, with the Resume AI confirmation) and the three new ones (handled, dismiss, send
+    again); every form carries the masked CSRF token. -#}
+{% macro attention_cards() %}
+{% if attention_items %}
+{% set mode = selected.ai_mode or 'ai_active' %}
+<section class="attn-cards" aria-label="Needs your attention" data-attention-cards tabindex="0">
+  {% for item in attention_items %}
+  <article class="attn-card attn-{{ item.kind }}" data-attention-kind="{{ item.kind }}" data-attention-key="{{ item.key }}"{% if item.kind == 'plan_limit' %} data-attention-reason="plan_limit"{% endif %}{% if item.kind == 'alert_failed' %} data-handover-alert-failed{% endif %}>
+    <div class="attn-main">
+      <p class="attn-title"><strong class="attn-label">{{ item.label }}</strong>{% if item.at %} <span class="attn-time">{{ fmt_time(item.at) }}</span>{% endif %}</p>
+      <p class="attn-text">{{ item.text }}</p>
+      {% if item.kind == 'alert_failed' %}<p class="attn-detail">{{ item.reason }}. Check the staff contact number.</p>{% endif %}
+      {% if item.kind == 'person' and mode != 'ai_active' %}<p class="attn-detail">Samma AI has stopped replying.</p>{% endif %}
+    </div>
+    <div class="attn-actions">
+      {% for action in item.actions %}
+      {% if action == 'take_over' and mode != 'human' %}
+      <form method="post" action="{{ url_for('tenant_dashboard.inbox_set_mode', tenant_id=g.tenant_id, conversation_id=selected.id) }}" class="inline">
+        {{ csrf_field() }}<input type="hidden" name="mode" value="human">
+        <button type="submit" class="button small">Take over</button>
+      </form>
+      {% elif action == 'resume' and mode != 'ai_active' %}
+      <details class="resume-ai">
+        <summary class="resume-ai-button">Resume Samma AI</summary>
+        <form method="post" action="{{ url_for('tenant_dashboard.inbox_set_mode', tenant_id=g.tenant_id, conversation_id=selected.id) }}" class="resume-confirm">
+          {{ csrf_field() }}<input type="hidden" name="mode" value="ai_active"><input type="hidden" name="confirm" value="yes">
+          <p>Samma AI will answer this customer's next message.</p>
+          <button type="submit" class="button small">Resume Samma AI</button>
+        </form>
+      </details>
+      {% elif action == 'view_order' %}
+      {# the quotation the order came from; an order with no quotation (Find my part) opens the Quotations list #}
+      <a class="button small secondary" href="{% if item.quotation_id %}{{ url_for('tenant_dashboard.quotation_detail', tenant_id=g.tenant_id, quotation_id=item.quotation_id) }}{% else %}{{ url_for('tenant_dashboard.quotations', tenant_id=g.tenant_id) }}{% endif %}">View order</a>
+      {% elif action == 'handled' %}
+      <form method="post" action="{{ url_for('tenant_dashboard.inbox_mark_handled', tenant_id=g.tenant_id, conversation_id=selected.id) }}" class="inline">
+        {{ csrf_field() }}<input type="hidden" name="request_id" value="{{ item.request_id }}">
+        <button type="submit" class="button small secondary">Mark handled</button>
+      </form>
+      {% elif action == 'dismiss' %}
+      <form method="post" action="{{ url_for('tenant_dashboard.inbox_hot_dismiss', tenant_id=g.tenant_id, conversation_id=selected.id) }}" class="inline">
+        {{ csrf_field() }}
+        <button type="submit" class="button small secondary">Dismiss</button>
+      </form>
+      {% elif action == 'reply' %}
+      <a class="button small" href="#composer-input" data-focus-composer>Reply</a>
+      {% elif action == 'send_again' %}
+      <form method="post" action="{{ url_for('tenant_dashboard.inbox_alert_again', tenant_id=g.tenant_id, conversation_id=selected.id) }}" class="inline">
+        {{ csrf_field() }}<input type="hidden" name="request_id" value="{{ item.request_id }}">
+        <button type="submit" class="button small">Send again</button>
+      </form>
+      {% endif %}
+      {% endfor %}
+    </div>
+  </article>
+  {% endfor %}
+</section>
+{% elif indicator == 'orange' %}
+<p class="state-banner state-orange" data-attention-neutral>Needs your attention.</p>
+{% endif %}
+{% endmacro %}
+
 {% macro thread_row(thread) %}
 <li>
   <a class="chat-row ind-{{ thread.indicator }}{{ ' active' if selected and selected.id == thread.id }}{{ ' has-unread' if thread.unread }}"
@@ -49,7 +112,7 @@
         <span class="thread-preview">{% if thread.preview_you %}<span class="you">You: </span>{% endif %}{{ thread.preview }}</span>
         {% if thread.unread %}<span class="unread-badge">{{ '99+' if thread.unread > 99 else thread.unread }}<span class="sr-only"> unread messages</span></span>{% endif %}
       </span>
-      <span class="status-mark mark-{{ thread.indicator }}" title="{{ thread.mark_title }}"><span class="dot dot-{{ thread.indicator }}" aria-hidden="true"></span>{{ thread.mark_label }}</span>
+      <span class="status-mark mark-{{ thread.indicator }}{{ ' has-attention' if thread.attention }}" title="{{ thread.mark_title }}"{% if thread.attention %} data-attention-kind="{{ thread.attention[0].kind }}"{% endif %}><span class="dot dot-{{ thread.indicator }}" aria-hidden="true"></span>{{ thread.mark_label }}{% if thread.mark_more %} <span class="mark-more">{{ thread.mark_more }}<span class="sr-only"> more</span></span>{% endif %}</span>
     </span>
   </a>
 </li>
@@ -59,7 +122,7 @@
 {{ total }} chat{{ '' if total == 1 else 's' }}{% if unread_total %} &middot; {{ unread_total }} waiting for a reply{% endif %}
 {%- elif region == "chips" -%}
       {% for chip in chips %}
-      <a class="chip{{ ' active' if active_chip == chip.key }}" href="{{ url_for('tenant_dashboard.inbox', tenant_id=g.tenant_id, q=search, **chip.params) }}"{% if active_chip == chip.key %} aria-current="true"{% endif %}>{{ chip.label }}{% if chip.key == 'unread' and unread_total %} <span class="chip-count">{{ unread_total }}<span class="sr-only"> waiting</span></span>{% endif %}</a>
+      <a class="chip{{ ' active' if active_chip == chip.key }}" href="{{ url_for('tenant_dashboard.inbox', tenant_id=g.tenant_id, q=search, **chip.params) }}"{% if active_chip == chip.key %} aria-current="true"{% endif %}>{{ chip.label }}{% if chip.key == 'unread' and unread_total %} <span class="chip-count">{{ unread_total }}<span class="sr-only"> waiting</span></span>{% elif chip.key == 'needs' and needs_total %} <span class="chip-count" data-needs-count>{{ needs_total }}<span class="sr-only"> need you</span></span>{% endif %}</a>
       {% endfor %}
       {% if lead_state == 'on' %}
       <span class="chip-sep" role="separator" aria-hidden="true"></span>
@@ -115,11 +178,11 @@
         <h2 class="conv-name">{{ chat.name }}</h2>
         <p class="conv-status state-pill state-{{ indicator }}" id="conv-status" title="{{ indicator_labels[indicator] }}">
           <span class="dot dot-{{ indicator }}" aria-hidden="true"></span>
-          {%- if indicator == 'orange' and attention_source == 'plan_limit' %} Samma AI paused: plan limit reached
-          {%- elif indicator == 'orange' %} Customer asked for a person
+          {%- if attention_items and attention_items[0].kind == 'plan_limit' %} Samma AI paused: plan limit reached
           {%- elif mode == 'ai_active' %} Samma AI is replying
           {%- elif mode == 'paused' %} Samma AI is paused
           {%- else %} You&rsquo;re handling this{% endif -%}
+          {%- if indicator == 'orange' and not (attention_items and attention_items[0].kind == 'plan_limit') %} &middot; {{ attention_items[0].label if attention_items else 'Needs your attention' }}{% endif -%}
           {%- if selected.status != 'open' %} &middot; {{ selected.status|capitalize }}{% endif %}
         </p>
         {% if chat.hot_alert_sent_at %}<span class="booking-chip hot-alert-chip" data-hot-alert-chip>Hot lead alert sent {{ fmt_time(chat.hot_alert_sent_at) }}</span>{% endif %}
@@ -162,15 +225,9 @@
       </div>
     </header>
 
-    {% if indicator == 'orange' and attention_source == 'plan_limit' %}
-    <p class="state-banner state-orange" data-attention-reason="plan_limit">Samma AI is paused because your plan limit is reached. Reply to this customer below. Samma AI resumes when you upgrade or add extra replies.</p>
-    {% elif indicator == 'orange' %}
-    <p class="state-banner state-orange">This customer asked for a person, so Samma AI has stopped replying.{% if handover_summary %} {{ handover_summary }}{% endif %}</p>
-    {% elif indicator == 'red' %}
+    {{ attention_cards() }}
+    {% if indicator == 'red' %}
     <p class="state-banner state-red">Your team is handling this chat. Samma AI will not reply until you resume it.</p>
-    {% endif %}
-    {% if handover_alert_failed %}
-    <p class="state-banner state-orange" data-handover-alert-failed>Your team was not alerted about this request ({{ handover_alert_failed }}). Check the staff contact number.</p>
     {% endif %}
 {%- elif region == "log" and selected -%}
         {% if older %}

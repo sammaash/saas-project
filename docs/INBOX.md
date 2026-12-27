@@ -32,7 +32,7 @@ No schema change: everything uses migration 0039 (`ai_mode`, `needs_attention`,
 | Colour | Meaning | Stored as |
 |---|---|---|
 | Green | AI active | `ai_mode = ai_active`, no alert |
-| Orange | Customer asked for a person | `needs_attention = true` (normally with `ai_mode = paused`) |
+| Orange | Someone needs the business (a person was requested, a new order ...; see "Attention cards" below) | `needs_attention = true` (a person request also sets `ai_mode = paused`) |
 | Red | A person is handling it | `ai_mode in (paused, human)`, no alert |
 
 **Transitions:**
@@ -74,6 +74,90 @@ membership check included. Responses are `Cache-Control: no-store`; forms in the
 tokens. A `401`/`403`, a redirect or an answer that is not the fragment shows the "session ended"
 banner. Without JavaScript every action is a normal page load. `GET .../inbox/updates` (change
 marker only) is still served. Details and measurements: `docs/performance/11_F4_REPORT.md`.
+
+## Attention cards, the real reason and the live notice (T1104, notifications step 1)
+
+No migration, no new environment variable, no new dependency. Phone push notifications are step 2 and
+are NOT part of this change. WhatsApp staff alerts are untouched.
+
+**The bug it fixes.** The orange state was one boolean (`needs_attention`) and every orange chat said
+"Customer asked for a person ... so Samma AI has stopped replying". A new order raises the same flag
+(`quote_order._alert_staff`) while the AI stays active, so the text was false twice. The flag stores no
+reason, and a second event while it is up writes no event, so the reasons are **not derived from the
+flag**.
+
+**Where the reasons come from** (`platform_admin/services/attention.py`, read-only, tenant scoped, a
+fixed number of statements for a page of chats, never one per chat):
+
+| Kind | Source | Text |
+|---|---|---|
+| `alert_failed` | open `handover_requests` row with status `failed` (+ its `notification_error`) | "Your team wasn't alerted" |
+| `person` | open row with reason `customer_request` while `ai_mode` is not `human` (or a flag whose event source is a customer request) | "Wants to talk to staff" |
+| `plan_limit` | flag whose newest event has source `plan_limit` | today's wording |
+| `order` | open `custom_order` row with `details.source = quote_order` | "New order ORD-0002, KES 2,900" |
+| `hot_lead` | `lead_profiles` Hot, not Lost/Won/STOP, chat not handled by a person, not dismissed; only when lead qualification is on (env, plan, tenant switch) | "Hot lead: asked the price, needs it this week" |
+| `part` | open `unlisted_product` / `unavailable_variant` row | "Looking for: Honda Fit (not available)" |
+| `flag` | flag nothing above explains (a staff toggle, an event written before sources existed) | "Needs your attention" |
+
+Order of importance: `alert_failed, person, plan_limit, order, hot_lead, part` (the neutral `flag` last).
+Each item has a stable key per event (`order:<request id>`, `hot:<customer>:<when it turned Hot>` ...).
+`conversation_control.set_needs_attention(..., source=)` stores the source in the event metadata (like
+`flag_plan_limit`); `quote_order` passes `"order"`. Timeline chips follow the source
+(`chat_view.chip_label`); an old event without a source reads "Needs your attention".
+
+**In the open chat** one card per open item replaces the single banner. "Samma AI has stopped replying"
+is said only for a person request while `ai_mode` is not `ai_active`.
+
+| Card | Actions (existing endpoints and rules where they exist) |
+|---|---|
+| person | Take over, Resume Samma AI (the confirmation step is unchanged) |
+| order | View order (the quotation page it came from), Mark handled |
+| hot lead | Take over, Dismiss |
+| part | Reply (puts the cursor in the reply box), Mark handled |
+| failed alert | Send again (the same delivery the platform's own retry uses) |
+
+New POST endpoints (CSRF, `member_required`, tenant scoped; another tenant's id is a 404):
+`/inbox/<chat>/handled` (resolves **that one** handover request; the flag is cleared only when no
+person request, order, failed alert or plan-limit pause is left; `ai_mode` never changes),
+`/inbox/<chat>/hot-dismiss`, `/inbox/<chat>/alert-again`.
+
+**Hot lead card.** Independent of the WhatsApp hot lead alert setting. The state lives in
+`lead_profiles.facts['_hot_card']` (`{"since", "dismissed"}`), like `_hot_alert`: never a fact, never
+shown, never sent to a model. The scorer only records when the lead turned Hot and forgets the state when
+the lead is not Hot; scoring itself and the WhatsApp alert are unchanged. Dismiss hides the card until the
+lead has been non-Hot and turns Hot again. A missing lead table or a failing read leaves the other items.
+
+**Chat list.** A chat with open items shows the most important reason as its label and `+N` for the
+others. "Needs you" lists the chats it always listed (a chat a person is handling included) **plus**
+chats whose only item is a hot lead or a missing part. The list, the count on the "Needs you" chip, the
+tab title and the live check use ONE SQL rule (`attention.needs_you_sql`), so the numbers always agree
+with the list. Chats a person is handling therefore count too, as they always were in that list.
+
+**Optional sources.** If the lead table is missing (`attention.lead_source_available`) the lead rule is
+left out of the list, counts and live check; a lead read that fails runs inside a savepoint, so the
+order, person, part and plan-limit items still load. The same holds for the inbox change marker (`customers.inbox_signature`, used by the page and the fragment poll's ETag): its lead part runs after the availability probe, in its own savepoint, and is simply left out on failure; a failed probe rolls back its savepoint so the transaction stays usable. **Mark handled** clears `needs_attention` only when
+no person request, order, failed alert, plan-limit pause or independent flag (a staff toggle, an old event
+without a source) is left; a flag raised by an order goes with its last order. An order with no quotation
+(Find my part) has a View order button that opens the Quotations list.
+
+**Live notice (every business page).** `static/attention.js` (loaded by the shell) shows at most 3
+pop-ups (`role="status"`, name + reason, opens the chat; "and N more"), an optional short sound with a
+Mute button (remembered per device in `localStorage`; before the first click browsers block sound and the
+script stays silent, never an error) and `(N)` in the tab title. It asks `GET /t/<tenant>/attention/live`
+every 30 s whether the tab is visible or hidden: one database connection (membership included), no page
+rendering (the open chat `?c=` and the lead-qualification state, even on a cold cache, are resolved in that same transaction: another tenant's id is a `404`; a test counts every connection opened by the endpoint and expects exactly one), JSON with an ETag, `304` when nothing changed; the Chats page may ask once more (at most every
+5 s) right after its own refresh applied a change. A `401/403`, a redirect or a non-JSON answer ends the
+check for good. No spam: one notice per event key and device (keys kept in `localStorage`, so a reload or
+a second tab stays quiet), none for the first answer after the page opened, none for the chat that is open
+and visible. Pop-ups and labels show the customer's name or the masked number, never the full number or
+message text; every value is set with `textContent`.
+
+**Known behaviour kept as it was.** A staff reply and "Resume Samma AI" still close the conversation's
+open requests (`handover.auto_resolve`), so their cards go with them. Only "Mark handled" resolves a single
+request.
+
+Tests: `tests/test_attention_t1104.py` (real PostgreSQL) and `tests/js/attention_harness.js` (the script
+with a fake page). The screenshot job (`scripts/ui_screenshots.py`) captures the cards and the list label.
 
 ## Implemented in Phase 2 (local; migration 0039 not yet applied)
 
