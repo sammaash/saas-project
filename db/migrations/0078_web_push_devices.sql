@@ -225,7 +225,7 @@ begin
   update public.push_devices x
      set disabled = true, disabled_reason = 'other_member', updated_at = pg_catalog.now()
    where x.endpoint = p_endpoint and not x.disabled
-     and not (x.tenant_id = app.current_tenant_id() and x.user_id = p_user_id);
+     and x.user_id <> p_user_id;  -- the same person's other businesses stay on
   get diagnostics v_changed = row_count;
   return v_changed;
 end

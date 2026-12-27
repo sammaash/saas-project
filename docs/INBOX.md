@@ -223,7 +223,8 @@ keys are never logged, audited, put in an error message or rendered; they are re
 device removes that member's subscription there (`push.js` calls `/t/push/forget` first). If another member signs
 in on the same browser and turns notifications on, the earlier member's rows for that browser, **in every business**, are
 disabled at once by `app.push_release_endpoint()` (it acts only when the caller really holds that endpoint, and only
-sets `disabled`), so the push service is sent nothing more for the earlier member; and because the service worker asks `GET /t/<tenant>/push/check?d=<device>` (with the session cookie)
+sets `disabled`), so the push service is sent nothing more for the earlier member (one person who works in two
+businesses keeps both on); and because the service worker asks `GET /t/<tenant>/push/check?d=<device>` (with the session cookie)
 before showing any content, a browser that is signed out, signed in as someone else, or whose device was
 removed shows no content at all.
 

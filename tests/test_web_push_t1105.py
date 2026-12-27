@@ -575,6 +575,23 @@ class SettingsAndRoutesTests(PushCase):
         self.assertEqual([p["body"] for p in sent], ["Wants a person - Fictional Two"])
         self.assertEqual({p["tenant"] for p in sent}, {TENANT_TWO_ID})
 
+    def test_one_member_of_two_businesses_keeps_both_on_the_same_browser(self):
+        self.sql("insert into public.tenant_users (tenant_id, user_id, role, status) "
+                 "values (%s, %s, 'staff', 'active')", (TENANT_TWO_ID, OWNER))
+        self.addCleanup(self.sql, "delete from public.tenant_users where tenant_id = %s and user_id = %s",
+                        (TENANT_TWO_ID, OWNER))
+        shared = fake_subscription()
+        web_push.subscribe(self.settings, tenant_id=TENANT_ONE_ID, user_id=OWNER, subscription=shared)
+        # the SAME person turns notifications on for their second business: the first stays on
+        web_push.subscribe(self.settings, tenant_id=TENANT_TWO_ID, user_id=OWNER, subscription=shared)
+        self.assertEqual(self.sql("select disabled from public.push_devices where endpoint = %s",
+                                  (shared["endpoint"],)), [(False,), (False,)])
+        self.person(self.chat(name="Fictional One"))
+        self.person(self.chat(TENANT_TWO_ID, CHANNEL_TWO, name="Fictional Two"))
+        self.run_pump()
+        self.assertEqual(sorted(p["tenant"] for p in self.sender.to(shared["endpoint"])),
+                         sorted([TENANT_ONE_ID, TENANT_TWO_ID]))
+
     def test_the_release_function_only_acts_for_a_member_who_really_holds_the_endpoint(self):
         theirs = self.on(OWNER_TWO, TENANT_TWO_ID, tag="victim")
         # business one tries to release business two's endpoint without holding it: nothing changes
