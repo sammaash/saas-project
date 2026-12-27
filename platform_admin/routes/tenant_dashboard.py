@@ -1656,9 +1656,10 @@ def attention_live(tenant_id):
         except ValueError:
             abort(400)
     try:
-        # The open chat is checked inside the same single transaction as the notices.
+        # The open chat and the lead-qualification state are resolved inside the same single
+        # transaction as the notices (lead_on=None), never on a connection of their own.
         data = attention_service.live_notices(
-            settings, g.tenant_id, lead_on=_lead_state(settings) == "on", open_chat_id=chat)
+            settings, g.tenant_id, lead_on=None, open_chat_id=chat)
     except ServiceError as error:
         if error.status == 404:
             abort(404)  # another tenant's id looks exactly like a missing one

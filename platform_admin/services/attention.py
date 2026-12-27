@@ -341,21 +341,28 @@ def _needs_count(cursor: Any, lead_on: bool) -> int:
 LIVE_MAX_CHATS = 60
 
 
-def live_notices(settings: Settings, tenant_id: str, *, lead_on: bool = False,
+def live_notices(settings: Settings, tenant_id: str, *, lead_on: bool | None = False,
                  open_chat_id: str | None = None) -> dict[str, Any]:
     """What the live check answers: the number of chats that need the business and, for the newest
     of them, each open item with the customer's display name (masked number when unnamed) and the
     short reason. Never message text, never a full number. ONE tenant transaction.
 
     ``open_chat_id`` (the chat the browser has open) is checked in that same transaction: a chat that
-    is not this tenant's raises a 404 ``ServiceError`` (another tenant's id looks like a missing one)."""
+    is not this tenant's raises a 404 ``ServiceError`` (another tenant's id looks like a missing one).
+
+    ``lead_on=None`` resolves the lead-qualification state INSIDE this same transaction (the
+    availability probe reuses this cursor; the plan lookup joins the request's shared connection), so
+    the light check never needs a second connection, even on a cold cache."""
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
         if open_chat_id is not None:
             cursor.execute("select 1 from public.conversations where id = %s "
                            "and tenant_id = app.current_tenant_id()", (open_chat_id,))
             if cursor.fetchone() is None:
                 raise ServiceError("Conversation not found.", 404)
-        lead_on = lead_on and lead_source_available(cursor)
+        if lead_on is None:
+            from saas import lead_qualification  # noqa: PLC0415
+            lead_on = lead_qualification.ui_state(tenant_id, settings.app_database_url, cursor) == "on"
+        lead_on = bool(lead_on) and lead_source_available(cursor)
         count = _needs_count(cursor, lead_on)
         cursor.execute(
             "select c.id, cu.name, cu.wa_id from public.conversations c join public.customers cu "

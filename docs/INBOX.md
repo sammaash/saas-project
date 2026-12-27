@@ -145,7 +145,7 @@ pop-ups (`role="status"`, name + reason, opens the chat; "and N more"), an optio
 Mute button (remembered per device in `localStorage`; before the first click browsers block sound and the
 script stays silent, never an error) and `(N)` in the tab title. It asks `GET /t/<tenant>/attention/live`
 every 30 s whether the tab is visible or hidden: one database connection (membership included), no page
-rendering (the open chat `?c=` is checked in that same transaction: another tenant's id is a `404`), JSON with an ETag, `304` when nothing changed; the Chats page may ask once more (at most every
+rendering (the open chat `?c=` and the lead-qualification state, even on a cold cache, are resolved in that same transaction: another tenant's id is a `404`; a test counts every connection opened by the endpoint and expects exactly one), JSON with an ETag, `304` when nothing changed; the Chats page may ask once more (at most every
 5 s) right after its own refresh applied a change. A `401/403`, a redirect or a non-JSON answer ends the
 check for good. No spam: one notice per event key and device (keys kept in `localStorage`, so a reload or
 a second tab stays quiet), none for the first answer after the page opened, none for the chat that is open

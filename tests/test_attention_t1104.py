@@ -486,6 +486,34 @@ class HotLeadCardTests(AttentionDatabaseCase):
         with self.assertRaises(ServiceError):
             attention.live_notices(self.settings, TENANT_ONE_ID, open_chat_id=other["conversation"])
 
+    def test_the_live_check_opens_exactly_one_connection_on_a_cold_cache(self):
+        """Every way a tenant connection is opened is counted, lead state included (T1104 r3)."""
+        from saas import plans, tenant_context  # noqa: PLC0415
+        chat = self.chat()
+        self.order(chat)
+        opened = []
+        real_connect = tenant_context.connect
+
+        def counting(url, *args, **kwargs):
+            opened.append(url)
+            return real_connect(url, *args, **kwargs)
+
+        for lead in ("1", "0"):
+            with patch.dict("os.environ", {"LEAD_QUALIFICATION_ENABLED": lead}), \
+                    patch.object(tenant_context, "connect", counting):
+                del opened[:]
+                lq.clear_ui_cache()
+                plans.clear_cache()
+                client = self.client()
+                response = client.get(f"/t/{TENANT_ONE_ID}/attention/live?c={chat['conversation']}")
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(len(opened), 1, f"LEAD_QUALIFICATION_ENABLED={lead}: {len(opened)} connections")
+                del opened[:]
+                lq.clear_ui_cache()
+                plans.clear_cache()
+                self.assertEqual(client.get(f"/t/{TENANT_ONE_ID}/attention/live").status_code, 200)
+                self.assertEqual(len(opened), 1)
+
     def test_the_savepoint_survives_a_failing_lead_statement(self):
         chat = self.chat()
         self.order(chat)
