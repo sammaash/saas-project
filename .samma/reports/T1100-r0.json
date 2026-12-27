@@ -1,0 +1,30 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1100",
+ "revision": 0,
+ "status": "completed",
+ "summary": "Full list: flow_list now tracks whether any submitted line was added or updated. If none was (list already holds 20 items and every usable part is new), nothing is saved and the customer gets the same 'nothing could be added' reply as for no usable part, with Browse products / Talk to staff / Main menu, naming the parts and saying the list is full. Any T1099 part-not-available text stays in that reply, and the team alert is still sent once. A part already on a full list still gets its new quantity and counts as updated; when at least one line was added or updated the reply is unchanged, with non-fitting parts named.\n\nCustomer note: for choice quote_list only, parse_flow_response keeps up to the new named constant menu.FLOW_LIST_NOTE_LIMIT (1000, the stored notes limit), replacing the unreachable details[:1000] in flow_list (which now uses the same constant). A longer note is cut to 1000 and the saved-list reply adds 'Your note was shortened to its first 1000 characters.' (FlowResponse.note_cut). All other choices keep 500; the 4000-character limit on the whole reply is unchanged.\n\nT1099 alert: it cleans the note to 500 characters in both the staff text and the handover record and caps the message at 4096, so it still respects its own limits (a test sends a 1001-character note with a full list and checks one alert of at most 4096 characters).",
+ "changes": [
+  "platform_admin/services/menu.py",
+  "platform_admin/services/menu_quote.py",
+  "tests/test_flow_quote_list_t1097.py",
+  "tests/test_part_alert_t1099.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m pytest tests/test_flow_quote_list_t1097.py tests/test_part_alert_t1099.py -q",
+   "passed": true,
+   "summary": "71 passed, 4 subtests passed",
+   "output_tail": "71 passed, 4 subtests passed in 0.67s"
+  },
+  {
+   "command": "python -m pytest tests -q",
+   "passed": false,
+   "summary": "39 failed, 3304 passed, 3132 skipped, 125 errors. All failures/errors need PostgreSQL, which the sandbox does not have (SAAS_TEST_DATABASE_URL not set; initdb fails): test_plan_followups_t1049, test_plan_limit_pause_t1048, test_migration_00NN_path. The same 39 tests fail on the untouched base commit (checked with git stash). No Flow, menu, quotation, part-alert or place-order test fails.",
+   "output_tail": "39 failed, 3304 passed, 3132 skipped, 125 errors, 1205 subtests passed in 88.72s (0:01:28)"
+  }
+ ],
+ "findings_addressed": [],
+ "blocked_reason": "",
+ "notes": "No migration, env var or dependency. The only failing tests are the PostgreSQL-dependent ones listed above, which could not run in this sandbox; the owner/CI should run them. When a full list gets only new parts the note is not saved (nothing is saved), so the 'shortened' sentence is only shown when the list is saved. The staff alert still shortens the note to 500 for staff, as before T1100. Not merged; waiting for the owner's explicit yes."
+}

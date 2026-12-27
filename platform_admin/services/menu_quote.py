@@ -654,6 +654,7 @@ def flow_list(ctx: "menu.MenuContext", response: "menu.FlowResponse", *,
         saas_quotations.start_brief(ctx.settings, ctx.tenant_id, _conversation_id(ctx), ctx.wa_id)
         items, name = _open_items(ctx)
         asked: dict[str, Any] | None = None
+        changed = False   # T1100: was any submitted line added or updated?
         for product, variant, quantity in usable:
             variant_id = str(variant.get("id"))
             product_name = str(product.get("name") or "Product")[:200]
@@ -666,11 +667,19 @@ def flow_list(ctx: "menu.MenuContext", response: "menu.FlowResponse", *,
                 items.append({"product_name": product_name, "variant": option_name,
                               "weight_kg": None, "quantity": None})
                 index = len(items) - 1
+            changed = True
             items[index].update({"menu": True, "variant_id": variant_id})
             if quantity is not None:
                 items[index]["quantity"] = quantity
             if not items[index].get("quantity") and asked is None:
                 asked = items[index]
+        if not changed:
+            # T1100: the list is full and every part is new: nothing is saved, as when no part
+            # is usable. The team alert (if any) was already sent once above.
+            return menu._buttons(  # noqa: SLF001
+                (f"{told} " if told else "") + f"{_flow_note(problems)} "
+                f"Your list is full ({MAX_ITEMS} items), so none of the parts on your form could "
+                "be added and I haven't changed your list.", dead_end, header="Your quotation")
         for item in items:
             item.pop("asked", None)
             item.pop("recent", None)
@@ -682,9 +691,12 @@ def flow_list(ctx: "menu.MenuContext", response: "menu.FlowResponse", *,
                     item["recent"] = True
                     break
         details = response.fields.get("details")
-        _save(ctx, items, name, notes_override=details[:1000] if details else None)
-        note = " ".join(part for part in (told, _flow_note(problems) if problems else None) if part) \
-            or None
+        _save(ctx, items, name,
+              notes_override=details[:menu.FLOW_LIST_NOTE_LIMIT] if details else None)
+        note = " ".join(part for part in (
+            told, _flow_note(problems) if problems else None,
+            f"Your note was shortened to its first {menu.FLOW_LIST_NOTE_LIMIT} characters."
+            if response.note_cut else None) if part) or None
         if asked is not None:
             reply = ask_quantity_reply(ctx, asked, now=now)
             if reply is not None:

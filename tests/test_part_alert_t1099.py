@@ -289,6 +289,20 @@ class FlowTests(AlertBase):
         self.assertEqual(self.button_titles(reply), ["Add another item", "Get quotation", "Change list"])
         self.assert_not_silenced()
 
+    def test_t1100_full_list_plus_an_unavailable_part_one_alert_and_fallback_buttons(self):
+        self.world.briefs[(TENANT, CONVERSATION)] = {"status": "collecting", "missing_fields": [],
+            "brief": {"items": [{"product_name": f"Old {k}", "variant": "x", "quantity": 1,
+                                 "variant_id": f"old-{k}", "menu": True} for k in range(20)]}}
+        self.out_of(BULB_SINGLE)
+        reply = self.complete(self.parts((LEFT, "1"), (BULB, "2"), details="c" * 1001))
+        self.assertEqual(len(self.alerts), 1)
+        self.assertLessEqual(len(self.alerts[0]["text"]), 4096)
+        self.assertEqual(reply.text.count("I've told our team"), 1)
+        self.assertIn("list is full", reply.text)
+        self.assertEqual(self.button_titles(reply),
+                         ["Browse products", "Talk to staff", "Main menu"])
+        self.assertEqual(len(self.world.briefs[(TENANT, CONVERSATION)]["brief"]["items"]), 20)
+
     def test_the_same_form_again_the_same_day_sends_no_second_alert(self):
         self.out_of(HEADLAMP)
         self.complete(self.parts((LEFT, "1"), (BULB, "2")))

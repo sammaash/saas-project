@@ -2562,6 +2562,9 @@ FLOW_FIELD_LIMITS = {
     "date": 40,
     "time": 40,
 }
+#: T1100: the note of a ``quote_list`` form keeps up to what a quotation stores for its notes
+#: (``saas/quotations.py``, ``Notes`` max_length=1000); every other Flow choice keeps 500.
+FLOW_LIST_NOTE_LIMIT = 1000
 FLOW_CHOICE_RE = re.compile(r"^[a-z0-9_]{1,40}$")
 FLOW_PLAN_PREFIX = "plan_"
 FLOW_CHOICES = ("quote_request", "quote_list", "part_request", "demo_request", "audit_request",
@@ -2582,6 +2585,8 @@ class FlowResponse:
     consent: bool | None = None
     #: T1097 ``quote_list`` only: ``(option code, quantity as sent)`` per ticked part, in order.
     parts: tuple[tuple[str, str], ...] = ()
+    #: T1100 ``quote_list`` only: the note was longer than ``FLOW_LIST_NOTE_LIMIT`` and was cut.
+    note_cut: bool = False
 
     def summary(self) -> str:
         """A short, safe label for the conversation record (no form values)."""
@@ -2610,11 +2615,17 @@ def parse_flow_response(raw: Any) -> FlowResponse | None:
     if not FLOW_CHOICE_RE.fullmatch(choice):
         return None
     fields: dict[str, str] = {}
+    note_cut = False
     for key, limit in FLOW_FIELD_LIMITS.items():
         value = data.get(key)
         if isinstance(value, bool) or not isinstance(value, (str, int, float)):
             continue
-        text = _CONTROL_RE.sub(" ", str(value)).strip()[:limit]
+        if key == "details" and choice == "quote_list":
+            limit = FLOW_LIST_NOTE_LIMIT
+        text = _CONTROL_RE.sub(" ", str(value)).strip()
+        if key == "details" and choice == "quote_list" and len(text) > limit:
+            note_cut = True
+        text = text[:limit].strip()
         if key == "email" and not _EMAIL_RE.fullmatch(text):
             continue
         if text:
@@ -2626,6 +2637,7 @@ def parse_flow_response(raw: Any) -> FlowResponse | None:
             choice=choice,
             fields={k: v for k, v in fields.items() if k == "details"},
             parts=_flow_parts(data),
+            note_cut=note_cut,
         )
     phone = data.get("phone")
     if isinstance(phone, (str, int)) and not isinstance(phone, bool):

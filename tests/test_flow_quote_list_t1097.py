@@ -226,6 +226,75 @@ class UnusableLineTests(QuoteListBase):
         self.assertIn("the list is full", reply.text)
         self.assertEqual(len(self.items()), 20)
 
+    # ---- T1100: a full list ------------------------------------------------------------
+    def fill(self, n):
+        self.world.briefs[(TENANT, CONVERSATION)] = {"status": "collecting", "missing_fields": [],
+            "brief": {"items": [{"product_name": f"Old {k}", "variant": "x", "quantity": 1,
+                                 "variant_id": f"old-{k}", "menu": True} for k in range(n)]}}
+
+    FALLBACK = ["Browse products", "Talk to staff", "Main menu"]
+
+    def test_t1100_full_list_and_one_new_part_saves_nothing_and_offers_the_fallback(self):
+        self.fill(20)
+        with mock.patch.object(menu_quote.saas_quotations, "save_brief",
+                               wraps=self.world.save_brief) as save:
+            reply = self.complete(form([LEFT], **pairs((LEFT, "1"))))
+        self.assertEqual(save.call_count, 0)
+        self.assertEqual(len(self.items()), 20)
+        self.assertEqual([i["variant_id"] for i in self.items()], [f"old-{k}" for k in range(20)])
+        self.assertEqual(self.button_titles(reply), self.FALLBACK)
+        self.assertIn("list is full", reply.text)
+        self.assertIn("Toyota Axio headlamp, 2012 to 2018 – Left", reply.text)
+        self.assertIn("haven't changed your list", reply.text)
+        self.assert_limits(reply)
+
+    def test_t1100_full_list_and_a_part_already_on_it_updates_the_quantity(self):
+        self.fill(19)
+        self.world.briefs[(TENANT, CONVERSATION)]["brief"]["items"].append(
+            {"product_name": "Toyota Axio headlamp, 2012 to 2018", "variant": "Left",
+             "quantity": 1, "variant_id": HEADLAMP, "menu": True})
+        reply = self.complete(form([LEFT], **pairs((LEFT, "3"))))
+        self.assertEqual(len(self.items()), 20)
+        self.assertEqual(self.items()[-1]["quantity"], 3)
+        self.assertEqual(self.button_titles(reply),
+                         ["Add another item", "Get quotation", "Change list"])
+
+    def test_t1100_nineteen_items_and_two_new_parts_adds_one_and_names_the_other(self):
+        self.fill(19)
+        reply = self.complete(form([LEFT, BULB], **pairs((LEFT, "1"), (BULB, "2"))))
+        self.assertEqual(len(self.items()), 20)
+        self.assertEqual(self.items()[-1]["variant_id"], HEADLAMP)
+        self.assertIn("H4 headlamp bulb – Single (the list is full)", reply.text)
+        self.assertEqual(self.button_titles(reply),
+                         ["Add another item", "Get quotation", "Change list"])
+
+    # ---- T1100: the note of a list form ------------------------------------------------
+    def note_of(self, length, choice_fields=None):
+        self.complete(form([LEFT], details="n" * length, **pairs((LEFT, "1"))))
+        return self.world.briefs[(TENANT, CONVERSATION)]["brief"]["notes"]
+
+    def test_t1100_note_lengths_on_quote_list(self):
+        for length, kept, cut in ((500, 500, False), (501, 501, False), (1000, 1000, False),
+                                  (1001, 1000, True)):
+            with self.subTest(length=length):
+                self.world.briefs.clear()
+                parsed = menu.parse_flow_response(form([LEFT], details="n" * length))
+                self.assertEqual(len(parsed.fields["details"]), kept)
+                self.assertEqual(parsed.note_cut, cut)
+                self.world.briefs.clear()
+                reply = menu.handle_flow_reply(self.ctx, parsed, now=NOW)
+                self.assertEqual(len(self.world.briefs[(TENANT, CONVERSATION)]["brief"]["notes"]),
+                                 kept)
+                self.assertEqual("note was shortened" in reply.text, cut)
+
+    def test_t1100_one_constant_and_other_choices_keep_500(self):
+        self.assertEqual(menu.FLOW_LIST_NOTE_LIMIT, 1000)
+        for choice in ("quote_request", "part_request", "talk_to_team"):
+            parsed = menu.parse_flow_response(
+                json.dumps({"choice": choice, "details": "n" * 900}))
+            self.assertEqual(len(parsed.fields["details"]), 500, choice)
+            self.assertFalse(parsed.note_cut)
+
 
 class GateTests(QuoteListBase):
     def test_quotations_off_goes_to_the_team(self):
