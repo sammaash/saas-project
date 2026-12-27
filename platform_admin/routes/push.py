@@ -57,9 +57,14 @@ def _answer(work):
         response = jsonify({"error": error.message})
         response.status_code = error.status
     except Exception as error:  # noqa: BLE001 - class name only: the request holds sensitive values
-        logger.warning("push: request failed error=%s", type(error).__name__)
-        response = jsonify({"error": "Something went wrong. Please try again."})
-        response.status_code = 500
+        not_set_up = web_push.unavailable(error)   # migration 0078 absent (a stale page or worker)
+        if not_set_up:
+            response = jsonify({"error": not_set_up.message})
+            response.status_code = not_set_up.status
+        else:
+            logger.warning("push: request failed error=%s", type(error).__name__)
+            response = jsonify({"error": "Something went wrong. Please try again."})
+            response.status_code = 500
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -97,6 +102,18 @@ def subscribe(tenant_id):
         device = web_push.subscribe(context().settings, tenant_id=g.tenant_id, user_id=g.tenant_user_id,
                                     subscription=body.get("subscription"), replaces=body.get("replaces"))
         return {"on": True, "choices": device["choices"]}
+    return _answer(work)
+
+
+@push_bp.post("/t/<uuid:tenant_id>/push/release")
+@member_required
+def release(tenant_id):
+    """The first page a different member opens on this browser: the earlier member's notices stop here,
+    in every business. Nothing is turned on for the signed-in member."""
+    def work():
+        web_push.release_other_members(context().settings, tenant_id=g.tenant_id, user_id=g.tenant_user_id,
+                                       subscription=_json_body().get("subscription"))
+        return {"released": True}
     return _answer(work)
 
 

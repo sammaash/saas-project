@@ -14,6 +14,10 @@
 
   var CHAT_PATH = /^\/t\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/inbox\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+  var out = document.getElementById("push-signout");
+  var member = (out && out.getAttribute("data-member")) || "";
+  var MEMBER_KEY = "samma.push.member";   // the member this browser's subscription was last settled for
+
   function byId(id) { return document.getElementById(id); }
   function show(el, on) { if (el) { el.hidden = !on; } }
   function supported() {
@@ -32,8 +36,9 @@
     for (var i = 0; i < raw.length; i++) { out[i] = raw.charCodeAt(i); }
     return out;
   }
-  function memory(tenant, value) {
-    var key = "samma.push.endpoint." + tenant;
+  // Remembered per member AND business: one member's old endpoint must never renew for another member.
+  function memory(tenant, value) { return stored("samma.push.endpoint." + tenant + "." + member, value); }
+  function stored(key, value) {
     try {
       if (value === undefined) { return window.localStorage.getItem(key) || ""; }
       if (value === null) { window.localStorage.removeItem(key); } else { window.localStorage.setItem(key, value); }
@@ -63,7 +68,6 @@
   }
 
   // ---- Sign-out on this device: turn this member's notifications off here, then sign out ----------
-  var out = byId("push-signout");
   if (out && supported()) {
     document.addEventListener("submit", function (event) {
       var form = event.target;
@@ -90,10 +94,26 @@
       if (data.type === "samma-open" && typeof data.path === "string" && CHAT_PATH.test(data.path)) {
         window.location.assign(data.path);
       } else if (data.type === "samma-push-renewed") {
-        resync();
+        settled.then(resync);
       }
     });
   }
+
+  // ---- Another member signed in on this browser ---------------------------------------------------
+  // The earlier member's notices stop here at once, in every business, without waiting for the new
+  // member to press "Turn on" and without turning anything on for them. One request per change of
+  // member; a failure is tried again on the next page.
+  function releaseOthers() {
+    var url = out && out.getAttribute("data-release-url");
+    if (!url || !member || !supported() || stored(MEMBER_KEY) === member) { return Promise.resolve(); }
+    return currentSubscription().then(function (c) {
+      if (!c.sub) { return null; }
+      return post(url, pageToken(), { subscription: c.sub.toJSON() }).then(function (r) {
+        if (r.ok) { stored(MEMBER_KEY, member); }
+      });
+    }).catch(function () { /* tried again on the next page */ });
+  }
+  var settled = releaseOthers();
 
   // ---- A browser that renewed its subscription: move the old one (same choices) ------------------
   function resync() {
@@ -109,7 +129,7 @@
       });
     }).catch(function () { /* the card shows the real state when opened */ });
   }
-  resync();
+  settled.then(resync);
 
   // ---- The card ----------------------------------------------------------------------------------
   var card = byId("push-card");
@@ -189,7 +209,7 @@
           return post(urls.subscribe, csrf, { subscription: sub.toJSON(), replaces: memory(tenant) });
         }).then(function (r) {
           els.on.disabled = false;
-          if (r.ok) { memory(tenant, endpoint); showOn(r.data.choices); say("Notifications are on for this device. Press Send a test notification to check."); }
+          if (r.ok) { memory(tenant, endpoint); stored(MEMBER_KEY, member); showOn(r.data.choices); say("Notifications are on for this device. Press Send a test notification to check."); }
           else { fail(r.data.error || "Notifications could not be turned on. Please try again."); }
         });
       }).catch(function () {

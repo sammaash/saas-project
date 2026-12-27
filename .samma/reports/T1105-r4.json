@@ -1,0 +1,51 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1105",
+ "revision": 4,
+ "status": "completed",
+ "summary": "Revision 4 fixes the remaining major finding and one of the two minor ones.\n\n1) The earlier member's notices now stop when another member SIGNS IN on the browser, not only when they press Turn on. The first business page a different member opens posts the browser's subscription to the new POST /t/<tenant>/push/release (member_required, CSRF). Every other member's enabled row for that subscription, in any business, is switched off, so the push service is sent nothing more for them. Nothing is turned on for the new member. It is one request per change of member; a failed one is tried again on the next page. The same member's rows in other businesses are never touched.\n\nThe guard of app.push_release_endpoint() changed with it: the new member has no row, so 'the caller holds this endpoint' could no longer be the proof. The function now takes the subscription's auth secret, which only that browser holds, and matches rows on endpoint AND secret; an endpoint alone or a wrong secret changes nothing. Migration 0078 was edited in place because it has never been applied anywhere.\n\n2) While there: push.js remembered the old endpoint per business only, so a subscription renewed by the browser could have been re-subscribed under a different signed-in member, turning notifications on for them without a press. It is now remembered per member and business.\n\n3) With migration 0078 absent, choices, off, test, status, forget and release now answer the documented 503 with a plain sentence and no warning in the log (handled in one place).",
+ "changes": [
+  "db/migrations/0078_web_push_devices.sql",
+  "platform_admin/services/web_push.py",
+  "platform_admin/routes/push.py",
+  "platform_admin/static/push.js",
+  "platform_admin/templates/_layout.html",
+  "docs/INBOX.md",
+  "tests/test_web_push_t1105.py",
+  "tests/js/push_page_harness.js",
+  "tests/test_migration_0078_path.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m pytest -q tests/test_web_push_t1105.py tests/test_attention_t1104.py tests/test_saas_schema_structure.py tests/test_lead_qualification.py tests/test_chat_one_connection.py tests/test_shell_tables_ui2.py tests/test_catalogue_token_t1084.py tests/test_migration_numbering.py tests/test_chat_workspace.py tests/test_plan_followups_t1049.py tests/test_plan_limit_pause_t1048.py tests/test_tenant_inbox.py tests/test_csrf_masking.py tests/test_onboarding_members.py",
+   "passed": true,
+   "summary": "540 passed, 2 skipped on a freshly migrated PostgreSQL 16 (61 of them for this feature, with push.js and sw.js run in node)",
+   "output_tail": "540 passed, 2 skipped, 258 subtests passed in 63.30s"
+  },
+  {
+   "command": "SAAS_REQUIRE_PG16_REGRESSION=1 python -m unittest tests.test_migration_0078_path",
+   "passed": true,
+   "summary": "PostgreSQL 16 path passed; 17 and 18 skipped (not installed here)",
+   "output_tail": "Ran 6 tests in 1.508s\nOK (skipped=2)"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Earlier member's push payloads can continue to reach the browser after another member signs in",
+   "action": "fixed",
+   "reason": "Page-load release for a changed member, in every business, without opting the new member in. Tests: a member of another business who only opens a page (no payload reaches the browser, no row created for them, the earlier member's other device untouched); push.js in node (one request per change, retry after failure, none without a subscription, no permission prompt, renewed subscription never opts in another member); wrong secret, stranger, missing CSRF token and foreign address refused."
+  },
+  {
+   "title": "Some push routes do not gracefully map absent migration to the documented 503",
+   "action": "fixed",
+   "reason": "Mapped once in the routes' answer helper; the absent-migration test covers choices, off, test and release and asserts no warning is logged."
+  },
+  {
+   "title": "Non-owner card is not on the business Settings page as requested",
+   "action": "rejected",
+   "reason": "Unchanged on purpose. Settings is owner-only and existing tests require 403 for staff; opening it is a permission change outside this task. Every member has the same card on the Notifications page. The owner was told about this difference on 28 Dec and has not asked for a change, but has not explicitly confirmed it either."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "Limit: a notice sent in the moments between the new member's sign-in and their first page finishing loading can still be delivered; the service worker's check keeps it off the screen. An earlier member who comes back presses Turn on again (documented).\n\nThe complete suite was not run here; CI is the authority. Migration 0078 is not applied and the VAPID variables are not set. Sign-in does not return to the tapped chat after a session ended (the app has no 'next' support; documented)."
+}

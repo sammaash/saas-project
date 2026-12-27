@@ -428,7 +428,7 @@ def _device_dict(row: Any) -> dict[str, Any]:
     return {"id": str(row[0]), "choices": normalise_choices(row[1]), "disabled": bool(row[2])}
 
 
-def _unavailable(error: Exception) -> ServiceError | None:
+def unavailable(error: Exception) -> ServiceError | None:
     if getattr(error, "sqlstate", None) in ("42P01", "42883", "42703"):
         return ServiceError("Phone notifications are not set up on the server yet.", 503)
     return None
@@ -472,7 +472,7 @@ def subscribe(settings: Settings, *, tenant_id: str, user_id: str, subscription:
             # Another member signed in on this same browser earlier (in this or any other business):
             # their rows for this endpoint are switched off by the narrow definer function, so the push
             # service is never sent another of their notices for this browser.
-            cursor.execute("select app.push_release_endpoint(%s, %s)", (user_id, endpoint))
+            cursor.execute("select app.push_release_endpoint(%s, %s, %s)", (user_id, endpoint, auth))
             # At most N devices per member: the oldest are replaced.
             cursor.execute(
                 "delete from public.push_devices where tenant_id = app.current_tenant_id() and id in "
@@ -484,10 +484,20 @@ def subscribe(settings: Settings, *, tenant_id: str, user_id: str, subscription:
     except ServiceError:
         raise
     except Exception as error:  # noqa: BLE001
-        unavailable = _unavailable(error)
-        if unavailable:
-            raise unavailable from error
+        not_set_up = unavailable(error)
+        if not_set_up:
+            raise not_set_up from error
         raise
+
+
+def release_other_members(settings: Settings, *, tenant_id: str, user_id: str, subscription: Any) -> int:
+    """Another member signed in on this browser: switch off every other member's rows for its
+    subscription, in any business. It never turns anything on for the signed-in member. The browser
+    sends the whole subscription because its auth secret is what proves it is that browser."""
+    endpoint, _p256dh, auth = parse_subscription(subscription)
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        cursor.execute("select app.push_release_endpoint(%s, %s, %s)", (user_id, endpoint, auth))
+        return int(cursor.fetchone()[0])
 
 
 def status(settings: Settings, *, tenant_id: str, user_id: str, endpoint: str) -> dict[str, Any]:

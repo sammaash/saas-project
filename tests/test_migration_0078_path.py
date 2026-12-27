@@ -42,7 +42,7 @@ TEMPLATE = "m78_pre"
 INJECTED = "do $inj$ begin raise exception 'INJECTED 0078 FAILURE'; end $inj$;"
 TABLE = "public.push_devices"
 TABLES = ("push_devices", "push_deliveries")
-ROLLBACK = ("drop function app.push_release_endpoint(uuid, text)", "drop function app.push_active_tenants()", "drop table public.push_deliveries",
+ROLLBACK = ("drop function app.push_release_endpoint(uuid, text, text)", "drop function app.push_active_tenants()", "drop table public.push_deliveries",
             "drop table public.push_devices")
 OTHER_FUNCTIONS = ("select p.proname, md5(p.prosrc), p.prosecdef, p.proowner::regrole::text "
                    "from pg_proc p where p.pronamespace = 'app'::regnamespace and p.proname not in ('push_active_tenants', 'push_release_endpoint') order by 1, 2")

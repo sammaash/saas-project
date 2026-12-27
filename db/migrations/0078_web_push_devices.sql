@@ -21,12 +21,13 @@
 --   app.push_active_tenants()
 --                     the sender's one cross-tenant read: ids of ACTIVE businesses that have at least
 --                     one enabled device. Tenant ids only.
---   app.push_release_endpoint(user, endpoint)
---                     the one cross-tenant write: when a member turns notifications on, every OTHER
---                     member's enabled row for the same browser endpoint (in any business) is switched
---                     off, so the earlier member's notices stop on that browser. It acts only when the
---                     caller (current business) really holds that endpoint for that member, and it
---                     only sets disabled / disabled_reason / updated_at.
+--   app.push_release_endpoint(user, endpoint, auth)
+--                     the one cross-tenant write: when another member signs in on a browser (or turns
+--                     notifications on there), every OTHER member's enabled row for that browser's
+--                     endpoint (in any business) is switched off, so the earlier member's notices stop.
+--                     The caller must present the subscription's auth secret, which only that browser
+--                     holds; without it nothing changes. It only sets disabled / disabled_reason /
+--                     updated_at and never adds or enables a device.
 --
 -- Additive: no existing table, policy, grant, constraint, index or row is changed and nothing is
 -- written (no backfill). Both tables: RLS enabled AND forced, one policy keyed on
@@ -36,7 +37,7 @@
 --
 -- ROLLBACK NOTE (a NEW forward migration, never by editing this file). While the objects are absent
 -- (or after the application code that reads them is rolled back) nothing depends on them:
---     drop function app.push_release_endpoint(uuid, text);
+--     drop function app.push_release_endpoint(uuid, text, text);
 --     drop function app.push_active_tenants();
 --     drop table public.push_deliveries;
 --     drop table public.push_devices;
@@ -59,7 +60,7 @@ begin
       message = '0078 pre-check: public.push_devices or public.push_deliveries already exists';
   end if;
   if pg_catalog.to_regprocedure('app.push_active_tenants()') is not null
-     or pg_catalog.to_regprocedure('app.push_release_endpoint(uuid,text)') is not null then
+     or pg_catalog.to_regprocedure('app.push_release_endpoint(uuid,text,text)') is not null then
     raise exception using errcode = '55000',
       message = '0078 pre-check: app.push_active_tenants() or app.push_release_endpoint() already exists';
   end if;
@@ -203,7 +204,7 @@ $$;
 revoke execute on function app.push_active_tenants() from anon, authenticated;
 grant execute on function app.push_active_tenants() to app_backend;
 
-create or replace function app.push_release_endpoint(p_user_id uuid, p_endpoint text)
+create or replace function app.push_release_endpoint(p_user_id uuid, p_endpoint text, p_auth text)
 returns integer
 language plpgsql
 volatile
@@ -213,26 +214,22 @@ as $$
 declare
   v_changed integer := 0;
 begin
-  if app.current_tenant_id() is null or p_user_id is null or p_endpoint is null then
+  if app.current_tenant_id() is null or p_user_id is null or p_endpoint is null or p_auth is null then
     return 0;
   end if;
-  -- Only the member who really holds this endpoint in the current business may release it elsewhere.
-  if not exists (select 1 from public.push_devices d
-                  where d.tenant_id = app.current_tenant_id() and d.user_id = p_user_id
-                    and d.endpoint = p_endpoint and not d.disabled) then
-    return 0;
-  end if;
+  -- The auth secret of the subscription proves that the caller is that browser: an endpoint alone, or
+  -- a wrong secret, matches no row. The caller's own rows (any business) are never touched.
   update public.push_devices x
      set disabled = true, disabled_reason = 'other_member', updated_at = pg_catalog.now()
-   where x.endpoint = p_endpoint and not x.disabled
+   where x.endpoint = p_endpoint and x.auth = p_auth and not x.disabled
      and x.user_id <> p_user_id;  -- the same person's other businesses stay on
   get diagnostics v_changed = row_count;
   return v_changed;
 end
 $$;
-comment on function app.push_release_endpoint(uuid, text) is
+comment on function app.push_release_endpoint(uuid, text, text) is
   'Switches off every other member''s enabled row for one browser endpoint (any business). Count only.';
-revoke all on function app.push_release_endpoint(uuid, text) from public;
+revoke all on function app.push_release_endpoint(uuid, text, text) from public;
 do $$
 declare
   v_granted boolean := false;
@@ -241,14 +238,14 @@ begin
     grant create on schema app to saas_platform_provisioner;
     v_granted := true;
   end if;
-  alter function app.push_release_endpoint(uuid, text) owner to saas_platform_provisioner;
+  alter function app.push_release_endpoint(uuid, text, text) owner to saas_platform_provisioner;
   if v_granted then
     revoke create on schema app from saas_platform_provisioner;
   end if;
 end
 $$;
-revoke execute on function app.push_release_endpoint(uuid, text) from anon, authenticated;
-grant execute on function app.push_release_endpoint(uuid, text) to app_backend;
+revoke execute on function app.push_release_endpoint(uuid, text, text) from anon, authenticated;
+grant execute on function app.push_release_endpoint(uuid, text, text) to app_backend;
 
 -- ---------------------------------------------------------------------------
 -- 4. Self-check
@@ -292,9 +289,9 @@ begin
   if not pg_catalog.has_function_privilege('app_backend', 'app.push_active_tenants()', 'execute')
      or pg_catalog.has_function_privilege('anon', 'app.push_active_tenants()', 'execute')
      or pg_catalog.has_function_privilege('authenticated', 'app.push_active_tenants()', 'execute')
-     or not pg_catalog.has_function_privilege('app_backend', 'app.push_release_endpoint(uuid,text)', 'execute')
-     or pg_catalog.has_function_privilege('anon', 'app.push_release_endpoint(uuid,text)', 'execute')
-     or pg_catalog.has_function_privilege('authenticated', 'app.push_release_endpoint(uuid,text)', 'execute') then
+     or not pg_catalog.has_function_privilege('app_backend', 'app.push_release_endpoint(uuid,text,text)', 'execute')
+     or pg_catalog.has_function_privilege('anon', 'app.push_release_endpoint(uuid,text,text)', 'execute')
+     or pg_catalog.has_function_privilege('authenticated', 'app.push_release_endpoint(uuid,text,text)', 'execute') then
     raise exception using errcode = '23514',
       message = '0078 self-check: wrong execute privileges on app.push_active_tenants()';
   end if;

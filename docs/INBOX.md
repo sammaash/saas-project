@@ -221,10 +221,13 @@ keys are never logged, audited, put in an error message or rendered; they are re
 
 **Access.** Before every send the member must be active in that tenant and the business active. Signing out on a
 device removes that member's subscription there (`push.js` calls `/t/push/forget` first). If another member signs
-in on the same browser and turns notifications on, the earlier member's rows for that browser, **in every business**, are
-disabled at once by `app.push_release_endpoint()` (it acts only when the caller really holds that endpoint, and only
-sets `disabled`), so the push service is sent nothing more for the earlier member (one person who works in two
-businesses keeps both on); and because the service worker asks `GET /t/<tenant>/push/check?d=<device>` (with the session cookie)
+in on the same browser, the first business page they open stops the earlier member's notices there, **in every
+business**, whether or not the new member turns notifications on (`push.js` posts the browser's subscription to
+`/t/<tenant>/push/release`). Turning on does the same. `app.push_release_endpoint()` acts only for a caller that
+presents the subscription's `auth` secret, which only that browser holds, and only sets `disabled`: it never turns
+anything on. The push service is then sent nothing more for the earlier member, who presses **Turn on** again if they
+come back (one person who works in two businesses keeps both on);
+and because the service worker asks `GET /t/<tenant>/push/check?d=<device>` (with the session cookie)
 before showing any content, a browser that is signed out, signed in as someone else, or whose device was
 removed shows no content at all.
 

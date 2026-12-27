@@ -592,21 +592,58 @@ class SettingsAndRoutesTests(PushCase):
         self.assertEqual(sorted(p["tenant"] for p in self.sender.to(shared["endpoint"])),
                          sorted([TENANT_ONE_ID, TENANT_TWO_ID]))
 
-    def test_the_release_function_only_acts_for_a_member_who_really_holds_the_endpoint(self):
-        theirs = self.on(OWNER_TWO, TENANT_TWO_ID, tag="victim")
-        # business one tries to release business two's endpoint without holding it: nothing changes
+    def test_the_release_function_needs_the_auth_secret_of_that_browser(self):
+        theirs = fake_subscription()
+        web_push.subscribe(self.settings, tenant_id=TENANT_TWO_ID, user_id=OWNER_TWO, subscription=theirs)
+        call = "select app.push_release_endpoint(%s, %s, %s)"
+        secret = theirs["keys"]["auth"]
+        # business one knows the endpoint but not the secret: nothing changes
+        for auth in (fake_subscription()["keys"]["auth"], "", None):
+            with self.psycopg.connect(app_backend_test_url()) as conn:
+                conn.execute("select set_config('app.tenant_id', %s, true)", (TENANT_ONE_ID,))
+                self.assertEqual(conn.execute(call, (OWNER, theirs["endpoint"], auth)).fetchone()[0], 0)
+                conn.commit()
+        # without a business in context it does nothing at all, even with the secret
         with self.psycopg.connect(app_backend_test_url()) as conn:
-            conn.execute("select set_config('app.tenant_id', %s, true)", (TENANT_ONE_ID,))
-            changed = conn.execute("select app.push_release_endpoint(%s, %s)", (OWNER, theirs)).fetchone()[0]
+            self.assertEqual(conn.execute(call, (OWNER, theirs["endpoint"], secret)).fetchone()[0], 0)
             conn.commit()
-        self.assertEqual(changed, 0)
-        self.assertFalse(self.device_row(theirs)[0])
-        # without a business in context it does nothing at all
-        with self.psycopg.connect(app_backend_test_url()) as conn:
-            self.assertEqual(conn.execute("select app.push_release_endpoint(%s, %s)",
-                                          (OWNER, theirs)).fetchone()[0], 0)
-            conn.commit()
-        self.assertFalse(self.device_row(theirs)[0])
+        self.assertFalse(self.device_row(theirs["endpoint"])[0])
+
+    def test_another_member_who_only_signs_in_stops_the_earlier_one_in_every_business(self):
+        shared = fake_subscription()
+        web_push.subscribe(self.settings, tenant_id=TENANT_ONE_ID, user_id=OWNER, subscription=shared)
+        other = self.on(tag="ownerlaptop")                             # the earlier member's other device
+        # a member of ANOTHER business opens a page on that browser and never presses "Turn on"
+        client = self.client(OWNER_TWO)
+        done = self.csrf_post(client, TENANT_TWO_ID, f"/t/{TENANT_TWO_ID}/push/release", {"subscription": shared})
+        self.assertEqual((done.status_code, done.get_json()), (200, {"released": True}))
+        rows = self.sql("select user_id::text, disabled, disabled_reason from public.push_devices where endpoint = %s",
+                        (shared["endpoint"],))
+        self.assertEqual(rows, [(OWNER, True, "other_member")])        # and nothing was turned on for the new one
+        self.person(self.chat(name="Fictional One"))
+        self.person(self.chat(TENANT_TWO_ID, CHANNEL_TWO, name="Fictional Two"))
+        self.run_pump()
+        self.assertEqual(self.sender.to(shared["endpoint"]), [])       # no payload reaches that browser
+        self.assertEqual(len(self.sender.to(other)), 1)                # the other device is untouched
+
+    def test_the_same_member_opening_a_page_releases_nothing_of_their_own(self):
+        shared = fake_subscription()
+        web_push.subscribe(self.settings, tenant_id=TENANT_ONE_ID, user_id=OWNER, subscription=shared)
+        done = self.csrf_post(self.client(OWNER), TENANT_ONE_ID, f"/t/{TENANT_ONE_ID}/push/release",
+                              {"subscription": shared})
+        self.assertEqual(done.status_code, 200)
+        self.assertFalse(self.device_row(shared["endpoint"])[0])
+
+    def test_release_needs_membership_the_csrf_token_and_a_valid_subscription(self):
+        url = f"/t/{TENANT_ONE_ID}/push/release"
+        blind = self.client(OWNER).post(url, data=json.dumps({"subscription": fake_subscription()}),
+                                        content_type="application/json")
+        self.assertEqual(blind.status_code, 400)
+        stranger = self.csrf_post(self.client(OWNER_TWO), TENANT_TWO_ID, url, {"subscription": fake_subscription()})
+        self.assertEqual(stranger.status_code, 403)
+        bad = self.csrf_post(self.client(OWNER), TENANT_ONE_ID, url,
+                             {"subscription": {**fake_subscription(), "endpoint": "https://evil.example.com/x"}})
+        self.assertEqual(bad.status_code, 400)
 
     def test_devices_per_member_are_limited_and_the_oldest_is_replaced(self):
         endpoints = [self.on(tag=f"cap{i:02d}") for i in range(12)]
@@ -683,6 +720,16 @@ class AbsentAndOffTests(PushCase):
         answer = self.csrf_post(client, TENANT_ONE_ID, f"/t/{TENANT_ONE_ID}/push/subscribe",
                                 {"subscription": fake_subscription()})
         self.assertEqual(answer.status_code, 503)
+        # a stale page or service worker still posting to the other routes gets the same plain answer
+        sub = fake_subscription()
+        with self.assertNoLogs("platform_admin.push", level="WARNING"):
+            for route, body in (("choices", {"endpoint": sub["endpoint"], "choices": {"order": False}}),
+                                ("off", {"endpoint": sub["endpoint"]}), ("test", {"endpoint": sub["endpoint"]}),
+                                ("release", {"subscription": sub})):
+                with self.subTest(route=route):
+                    stale = self.csrf_post(client, TENANT_ONE_ID, f"/t/{TENANT_ONE_ID}/push/{route}", body)
+                    self.assertEqual(stale.status_code, 503)
+                    self.assertIn("not set up on the server yet", stale.get_json()["error"])
         with self.assertRaises(push_pump.Absent):
             push_pump.run_once(self.settings, sender=self.sender)
         self.assertEqual(self.sender.calls, [])
@@ -949,6 +996,41 @@ class ServiceWorkerTests(unittest.TestCase):
         for needle in ('event.data === "SKIP_WAITING"', 'startsWith("samma-")', "Network only",
                        'url.searchParams.has("v")', "Unversioned static file: network first"):
             self.assertIn(needle, source)
+
+
+class PageScriptTests(unittest.TestCase):
+    """push.js run in node with stubs: what a page does when the signed-in member changed."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not shutil.which("node"):
+            raise unittest.SkipTest("node is not installed")
+
+    def run_page(self, scenario: str) -> dict:
+        result = subprocess.run(["node", str(REPO / "tests" / "js" / "push_page_harness.js"), scenario],
+                                capture_output=True, text=True, timeout=60, cwd=REPO)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        out = json.loads(result.stdout.strip().splitlines()[-1])
+        self.assertEqual(out["asked"], 0)                          # never a permission prompt on page load
+        return out
+
+    def test_a_change_of_member_releases_once_and_turns_nothing_on(self):
+        posts = self.run_page("change")["posts"]
+        self.assertEqual([(p["member"], p["url"]) for p in posts],
+                         [("A", "/release"), ("B", "/release"), ("A", "/release")])
+        self.assertTrue(all(p["csrf"] == "token" for p in posts))
+        self.assertEqual(posts[1]["body"]["subscription"]["keys"]["auth"], "fake-a")
+
+    def test_a_failed_release_is_tried_again_on_the_next_page_only(self):
+        self.assertEqual([p["url"] for p in self.run_page("retry")["posts"]], ["/release", "/release"])
+
+    def test_a_browser_without_a_subscription_sends_nothing(self):
+        self.assertEqual(self.run_page("none")["posts"], [])
+
+    def test_a_renewed_subscription_never_opts_in_another_member(self):
+        posts = self.run_page("renewed")["posts"]
+        self.assertEqual([(p["member"], p["url"]) for p in posts],
+                         [("B", "/release"), ("A", "/release"), ("A", "/subscribe")])
 
 
 if __name__ == "__main__":
