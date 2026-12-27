@@ -77,6 +77,8 @@ STEPS = frozenset(
         "more",
         "similar",
         "flow",
+        # T1102: "look for products" button of a Flow business: opens the Flow, old list as fallback.
+        "fbrowse",
         # T1094: build a quotation with taps (see menu_quote.py).
         "qty",
         "qmore",
@@ -1233,7 +1235,7 @@ def _render_step(ctx: MenuContext, selection: Selection, *, now: float | None) -
     if step == "opt":
         return _option(ctx, selection.arg, now=now)
     if step == "order":
-        return _place_order(now=now)
+        return _place_order(ctx, now=now)
     if step == "my_order":
         return _my_order(now=now)
     if step == "quote":
@@ -1244,6 +1246,8 @@ def _render_step(ctx: MenuContext, selection: Selection, *, now: float | None) -
         return _delivery(ctx)
     if step == "flow":
         return _flow_home(ctx, now=now)
+    if step == "fbrowse":
+        return _flow_browse(ctx, now=now)
     if step == "faqs":
         return _faqs_entry(ctx, now=now)
     if step == "faq":
@@ -1879,7 +1883,7 @@ def _similar(ctx: MenuContext, arg: str | None, *, now: float | None = None) -> 
             f"I don't have anything similar to {name} in stock right now. You can browse "
             "everything, or talk to our team.",
             [
-                {"id": make_action("browse", now=now), "title": "Browse Products"},
+                browse_button(ctx, now=now, title="Browse Products"),
                 {"id": make_action("staff", now=now), "title": "Talk to staff"},
             ],
             header="Similar products",
@@ -1979,7 +1983,7 @@ def _money(value: Any) -> str | None:
         return None
 
 
-def _place_order(*, now: float | None = None) -> MenuReply:
+def _place_order(ctx: MenuContext, *, now: float | None = None) -> MenuReply:
     text = (
         "To place an order, tell us what you'd like and the quantity. We'll check "
         "availability and confirm the total with you before anything is paid."
@@ -1987,7 +1991,7 @@ def _place_order(*, now: float | None = None) -> MenuReply:
     return _buttons(
         text,
         [
-            {"id": make_action("browse", now=now), "title": "Browse products"},
+            browse_button(ctx, now=now),
             {"id": make_action("staff", now=now), "title": "Talk to staff"},
             {"id": make_action("main", now=now), "title": "Main menu"},
         ],
@@ -2089,7 +2093,8 @@ def no_booking_buttons(document: dict[str, Any] | None) -> list[dict[str, str]]:
     return buttons
 
 
-def _request_quote(ctx: MenuContext, prefill: dict[str, str] | None = None) -> MenuReply:
+def _request_quote(ctx: MenuContext, prefill: dict[str, str] | None = None, *,
+                   flow_browse: bool = True) -> MenuReply:
     """Start a customer quotation request, or explain why it is unavailable.
 
     The gate is re-read from the tenant's configured settings, and a request is
@@ -2168,7 +2173,8 @@ def _request_quote(ctx: MenuContext, prefill: dict[str, str] | None = None) -> M
     return _buttons(
         text,
         [
-            {"id": make_action("browse"), "title": "Browse products"},
+            # T1102: not the Flow button when this reply is itself the fallback of a rejected Flow.
+            browse_button(ctx) if flow_browse else {"id": make_action("browse"), "title": BROWSE_TITLE},
             {"id": make_action("staff"), "title": "Talk to staff"},
             {"id": make_action("main"), "title": "Main menu"},
         ],
@@ -2271,6 +2277,41 @@ def _faqs_entry(ctx: MenuContext, *, now: float | None) -> MenuReply:
     return _flow_reply(config, config.faq_screen, text_faqs)
 
 
+BROWSE_TITLE = "Browse products"
+_BUTTON_TITLES_TAKEN = frozenset({"talk to staff", "main menu"})
+
+
+def browse_button(ctx: MenuContext, *, now: float | None = None, title: str = BROWSE_TITLE) -> dict[str, str]:
+    """T1102: the "look for products" reply button of a dead-end reply.
+
+    A business that uses the Flow form (Flow on, ``quote_screen`` set, quotations on, and the
+    Flow can actually be sent) gets its Flow row label (the Flow button text when the label is
+    over the 20-character button limit) and a tap opens the Flow on its first screen. Everyone
+    else gets today's "Browse products" button for the old list.
+    """
+    config = quote_flow_config(ctx)
+    if config is None or not (
+        getattr(ctx.settings, "whatsapp_send_enabled", False) and ctx.conversation and ctx.wa_id
+    ):
+        return {"id": make_action("browse", now=now), "title": title}
+    label = config.label if len(config.label) <= MAX_FLOW_CTA else config.cta
+    if label.casefold() in _BUTTON_TITLES_TAKEN:
+        label = config.cta
+    return {"id": make_action("fbrowse", now=now), "title": label}
+
+
+def _flow_browse(ctx: MenuContext, *, now: float | None) -> MenuReply:
+    """A tap on the Flow "look for products" button: the Flow's first screen; if Meta rejects it
+    the customer gets the old product list (not the main menu)."""
+    plain = _browse(ctx, now=now)
+    config = quote_flow_config(ctx)
+    if config is None or not (
+        getattr(ctx.settings, "whatsapp_send_enabled", False) and ctx.conversation and ctx.wa_id
+    ):
+        return plain
+    return _flow_reply(config, config.first_screen, plain)
+
+
 def quote_flow_config(ctx: MenuContext) -> FlowConfig | None:
     """T1097: the Flow settings when "Request a Quotation" / "Add another item" open the Flow
     (Flow on, ``quote_screen`` set, quotations on); otherwise None and nothing changes."""
@@ -2283,7 +2324,7 @@ def quote_flow_config(ctx: MenuContext) -> FlowConfig | None:
 def _quote_entry(ctx: MenuContext, *, now: float | None) -> MenuReply:
     """The "Request a Quotation" row: today's reply, or the Flow's quotation screen (the same
     reply is sent if Meta rejects the Flow message)."""
-    plain = _request_quote(ctx)
+    plain = _request_quote(ctx, flow_browse=False)
     config = quote_flow_config(ctx)
     if config is None or not (
         getattr(ctx.settings, "whatsapp_send_enabled", False) and ctx.conversation and ctx.wa_id
@@ -2799,7 +2840,7 @@ def _flow_quote(ctx: MenuContext, details: dict[str, str]) -> MenuReply:
     norm = quotation_service._normalize_name  # noqa: SLF001 - the matcher quotations use
     matches = [p for p in products if norm(p.get("name")) == norm(item)]
     unknown_buttons = [
-        {"id": make_action("browse"), "title": "Browse products"},
+        browse_button(ctx),
         {"id": make_action("staff"), "title": "Talk to staff"},
         {"id": make_action("main"), "title": "Main menu"},
     ]
@@ -2917,7 +2958,7 @@ def _part_request(ctx: MenuContext, details: dict[str, str], *, now: float | Non
     return _buttons(
         told,
         [
-            {"id": make_action("browse", now=now), "title": "Browse products"},
+            browse_button(ctx, now=now),
             {"id": make_action("staff", now=now), "title": "Talk to staff"},
             {"id": make_action("main", now=now), "title": "Main menu"},
         ],
