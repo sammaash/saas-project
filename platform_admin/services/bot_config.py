@@ -47,7 +47,7 @@ from typing import Any, Callable
 
 from saas import plans
 from saas.bot import redact_sensitive_values
-from saas.quotations import quotations_enabled
+from saas.quotations import place_order_enabled, quotations_enabled
 from saas.tenant_admin import tenant_admin
 
 from ..config import Settings
@@ -566,10 +566,17 @@ def _quotations_patch(form: SubmittedForm) -> dict[str, Any]:
     checkbox for exactly that reason. A save that does not carry the section at all
     leaves the stored value untouched, like every other partial update here.
     """
-    if not form.submitted("quotations_enabled"):
+    patch: dict[str, Any] = {}
+    if form.submitted("quotations_enabled"):
+        patch["enabled"] = _flag(form.value("quotations_enabled"), "Enable WhatsApp quotations")
+    # T1099: "Place order" after a quotation -> ``configuration.quotations.place_order`` (JSON
+    # true/false, default OFF). Its own marker, so saving one box never changes the other.
+    if form.submitted("quotations_place_order"):
+        patch["place_order"] = _flag(
+            form.value("quotations_place_order"), "Let customers place an order after a quotation")
+    if not patch:
         return {}
-    enabled = _flag(form.value("quotations_enabled"), "Enable WhatsApp quotations")
-    return _column("configuration", _nested("quotations", {"enabled": enabled}))
+    return _column("configuration", _nested("quotations", patch))
 
 
 def _lead_alerts_patch(form: SubmittedForm) -> dict[str, Any]:
@@ -707,7 +714,7 @@ SECTIONS: tuple[SectionSpec, ...] = (
         "WhatsApp quotations",
         ("configuration",),
         _quotations_patch,
-        markers=("quotations_enabled",),
+        markers=("quotations_enabled", "quotations_place_order"),
     ),
     SectionSpec(
         "bookings",
@@ -896,6 +903,7 @@ def field_values(stored: Mapping[str, Any]) -> dict[str, Any]:
             for option in menu.options
         ],
         "quotations_enabled": quotations_enabled(configuration),
+        "quotations_place_order": place_order_enabled(configuration),
         "lead_alerts_hot_enabled": (
             isinstance(configuration.get("lead_alerts"), Mapping)
             and configuration["lead_alerts"].get("hot_enabled") is True

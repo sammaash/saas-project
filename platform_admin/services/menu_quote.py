@@ -30,7 +30,7 @@ from typing import Any, Mapping, Sequence
 
 from saas import quotations as saas_quotations
 
-from . import menu
+from . import menu, part_alert
 
 logger = logging.getLogger("platform_admin.menu_quote")
 
@@ -523,8 +523,13 @@ def _qty(ctx: "menu.MenuContext", arg: str | None, *, now: float | None) -> "men
         return _gone(ctx, variant_id, "That option is no longer available, so I took it off "
                      "your list.", now=now)
     if str(variant.get("availability") or "") == "OUT_OF_STOCK":
-        return _gone(ctx, variant_id, f"Sorry, {product.get('name')} – {variant.get('name')} is "
-                     "out of stock right now, so I took it off your list.", now=now)
+        told = menu._part_unavailable(ctx, product, variant, quantity)  # noqa: SLF001 - T1099
+        return _gone(ctx, variant_id, f"{told} I took it off your list." if told else (
+            f"Sorry, {product.get('name')} – {variant.get('name')} is "
+            "out of stock right now, so I took it off your list."), now=now)
+    more = menu._part_unavailable(ctx, product, variant, quantity)  # noqa: SLF001 - T1099
+    if more is not None:  # more than the stock: the team is told, the rest of the list stays
+        return _gone(ctx, variant_id, f"{more} I took it off your list.", now=now)
     if not set_quantity(ctx, variant_id, quantity):
         return _browse_reply(ctx, "That list has changed. Please choose the product again.",
                              now=now)
@@ -616,22 +621,35 @@ def flow_list(ctx: "menu.MenuContext", response: "menu.FlowResponse", *,
                         by_code.setdefault(key, []).append((product, variant))
         usable: list[tuple[Mapping[str, Any], Mapping[str, Any], int | None]] = []
         problems: list[str] = []
+        unavailable: list[part_alert.Part] = []   # T1099: parts the team must hear about
         for code, raw_quantity in response.parts:
             found = {str(v.get("id")): (p, v) for p, v in by_code.get(code.casefold(), [])}
             if len(found) != 1:
-                problems.append(f"{code[:30]} (no longer listed)")
+                if not found:
+                    unavailable.append(part_alert.Part(label=code[:60], kind=part_alert.NOT_FOUND))
+                else:
+                    problems.append(f"{code[:30]} (no longer listed)")
                 continue
             product, variant = next(iter(found.values()))
             label = f"{product.get('name')} – {variant.get('name')}"
             quantity = menu._flow_quantity(raw_quantity)  # noqa: SLF001
             problem = menu._flow_stock_problem(dict(variant), quantity, label)  # noqa: SLF001
             if problem:
-                problems.append(f"{label} ({'out of stock' if 'out of stock' in problem else 'more than the stock'})")
+                unavailable.append(part_alert.part_for(
+                    dict(product), dict(variant), quantity,
+                    part_alert.OUT_OF_STOCK if 'out of stock' in problem
+                    else part_alert.MORE_THAN_STOCK))
                 continue
             usable.append((product, variant, quantity))
+        # ONE request and ONE alert for every unavailable part of this form; the rest of the
+        # list is built as usual and Samma is not silenced.
+        told = (part_alert.report(ctx, unavailable, note=(response.fields.get("details") or None)).text
+                if unavailable else None)
         if not usable:
             return menu._buttons(  # noqa: SLF001
-                f"{_flow_note(problems)} None of the parts on your form could be added, so I "
+                (f"{told} " if told else (f"{_flow_note(problems)} " if problems else ""))
+                + (f"{_flow_note(problems)} " if told and problems else "")
+                + "None of the parts on your form could be added, so I "
                 "haven't changed your list.", dead_end, header="Your quotation")
         saas_quotations.start_brief(ctx.settings, ctx.tenant_id, _conversation_id(ctx), ctx.wa_id)
         items, name = _open_items(ctx)
@@ -665,7 +683,8 @@ def flow_list(ctx: "menu.MenuContext", response: "menu.FlowResponse", *,
                     break
         details = response.fields.get("details")
         _save(ctx, items, name, notes_override=details[:1000] if details else None)
-        note = _flow_note(problems) if problems else None
+        note = " ".join(part for part in (told, _flow_note(problems) if problems else None) if part) \
+            or None
         if asked is not None:
             reply = ask_quantity_reply(ctx, asked, now=now)
             if reply is not None:

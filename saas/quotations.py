@@ -76,6 +76,14 @@ def quotations_enabled(configuration: Any) -> bool:
     return isinstance(quotations, dict) and quotations.get("enabled") is True
 
 
+def place_order_enabled(configuration: Any) -> bool:
+    """T1099: the "Place order" step after a quotation. Needs quotations ON and the exact
+    ``configuration.quotations.place_order: true`` (stored JSON true); anything else is OFF."""
+    if not quotations_enabled(configuration):
+        return False
+    return configuration["quotations"].get("place_order") is True
+
+
 def is_pdf_request(text: Any) -> bool:
     """True when the customer is asking for an existing quotation document."""
     return bool(PDF_REQUEST_RE.search(str(text or "")))
@@ -201,7 +209,8 @@ def _fetch_quotation(
     quotation = _row_dict(cursor, row)
     cursor.execute(
         """
-        select sku, description, availability, quantity, unit_price, subtotal
+        select sku, description, availability, quantity, unit_price, subtotal,
+               source_product_id, source_variant_id
         from public.quotation_lines
         where quotation_id = %s and tenant_id = app.current_tenant_id()
         order by id
@@ -209,6 +218,10 @@ def _fetch_quotation(
         (quotation_id,),
     )
     quotation["lines"] = [_row_dict(cursor, item) for item in cursor.fetchall()]
+    for line in quotation["lines"]:
+        for key in ("source_product_id", "source_variant_id"):
+            if line.get(key) is not None:
+                line[key] = str(line[key])
     quotation["id"] = str(quotation["id"])
     if quotation.get("created_by_user_id") is not None:
         quotation["created_by_user_id"] = str(quotation["created_by_user_id"])

@@ -585,6 +585,13 @@
         (<code>WHATSAPP_SEND_ENABLED=1</code>) before a quotation can be delivered.</p>
         <p class="muted">Turn this on only after migrations <code>0036</code> and <code>0037</code> have been applied to
         this tenant's database: an issued quotation request needs the quotation tables from <code>0037</code>.</p>
+        <input type="hidden" name="present_quotations_place_order" value="1">
+        <label class="check"><input type="checkbox" name="quotations_place_order" value="1" {{ 'checked' if fields.quotations_place_order else '' }}> Let customers place an order after a quotation</label>
+        <p class="muted">Off by default, saved as <code>configuration.quotations.place_order</code> =
+        <strong>{{ 'true' if fields.quotations_place_order else 'false' }}</strong>. After the quotation PDF the customer gets
+        <em>Place order</em>, <em>Change list</em> and <em>Talk to staff</em>. An order is created from the quotation (pick up or
+        delivery, prices from the quotation, before payment, no stock reserved) and your staff contact is alerted. It needs
+        quotations, the WhatsApp menu and WhatsApp sending to be on.</p>
       {% endcall %}
     </section>
 

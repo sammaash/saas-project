@@ -263,7 +263,7 @@ class StockTests(FlowQuotationTestCase):
     def test_more_than_the_stock_is_refused(self):
         reply, _, _ = self._complete(_flow_json(item=BUMPER, quantity="4"))
         self.assertEqual(self._quotations(), [])
-        self.assertIn("only have 3", reply.text)
+        self.assertIn("have only 3 of", reply.text)  # T1099 wording (the team is also told)
 
     def test_a_disabled_option_is_not_quoted_and_the_live_ones_are_offered(self):
         self._execute("update public.product_variants set is_active = false "
