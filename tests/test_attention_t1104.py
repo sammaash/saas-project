@@ -368,13 +368,38 @@ class HotLeadCardTests(AttentionDatabaseCase):
         self.order(chat)
         self.lead(chat)
         with patch("platform_admin.services.lead_alerts.plain_reasons", side_effect=RuntimeError("boom")):
-            with self.assertRaises(RuntimeError):
-                attention.for_conversations(self.settings, chat["tenant"], [chat["conversation"]],
-                                            lead_on=True)
-        # the route degrades the whole optional source to "no reasons" instead of failing the page
-        with patch(HOME + "attention_service.for_conversations", side_effect=RuntimeError("down")):
+            items = attention.for_conversations(self.settings, chat["tenant"], [chat["conversation"]],
+                                                lead_on=True)[chat["conversation"]]
+        self.assertEqual([i["kind"] for i in items], ["order"])       # the lead source failed, the order stays
+        # the page still shows the order card with the lead source failing
+        with patch("platform_admin.services.lead_alerts.plain_reasons", side_effect=RuntimeError("boom")):
             page = self.page(chat, lead=True)
-        self.assertIn(chat["conversation"], page)
+        self.assertIn("New order", page)
+
+    def test_a_missing_lead_table_keeps_the_other_items_counts_and_live_check(self):
+        chat = self.chat()
+        self.order(chat)
+        with patch.object(attention, "lead_source_available", return_value=False):
+            items = attention.for_conversations(self.settings, chat["tenant"], [chat["conversation"]],
+                                                lead_on=True)[chat["conversation"]]
+            self.assertEqual([i["kind"] for i in items], ["order"])
+            counts = customers.inbox_counts(self.settings, TENANT_ONE_ID, lead=True)
+            self.assertGreaterEqual(counts["needs"], 1)
+            live = attention.live_notices(self.settings, TENANT_ONE_ID, lead_on=True)
+            self.assertIn(chat["conversation"], {i["conversation_id"] for i in live["items"]})
+        # a read that raises inside the transaction does not poison the statements after it
+        def boom(cursor, eligible, result):
+            cursor.execute("select * from public.table_that_does_not_exist")
+        with patch.object(attention, "_add_hot_leads", boom):
+            self.assertEqual(self.kinds(chat, lead_on=True), ["order"])
+
+    def test_the_savepoint_survives_a_failing_lead_statement(self):
+        chat = self.chat()
+        self.order(chat)
+        real = attention.HOT_LEAD_PREDICATE
+        with patch.object(attention, "HOT_LEAD_PREDICATE", "lp.no_such_column = 1"):
+            self.assertEqual(self.kinds(chat, lead_on=True), ["order"])
+        self.assertEqual(attention.HOT_LEAD_PREDICATE, real)
 
 
 class CountsAndFilterTests(AttentionDatabaseCase):
@@ -386,21 +411,23 @@ class CountsAndFilterTests(AttentionDatabaseCase):
         self.lead(c)
         self.chat()  # nothing open
         self.person(d)
+        handled_by_a_person = self.chat(mode="human")   # listed by "Needs you" as it always was
         counts = customers.inbox_counts(self.settings, TENANT_ONE_ID, lead=True)
-        self.assertEqual(counts["needs"], base + 4)
+        self.assertEqual(counts["needs"], base + 5)
         threads, total = customers.inbox_threads(self.settings, TENANT_ONE_ID, view="needs_you",
                                                  page_size=100, hide_simulator=True,
                                                  exclude_archived=True, lead=True)
         listed = {str(t["id"]) for t in threads}
-        for chat in (a, b, c, d):
+        for chat in (a, b, c, d, handled_by_a_person):
             self.assertIn(chat["conversation"], listed)
-        with_items = attention.for_conversations(self.settings, TENANT_ONE_ID, listed, lead_on=True)
-        # every item chat is listed by the filter, and the figures are the same rule
-        self.assertEqual(sum(1 for items in with_items.values() if items), counts["needs"])
+        # the list, the chip, the tab count and the live check are ONE rule: the same number
+        self.assertEqual(len(listed), counts["needs"])
         self.assertEqual(attention.needs_count(self.settings, TENANT_ONE_ID, lead_on=True), counts["needs"])
         live = attention.live_notices(self.settings, TENANT_ONE_ID, lead_on=True)
         self.assertEqual(live["count"], counts["needs"])
-        self.assertEqual(len({i["conversation_id"] for i in live["items"]}), min(counts["needs"], attention.LIVE_MAX_CHATS))
+        item_chats = {i["conversation_id"] for i in live["items"]}
+        for chat in (a, b, c, d):
+            self.assertIn(chat["conversation"], item_chats)
 
     def test_a_chat_whose_only_item_is_a_hot_lead_or_a_missing_part_is_in_needs_you(self):
         only_part, only_hot = self.chat(), self.chat()
@@ -449,6 +476,17 @@ class ActionsTests(AttentionDatabaseCase):
                                request_id=person_id, actor_user_id=owner)
         self.assertEqual(self.kinds(chat), [])
         self.assertEqual(self.state(chat), (mode_before, False))      # the last one clears the flag; ai_mode untouched
+
+    def test_marking_an_order_handled_keeps_an_independent_manual_flag(self):
+        chat = self.chat()
+        order_id, _ = self.order(chat, flag=False)
+        conversation_control.set_needs_attention(            # a staff toggle: no source
+            self.settings, actor_user_id=None, tenant_id=chat["tenant"],
+            conversation_id=chat["conversation"], active=True)
+        attention.mark_handled(self.settings, tenant_id=chat["tenant"], conversation_id=chat["conversation"],
+                               request_id=order_id, actor_user_id=None)
+        self.assertEqual(self.state(chat), ("ai_active", True))
+        self.assertEqual(self.kinds(chat), ["flag"])
 
     def test_handling_a_part_does_not_touch_a_flag_it_does_not_hold(self):
         chat = self.chat()
@@ -500,6 +538,16 @@ class AttentionRoutesTests(AttentionDatabaseCase):
         for wrong in ("asked for a person", "stopped replying", "has stopped"):
             self.assertNotIn(wrong, body)
         self.assertIn("Samma AI is replying", body)
+
+    def test_an_order_without_a_quotation_still_has_a_view_order_target(self):
+        chat = self.chat()
+        request_id, _ = self.order(chat)
+        with self.admin.cursor() as cur:
+            cur.execute("update public.handover_requests set dedupe_key = 'order:none' where id = %s",
+                        (request_id,))
+        body = self.page(chat)
+        card = body[body.index('data-attention-kind="order"'):]
+        self.assertRegex(card, r'href="/t/[^"]+/quotations"[^>]*>View order')
 
     def test_a_request_for_a_person_card_has_the_right_text_and_actions(self):
         chat = self.chat()

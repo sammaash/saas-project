@@ -128,11 +128,17 @@ the lead is not Hot; scoring itself and the WhatsApp alert are unchanged. Dismis
 lead has been non-Hot and turns Hot again. A missing lead table or a failing read leaves the other items.
 
 **Chat list.** A chat with open items shows the most important reason as its label and `+N` for the
-others. "Needs you" lists the chats it always listed **plus** chats whose only item is a hot lead or a
-missing part (`attention.open_items_sql`, one rule shared with the counts and the live check). The count
-on the "Needs you" chip, the tab title and the live check are the number of chats with an open item;
-a chat you are handling yourself with no open item is still listed by the filter (as before) but is not
-counted.
+others. "Needs you" lists the chats it always listed (a chat a person is handling included) **plus**
+chats whose only item is a hot lead or a missing part. The list, the count on the "Needs you" chip, the
+tab title and the live check use ONE SQL rule (`attention.needs_you_sql`), so the numbers always agree
+with the list. Chats a person is handling therefore count too, as they always were in that list.
+
+**Optional sources.** If the lead table is missing (`attention.lead_source_available`) the lead rule is
+left out of the list, counts and live check; a lead read that fails runs inside a savepoint, so the
+order, person, part and plan-limit items still load. **Mark handled** clears `needs_attention` only when
+no person request, order, failed alert, plan-limit pause or independent flag (a staff toggle, an old event
+without a source) is left; a flag raised by an order goes with its last order. An order with no quotation
+(Find my part) has a View order button that opens the Quotations list.
 
 **Live notice (every business page).** `static/attention.js` (loaded by the shell) shows at most 3
 pop-ups (`role="status"`, name + reason, opens the chat; "and N more"), an optional short sound with a

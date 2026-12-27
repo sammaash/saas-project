@@ -66,8 +66,9 @@
           <button type="submit" class="button small">Resume Samma AI</button>
         </form>
       </details>
-      {% elif action == 'view_order' and item.quotation_id %}
-      <a class="button small secondary" href="{{ url_for('tenant_dashboard.quotation_detail', tenant_id=g.tenant_id, quotation_id=item.quotation_id) }}">View order</a>
+      {% elif action == 'view_order' %}
+      {# the quotation the order came from; an order with no quotation (Find my part) opens the Quotations list #}
+      <a class="button small secondary" href="{% if item.quotation_id %}{{ url_for('tenant_dashboard.quotation_detail', tenant_id=g.tenant_id, quotation_id=item.quotation_id) }}{% else %}{{ url_for('tenant_dashboard.quotations', tenant_id=g.tenant_id) }}{% endif %}">View order</a>
       {% elif action == 'handled' %}
       <form method="post" action="{{ url_for('tenant_dashboard.inbox_mark_handled', tenant_id=g.tenant_id, conversation_id=selected.id) }}" class="inline">
         {{ csrf_field() }}<input type="hidden" name="request_id" value="{{ item.request_id }}">

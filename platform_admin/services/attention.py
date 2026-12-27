@@ -66,6 +66,7 @@ ALERT_FAILED_TEXT = "Your team wasn't alerted"
 #: ``handover_requests.reason`` values that are a missing product or part.
 PART_REASONS = ("unlisted_product", "unavailable_variant")
 ORDER_SOURCE = "quote_order"
+ORDER_FLAG_SOURCE = "order"  # what quote_order passes to set_needs_attention
 
 #: Key inside ``lead_profiles.facts`` for the dismissed state of the hot lead card (like ``_hot_alert``:
 #: not a fact, never shown as one, never sent to the model). Written by the lead scorer.
@@ -111,6 +112,26 @@ def open_items_sql(lead_on: bool) -> str:
                      "app.current_tenant_id() and lp.customer_id = c.customer_id and "
                      + HOT_LEAD_PREDICATE + ")")
     return "(" + " or ".join(parts) + ")"
+
+
+def needs_you_sql(lead_on: bool) -> str:
+    """SQL condition (aliases ``c``, ``cu``) of the "Needs you" filter: a chat with an open item, or one
+    a person is handling (``ai_mode`` not ``ai_active``, as the filter always listed). The list, the
+    chip count, the tab count and the live check ALL use this one rule, so they always agree."""
+    return "(c.ai_mode <> 'ai_active' or " + open_items_sql(lead_on) + ")"
+
+
+def lead_source_available(cursor: Any) -> bool:
+    """Is the optional lead table there? Without it the lead rule is left out (the other items stay)."""
+    try:
+        cursor.execute("savepoint attention_lead_probe")
+        cursor.execute("select to_regclass('public.lead_profiles') is not null")
+        found = bool(cursor.fetchone()[0])
+        cursor.execute("release savepoint attention_lead_probe")
+        return found
+    except Exception:  # noqa: BLE001 - optional source: never break the inbox
+        logger.warning("attention: lead source probe failed")
+        return False
 
 
 # --------------------------------------------------------------------------------------- helpers
@@ -232,29 +253,46 @@ def _derive(cursor: Any, conversation_ids: Sequence[str], *, lead_on: bool) -> d
         elif source and source != "order":
             result[chat].append(_item("person", f"person:{chat}:{_stamp(at)}", "Wants to talk to staff", at))
         else:
-            result[chat].append(_item("flag", f"flag:{chat}:{_stamp(at)}", NEUTRAL_TEXT, at))
+            result[chat].append(_item("flag", f"flag:{chat}:{_stamp(at)}", NEUTRAL_TEXT, at,
+                                      source=source or ""))
     if lead_on:
-        eligible = list(chats)
+        try:
+            _add_hot_leads(cursor, list(chats), result)
+        except Exception:  # noqa: BLE001 - optional source: keep the items already found
+            logger.warning("attention: hot lead read failed; showing the other items")
+    for chat, items in result.items():
+        _sort(items)
+    return result
+
+
+def _add_hot_leads(cursor: Any, eligible: list[str], result: dict[str, list[dict[str, Any]]]) -> None:
+    """Add the hot lead items. Runs inside a savepoint so a missing table or a failing read cannot
+    abort the transaction that holds the other items; nothing is added then."""
+    cursor.execute("savepoint attention_lead")
+    found: list[tuple[Any, ...]] = []
+    try:
         cursor.execute(
             "select c.id, lp.customer_id, lp.reasons, lp.facts -> %s::text ->> 'since', lp.updated_at "
             "from public.conversations c join public.lead_profiles lp "
             "on lp.tenant_id = c.tenant_id and lp.customer_id = c.customer_id "
             "where c.tenant_id = app.current_tenant_id() and c.id = any(%s::uuid[]) and "
             + HOT_LEAD_PREDICATE, (HOT_CARD_KEY, eligible))
-        from . import lead_alerts  # noqa: PLC0415 - heavy module, only the wording helper is used
+        found = list(cursor.fetchall())
+        cursor.execute("release savepoint attention_lead")
+    except Exception:
+        cursor.execute("rollback to savepoint attention_lead")
+        raise
+    from . import lead_alerts  # noqa: PLC0415 - heavy module, only the wording helper is used
 
-        for chat_id, customer_id, reasons, since, updated in cursor.fetchall():
-            words = lead_alerts.plain_reasons(reasons)
-            text = "Hot lead" + (": " + ", ".join(words) if words else "")
-            at = updated
-            try:
-                at = datetime.fromisoformat(since) if since else updated
-            except ValueError:
-                pass
-            result[str(chat_id)].append(_item("hot_lead", f"hot:{customer_id}:{since or '0'}", text, at))
-    for chat, items in result.items():
-        _sort(items)
-    return result
+    for chat_id, customer_id, reasons, since, updated in found:
+        words = lead_alerts.plain_reasons(reasons)
+        text = "Hot lead" + (": " + ", ".join(words) if words else "")
+        at = updated
+        try:
+            at = datetime.fromisoformat(since) if since else updated
+        except ValueError:
+            pass
+        result[str(chat_id)].append(_item("hot_lead", f"hot:{customer_id}:{since or '0'}", text, at))
 
 
 def for_conversations(settings: Settings, tenant_id: str, conversation_ids: Iterable[str], *,
@@ -280,7 +318,7 @@ def needs_count(settings: Settings, tenant_id: str, *, lead_on: bool = False) ->
     """How many (non-archived) chats have at least one open item. The same predicate as the
     "Needs you" filter, so the figures agree."""
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
-        return _needs_count(cursor, lead_on)
+        return _needs_count(cursor, lead_on and lead_source_available(cursor))
 
 
 def _needs_count(cursor: Any, lead_on: bool) -> int:
@@ -288,7 +326,7 @@ def _needs_count(cursor: Any, lead_on: bool) -> int:
         "select count(*) from public.conversations c join public.customers cu "
         "on cu.id = c.customer_id and cu.tenant_id = c.tenant_id "
         "where c.tenant_id = app.current_tenant_id() and c.status <> 'archived'" + _SIMULATOR
-        + " and " + open_items_sql(lead_on))
+        + " and " + needs_you_sql(lead_on))
     return int(cursor.fetchone()[0])
 
 
@@ -300,12 +338,13 @@ def live_notices(settings: Settings, tenant_id: str, *, lead_on: bool = False) -
     of them, each open item with the customer's display name (masked number when unnamed) and the
     short reason. Never message text, never a full number. ONE tenant transaction."""
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        lead_on = lead_on and lead_source_available(cursor)
         count = _needs_count(cursor, lead_on)
         cursor.execute(
             "select c.id, cu.name, cu.wa_id from public.conversations c join public.customers cu "
             "on cu.id = c.customer_id and cu.tenant_id = c.tenant_id "
             "where c.tenant_id = app.current_tenant_id() and c.status <> 'archived'" + _SIMULATOR
-            + " and " + open_items_sql(lead_on)
+            + " and " + needs_you_sql(lead_on)
             + " order by c.updated_at desc, c.id limit %s", (LIVE_MAX_CHATS,))
         chats = cursor.fetchall()
         found = _derive(cursor, [str(r[0]) for r in chats], lead_on=lead_on) if chats else {}
@@ -368,7 +407,11 @@ def mark_handled(settings: Settings, *, tenant_id: str, conversation_id: str, re
                 ("staff (marked handled)", request_id))
             if state[1]:
                 remaining = _derive(cursor, [conversation_id], lead_on=False).get(conversation_id, [])
-                if not any(item["kind"] in FLAG_KINDS for item in remaining):
+                # An independent flag (a staff toggle, an old event without a source) is not ours to
+                # clear: only a flag nothing holds up any more, or one raised by an order, goes.
+                if not any(item["kind"] in FLAG_KINDS
+                           or (item["kind"] == "flag" and item.get("source") != ORDER_FLAG_SOURCE)
+                           for item in remaining):
                     conversation_control.clear_attention_locked(
                         cursor, conversation_id, actor_user_id, "mark_handled")
             return "handled"

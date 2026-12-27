@@ -1175,7 +1175,7 @@ INBOX_VIEWS = {
     # "Unread" = the customer wrote after our last outbound message (no stored read state).
     # T1104: also a chat whose only open item is a hot lead or a part that is not available
     # (``attention.open_items_sql``: the one rule the counts and the live check use too).
-    "needs_you": " and (c.needs_attention or c.ai_mode <> 'ai_active' or {open_items})",
+    "needs_you": " and {needs_you}",
     "unread": " and {unread_exists}",
 }
 
@@ -1529,7 +1529,7 @@ def inbox_threads(
 
             where += INBOX_VIEWS[view].format(
                 unread_exists=_unread_predicate(use_marks, use_read=use_read),
-                open_items=attention.open_items_sql(lead))
+                needs_you=attention.needs_you_sql(lead and attention.lead_source_available(cursor)))
         if lead and temperature:
             where += " and lp.temperature = %s"
             params.append(temperature)
@@ -1584,7 +1584,8 @@ def inbox_counts(settings: Settings, tenant_id: str, *, hide_simulator: bool = T
         use_marks = _marks_available(cursor)
         cursor.execute(_inbox_counts_sql(simulator, use_marks=use_marks,
                                          use_read=read_marks_available(cursor),
-                                         open_items=attention.open_items_sql(lead)))
+                                         open_items=attention.needs_you_sql(
+                                             lead and attention.lead_source_available(cursor))))
         total, archived, unread, needs = cursor.fetchone()
     return {"total": int(total), "archived": int(archived), "unread": int(unread),
             "needs": int(needs)}
