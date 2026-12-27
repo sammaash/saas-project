@@ -1,0 +1,58 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1104",
+  "revision": 2,
+  "status": "completed",
+  "summary": "Fixed the three review findings; nothing else changed.\n\n1) inbox_signature no longer queries lead_profiles directly. Its lead part now runs after attention.lead_source_available, in its own savepoint; if the table is missing or the statement fails, that part is left out of the marker and the page / fragment ETag still work with the other items.\n\n2) The live check with ?c=<open chat> now uses ONE tenant transaction: attention.live_notices takes open_chat_id and verifies the chat belongs to the tenant in the same transaction (404 ServiceError otherwise, which the route turns into 404). The separate conversation_exists call was removed from the route.\n\n3) lead_source_available now runs ROLLBACK TO SAVEPOINT (and release) when the probe fails, so the caller's transaction stays usable and continues without lead items.",
+  "changes": [
+    "platform_admin/services/attention.py",
+    "platform_admin/services/customers.py",
+    "platform_admin/routes/tenant_dashboard.py",
+    "tests/test_attention_t1104.py",
+    "docs/INBOX.md"
+  ],
+  "tests": [
+    {
+      "command": "python -m pytest -q tests/test_attention_t1104.py (real PostgreSQL 16, throwaway local cluster, all migrations applied)",
+      "passed": true,
+      "summary": "47 passed",
+      "output_tail": "...............................................  [100%]\n47 passed in 3.34s"
+    },
+    {
+      "command": "node tests/js/attention_harness.js platform_admin/static/attention.js",
+      "passed": true,
+      "summary": "ok",
+      "output_tail": "ok"
+    },
+    {
+      "command": "python -m pytest -q tests --deselect tests/test_saas_migration_runner.py --ignore-glob='tests/test_migration_00*_path.py' (full suite, real PostgreSQL 16)",
+      "passed": true,
+      "summary": "6197 passed, 34 skipped, 43 deselected, 0 failed",
+      "output_tail": "6197 passed, 34 skipped, 43 deselected, 3137 subtests passed in 891.02s (0:14:51)"
+    }
+  ],
+  "findings_addressed": [
+    {
+      "title": "Inbox signature still directly queries optional lead_profiles",
+      "action": "fixed",
+      "reason": "Lead part moved out of the main statement into _lead_signature_part: availability probe plus savepoint, omitted on failure. Test patches a missing source and a failing lead statement through inbox_signature and the real page."
+    },
+    {
+      "title": "Live check uses an extra tenant DB transaction when an open chat id is supplied",
+      "action": "fixed",
+      "reason": "Ownership check folded into live_notices (same transaction, 404 for another tenant's chat). Test counts transactions for /attention/live?c=<open chat>: exactly one; another tenant's id gives 404."
+    },
+    {
+      "title": "Lead-source probe does not roll back its savepoint on failure",
+      "action": "fixed",
+      "reason": "Except path now rolls back to and releases the savepoint. Test makes the probe statement raise and the live check still returns the order item."
+    },
+    {
+      "title": "Independent review did not pass",
+      "action": "fixed",
+      "reason": "All listed findings fixed and the tests re-run."
+    }
+  ],
+  "blocked_reason": "",
+  "notes": "No migration, env var or dependency. The suite excludes tests/test_saas_migration_runner.py (needs a pristine database) and tests/test_migration_00*_path.py (initdb cannot run as root in this sandbox); those were not run. The 404 error page for a foreign chat id renders its own shell and may open its own transaction after the check; the check itself is one transaction. The route still resolves the lead-qualification UI state (cached per request) on its own connection, as in r1. Screenshots were not regenerated."
+}
