@@ -1618,8 +1618,7 @@ def _send_quotation_step(
         # question waits until an order is placed; if they could not be sent it is asked as today.
         offered = False
         if ((delivery or {}).get("outcome") == "sent"
-                and saas_quotations.place_order_enabled(configuration)
-                and menu_service.is_enabled({"configuration": configuration})):
+                and saas_quotations.place_order_enabled(configuration)):
             offered = _send_quote_order_offer(
                 settings, quotation=step.quotation, tenant_id=tenant_id, channel=channel,
                 channel_id=channel_id, phone_number_id=phone_number_id,
@@ -3632,11 +3631,17 @@ def _whatsapp_webhook_deliver_inner(state, settings, payload, event, coexistence
                 and booking_tap is None and takeover_conversation is None:
             document = menu_service.load_document(settings, tenant_id)
             parsed = menu_service.parse_action(action_id)
+            # T1099: the Place order / Change list taps belong to the one switch
+            # quotations.place_order, not to the general menu switch.
+            order_tap = (
+                parsed.selection is not None
+                and parsed.selection.step in quote_order_service.STEPS
+                and saas_quotations.place_order_enabled((document or {}).get("configuration")))
             # A promotion's quick-reply button (p1.*) is the tenant's own message: it is answered
             # whether or not the main menu is on (a stale one gets the menu, or a plain note).
             # T1056: the "Talk to staff" button on the honest handover offer works even when the
             # tenant's menu is switched off.
-            if promo_tap is None and ((not menu_service.is_enabled(document)
+            if promo_tap is None and not order_tap and ((not menu_service.is_enabled(document)
                     and action_id != menu_service.PERMANENT_STAFF_ACTION) or (
                 parsed.selection is None and not parsed.expired
             )):

@@ -69,6 +69,18 @@ class FakeAdmin:
         self.store.items[order["id"]] = []
         return order["id"]
 
+    def get_order_by_number_for_whatsapp(self, number, wa_id):
+        found = next((o for (tenant, _k), o in self.store.orders.items()
+                      if tenant == self.tenant and o["order_number"] == number
+                      and o.get("whatsapp_wa_id") == wa_id), None)
+        return dict(found) if found else None
+
+    def get_order_payment_status(self, order_id):
+        order = self._by_id(order_id)
+        return {"order_number": order["order_number"], "status": order["status"],
+                "total": order["total"], "amount_paid": Decimal("0"),
+                "outstanding_balance": order["total"], "payment_status": "unpaid"}
+
     def _by_id(self, order_id):
         return next(o for o in self.store.orders.values() if o["id"] == order_id)
 
@@ -535,6 +547,28 @@ class TypedPlaceOrderTests(OrderBase):
         self.assertEqual(self.orders.created, 1)
 
 
+class MyOrderTests(OrderBase):
+    def test_my_order_finds_the_order_for_the_same_customer_only(self):
+        self.fulfil("p")
+        number = next(iter(self.orders.orders.values()))["order_number"]
+        with mock.patch.object(menu, "tenant_admin", self.orders.admin):
+            mine = menu._order_status(self.ctx, number, now=NOW)  # noqa: SLF001
+            other = menu._order_status(  # noqa: SLF001
+                dataclasses.replace(self.ctx, wa_id=OTHER_WA), number, now=NOW)
+        self.assertIn(f"Order {number}", mine.text)
+        self.assertIn("Total: KES 9,300.00", mine.text)
+        self.assertNotIn(number, other.text)
+        self.assertIn("couldn't find an order", other.text)
+
+    def test_my_order_does_not_find_it_for_another_tenant(self):
+        self.fulfil("p")
+        number = next(iter(self.orders.orders.values()))["order_number"]
+        foreign = dataclasses.replace(self.ctx, tenant_id="other-tenant")
+        with mock.patch.object(menu, "tenant_admin", self.orders.admin):
+            reply = menu._order_status(foreign, number, now=NOW)  # noqa: SLF001
+        self.assertIn("couldn't find an order", reply.text)
+
+
 class SwitchOffTests(OrderBase):
     def test_switch_off_nothing_after_a_quotation_changes(self):
         for place_order in (None, False):
@@ -546,14 +580,12 @@ class SwitchOffTests(OrderBase):
                 self.assertIn("isn't available right now", tap.text)
         self.assert_nothing_created()
 
-    def test_quotations_off_sending_off_or_menu_off_is_off(self):
+    def test_quotations_off_or_sending_off_is_off(self):
         on = self.order_ctx()
         self.assertTrue(quote_order.enabled(on))
         cases = {
             "quotations off": dataclasses.replace(on, document={**on.document, "configuration": {
                 "quotations": {"enabled": False, "place_order": True}, "menu": {"enabled": True}}}),
-            "menu off": dataclasses.replace(on, document={**on.document, "configuration": {
-                "quotations": {"enabled": True, "place_order": True}}}),
             "sending off": dataclasses.replace(on, settings=mock.Mock(
                 whatsapp_send_enabled=False, app_database_url="unused")),
         }
@@ -561,6 +593,20 @@ class SwitchOffTests(OrderBase):
             self.assertFalse(quote_order.enabled(ctx), name)
             self.assertIsNone(self.say_text("place order", ctx), name)
         self.assert_nothing_created()
+
+    def test_the_one_switch_is_enough_the_general_menu_switch_is_not_needed(self):
+        on = self.order_ctx()
+        menu_off = dataclasses.replace(on, document={**on.document, "configuration": {
+            "quotations": {"enabled": True, "place_order": True}}})
+        self.assertFalse(menu.is_enabled(menu_off.document))
+        self.assertTrue(quote_order.enabled(menu_off))
+        ask = self.tap(menu.make_action("qop", QID, now=NOW), menu_off)
+        self.assertEqual(self.button_titles(ask), ["Pick up", "Delivery"])
+        self.tap(menu.make_action("qof", f"p-{QID}", now=NOW), menu_off)
+        self.assertEqual(self.orders.created, 1)
+        typed = self.say_text("place order", menu_off)
+        self.assertIn("was already received", typed.text)
+        self.assertEqual(self.orders.created, 1)
 
     def test_the_menu_row_place_an_order_is_unchanged_with_the_switch_on(self):
         reply = self.step("order")

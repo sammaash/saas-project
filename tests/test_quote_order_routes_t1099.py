@@ -66,9 +66,10 @@ class QuotationStepTests(unittest.TestCase):
         events = self.run_step(CONFIG_OFF)
         self.assertEqual(events, ["text", "pdf", "followups", "consent"])
 
-    def test_the_menu_off_means_no_buttons_and_the_consent_question_as_today(self):
+    def test_the_buttons_do_not_need_the_general_menu_switch(self):
         events = self.run_step({"quotations": {"enabled": True, "place_order": True}})
-        self.assertEqual(events, ["text", "pdf", "followups", "consent"])
+        self.assertEqual(events, ["text", "pdf", "followups", "offer"])
+        self.assertNotIn("consent", events)
 
     def test_no_pdf_no_buttons(self):
         events = self.run_step(CONFIG_ON, document_outcome="failed")

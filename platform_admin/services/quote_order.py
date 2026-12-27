@@ -84,10 +84,10 @@ def is_place_order_text(text: Any) -> bool:
 
 
 def enabled(ctx: "menu.MenuContext") -> bool:
-    """Switch ON, quotations ON, WhatsApp menu ON, sending ON and a conversation to answer in."""
+    """Switch ON, quotations ON, sending ON and a conversation to answer in. The general WhatsApp menu
+    switch is NOT needed: ``configuration.quotations.place_order`` is the one tenant switch."""
     return bool(
         saas_quotations.place_order_enabled((ctx.document or {}).get("configuration"))
-        and menu.is_enabled(ctx.document)  # the buttons are menu taps, like "Get quotation"
         and menu_quote.can_quote(ctx)
     )
 
