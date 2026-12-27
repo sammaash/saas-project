@@ -1,0 +1,69 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1104",
+  "revision": 1,
+  "status": "completed",
+  "summary": "Revision 1 fixes the three major review findings and the minor one.\n\n1) Needs-you figures now agree. The list filter, the chip count, the tab-title count and the live check all use one SQL rule (attention.needs_you_sql: a chat with an open item, or one a person is handling, as the filter always listed). The documentation no longer describes a mismatch.\n\n2) The optional lead source can no longer hide other items. The hot-lead read runs inside a savepoint and its failure is logged and ignored, so order, person, part and plan-limit items still load. A missing lead table is detected (attention.lead_source_available) and the lead rule is left out of the list, counts and live check.\n\n3) Mark handled no longer clears an independent flag. After resolving the request, the flag is cleared only if no person, order, failed-alert, plan-limit item or source-less/manual flag remains; a flag raised by an order goes with its last order.\n\n4) View order always has a target: the quotation page when there is one, otherwise the Quotations list (orders from Find my part have no quotation).\n\nTests: the old test that expected a lead failure to raise was changed (it encoded the bug) and now asserts the order card survives; new tests cover a missing/failing lead source for items, counts and live check, a manual flag kept after Mark handled, the View-order fallback, and list = chip = live count with a human-handled chat present.",
+  "changes": [
+    "platform_admin/services/attention.py",
+    "platform_admin/services/customers.py",
+    "platform_admin/templates/tenant/_inbox_regions.html",
+    "tests/test_attention_t1104.py",
+    "docs/INBOX.md"
+  ],
+  "tests": [
+    {
+      "command": "python3 -m pytest -q tests/test_attention_t1104.py (real PostgreSQL 16, throwaway local cluster, all migrations applied)",
+      "passed": true,
+      "summary": "44 passed",
+      "output_tail": "44 passed in 2.73s"
+    },
+    {
+      "command": "python3 -m pytest -q <inbox, handover, lead, order, plan, performance suites: test_attention_t1104 test_tenant_inbox test_inbox_fragment test_chat_workspace test_chat_one_connection test_plan_limit_pause_t1048 test_quote_order_t1099 test_hot_lead_alert test_lead_qualification test_plan_tiers test_shell_tables_ui2 test_inbox_handover_stage2 test_conversation_control test_read_state_t1053 test_performance_t1026>",
+      "passed": true,
+      "summary": "633 passed, 2 skipped, 314 subtests passed",
+      "output_tail": "633 passed, 2 skipped, 314 subtests passed in 85.02s (0:01:25)"
+    },
+    {
+      "command": "node tests/js/attention_harness.js platform_admin/static/attention.js",
+      "passed": true,
+      "summary": "ok",
+      "output_tail": "ok"
+    },
+    {
+      "command": "python3 -m pytest -q tests --deselect tests/test_saas_migration_runner.py --ignore-glob='tests/test_migration_00*_path.py' (full suite, real PostgreSQL 16)",
+      "passed": true,
+      "summary": "6194 passed, 34 skipped, 0 failed",
+      "output_tail": "............................................................. [ 97%]\n........................................................................ [ 98%]\n..................................................................... [ 99%]\n.....                                                                    [100%]\n6194 passed, 34 skipped, 43 deselected, 3137 subtests passed in 869.63s (0:14:29)"
+    }
+  ],
+  "findings_addressed": [
+    {
+      "title": "Needs-you count/tab title can disagree with the Needs-you list",
+      "action": "fixed",
+      "reason": "One predicate (attention.needs_you_sql) for filter, chip count, tab/live count; a test asserts len(list) == counts['needs'] == needs_count == live count with a human-handled chat present."
+    },
+    {
+      "title": "Lead-source failure can hide all attention items instead of preserving other reasons",
+      "action": "fixed",
+      "reason": "Hot-lead read isolated in a savepoint and caught; lead rule dropped from SQL predicates when the lead table is missing; tests for failing read, failing statement and missing table."
+    },
+    {
+      "title": "Mark handled can clear an unrelated source-less/manual attention flag",
+      "action": "fixed",
+      "reason": "Flag is kept when a source-less/manual flag item remains; only order-raised flags are cleared with the last order. New test."
+    },
+    {
+      "title": "Order card lacks the requested fallback View-order target",
+      "action": "fixed",
+      "reason": "Without a quotation id View order links to the Quotations list; test added."
+    },
+    {
+      "title": "Independent review did not pass",
+      "action": "fixed",
+      "reason": "All listed reasons addressed and the tests re-run."
+    }
+  ],
+  "blocked_reason": "",
+  "notes": "No migration, env var or dependency. The full suite was run without tests/test_saas_migration_runner.py (needs a pristine database; 4 failures identical on the untouched base in r0) and tests/test_migration_00*_path.py (initdb cannot run as root in this sandbox); those were not run in this revision. Chats a person is handling are counted in Needs you / the tab number, as the list always included them. Screenshots were not regenerated in this revision."
+}
