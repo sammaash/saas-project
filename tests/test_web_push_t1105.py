@@ -680,7 +680,7 @@ class EndpointValidationTests(unittest.TestCase):
            "https://fcm.googleapis.com.evil.example.com/x-fake-1",            # look-alike host
            "https://evilfcm.googleapis.com.example/x-fake-1",
            "https://notify.windows.com.evil.test/x-fake-1",
-           "https://user:pass@fcm.googleapis.com/fcm/send/fake-1",            # credentials
+           "https://someone@fcm.googleapis.com/fcm/send/fake-1",              # a user name in the address
            "https://127.0.0.1/fcm/send/fake-1", "https://10.0.0.5/fcm/send/fake-1",
            "https://[::1]/fcm/send/fake-1", "https://169.254.169.254/latest/meta-data/",
            "https://localhost/fcm/send/fake-1", "https://internal/fcm/send/fake-1",
