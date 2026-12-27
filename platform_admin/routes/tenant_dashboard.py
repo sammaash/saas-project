@@ -1657,9 +1657,11 @@ def attention_live(tenant_id):
             abort(400)
     try:
         # The open chat and the lead-qualification state are resolved inside the same single
-        # transaction as the notices (lead_on=None), never on a connection of their own.
+        # transaction as the notices (lead_on callable), never on a connection of their own.
         data = attention_service.live_notices(
-            settings, g.tenant_id, lead_on=None, open_chat_id=chat)
+            settings, g.tenant_id, open_chat_id=chat,
+            lead_on=lambda cursor: lead_qualification.ui_state(
+                g.tenant_id, settings.app_database_url, cursor) == "on")
     except ServiceError as error:
         if error.status == 404:
             abort(404)  # another tenant's id looks exactly like a missing one
