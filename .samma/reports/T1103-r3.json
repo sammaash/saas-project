@@ -1,0 +1,39 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1103",
+ "revision": 3,
+ "status": "completed",
+ "summary": "Fixed the one major review finding. _same_part() in single_order.py treated a new Find my part request with no option (or an unmatched one) as the same part as an item already on the old list, so a single old item of the same product could be merged without asking. It now returns true only when the new request has a concrete option that equals the old item's option. Otherwise the new part is held off the list and the old-list question is asked. The same stricter check applies when the customer taps Add to my list.\n\nA regression test covers an old list with one multi-option product+option followed by the same product with no option and with an unmatched option: the question appears, nothing is merged, no order or quotation is created. The existing same-part-and-option test still passes (quantity replaced, no question).",
+ "changes": [
+  "platform_admin/services/single_order.py",
+  "tests/test_find_my_part_order_t1103.py"
+ ],
+ "tests": [
+  {
+   "command": "python3 -m pytest tests/test_find_my_part_order_t1103.py -q -p no:cacheprovider",
+   "passed": true,
+   "summary": "42 passed, 17 subtests passed",
+   "output_tail": "42 passed, 17 subtests passed in 0.36s"
+  },
+  {
+   "command": "python3 -m pytest -q -p no:cacheprovider (full suite)",
+   "passed": true,
+   "summary": "3386 passed, 3132 skipped; 39 failed + 125 errors, the same set as the r2 baseline, all from the missing PostgreSQL in the sandbox (test_migration_00NN_path.py, test_plan_followups_t1049.py, test_plan_limit_pause_t1048.py)",
+   "output_tail": "39 failed, 3386 passed, 3132 skipped, 125 errors, 1227 subtests passed in 106.24s (0:01:46)"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Same-product missing-option requests can bypass the old-list question",
+   "action": "fixed",
+   "reason": "_same_part() now requires a concrete new option matching the old item's option; no option or an unmatched option is held and asked about. Regression test added."
+  },
+  {
+   "title": "Independent review did not pass",
+   "action": "fixed",
+   "reason": "The only major functional finding is fixed and tested."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "No migration, env var or dependency. Python packages from requirements.txt were installed in the sandbox only to run the tests. Merge only on the owner's explicit yes."
+}
