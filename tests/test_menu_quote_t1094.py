@@ -99,7 +99,7 @@ class World:
     def save_brief(self, settings, tenant, conversation, wa, brief, *, status, missing):
         self.tenant_calls.append(tenant)
         row = {"brief": copy.deepcopy(dict(brief)), "status": status,
-               "missing_fields": list(missing)}
+               "missing_fields": list(missing), "customer_wa_id": wa}
         self.briefs[(tenant, str(conversation))] = row
         return copy.deepcopy(row)
 

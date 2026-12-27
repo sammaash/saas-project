@@ -699,6 +699,7 @@ def run(
     provider: Any = None,
     brief: Mapping[str, Any] | None = None,
     flow_request: bool = False,
+    find_part_ok: bool = True,
 ) -> FlowStep | None:
     """Advance the conversation's quotation request by one customer message.
 
@@ -1001,7 +1002,11 @@ def run(
     # T1103: a Find my part request (only set when the business uses "ends in Place order")
     # stays one until its reply is sent; only the customer asking for a quotation in words
     # takes it to the quotation path.
-    find_part = _find_part_live(stored) and not intent.is_quote_request(text)
+    # ``find_part_ok`` is False when the business no longer ends Find my part in an order (the
+    # switch, place_order or sending was turned off meanwhile): the marker is then ignored and
+    # dropped, and the request finishes on the quotation path exactly as before T1103.
+    find_part = (find_part_ok and _find_part_live(stored)
+                 and not intent.is_quote_request(text))
     document = {"items": items, **({"customer_name": typed_name} if typed_name else {}),
                 # T1095: the Flow's "details" note stays on the request for the team.
                 **({"notes": stored["notes"]} if stored.get("notes") else {}),

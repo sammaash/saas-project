@@ -2129,6 +2129,19 @@ def _quotation_or_delivery_turn(
     )
 
     if quote_turn:
+        find_part_ok = True
+        try:
+            from ..services import single_order as single_order_service  # noqa: PLC0415
+
+            if single_order_service.find_part_live((brief or {}).get("brief")):
+                # T1103: the request was started as Find my part; it ends in an order only
+                # while the business still has every switch on right now.
+                find_part_ok = single_order_service.mode(menu_service.MenuContext(
+                    settings=settings, tenant_id=tenant_id, wa_id=customer_key,
+                    document=document, channel=channel, phone_number_id=phone_number_id,
+                    customer=customer, conversation=conversation, message_id=message_id))
+        except Exception:  # noqa: BLE001 - when unsure, behave as before T1103
+            find_part_ok = False
         step = quotation_flow.run(
             settings,
             tenant_id=tenant_id,
@@ -2139,6 +2152,7 @@ def _quotation_or_delivery_turn(
             text=text,
             provider=context().bot_provider,
             brief=brief,
+            find_part_ok=find_part_ok,
         )
         if step is not None and step.kind == "menu":
             # T1094: the list so far / the quantity list / the change list, as a menu message

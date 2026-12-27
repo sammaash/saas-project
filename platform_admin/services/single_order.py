@@ -83,6 +83,14 @@ def _row(ctx: "menu.MenuContext") -> dict[str, Any] | None:
     return saas_quotations.load_brief(ctx.settings, ctx.tenant_id, _conversation_id(ctx))
 
 
+def _mine(ctx: "menu.MenuContext", row: Mapping[str, Any] | None) -> bool:
+    """The stored request belongs to THIS customer (the tenant is enforced by the query itself).
+
+    A request saved for another customer key, or with no customer recorded, is never used."""
+    stored = str((row or {}).get("customer_wa_id") or "")
+    return bool(stored) and stored == str(ctx.wa_id or "")
+
+
 def _open(ctx: "menu.MenuContext") -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """``(brief, items)`` of the open request (collecting / ready, recent); ``({}, [])`` if none."""
     row = saas_quotations.active_brief(ctx.settings, ctx.tenant_id, _conversation_id(ctx))
@@ -307,7 +315,10 @@ def _expired(ctx: "menu.MenuContext", now: float | None) -> "menu.MenuReply":
 def answer(ctx: "menu.MenuContext", step: str, hold_id: str | None, *,
            now: float | None = None) -> "menu.MenuReply":
     """The customer's answer to the old-list question."""
-    brief = dict(((_row(ctx) or {}).get("brief")) or {})
+    row = _row(ctx) or {}
+    if row and not _mine(ctx, row):  # another customer's button: change nothing, reveal nothing
+        return quote_order._refused(now)  # noqa: SLF001
+    brief = dict(row.get("brief") or {})
     hold = brief.get("hold")
     if not isinstance(hold, dict) or hold.get("id") != hold_id or _fresh(hold) is None:
         if isinstance(hold, dict) and hold.get("id") == hold_id:
@@ -366,7 +377,7 @@ def _direct(ctx: "menu.MenuContext", request_id: str) -> dict[str, Any] | None:
     if not quote_order._UUID_RE.match(str(request_id or "")):  # noqa: SLF001
         return None
     row = _row(ctx) or {}
-    if row.get("status") not in ("collecting", "ready"):
+    if row.get("status") not in ("collecting", "ready") or not _mine(ctx, row):
         return None
     direct = _fresh(((row.get("brief") or {}).get("direct")))
     return direct if direct and direct.get("id") == request_id and direct.get("lines") else None
@@ -374,7 +385,7 @@ def _direct(ctx: "menu.MenuContext", request_id: str) -> dict[str, Any] | None:
 
 def live_direct(ctx: "menu.MenuContext") -> dict[str, Any] | None:
     row = _row(ctx) or {}
-    if row.get("status") not in ("collecting", "ready"):
+    if row.get("status") not in ("collecting", "ready") or not _mine(ctx, row):
         return None
     direct = _fresh(((row.get("brief") or {}).get("direct")))
     return direct if direct and direct.get("lines") else None

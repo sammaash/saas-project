@@ -83,7 +83,7 @@ class Base(OrderBase):
 
     def old_list(self, items=None):
         self.world.briefs[(TENANT, CONVERSATION)] = {
-            "status": "collecting", "missing_fields": [],
+            "status": "collecting", "missing_fields": [], "customer_wa_id": self.ctx.wa_id,
             "brief": {"items": copy.deepcopy(items if items is not None else OLD_LIST)}}
 
     def find(self, item="Wiper blade", quantity="1", ctx=None, **extra):
@@ -181,6 +181,20 @@ class OrderReplyTests(Base):
         reply = single_order.list_reply(self.ctx, allow_ask=True)
         self.assertIn("Total: KES 600.00", reply.text)
         self.assertEqual(titles(reply), ["Place order", "Talk to staff", "Main menu"])
+
+    def test_switch_turned_off_before_the_answer_finishes_as_a_quotation_today(self):
+        for off in ("setting", "place_order"):
+            with self.subTest(off=off):
+                self.setUp()
+                self.find(quantity="")
+                brief = saas_quotations.active_brief(self.ctx.settings, TENANT, CONVERSATION)
+                self.assertTrue(single_order.find_part_live(brief["brief"]))
+                step = quotation_flow.run(
+                    self.ctx.settings, tenant_id=TENANT, conversation_id=CONVERSATION,
+                    customer_key=self.ctx.wa_id, customer_name="Test Customer",
+                    message_id="m2", text="2", brief=brief, find_part_ok=False)
+                self.assertNotEqual(step.kind, "single_order")
+                self.assertNotIn("find_part", self.brief())
 
     def test_missing_option_is_asked_then_ends_in_the_order_reply(self):
         reply = self.find(item="H4 headlamp bulb", quantity="2")
@@ -393,6 +407,22 @@ class PlaceOrderTests(Base):
         self.assertNotIn("Wiper", peek.text)
         self.assertEqual(self.orders.created, 1)
 
+    def test_another_customer_key_on_the_same_conversation_cannot_order(self):
+        reply = self.find()
+        ask = self.press(reply, "Place order")
+        pickup, place_btn = self.button(ask, "Pick up"), self.button(reply, "Place order")
+        # same tenant and SAME conversation, different customer key
+        other = dataclasses.replace(self.ctx, wa_id=OTHER_WA)
+        for button in (place_btn, pickup, self.button(ask, "Delivery")):
+            told = menu.handle_action(other, button)
+            self.assertNotIn("Wiper", told.text)
+            self.assertNotIn("ORD-", told.text)
+        self.assertEqual(self.orders.created, 0)
+        self.assertIsNotNone(single_order.live_direct(self.ctx))
+        self.assertIsNone(single_order.live_direct(other))
+        menu.handle_action(self.ctx, pickup)
+        self.assertEqual(self.orders.created, 1)
+
     def test_a_listed_quotation_after_find_my_part_is_not_orderable_twice(self):
         reply = self.find(quantity="2")
         brief = saas_quotations.active_brief(self.ctx.settings, TENANT, CONVERSATION)
@@ -501,6 +531,18 @@ class OldListTests(Base):
         self.assertIn("expired", told.text)
         self.assertEqual(self.items_on_list(), [(HEADLAMP_NAME, 2)])
         self.assertIn("hold", self.brief())
+
+    def test_another_customer_key_on_the_same_conversation_cannot_answer_the_question(self):
+        self.old_list()
+        question = self.find()
+        other = dataclasses.replace(self.ctx, wa_id=OTHER_WA)
+        for title in ("Only this part", "Add to my list", "Main menu"):
+            told = menu.handle_action(other, self.button(question, title))
+            self.assertNotIn("Wiper", told.text)
+            self.assertNotIn(HEADLAMP_NAME, told.text)
+        self.assertEqual(self.items_on_list(), [(HEADLAMP_NAME, 2)])
+        self.assertIn("hold", self.brief())
+        self.assertEqual(self.orders.created, 0)
 
     def test_the_same_part_as_the_only_item_replaces_the_quantity_without_a_question(self):
         self.old_list([{"product_name": "Wiper blade", "variant": "Standard", "weight_kg": None,
