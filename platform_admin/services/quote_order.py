@@ -45,7 +45,7 @@ from . import whatsapp as whatsapp_service
 logger = logging.getLogger("platform_admin.quote_order")
 
 #: Menu steps this module owns (registered in ``menu.STEPS``).
-STEPS = frozenset({"qop", "qof", "qcl"})
+STEPS = frozenset({"qop", "qof", "qcl", "dop", "dof", "fso", "fsa", "fsm"})
 PENDING_KEY = "order_pending"
 PENDING_TTL_SECONDS = 1800
 _UUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
@@ -377,8 +377,9 @@ def alert_text(ctx: "menu.MenuContext", order: Mapping[str, Any], quotation: Map
         else:
             lines.append(f"- {int(item['quantity'])} x {item['name']}: "
                          f"{_money(currency, item.get('line_total'))}")
-    lines.append(f"Total: {_money(currency, order.get('total'))} "
-                 f"(quotation {quotation.get('quotation_number')})")
+    lines.append(f"Total: {_money(currency, order.get('total'))}"
+                 + (f" (quotation {quotation.get('quotation_number')})"
+                    if quotation.get("quotation_number") else " (no quotation: ordered from Find my part)"))
     if order.get("fulfilment") == "delivery":
         lines.append(f"Delivery to: {part_alert._clean(order.get('delivery_location'), 200)}")  # noqa: SLF001
     else:
@@ -403,7 +404,7 @@ def _alert_staff(ctx: "menu.MenuContext", order: Mapping[str, Any], quotation: M
         note = _chassis_note(ctx)
         details: dict[str, Any] = {
             "source": "quote_order", "order_number": order["order_number"],
-            "quotation": quotation.get("quotation_number"),
+            "quotation": quotation.get("quotation_number") or "none (Find my part)",
             "total": _money(order.get("currency"), order.get("total")),
             "fulfilment": "Delivery" if order.get("fulfilment") == "delivery" else "Pick up",
             "items": _items_text(items, 300)}
@@ -602,6 +603,10 @@ def handle(ctx: "menu.MenuContext", step: str, arg: str | None, *, now: float | 
     """Route one tap. Switch OFF (or quotations / sending off): "That isn't available right now"."""
     if not enabled(ctx):
         return _unavailable(ctx)
+    if step in ("dop", "dof", "fso", "fsa", "fsm"):  # T1103: Find my part (no quotation)
+        from . import single_order  # noqa: PLC0415 - single_order imports this module
+
+        return single_order.handle(ctx, step, arg, now=now)
     try:
         if step == "qop":
             return start(ctx, arg or "", now=now)
@@ -632,6 +637,12 @@ def handle_text(ctx: "menu.MenuContext", text: str, *, now: float | None = None
         state = pending(ctx)
         words = normalise(text)
         if is_place_order_text(text):
+            from . import single_order  # noqa: PLC0415
+
+            if single_order.mode(ctx):  # T1103: a live Find my part request is the newest
+                live = single_order.live_direct(ctx)
+                if live is not None:
+                    return single_order.start(ctx, str(live["id"]), now=now)
             latest = saas_quotations.latest_quotation_for_customer(
                 ctx.settings, ctx.tenant_id, str(ctx.wa_id))
             return start(ctx, str(latest["id"]), now=now) if latest else None
@@ -640,12 +651,20 @@ def handle_text(ctx: "menu.MenuContext", text: str, *, now: float | None = None
         if words in _CANCEL_WORDS:
             _clear_pending(ctx)
             return menu._text("Okay, I haven't placed an order. Your quotation is still above; "  # noqa: SLF001
-                              "reply \"place order\" whenever you're ready.")
+                              "reply \"place order\" whenever you're ready."
+                              if not state.get("direct") else
+                              "Okay, I haven't placed an order. Reply \"place order\" "
+                              "whenever you're ready.")
         place_text = " ".join(str(text or "").split())
         if (len(words) < 2 or words in _NOT_A_PLACE or "?" in place_text
                 or _NOT_PLACE_RE.search(words) or not re.search(r"[^\W\d_]", words)
                 or menu.is_menu_word(text)):
             return None
+        if state.get("direct"):  # T1103: a Find my part order (no quotation)
+            from . import single_order  # noqa: PLC0415
+
+            return single_order.place(ctx, str(state["quotation_id"]), "delivery",
+                                      place_text[:MAX_LOCATION], now=now)
         return place(ctx, str(state["quotation_id"]), "delivery", place_text[:MAX_LOCATION],
                      now=now)
     except Exception:  # noqa: BLE001

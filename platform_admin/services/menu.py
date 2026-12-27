@@ -91,13 +91,19 @@ STEPS = frozenset(
         "qop",
         "qof",
         "qcl",
+        # T1103: Find my part ends in Place order; the old-list question (see single_order.py).
+        "dop",
+        "dof",
+        "fso",
+        "fsa",
+        "fsm",
     }
 )
 
 #: T1094: the taps owned by ``menu_quote`` (kept in step with ``menu_quote.STEPS``).
 _QUOTE_STEPS = frozenset({"qty", "qmore", "qadd", "qget", "qchg", "qrm", "qnew"})
 #: T1099: the taps owned by ``quote_order`` (kept in step with ``quote_order.STEPS``).
-_ORDER_STEPS = frozenset({"qop", "qof", "qcl"})
+_ORDER_STEPS = frozenset({"qop", "qof", "qcl", "dop", "dof", "fso", "fsa", "fsm"})
 OTHER_CATEGORY = "other-products"
 PAGE_SIZE = 9
 
@@ -2897,10 +2903,29 @@ def _flow_quote(ctx: MenuContext, details: dict[str, str]) -> MenuReply:
     # What is valid (product, quantity, note) is always kept, so the customer's reply with the
     # missing option completes the same request. The option itself is never filled in here
     # (``entry`` has no variant when there is a problem), and this reply issues nothing.
+    # T1103: with "Find my part ends in Place order", an old unfinished list is never merged
+    # silently: the new part is held and the customer is asked first.
+    from . import single_order  # noqa: PLC0415 - single_order imports this module
+
+    order_mode = single_order.mode(ctx)
+    skip_save = False
+    if order_mode:
+        try:
+            decision = single_order.before_save(ctx, entry, patch, problem=bool(problem))
+        except Exception:  # noqa: BLE001 - never guess about the customer's old list
+            logger.exception("Flow old-list check failed for tenant %s", ctx.tenant_id)
+            return _text("I couldn't start that just now. Please reply STAFF and our team will "
+                         "help.")
+        if isinstance(decision, MenuReply):
+            return decision
+        skip_save = decision == "skip"
     try:
-        quotation_service.start_brief(
-            ctx.settings, ctx.tenant_id, conversation_id, ctx.wa_id)
-        _save_flow_item(ctx, conversation_id, entry, patch)
+        if not skip_save:
+            quotation_service.start_brief(
+                ctx.settings, ctx.tenant_id, conversation_id, ctx.wa_id)
+            _save_flow_item(ctx, conversation_id, entry, patch)
+            if order_mode:
+                single_order.mark_find_part(ctx)
     except Exception:  # noqa: BLE001 - a storage failure must not look like success
         logger.exception("Flow quotation request failed for tenant %s", ctx.tenant_id)
         return _text(
@@ -2931,6 +2956,11 @@ def _flow_quote(ctx: MenuContext, details: dict[str, str]) -> MenuReply:
             ],
             header="Request a Quotation",
         )
+    if order_mode:
+        # T1103: no quotation and no PDF; the part, price and total with Place order.
+        ordered = single_order.list_reply(ctx, lead=quantity_note)
+        if ordered is not None:
+            return ordered
     return MenuReply(text="Preparing your quotation...", issue_quotation=True,
                      quote_lead=quantity_note)
 

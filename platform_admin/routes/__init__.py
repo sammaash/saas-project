@@ -1568,6 +1568,11 @@ def _send_quotation_step(
     The reply, the PDF through the delivery ledger, the follow-ups and the staff handover are
     exactly what a typed request does; only the customer's inbound text differs.
     """
+    if step.kind == "single_order":
+        return _send_single_order_turn(
+            settings, tenant_id=tenant_id, channel=channel, channel_id=channel_id,
+            phone_number_id=phone_number_id, conversation=conversation, customer=customer,
+            customer_key=customer_key, message_id=message_id)
     reply = step.text
     if step.kind == "staff":
         if not _staff_handover(
@@ -1645,6 +1650,39 @@ def _send_quotation_step(
         reply=sent.get("state"),
         document=(delivery or {}).get("outcome"),
     )
+
+
+def _send_single_order_turn(
+    settings, *, tenant_id: str, channel: dict, channel_id: str, phone_number_id: str,
+    conversation: dict, customer: dict | None, customer_key: str, message_id: str,
+):
+    """T1103: a Find my part request whose last missing detail was just answered: the price, the
+    total and Place order / Talk to staff / Main menu. No quotation is issued and no PDF is sent."""
+    from ..services import single_order as single_order_service  # noqa: PLC0415
+
+    document = menu_service.load_document(settings, tenant_id) or {}
+    ctx = menu_service.MenuContext(
+        settings=settings, tenant_id=tenant_id, wa_id=customer_key, document=document,
+        channel=channel, phone_number_id=phone_number_id, customer=customer,
+        conversation=conversation, message_id=message_id)
+    reply = None
+    if single_order_service.mode(ctx):
+        try:
+            reply = single_order_service.list_reply(ctx, allow_ask=True)
+        except Exception as error:  # noqa: BLE001 - the customer still gets an honest answer
+            logger.error("Find my part reply failed tenant=%s error=%s", tenant_id,
+                         type(error).__name__)
+    if reply is None:
+        reply = menu_service.MenuReply(
+            text="Thanks, I've noted your part. Our team can help with the price and your "
+                 "order: tap Talk to staff, or reply \"quotation\" for a quotation.",
+            kind="buttons", header="Your order",
+            buttons=[{"id": menu_service.make_action("staff"), "title": "Talk to staff"},
+                     {"id": menu_service.make_action("main"), "title": "Main menu"}])
+    return _send_menu_reply_turn(
+        settings, reply, tenant_id=tenant_id, channel=channel, channel_id=channel_id,
+        phone_number_id=phone_number_id, conversation=conversation, customer=customer,
+        customer_key=customer_key, message_id=message_id)
 
 
 def _send_second_menu_message(
