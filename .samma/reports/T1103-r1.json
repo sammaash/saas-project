@@ -1,0 +1,47 @@
+{
+  "protocol": "samma-engineer/1",
+  "task_ref": "T1103",
+  "revision": 1,
+  "status": "completed",
+  "summary": "Revision 1 fixes both major review findings.\n\n1) Find my part requests waiting for a missing quantity/option now re-check the current switch when the customer's typed answer arrives. The webhook route computes single_order.mode() (setting, Flow, quotations, place_order and sending, all read live) whenever the open request carries a live find_part marker and passes it to quotation_flow.run as find_part_ok. If the business turned the setting or place_order off in the meantime, the marker is ignored and dropped and the request finishes on the existing quotation/PDF path exactly as before T1103. Any error while checking also falls back to today's behaviour.\n\n2) The direct order path and the old-list answer buttons now verify that the stored request belongs to the same customer as well as the same tenant, conversation and request id. single_order._mine() compares the request row's customer_wa_id with ctx.wa_id; _direct, live_direct and answer() refuse on a mismatch (or a row with no customer), before anything is read, created or changed, and without naming any item.",
+  "changes": [
+    "platform_admin/services/quotation_flow.py",
+    "platform_admin/routes/__init__.py",
+    "platform_admin/services/single_order.py",
+    "tests/test_find_my_part_order_t1103.py",
+    "tests/test_menu_quote_t1094.py"
+  ],
+  "tests": [
+    {
+      "command": "python3 -m pytest tests/test_find_my_part_order_t1103.py -q",
+      "passed": true,
+      "summary": "40 passed, 12 subtests passed",
+      "output_tail": "........................................                     [100%]\n40 passed, 12 subtests passed in 0.69s"
+    },
+    {
+      "command": "python3 -m pytest -q -p no:cacheprovider (full suite)",
+      "passed": true,
+      "summary": "3384 passed, 3132 skipped; 39 failed + 125 errors, identical to the r0 baseline and all caused by the missing PostgreSQL in the sandbox (SAAS_TEST_DATABASE_URL / initdb): test_migration_00NN_path.py, test_plan_followups_t1049.py, test_plan_limit_pause_t1048.py",
+      "output_tail": "39 failed, 3384 passed, 3132 skipped, 125 errors, 1222 subtests passed in 100.71s (0:01:40)\n(baseline before this revision: 39 failed, 3381 passed, 3132 skipped, 125 errors; the same files fail, all with TestDatabaseConfigurationError or initdb failure)"
+    }
+  ],
+  "findings_addressed": [
+    {
+      "title": "In-progress Find-my-part requests ignore the current feature switch and no longer behave as today",
+      "action": "fixed",
+      "reason": "Route re-checks single_order.mode() when a live find_part marker exists and passes find_part_ok to quotation_flow.run; when off, the marker is ignored/dropped and the request ends in the normal quotation path. Regression test: test_switch_turned_off_before_the_answer_finishes_as_a_quotation_today (setting and place_order variants)."
+    },
+    {
+      "title": "Direct order guard does not explicitly verify the stored request belongs to the same customer before creation",
+      "action": "fixed",
+      "reason": "Added single_order._mine() comparing the stored customer_wa_id with ctx.wa_id in _direct, live_direct and answer. Tests: another customer key on the same conversation cannot place/pick up/deliver, and cannot answer the old-list question; nothing is created or changed and no item text appears."
+    },
+    {
+      "title": "Independent review did not pass",
+      "action": "fixed",
+      "reason": "Both listed major findings are addressed above and tests were run."
+    }
+  ],
+  "blocked_reason": "",
+  "notes": "No migration, env vars or dependencies. The test World fake in tests/test_menu_quote_t1094.py now also stores customer_wa_id (as the real save_brief does). The route-level fallback message in _send_single_order_turn is kept as a last-resort guard. I did not add a route-level (Flask) test for find_part_ok; the behaviour is covered at the quotation_flow.run level. The DB-backed tests could not run here (no PostgreSQL). Merge only on the owner's explicit yes."
+}
