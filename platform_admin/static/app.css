@@ -1001,3 +1001,13 @@ progress.usage-bar.over::-moz-progress-bar { background: #b91c1c; }
 .push-card .push-switch-text { min-width: 1.8rem; }
 .push-card button:focus-visible, .push-card input:focus-visible { outline: 3px solid currentColor; outline-offset: 2px; }
 @media (max-width: 420px) { .push-card .push-actions .button { flex: 1 1 100%; } }
+
+/* ---- Instant feedback while the next page loads (static/shell.js) ------------------------------- */
+.is-leaving body::before { content: ""; position: fixed; top: 0; left: 0; z-index: 100; width: 100%; height: 3px; background: var(--brand-600);
+  transform-origin: 0 50%; animation: leaving 8s cubic-bezier(.05, .8, .2, 1) both; pointer-events: none; }
+@keyframes leaving { from { transform: scaleX(.08); } to { transform: scaleX(.95); } }
+.is-leaving .tab.active:not(.is-next), .is-leaving .rail-item.active:not(.is-next) { color: var(--muted); background: none; }
+.tab.is-next, .rail-item.is-next, .has-rail .tabbar .tab.is-next { color: var(--brand-700); }
+.nav-link.is-next, .rail-item.is-next, .chat-row.is-next { background: var(--teal-50); }
+a, button, summary { touch-action: manipulation; }
+@media (prefers-reduced-motion: reduce) { .is-leaving body::before { animation: none; } }
