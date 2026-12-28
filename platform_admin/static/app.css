@@ -1006,3 +1006,19 @@ progress.usage-bar.over::-moz-progress-bar { background: #b91c1c; }
   .attn-mute { min-height: 44px; }
 }
 @media (max-width: 480px) { .attn-live { left: .75rem; right: .75rem; max-width: none; align-items: stretch; } }
+
+/* ---- Notifications on this device (T1105) ------------------------------------------------------ */
+.push-card .push-note { margin: .75rem 0; padding: .6rem .8rem; border-left: 3px solid currentColor; background: rgba(127,127,127,.08); overflow-wrap: anywhere; }
+.push-card .push-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin: .75rem 0; }
+.push-card .push-actions .button { min-height: 44px; }
+.push-card .push-choices { border: 0; margin: .75rem 0; padding: 0; min-width: 0; }
+.push-card .push-choices legend { font-weight: 600; padding: 0; margin-bottom: .25rem; }
+.push-card .push-choice { display: flex; align-items: flex-start; justify-content: space-between; gap: .75rem; padding: .6rem 0; border-top: 1px solid rgba(127,127,127,.25); }
+.push-card .push-choice label { flex: 1 1 auto; min-width: 0; display: block; }
+.push-card .push-choice-name { display: block; font-weight: 600; }
+.push-card .push-choice-help { display: block; font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.push-card .push-switch { display: inline-flex; align-items: center; gap: .4rem; flex: 0 0 auto; min-height: 44px; }
+.push-card .push-switch input { width: 1.4rem; height: 1.4rem; margin: 0; }
+.push-card .push-switch-text { min-width: 1.8rem; }
+.push-card button:focus-visible, .push-card input:focus-visible { outline: 3px solid currentColor; outline-offset: 2px; }
+@media (max-width: 420px) { .push-card .push-actions .button { flex: 1 1 100%; } }

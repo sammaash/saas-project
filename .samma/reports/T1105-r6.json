@@ -1,0 +1,43 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1105",
+ "revision": 6,
+ "status": "completed",
+ "summary": "Revision 6 fixes the remaining major finding: signing out is now enforced by the server, without any JavaScript.\n\nTurning notifications on sets a signed, HttpOnly, SameSite=Strict cookie (samma_push, path /t/) that names the member and a random browser id, and the device row stores that id (new nullable column push_devices.browser_id in migration 0078, still never applied anywhere). GET /push/notice now needs BOTH the subscription's auth secret and a cookie that matches the device row. The cookie outlives the hour-long sign-in, so notices still arrive after it, but it opens nothing else.\n\nPOST /t/logout, in the same response, ends the cookie and deletes the member's devices of that browser in every business. If the database cannot be reached the row survives, but the cookie is gone, so /push/notice answers an empty 403. Signing in as someone else does the same for the earlier member in the login response, before any page opens. Signing in again as the same member keeps and renews the cookie. The browser-side clean-up of earlier revisions stays as an extra. A sign-in that simply runs out is not a sign-out.\n\nIf a browser loses the cookie, opening the card sets a new one for all of that member's businesses on that browser.",
+ "changes": [
+  "db/migrations/0078_web_push_devices.sql",
+  "platform_admin/services/web_push.py",
+  "platform_admin/routes/push.py",
+  "platform_admin/routes/tenant_auth.py",
+  "docs/INBOX.md",
+  "tests/test_web_push_t1105.py"
+ ],
+ "tests": [
+  {
+   "command": "python -m pytest -q tests/test_attention_t1104.py tests/test_business_dashboard_t1061.py tests/test_catalogue_token_t1084.py tests/test_chat_one_connection.py tests/test_chat_workspace.py tests/test_csrf_masking.py tests/test_lead_qualification.py tests/test_migration_numbering.py tests/test_onboarding_members.py tests/test_plan_followups_t1049.py tests/test_plan_limit_pause_t1048.py tests/test_plan_tiers.py tests/test_platform_admin_units.py tests/test_saas_schema_structure.py tests/test_shell_tables_ui2.py tests/test_tenant_inbox.py tests/test_web_push_t1105.py  tests/test_tenant_auth.py tests/test_auth_admin.py tests/test_platform_admin_app.py",
+   "passed": true,
+   "summary": "938 passed, 2 skipped on a freshly migrated PostgreSQL 16",
+   "output_tail": "938 passed, 2 skipped, 552 subtests passed in 106.43s"
+  },
+  {
+   "command": "SAAS_REQUIRE_PG16_REGRESSION=1 python -m unittest tests.test_migration_0078_path",
+   "passed": true,
+   "summary": "PostgreSQL 16 path passed; 17 and 18 skipped (not installed here)",
+   "output_tail": "Ran 6 tests in 1.529s\nOK (skipped=2)"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Signing out does not reliably stop notices on that device",
+   "action": "fixed",
+   "reason": "Server-side, in the logout response. Tests: plain form post without JS removes the row, ends the cookie, the notice route answers 403, the sender sends nothing, and the member's other device is untouched; the row surviving a database failure at logout still gives an empty 403; the end of the sign-in alone keeps notices; missing, forged, other-browser and other-member cookies refused; a different member's sign-in ends the earlier one before any page opens; the same member's keeps it."
+  },
+  {
+   "title": "Non-owner card is still not on the business Settings page as requested",
+   "action": "rejected",
+   "reason": "Unchanged on purpose. Settings is owner-only and existing tests require 403 for staff; opening it is a permission change outside this task. Every member has the same card on the Notifications page. The owner has been told and has not yet confirmed or asked for a change."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "tenant_auth.py: the login and logout views keep their behaviour and redirects; each only passes its response through one helper that never raises.\n\nChanging SECRET_KEY ends all push cookies; members then open the card once. The complete suite with a database was not run here; CI is the authority (a complete run without a database had failures only in tests that need PostgreSQL). Real browsers and push services were not tested. Migration 0078 is not applied and the VAPID variables are not set."
+}

@@ -1,0 +1,48 @@
+{#- T1105: "Notifications on this device". Shown to every member (Settings for owners, Notifications for
+    everyone). The browser permission is asked only after the member presses "Turn on", never on page load.
+    static/push.js (loaded by the layout) fills in the state of THIS device. The public key is the only
+    key in the page. -#}
+{% set st = push.state %}
+<section class="card push-card" id="push-card" aria-labelledby="push-card-title"
+  data-ready="{{ 'yes' if st.ready else 'no' }}" data-reason="{{ st.reason }}"
+  data-public-key="{{ st.public_key }}"
+  data-tenant="{{ g.tenant_id }}"
+  data-status-url="{{ url_for('push.status', tenant_id=g.tenant_id) }}"
+  data-subscribe-url="{{ url_for('push.subscribe', tenant_id=g.tenant_id) }}"
+  data-choices-url="{{ url_for('push.choices', tenant_id=g.tenant_id) }}"
+  data-off-url="{{ url_for('push.off', tenant_id=g.tenant_id) }}"
+  data-test-url="{{ url_for('push.test', tenant_id=g.tenant_id) }}"
+  data-csrf="{{ csrf_token() }}">
+  <h2 id="push-card-title">Notifications on this device</h2>
+  <p class="muted">Get a notification on this phone or computer when a chat needs you, even when Samma is closed. These choices are yours, for this business and this device only.</p>
+  {% if not st.ready %}
+  <p class="push-note" role="note" id="push-server-note">Phone notifications are not set up on the server yet.{% if st.reason == 'keys' %} Ask the Samma team to switch them on.{% else %} They will appear here once Samma has switched them on.{% endif %}</p>
+  {% else %}
+  <p class="push-note" role="note" id="push-ios" hidden>On iPhone, first add Samma to your Home Screen: tap the Share button in Safari, choose <strong>Add to Home Screen</strong>, open Samma from the new icon, then come back here and press <strong>Turn on</strong>.</p>
+  <p class="push-note" role="note" id="push-blocked" hidden>Notifications are blocked for Samma in this browser. Allow them in the browser's site settings for this page, then press <strong>Turn on</strong> again.</p>
+  <p class="push-note" role="note" id="push-unsupported" hidden>This browser cannot show notifications when Samma is closed. Try Chrome on Android, or Safari after adding Samma to your Home Screen.</p>
+  <p class="push-note" role="alert" id="push-error" hidden></p>
+  <div class="push-actions">
+    <button type="button" class="button" id="push-on" hidden>Turn on</button>
+  </div>
+  <div id="push-panel" hidden>
+    <p id="push-state" class="push-state" role="status" aria-live="polite">Notifications are on for this device.</p>
+    <fieldset class="push-choices">
+      <legend>Tell me about</legend>
+      {% for name in push.choices %}
+      <div class="push-choice">
+        <label for="push-choice-{{ name }}"><span class="push-choice-name">{{ push.labels[name] }}</span>
+          <span class="muted push-choice-help" id="push-help-{{ name }}">{{ push.help[name] }}</span></label>
+        <span class="push-switch"><input type="checkbox" id="push-choice-{{ name }}" data-choice="{{ name }}" aria-describedby="push-help-{{ name }}"{% if push.defaults[name] %} checked{% endif %}>
+          <span class="push-switch-text" data-choice-text="{{ name }}" aria-hidden="true">{{ 'On' if push.defaults[name] else 'Off' }}</span></span>
+      </div>
+      {% endfor %}
+    </fieldset>
+    <div class="push-actions">
+      <button type="button" class="button secondary" id="push-test">Send a test notification</button>
+      <button type="button" class="button secondary" id="push-off">Turn off on this device</button>
+    </div>
+  </div>
+  {% endif %}
+  <noscript><p class="push-note">Turning notifications on needs JavaScript.</p></noscript>
+</section>

@@ -159,6 +159,127 @@ request.
 Tests: `tests/test_attention_t1104.py` (real PostgreSQL) and `tests/js/attention_harness.js` (the script
 with a fake page). The screenshot job (`scripts/ui_screenshots.py`) captures the cards and the list label.
 
+## Phone push notifications (T1105, notifications step 2)
+
+Step 1 (above) tells staff while Samma is open. Step 2 reaches them when Samma is closed, with
+standard **Web Push** to the installed Samma app or the browser (Chrome/Android, desktop, iPhone once
+Samma is added to the Home Screen). WhatsApp staff alerts are untouched: this is an extra channel.
+
+**What is sent.** `services/attention.py` stays the only source of open items, reasons and event keys
+(`attention.push_candidates` reads the same chats with the same predicates as the live check; no second
+rule set). A member chooses, per device:
+
+| Choice | Kinds | Default |
+|---|---|---|
+| Needs attention | `person`, `plan_limit`, `alert_failed`, `flag`, `part` | on |
+| New order | `order` | on |
+| Hot lead | `hot_lead` (only while lead qualification is on, the card's rule) | on |
+| Handed over | the existing `human_takeover` event, sent to the OTHER members only | off |
+
+An unknown actor (a system takeover) sends nothing. **What it says:** title = the business name; body = the
+fixed reason of the kind ("Wants a person", "New order", "Hot lead", ...) and the customer's display name or
+masked number, cleaned like the step 1 pop-up. Never message text, a full number, an address, a price or an
+amount (the order total is deliberately not used). One tag per chat, so a newer notice replaces the older one.
+The payload is encrypted by the Web Push standard (VAPID, `aes128gcm`) by the `pywebpush` library.
+**The push itself carries only opaque ids** (business id, device id, a digest of the event key, a count): no business
+name, customer, reason or chat. The service worker fetches the text after the push arrived (see Access).
+
+**Turning it on.** A "Notifications on this device" card: on the Settings page (owners) and on
+**Notifications** (every member, in the menu: the Settings page itself stays owner-only). The browser
+permission is asked only after the member presses **Turn on**. Then: the four choices (On/Off), **Send a test
+notification** and **Turn off on this device**. Plain messages cover a blocked permission, an unsupported
+browser, an iPhone not yet added to the Home Screen (with the steps) and "not set up on the server yet".
+Choices belong to that member, that business and that device. Turning a device on (or switching a choice on)
+marks everything already open as seen, so there is no flood of old items.
+
+**Storage (migration 0078, not applied by the change).** `push_devices` (tenant, user, endpoint, keys, choices,
+browser id, created, last success, failure count, disabled; endpoint unique per tenant and user; at most **10 devices per
+member**, the oldest is replaced) and `push_deliveries` (primary key tenant + device + event key: one notice
+goes to one device at most once; rows older than two days are removed by a bounded clean-up). Both have forced
+tenant row level security. `app.push_active_tenants()` returns tenant ids only; `app.push_release_endpoint()`
+is the one narrow cross-business write (see Access). The tables are NOT in the
+required start-up schema check. **With the migration absent, every page, the reply path and every pump work as
+before and the card says it is not set up yet.** Rollback is in the migration header.
+
+**Sending.** `services/push_pump.py`, a loop in the web process started only by `railway_app` (never by
+`create_app` or tests), every ~25 s (+ jitter). With no enabled device a pass is ONE small statement. For each
+tenant with an enabled device: (A) a transaction reads the devices (member still active, business active), the
+open items and recent takeovers and **claims** each new notice by inserting its delivery row (several gunicorn
+workers can never send the same notice twice); (B) a short transaction re-checks that the item is still open and
+the member still active; (C) with NO transaction open it sends, with a 5 s timeout, one device at a time;
+(D) a transaction records the outcome. Never inside the WhatsApp webhook, the reply path or a page request
+(except the test button). Rules: an item resolved before sending is not sent; items older than **30 minutes**
+are recorded, not sent (a restart causes no late notices); **404/410** disables the device; temporary errors
+(timeouts, 429, 5xx) retry at most **3 times** (30 s, 2 min, 8 min); at most **3 separate notices per device per
+run**, then one "N chats need attention". Every item in that summary is claimed, re-checked just before sending
+(resolved ones are dropped; one left is sent as an ordinary notice) and retried like any other item; 10 failures in a row disable a device. A claim nobody finished is never
+re-sent (at most once).
+
+**Endpoint safety.** The endpoint comes from the browser, so it is untrusted: https only, default port, no
+credentials, host on the allow list of the known push services (`fcm.googleapis.com`,
+`*.push.services.mozilla.com`, `*.push.apple.com`, `*.notify.windows.com`), never an IP address or private name,
+length limits on every field, and redirects are never followed. It is checked again at send time. Endpoint and
+keys are never logged, audited, put in an error message or rendered; they are removed with their member.
+
+**Access.** Before every send the member must be active in that tenant and the business active. Signing out on a
+device removes that member's subscription there (`push.js` calls `/t/push/forget` first). If another member signs
+in on the same browser, the first business page they open stops the earlier member's notices there, **in every
+business**, whether or not the new member turns notifications on (`push.js` posts the browser's subscription to
+`/t/<tenant>/push/release`). Turning on does the same. `app.push_release_endpoint()` acts only for a caller that
+presents the subscription's `auth` secret, which only that browser holds, and only sets `disabled`: it never turns
+anything on. The push service is then sent nothing more for the earlier member, who presses **Turn on** again if they
+come back (one person who works in two businesses keeps both on).
+
+*Who gets the text.* When a push arrives the service worker asks `GET /t/<tenant>/push/notice`. Two proofs are needed:
+the subscription's `auth` secret in the `X-Push-Auth` header (never in the address), and the signed, HttpOnly push
+cookie (`samma_push`, path `/t/`) that the server set when notifications were turned on, which must name the same
+member and browser as the device row (`browser_id`). A signed-in session is **not** needed, because a business sign-in
+lasts an hour (`PLATFORM_SESSION_MINUTES`) and a notice must also arrive after that; the cookie opens nothing else, and
+the chat still needs the sign-in. The answer is an empty 403, and nothing readable is shown, when a proof is missing or
+wrong, the browser's session belongs to another member, the device was removed or switched off, the member or business
+is not active, or the item was handled meanwhile. A site that does not answer is asked twice more.
+
+*Signing out, or signing in as someone else,* is enforced by the server in that same response, with or without
+JavaScript: it ends the push cookie (no text from then on, even if the database could not be reached) and deletes the
+earlier member's devices of that browser in every business (nothing is sent). `push.js` also drops the browser's own
+subscription. The sign-in simply running out after an hour is not a sign-out. If the browser loses the cookie, opening
+the card on Settings or Notifications sets a new one for all the member's businesses on that browser.
+
+**Service worker** (`static/sw.js`: `push`, `notificationclick`, `pushsubscriptionchange`; caching rules and the
+"new version" banner are unchanged). *Choice made for "the business is open and visible":* Chrome and Safari
+require every push to show a notification (Safari revokes the subscription after a few silent pushes). When a
+visible window of the same business exists, the worker leaves the telling to the step 1 pop-up (it posts a
+`samma-push` message to the window) but still calls `showNotification` with a silent, generic notice and closes
+it immediately, so nothing stays on screen and the browser rule is met. The same quiet notice is used when the
+check says the device is not the signed-in member's. **Tapping** a notice opens `/t/<tenant>/inbox/<chat>`,
+built from two ids validated as UUIDs (a full address in a payload is ignored); if Samma is already open, that
+window is focused and sent to the chat. If the session ended the normal sign-in is shown; the sign-in does not
+yet return to the chat (the app has no "next" support today).
+
+**Keys (three new environment variables, nothing else is added).** `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`,
+`VAPID_CONTACT` (`mailto:you@your-domain` or an `https:` address). Missing or invalid values (including a public
+key that does not belong to the private key) simply leave the feature off: no start-up failure, the card says it
+is not set up, the loop never starts. Only the public key is ever put in a page. Create the pair once, in your
+own terminal (this prints them, it writes no file; never commit them):
+
+```
+python -c "import base64; from py_vapid import Vapid; from cryptography.hazmat.primitives import serialization as s; b=lambda x: base64.urlsafe_b64encode(x).rstrip(b'=').decode(); v=Vapid(); v.generate_keys(); print('VAPID_PRIVATE_KEY=' + b(v.private_key.private_numbers().private_value.to_bytes(32, 'big'))); print('VAPID_PUBLIC_KEY=' + b(v.public_key.public_bytes(s.Encoding.X962, s.PublicFormat.UncompressedPoint)))"
+```
+
+(`pip install -r requirements.txt` first: `pywebpush` brings `py-vapid`.) If keys are replaced later, every member
+must press **Turn on** again, because a subscription is tied to the public key.
+
+### Owner steps to switch on (in order)
+
+1. **Back up** the production database.
+2. **Apply migration 0078** with the guarded migration runner (`db/run_migrations.py`; it adds two tables and one
+   function, nothing existing changes).
+3. **Set the three variables** `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_CONTACT` on the web service.
+4. **Deploy** (merge only on your explicit yes). The sender starts by itself in each web worker.
+5. **Turn on** in Settings (or Notifications) on each phone: press **Turn on** and allow notifications. On an
+   iPhone, add Samma to the Home Screen first.
+6. **Press Send a test notification.** It should arrive in a few seconds.
+
 ## Implemented in Phase 2 (local; migration 0039 not yet applied)
 
 - **Persistent AI control** — `conversations.ai_mode` (`ai_active`/`paused`/`human`) and

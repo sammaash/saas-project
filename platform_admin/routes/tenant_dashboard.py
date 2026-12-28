@@ -94,6 +94,7 @@ from ..services import (
 )
 from ..services import owner_text
 from ..services.validation import ServiceError
+from .push import card_context as push_card_context
 
 tenant_dashboard_bp = Blueprint("tenant_dashboard", __name__)
 
@@ -856,7 +857,8 @@ def settings(tenant_id):
     profile = tenants_service.get_profile(context().settings, g.tenant_id)
     usage_data = _usage_summary()
     return render_template("tenant/settings.html", profile=profile, usage=usage_data,
-                           usage_warnings=_usage_warnings(usage_data))
+                           usage_warnings=_usage_warnings(usage_data),
+                           push=push_card_context(g.tenant_id))
 
 
 # -- Customer feedback from WhatsApp reactions (T1035): open to every plan -------------------------

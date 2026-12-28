@@ -382,6 +382,31 @@ def live_notices(settings: Settings, tenant_id: str, *, lead_on: "bool | Callabl
     return {"count": count, "items": notices}
 
 
+def push_candidates(cursor: Any, *, lead_on: bool) -> list[dict[str, Any]]:
+    """Open items for the phone notifier (T1105), from the SAME rules and the same chats as
+    :func:`live_notices`: every open item of the newest ``LIVE_MAX_CHATS`` chats that need the
+    business, in the caller's transaction. Each entry carries the event ``key``, the ``kind``, the
+    ``conversation_id``, the cleaned display ``name`` (masked number when unnamed), and ``at`` (when
+    the item arose). Never message text; the item's own text (which can hold an order total or a
+    part name) is deliberately not returned."""
+    lead_on = bool(lead_on) and lead_source_available(cursor)
+    cursor.execute(
+        "select c.id, cu.name, cu.wa_id from public.conversations c join public.customers cu "
+        "on cu.id = c.customer_id and cu.tenant_id = c.tenant_id "
+        "where c.tenant_id = app.current_tenant_id() and c.status <> 'archived'" + _SIMULATOR
+        + " and " + needs_you_sql(lead_on)
+        + " order by c.updated_at desc, c.id limit %s", (LIVE_MAX_CHATS,))
+    chats = cursor.fetchall()
+    found = _derive(cursor, [str(r[0]) for r in chats], lead_on=lead_on) if chats else {}
+    out: list[dict[str, Any]] = []
+    for chat_id, name, wa_id in chats:
+        shown = clean(chat_view.display_name(name, wa_id), 60) or "Customer"
+        for item in found.get(str(chat_id), []):
+            out.append({"key": item["key"], "kind": item["kind"], "conversation_id": str(chat_id),
+                        "name": shown, "at": item["at"]})
+    return out
+
+
 # --------------------------------------------------------------------------------------- actions
 def _lock(cursor: Any, conversation_id: str) -> tuple[str, bool] | None:
     cursor.execute("select set_config('lock_timeout', %s, true)", (outbound_dispatch.LOCK_TIMEOUT_SQL,))

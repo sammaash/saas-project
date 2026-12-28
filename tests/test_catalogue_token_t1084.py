@@ -520,7 +520,7 @@ class MigrationAndVaultTests(unittest.TestCase):
 
         self.assertEqual(numbering.RESERVED_UNUSED, frozenset())
         names = sorted(p.name for p in (ROOT / "db" / "migrations").glob("*.sql"))
-        self.assertEqual(names[-1][:4], "0077")
+        self.assertEqual(names[-1][:4], "0078")
 
 
 class PageAndScriptTests(unittest.TestCase):

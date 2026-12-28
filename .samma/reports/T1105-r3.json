@@ -1,0 +1,50 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1105",
+ "revision": 3,
+ "status": "completed",
+ "summary": "Revision 3 corrects one mistake in revision 2, found while re-reading it before review. app.push_release_endpoint() switched off every row for the browser except the caller's row in the current business. That also switched off the SAME person's row in another business, so someone who works in two businesses lost the first one's notifications when turning on the second. It now switches off only rows of a different member (user_id <> p_user_id), in every business, as its description and the review finding say. A new test failed before the change and passes after it: one member of two businesses keeps both, and each sends its own notice. docs/INBOX.md says so.\n\nEverything else is revision 2, unchanged and not yet reviewed:\n\nRevision 2 fixes the two major review findings.\n\n1. Same browser, different member, another business. Migration 0078 (still not applied anywhere) gains one narrow definer function, app.push_release_endpoint(user, endpoint), plus a provisioner update policy limited to the columns disabled, disabled_reason and updated_at. When a member turns notifications on, subscribe() calls it in the same transaction: every other member's enabled row for that endpoint, in any business, is disabled at once, so the push service is sent nothing more for the earlier member. The function does nothing unless a business is in context and the caller really holds that endpoint for that member, so a business cannot release an endpoint it does not hold. Self-check, pre-check, rollback note and the path test were updated.\n\n2. Summary notices. Items beyond the third per device are no longer recorded as skipped. They are claimed like any other item and travel with the summary. Just before sending, each is re-checked: resolved ones are dropped, a summary with one item left is sent as an ordinary notice, and a summary with none left is not sent. A temporary failure puts every item in retry (30 s, 2 min, 8 min, at most 3 retries); retried items are regrouped under the same 3-separate cap, so a retry never floods. Outcomes are recorded per item.\n\nTests added: resolved summary item before sending, fully resolved summary, summary retry then success with nothing sent a third time, summary retry limit, two-business same-browser test proving no payload goes to the earlier member's device, and the release function's guard. docs/INBOX.md updated.",
+ "changes": [
+  "db/migrations/0078_web_push_devices.sql",
+  "tests/test_web_push_t1105.py",
+  "docs/INBOX.md"
+ ],
+ "tests": [
+  {
+   "command": "python -m pytest -q tests/test_web_push_t1105.py tests/test_attention_t1104.py tests/test_saas_schema_structure.py tests/test_lead_qualification.py tests/test_chat_one_connection.py tests/test_shell_tables_ui2.py tests/test_catalogue_token_t1084.py tests/test_migration_numbering.py tests/test_chat_workspace.py tests/test_plan_followups_t1049.py tests/test_plan_limit_pause_t1048.py",
+   "passed": true,
+   "summary": "438 passed, 2 skipped on a freshly migrated PostgreSQL 16",
+   "output_tail": "438 passed, 2 skipped, 243 subtests passed in 39.30s"
+  },
+  {
+   "command": "SAAS_REQUIRE_PG16_REGRESSION=1 python -m unittest tests.test_migration_0078_path",
+   "passed": true,
+   "summary": "PostgreSQL 16 path passed; 17 and 18 skipped (not installed here)",
+   "output_tail": "Ran 6 tests in 1.507s\nOK (skipped=2)"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Same-browser member change is only disabled within the current tenant",
+   "action": "fixed",
+   "reason": "New definer function app.push_release_endpoint disables other members' rows for the endpoint in every business, called inside subscribe(); two-business test proves nothing is sent to the earlier member's device."
+  },
+  {
+   "title": "Summary notifications are not revalidated for resolved items and are not retryable",
+   "action": "fixed",
+   "reason": "Overflow items are claimed and carried in the summary, revalidated before sending (dropped, or sent as an ordinary notice if one remains), and retried per item with the 3-retry limit; tests cover resolved-before-send and temporary failure."
+  },
+  {
+   "title": "Non-owner card is on a separate Notifications page, not the business Settings page",
+   "action": "rejected",
+   "reason": "Settings is owner-only and existing tests require staff to get 403 there; opening it to every member would expose owner-only settings. The same card and routes are on Settings for owners and on a Notifications page in the menu for every member. Needs the owner's decision if Settings itself should open to staff."
+  },
+  {
+   "title": "Independent review did not pass",
+   "action": "fixed",
+   "reason": "Both major findings are fixed as above; the minor one is recorded as a product decision for the owner."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "The complete suite was not run here for this revision; CI is the authority.\n\nFrom revision 2:\nMigration 0078 is still NOT applied; it was edited in place because it has never been applied (adds one function, one provisioner update policy limited to three columns). Do not merge without the owner's explicit yes; follow docs/INBOX.md 'Owner steps to switch on'. Not run: PostgreSQL 17/18 path tests (binaries absent; CI installs them), real browsers or push services, and the complete suite (only the files listed above plus all test_saas_* files were run). Sign-in does not return to the tapped chat after a session ended (the app has no 'next' support; documented)."
+}

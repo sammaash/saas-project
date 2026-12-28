@@ -352,6 +352,9 @@ class NotInTheReplyPathTests(unittest.TestCase):
         # database). It is imported only by the admin audit pages, never by the reply path.
         "saas/chat_audit.py",
         "platform_admin/services/lead_alerts.py",  # T1057: sends the staff alert (pump, not the reply path)
+        # T1105: the phone-notification baseline reads ui_state (is the hot lead rule on) exactly as the
+        # dashboard does; it never scores or extracts, and runs only in the page request / push loop.
+        "platform_admin/services/web_push.py",
     }
 
     def test_only_the_worker_and_the_dashboard_import_it(self):
