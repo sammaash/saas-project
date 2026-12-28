@@ -674,24 +674,58 @@ class AttentionRoutesTests(AttentionDatabaseCase):
         chat = self.chat()
         self.person(chat)
         body = self.page(chat)
-        card = body[body.index('data-attention-kind="person"'):]
+        card = body[body.index("data-attention-cards"):]
+        self.assertIn('data-attention-kind="person"', card)
         self.assertIn("Wants to talk to staff", card)
         self.assertIn("Samma AI has stopped replying.", card)
         self.assertIn('name="mode" value="human"', card)
-        self.assertIn('name="mode" value="ai_active"', card)
-        self.assertIn('name="confirm" value="yes"', card)           # Resume AI keeps its confirmation
+        self.assertNotIn('value="ai_active"', card)                 # Resume is in the header only
+        self.assertIn('name="confirm" value="yes"', body)           # and keeps its confirmation
         header = body[body.index('id="conv-status"'):body.index('id="conv-status"') + 400]
         self.assertNotIn("asked for a person", header)
 
-    def test_three_cards_one_label_and_the_list_says_plus_two(self):
+    def test_three_items_one_label_and_the_list_says_plus_two(self):
         chat = self.chat()
         self.order(chat)
         self.part(chat)
         self.person(chat)
         body = self.page(chat)
-        self.assertEqual(body.count("<article class=\"attn-card"), 3)
+        self.assertEqual(body.count("<article class=\"attn-item"), 3)
         self.assertRegex(body, r'class="mark-more">\+2')
         self.assertIn("Wants a person", body)
+
+    def test_nothing_sits_on_top_of_the_messages(self):
+        """The items are in the Customer info panel, which is closed until asked for; its button has a dot."""
+        chat = self.chat()
+        self.order(chat)
+        self.person(chat)
+        body = self.page(chat)
+        panel = body.index('id="info-panel"')
+        self.assertRegex(body[panel - 60:panel + 200], r"<aside[^>]*\bhidden\b")
+        self.assertGreater(body.index("data-attention-cards"), panel)
+        self.assertNotIn('class="state-banner state-orange"', body)
+        self.assertIn('class="icon-btn has-items" data-info-toggle', body)
+        calm = self.page(self.chat())
+        self.assertNotIn("data-attention-cards", calm)
+        self.assertNotIn("has-items", calm)
+
+    def test_the_panel_follows_the_live_refresh_also_when_the_last_item_goes(self):
+        chat = self.chat()
+        client = self.client()
+        url = f"/t/{chat['tenant']}/inbox/fragment?c={chat['conversation']}"
+
+        def items(have=""):
+            body = client.get(url, headers={"X-Inbox-Have": have}).get_data(as_text=True)
+            return body, re.search(r'data-regions="([^"]*)"', body).group(1)
+        calm, have = items()
+        self.assertIn('<div id="info-items">', calm)
+        order_id, _ = self.order(chat)
+        busy, have = items(have)
+        self.assertIn("New order ORD-0002", busy[busy.index('<div id="info-items">'):])
+        self.assertEqual(self.post(client, chat, "handled", request_id=order_id).status_code, 302)
+        after, _ = items(have)
+        panel = after[after.index('<div id="info-items">'):]
+        self.assertNotIn("data-attention-cards", panel)
 
     def test_mark_handled_through_the_route_needs_a_csrf_token_and_keeps_ai_mode(self):
         chat = self.chat()
@@ -773,14 +807,15 @@ class AttentionRoutesTests(AttentionDatabaseCase):
         self.assertEqual(client.get(f"/t/{TENANT_ONE_ID}/attention/live?c={other['conversation']}").status_code, 404)
         self.assertEqual(client.get(f"/t/{TENANT_ONE_ID}/attention/live?c=nope").status_code, 400)
 
-    def test_every_business_page_carries_the_live_notice(self):
+    def test_every_business_page_counts_in_the_tab_title_and_draws_nothing(self):
         client = self.client()
         for path in ("inbox", "", "catalogue", "quotations"):
             response = client.get(f"/t/{TENANT_ONE_ID}/{path}")
             self.assertEqual(response.status_code, 200, path)
             body = response.get_data(as_text=True)
-            self.assertIn('id="attn-live"', body, path)
-            self.assertIn('role="status"', body, path)
+            self.assertIn('<div id="attn-live" hidden', body, path)
+            for gone in ("attn-toasts", "data-attn-mute", "Sound on"):
+                self.assertNotIn(gone, body, path)
             self.assertIn("attention.js", body, path)
 
     def test_the_tab_count_and_chip_use_the_same_figure(self):

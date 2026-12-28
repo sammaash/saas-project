@@ -208,6 +208,9 @@
       top.innerHTML = freshTop.innerHTML;
     } else if (top && freshTop) { skipped.push("top"); } // kept as is now: ask for it again next time
 
+    var items = document.getElementById("info-items"), freshItems = fresh.getElementById("info-items");
+    if (items && freshItems) items.innerHTML = freshItems.innerHTML;
+
     // Conversation: swap the messages, then restore the reading position.
     var freshLog = fresh.getElementById("msg-log");
     if (log && freshLog && !pagedBack) {

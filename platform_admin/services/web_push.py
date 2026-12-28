@@ -380,6 +380,7 @@ def default_sender(subscription: dict[str, Any], data: str, signer: Any, contact
     try:
         response = webpush(subscription_info=subscription, data=data, vapid_private_key=signer,
                            vapid_claims={"sub": contact}, ttl=TTL_SECONDS,
+                           headers={"Urgency": "high"},  # else a sleeping phone may get it late or not at all
                            timeout=SEND_TIMEOUT_SECONDS, requests_session=session)
         return int(getattr(response, "status_code", 201))
     except WebPushException as error:
