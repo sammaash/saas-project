@@ -83,7 +83,8 @@ self.addEventListener("fetch", (event) => {
  *     already tells the member, so no notice is left on screen. But Chrome and Safari require every push
  *     to show a notification (Safari revokes the subscription after a few silent pushes), so the worker
  *     still calls showNotification() with a silent, generic one and closes it at once. The window is
- *     asked to check for news (message "samma-push").
+ *     asked to check for news (message "samma-push"). The test notification is the exception: it is
+ *     requested from an open Samma page, so it is always shown.
  *  2. The worker asks GET .../push/notice for the text, proving it is this browser with the subscription's
  *     auth secret (a header). It works after the sign-in ended (a sign-in lasts an hour). If another
  *     member is signed in on this browser, or the device was removed, or the item was handled meanwhile,
@@ -170,7 +171,8 @@ self.addEventListener("push", (event) => {
   event.waitUntil(
     Promise.all([noticeFor(push), visibleWindowOf(push)]).then(([notice, visible]) => {
       if (!notice) { return showAndClose("other"); }
-      if (visible.length) {
+      // The test is pressed with Samma open, so it is always shown: hiding it would look like a failure.
+      if (visible.length && push.ref !== "test") {
         visible.forEach((client) => client.postMessage({ type: "samma-push" }));
         return showAndClose("open");
       }

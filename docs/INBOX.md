@@ -250,7 +250,8 @@ the card on Settings or Notifications sets a new one for all the member's busine
 require every push to show a notification (Safari revokes the subscription after a few silent pushes). When a
 visible window of the same business exists, the worker leaves the telling to the step 1 pop-up (it posts a
 `samma-push` message to the window) but still calls `showNotification` with a silent, generic notice and closes
-it immediately, so nothing stays on screen and the browser rule is met. The same quiet notice is used when the
+it immediately, so nothing stays on screen and the browser rule is met. The **test notification** is the
+exception: its button is on an open Samma page, so it is always shown. The same quiet notice is used when the
 check says the device is not the signed-in member's. **Tapping** a notice opens `/t/<tenant>/inbox/<chat>`,
 built from two ids validated as UUIDs (a full address in a payload is ignored); if Samma is already open, that
 window is focused and sent to the chat. If the session ended the normal sign-in is shown; the sign-in does not

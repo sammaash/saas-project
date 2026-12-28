@@ -1223,6 +1223,12 @@ class ServiceWorkerTests(unittest.TestCase):
         self.assertEqual(out["closed"], 1)
         self.assertEqual(out["messages"], ["samma-push"])
 
+    def test_the_test_notification_is_shown_even_while_samma_is_open(self):
+        out = self.run_sw("test_visible")                          # the button is on an open Samma page
+        self.assertEqual(out["shown"], ["real"])
+        self.assertEqual(out["closed"], 0)
+        self.assertEqual(out["messages"], [])
+
     def test_a_push_for_another_member_shows_nothing_of_its_content(self):
         out = self.run_sw("other_member")
         self.assertEqual(out["shown"], ["quiet"])

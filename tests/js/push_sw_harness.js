@@ -84,9 +84,9 @@ const clickEvent = (data) => ({ __waits: [], notification: { data, close() {} },
   } else if (scenario === "focus") {
     clients = [makeClient("https://evil.example.com/t/x", true), makeClient(ORIGIN + "/t/" + TENANT + "/inbox", true)];
     const e = clickEvent({ tenant: TENANT, chat: CHAT }); handlers.notificationclick(e); await settle(e);
-  } else if (scenario === "visible") {
+  } else if (scenario === "visible" || scenario === "test_visible") {
     clients = [makeClient(ORIGIN + "/t/" + TENANT + "/inbox", true)];
-    const e = pushEvent(payload()); handlers.push(e); await settle(e);
+    const e = pushEvent(scenario === "test_visible" ? { ...payload(), ref: "test" } : payload()); handlers.push(e); await settle(e);
   } else if (scenario === "other_member") {
     clients = [];
     const e = pushEvent(payload()); handlers.push(e); await settle(e);
