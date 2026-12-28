@@ -772,7 +772,9 @@ def _chat_pages() -> tuple[Page, ...]:
         Page("biz_chat_info_panel", f"{OWNER_T}/inbox/{amina}", click="[data-info-toggle]"),
         Page("biz_chat_needs_attention", f"{OWNER_T}/inbox/{brian}"),
         # T1104: three open items on one chat (a request for a person, a new order, a missing part).
-        Page("biz_chat_attention_cards", f"{OWNER_T}/inbox/{brian}"),
+        # They are in the Customer info panel; the chat itself stays clear.
+        Page("biz_chat_attention_panel", f"{OWNER_T}/inbox/{brian}", click="[data-info-toggle]"),
+        Page("biz_chat_resume_confirm", f"{OWNER_T}/inbox/{third}", click=".resume-ai-button"),
         Page("biz_chats_needs_you_labels", f"{OWNER_T}/inbox?view=needs_you"),
         Page("biz_chat_human_with_failure", f"{OWNER_T}/inbox/{third}"),
         Page("biz_chats_archived", f"{OWNER_T}/inbox?status=archived"),

@@ -75,7 +75,7 @@ tokens. A `401`/`403`, a redirect or an answer that is not the fragment shows th
 banner. Without JavaScript every action is a normal page load. `GET .../inbox/updates` (change
 marker only) is still served. Details and measurements: `docs/performance/11_F4_REPORT.md`.
 
-## Attention cards, the real reason and the live notice (T1104, notifications step 1)
+## Attention items, the real reason and the tab count (T1104, notifications step 1)
 
 No migration, no new environment variable, no new dependency. Phone push notifications are step 2 and
 are NOT part of this change. WhatsApp staff alerts are untouched.
@@ -105,12 +105,16 @@ Each item has a stable key per event (`order:<request id>`, `hot:<customer>:<whe
 `flag_plan_limit`); `quote_order` passes `"order"`. Timeline chips follow the source
 (`chat_view.chip_label`); an old event without a source reads "Needs your attention".
 
-**In the open chat** one card per open item replaces the single banner. "Samma AI has stopped replying"
-is said only for a person request while `ai_mode` is not `ai_active`.
+**In the open chat** the messages stay clear: the header says the main reason, and the **Customer info**
+panel (its button shows an orange dot) lists every open item with its actions
+(`templates/tenant/_attention_items.html`). "Samma AI has stopped replying" is said only for a person request
+while `ai_mode` is not `ai_active`. *Changed 28 Dec 2026 at the owner's request: the items used to be cards
+above the messages, which took most of a phone screen.* "Resume Samma AI" is in the header only; on a phone its
+confirmation spans the screen.
 
 | Card | Actions (existing endpoints and rules where they exist) |
 |---|---|
-| person | Take over, Resume Samma AI (the confirmation step is unchanged) |
+| person | Take over (Resume Samma AI is in the header, with its confirmation step) |
 | order | View order (the quotation page it came from), Mark handled |
 | hot lead | Take over, Dismiss |
 | part | Reply (puts the cursor in the reply box), Mark handled |
@@ -140,28 +144,26 @@ no person request, order, failed alert, plan-limit pause or independent flag (a 
 without a source) is left; a flag raised by an order goes with its last order. An order with no quotation
 (Find my part) has a View order button that opens the Quotations list.
 
-**Live notice (every business page).** `static/attention.js` (loaded by the shell) shows at most 3
-pop-ups (`role="status"`, name + reason, opens the chat; "and N more"), an optional short sound with a
-Mute button (remembered per device in `localStorage`; before the first click browsers block sound and the
-script stays silent, never an error) and `(N)` in the tab title. It asks `GET /t/<tenant>/attention/live`
-every 30 s whether the tab is visible or hidden: one database connection (membership included), no page
-rendering (the open chat `?c=` and the lead-qualification state, even on a cold cache, are resolved in that same transaction: another tenant's id is a `404`; a test counts every connection opened by the endpoint and expects exactly one), JSON with an ETag, `304` when nothing changed; the Chats page may ask once more (at most every
-5 s) right after its own refresh applied a change. A `401/403`, a redirect or a non-JSON answer ends the
-check for good. No spam: one notice per event key and device (keys kept in `localStorage`, so a reload or
-a second tab stays quiet), none for the first answer after the page opened, none for the chat that is open
-and visible. Pop-ups and labels show the customer's name or the masked number, never the full number or
-message text; every value is set with `textContent`.
+**Tab count (every business page).** `static/attention.js` (loaded by the shell) keeps `(N)` in the tab title and
+draws nothing on the page. *The pop-ups, the sound and the floating "Sound on" button were removed on 28 Dec 2026
+at the owner's request: they covered the chat. Phone notifications (below) tell the team.* It asks
+`GET /t/<tenant>/attention/live` every 30 s whether the tab is visible or hidden: one database connection
+(membership included), no page rendering (`?c=` and the lead-qualification state, even on a cold cache, are
+resolved in that same transaction: another tenant's id is a `404`; a test counts every connection opened by the
+endpoint and expects exactly one), JSON with an ETag, `304` when nothing changed; the Chats page may ask once more
+(at most every 5 s) right after its own refresh applied a change. A `401/403`, a redirect or a non-JSON answer
+ends the check for good.
 
 **Known behaviour kept as it was.** A staff reply and "Resume Samma AI" still close the conversation's
 open requests (`handover.auto_resolve`), so their cards go with them. Only "Mark handled" resolves a single
 request.
 
 Tests: `tests/test_attention_t1104.py` (real PostgreSQL) and `tests/js/attention_harness.js` (the script
-with a fake page). The screenshot job (`scripts/ui_screenshots.py`) captures the cards and the list label.
+with a fake page). The screenshot job (`scripts/ui_screenshots.py`) captures the panel with the items and the list label.
 
 ## Phone push notifications (T1105, notifications step 2)
 
-Step 1 (above) tells staff while Samma is open. Step 2 reaches them when Samma is closed, with
+Step 1 (above) shows the reasons inside Samma. Step 2 tells staff, whether Samma is open or closed, with
 standard **Web Push** to the installed Samma app or the browser (Chrome/Android, desktop, iPhone once
 Samma is added to the Home Screen). WhatsApp staff alerts are untouched: this is an extra channel.
 
@@ -178,7 +180,7 @@ rule set). A member chooses, per device:
 
 An unknown actor (a system takeover) sends nothing. **What it says:** title = the business name; body = the
 fixed reason of the kind ("Wants a person", "New order", "Hot lead", ...) and the customer's display name or
-masked number, cleaned like the step 1 pop-up. Never message text, a full number, an address, a price or an
+masked number, cleaned (one line, long digit runs masked). Never message text, a full number, an address, a price or an
 amount (the order total is deliberately not used). One tag per chat, so a newer notice replaces the older one.
 The payload is encrypted by the Web Push standard (VAPID, `aes128gcm`) by the `pywebpush` library.
 **The push itself carries only opaque ids** (business id, device id, a digest of the event key, a count): no business
@@ -206,7 +208,8 @@ before and the card says it is not set up yet.** Rollback is in the migration he
 tenant with an enabled device: (A) a transaction reads the devices (member still active, business active), the
 open items and recent takeovers and **claims** each new notice by inserting its delivery row (several gunicorn
 workers can never send the same notice twice); (B) a short transaction re-checks that the item is still open and
-the member still active; (C) with NO transaction open it sends, with a 5 s timeout, one device at a time;
+the member still active; (C) with NO transaction open it sends, with a 5 s timeout, one device at a time, marked `Urgency: high`
+(without it Android may hold a notice back while the phone sleeps);
 (D) a transaction records the outcome. Never inside the WhatsApp webhook, the reply path or a page request
 (except the test button). Rules: an item resolved before sending is not sent; items older than **30 minutes**
 are recorded, not sent (a restart causes no late notices); **404/410** disables the device; temporary errors
@@ -247,11 +250,10 @@ the card on Settings or Notifications sets a new one for all the member's busine
 
 **Service worker** (`static/sw.js`: `push`, `notificationclick`, `pushsubscriptionchange`; caching rules and the
 "new version" banner are unchanged). *Choice made for "the business is open and visible":* Chrome and Safari
-require every push to show a notification (Safari revokes the subscription after a few silent pushes). When a
-visible window of the same business exists, the worker leaves the telling to the step 1 pop-up (it posts a
-`samma-push` message to the window) but still calls `showNotification` with a silent, generic notice and closes
-it immediately, so nothing stays on screen and the browser rule is met. The **test notification** is the
-exception: its button is on an open Samma page, so it is always shown. The same quiet notice is used when the
+require every push to show a notification (Safari revokes the subscription after a few silent pushes). The notice
+is therefore shown while Samma is open too (the pages have no pop-ups of their own), with one exception: when the
+very chat it is about is on screen, the worker calls `showNotification` with a silent, generic notice and closes
+it immediately, so nothing stays on screen and the browser rule is met. The same quiet notice is used when the
 check says the device is not the signed-in member's. **Tapping** a notice opens `/t/<tenant>/inbox/<chat>`,
 built from two ids validated as UUIDs (a full address in a payload is ignored); if Samma is already open, that
 window is focused and sent to the chat. If the session ended the normal sign-in is shown; the sign-in does not

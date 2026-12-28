@@ -1011,7 +1011,7 @@ def _waiting_in(messages: list) -> int:
 
 
 #: The regions of the chat workspace that live updates refresh (templates/tenant/_inbox_regions.html).
-INBOX_REGIONS = ("count", "chips", "archived", "list", "top", "log", "composer", "placeholder")
+INBOX_REGIONS = ("count", "chips", "archived", "list", "top", "items", "log", "composer", "placeholder")
 _CSRF_VALUE = re.compile(r'(name="csrf_token" value=")[^"]*')
 _HAVE_ENTRY = re.compile(r"^([a-z]+)=([0-9a-f]{12})$")
 #: Query values that change what the inbox shows (so they are part of the ETag).

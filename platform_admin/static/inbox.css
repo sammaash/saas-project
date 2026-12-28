@@ -100,6 +100,7 @@
 .icon-text-btn.on { background: #fff4e6; border-color: #f08c00; color: #6b3600; }
 .conv-actions .button.small { min-height: 40px; }
 .resume-ai { position: relative; }
+.resume-ai[open] > .resume-ai-button { margin-bottom: 0; }
 .resume-ai-button { display: inline-flex; align-items: center; min-height: 40px; padding: 0 .75rem; border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong); background: var(--surface); color: var(--text-2); font-size: var(--fs-sm); font-weight: 650; cursor: pointer; list-style: none; }
 .resume-ai-button::-webkit-details-marker { display: none; }
@@ -190,6 +191,13 @@
   .conv-actions .icon-text-btn { width: 44px; min-height: 44px; padding: 0; justify-content: center; }
   .conv-actions { gap: .3rem; }
   .conv-actions .button.small, .resume-ai-button { min-height: 44px; padding-inline: .6rem; }
+  /* The confirmation spans the screen: next to its button it opened partly off the left edge in portrait. */
+  .resume-confirm { position: fixed; left: .75rem; right: .75rem; top: auto; bottom: calc(1rem + env(safe-area-inset-bottom, 0px)); width: auto; z-index: 70; }
+  .resume-confirm .button { width: 100%; min-height: 44px; justify-content: center; text-align: center; }
+  /* Customer info sits beside the name, so the buttons stay on one line. */
+  .conv-head { position: relative; }
+  .conv-title { padding-right: 48px; }
+  .conv-head .conv-actions [data-info-toggle] { position: absolute; top: .4rem; right: .4rem; }
   .chip { min-height: 44px; }
   .chat-row { min-height: 76px; }
 }
@@ -220,31 +228,18 @@
 .lead-stage-form { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-top: .75rem; }
 .lead-stage-form select { min-height: 36px; }
 
-/* Attention cards (T1104): one per open item, above the messages. Colour is never the only signal:
-   every card names its reason in words. They scroll on their own when many are open. */
-.attn-cards { display: flex; flex-direction: column; gap: .4rem; flex: none; max-height: 40vh; overflow-y: auto; padding: .5rem .75rem; background: #fff9f0; border-bottom: 1px solid #f08c00; }
-.attn-card { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .4rem .75rem; padding: .5rem .65rem; border: 1px solid #f0c27a; border-left-width: 4px; border-radius: var(--radius, 8px); background: #fff; color: #3a2400; }
-.attn-card.attn-alert_failed { border-color: #e03131; background: #fff5f5; color: #6b1515; }
-.attn-card.attn-hot_lead { border-color: #e8590c; }
-.attn-main { flex: 1 1 14rem; min-width: 0; }
+/* What the chat needs (T1104): a plain list in the Customer info panel; a dot on its button says so. */
+.attn-list { margin-bottom: 1rem; }
+.attn-list h3 { margin: 0 0 .25rem; }
+.attn-item { padding: .6rem 0; border-top: 1px solid var(--border); }
 .attn-title { margin: 0; font-size: var(--fs-sm); }
 .attn-time { margin-left: .35rem; font-size: var(--fs-xs); opacity: .75; }
 .attn-text, .attn-detail { margin: .1rem 0 0; font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .attn-detail { font-size: var(--fs-xs); opacity: .85; }
-.attn-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
-.attn-actions .resume-ai { margin: 0; }
+.attn-actions form.inline { margin: 0; }
+.attn-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-top: .4rem; }
+.icon-btn.has-items { position: relative; }
+.icon-btn.has-items::after { content: ""; position: absolute; top: 7px; right: 7px; width: 9px; height: 9px; border-radius: 50%; background: #f08c00; }
 .status-mark.has-attention { color: #8a4b00; }
 .mark-more { display: inline-block; padding: 0 .35rem; border-radius: var(--radius-pill); background: #f08c00; color: #fff; font-size: var(--fs-xs); font-weight: 700; }
-@media (max-width: 480px) {
-  .attn-cards { max-height: 34vh; padding: .4rem .5rem; }
-  .attn-actions .button.small, .attn-actions .resume-ai-button { min-height: 44px; }
-  .attn-actions { width: 100%; }
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .attn-cards { background: #2b2214; border-color: #a86400; }
-  :root:not([data-theme="light"]) .attn-card { background: #1f1a12; color: #ffe9c7; border-color: #7a5d1c; }
-  :root:not([data-theme="light"]) .attn-card.attn-alert_failed { background: #3a1717; color: #ffd4d4; border-color: #a33; }
-}
-:root[data-theme="dark"] .attn-cards { background: #2b2214; border-color: #a86400; }
-:root[data-theme="dark"] .attn-card { background: #1f1a12; color: #ffe9c7; border-color: #7a5d1c; }
-:root[data-theme="dark"] .attn-card.attn-alert_failed { background: #3a1717; color: #ffd4d4; border-color: #a33; }
+@media (max-width: 480px) { .attn-actions .button.small { min-height: 44px; } }

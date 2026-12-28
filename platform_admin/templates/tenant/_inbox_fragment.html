@@ -7,6 +7,7 @@
 {%- if "archived" in send %}<div id="archived-slot">{{ send.archived }}</div>{% endif %}
 {%- if "list" in send %}{{ send.list }}{% endif %}
 {%- if "top" in send %}<div id="conv-top">{{ send.top }}</div>{% endif %}
+{%- if "items" in send %}<div id="info-items">{{ send["items"] }}</div>{% endif %}
 {%- if "log" in send %}<div id="msg-log" data-conversation="{{ selected.id }}">{{ send.log }}</div>{% endif %}
 {%- if "composer" in send %}{{ send.composer }}{% endif %}
 {%- if "placeholder" in send %}{{ send.placeholder }}{% endif %}

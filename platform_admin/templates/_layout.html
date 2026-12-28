@@ -106,12 +106,8 @@
   <button type="button" class="button small" data-update-reload>Reload</button>
 </div>
 {% if has_tabs %}
-{#- T1104: live notice on every business page: pop-ups (role=status), optional sound with a mute button,
-    the count in the tab title. static/attention.js asks one light endpoint; it needs nothing else. -#}
-<div class="attn-live" id="attn-live" data-url="{{ url_for('tenant_dashboard.attention_live', tenant_id=g.tenant_id) }}" data-tenant="{{ g.tenant_id }}" data-needs-url="{{ url_for('tenant_dashboard.inbox', tenant_id=g.tenant_id, view='needs_you') }}">
-  <div class="attn-toasts" role="status" aria-live="polite" aria-atomic="false"></div>
-  <button type="button" class="attn-mute" data-attn-mute aria-pressed="false">Sound on</button>
-</div>
+{#- T1104: the number of chats that need the business, in the tab title. Nothing is drawn on the page. -#}
+<div id="attn-live" hidden data-url="{{ url_for('tenant_dashboard.attention_live', tenant_id=g.tenant_id) }}"></div>
 <script src="{{ url_for('static', filename='attention.js') }}" defer></script>
 {#- T1105: signing out on a device also turns this member's phone notifications off there, and the first page
     another member opens on the same browser stops the earlier member's. -#}

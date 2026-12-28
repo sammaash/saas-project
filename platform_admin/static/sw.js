@@ -79,12 +79,10 @@ self.addEventListener("fetch", (event) => {
  * chat. The text is fetched from this site after the push arrived, and only for the right member.
  *
  * Choices made (documented in docs/INBOX.md):
- *  1. Business open and visible: if a VISIBLE window of the SAME business exists, the step 1 pop-up
- *     already tells the member, so no notice is left on screen. But Chrome and Safari require every push
- *     to show a notification (Safari revokes the subscription after a few silent pushes), so the worker
- *     still calls showNotification() with a silent, generic one and closes it at once. The window is
- *     asked to check for news (message "samma-push"). The test notification is the exception: it is
- *     requested from an open Samma page, so it is always shown.
+ *  1. The notice is always shown, also while Samma is open (the pages have no pop-ups of their own), except
+ *     when the very chat it is about is on screen. Chrome and Safari require every push to show a
+ *     notification (Safari revokes the subscription after a few silent pushes), so for that one case the
+ *     worker still calls showNotification() with a silent, generic one and closes it at once.
  *  2. The worker asks GET .../push/notice for the text, proving it is this browser with the subscription's
  *     auth secret (a header). It works after the sign-in ended (a sign-in lasts an hour). If another
  *     member is signed in on this browser, or the device was removed, or the item was handled meanwhile,
@@ -146,15 +144,14 @@ function noticeFor(push) {
   }).catch(() => null);
 }
 
-function visibleWindowOf(push) {
-  return self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((list) => {
-    const prefix = "/t/" + push.tenant + "/";
-    const visible = list.filter((client) => {
-      try { return client.visibilityState === "visible" && new URL(client.url).pathname.startsWith(prefix); }
-      catch (e) { return false; }
-    });
-    return visible;
-  });
+function chatOnScreen(push, chat) {
+  // Is the chat of this notice open in a visible window? A summary or the test has no chat: never.
+  if (!chat) { return Promise.resolve(false); }
+  const path = chatPath(push.tenant, chat);
+  return self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((list) => list.some((client) => {
+    try { return client.visibilityState === "visible" && new URL(client.url).pathname === path; }
+    catch (e) { return false; }
+  }));
 }
 
 function showAndClose(tag) {
@@ -169,17 +166,13 @@ self.addEventListener("push", (event) => {
   const push = readPush(event);
   if (!push) { event.waitUntil(showAndClose("unknown")); return; }
   event.waitUntil(
-    Promise.all([noticeFor(push), visibleWindowOf(push)]).then(([notice, visible]) => {
+    noticeFor(push).then((notice) => {
       if (!notice) { return showAndClose("other"); }
-      // The test is pressed with Samma open, so it is always shown: hiding it would look like a failure.
-      if (visible.length && push.ref !== "test") {
-        visible.forEach((client) => client.postMessage({ type: "samma-push" }));
-        return showAndClose("open");
-      }
-      return self.registration.showNotification(notice.title, {
-        body: notice.body, tag: notice.tag, renotify: true, icon: "/static/icons/icon-192.png",
-        data: { tenant: push.tenant, chat: notice.chat }
-      });
+      return chatOnScreen(push, notice.chat).then((open) => (open ? showAndClose("open")
+        : self.registration.showNotification(notice.title, {
+          body: notice.body, tag: notice.tag, renotify: true, icon: "/static/icons/icon-192.png",
+          data: { tenant: push.tenant, chat: notice.chat }
+        })));
     })
   );
 });

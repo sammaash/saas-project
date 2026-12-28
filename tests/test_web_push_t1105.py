@@ -1157,6 +1157,18 @@ class EndpointValidationTests(unittest.TestCase):
         self.assertEqual(web_push.classify(503), web_push.TEMPORARY)
         self.assertEqual(web_push.classify(201), web_push.OK)
 
+    def test_a_notice_is_marked_urgent(self):
+        """Without it Android may hold a notice back while the phone sleeps (28 Dec 2026)."""
+        import sys  # noqa: PLC0415
+        import types  # noqa: PLC0415
+
+        seen = {}
+        fake = types.SimpleNamespace(WebPushException=type("WebPushException", (Exception,), {}),
+                                     webpush=lambda **kw: seen.update(kw) or types.SimpleNamespace(status_code=201))
+        with patch.dict(sys.modules, {"pywebpush": fake}):
+            self.assertEqual(web_push.default_sender(fake_subscription(), "{}", None, "mailto:x@example.test"), 201)
+        self.assertEqual(seen["headers"], {"Urgency": "high"})
+
     def test_encryption_is_the_libraries(self):
         """A real encrypt-and-post to a local capture: the body is aes128gcm ciphertext, not our JSON."""
         import requests  # noqa: PLC0415
@@ -1189,6 +1201,7 @@ class EndpointValidationTests(unittest.TestCase):
         self.assertNotIn(b"PLAINTEXT-MARKER", captured["data"])
         self.assertEqual(captured["headers"]["content-encoding"], "aes128gcm")
         self.assertIn("vapid", captured["headers"]["authorization"].lower())
+        self.assertEqual({k.lower(): v for k, v in captured["headers"].items()}["urgency"], "high")
         self.assertLessEqual(captured["timeout"], 10)
 
 
@@ -1217,11 +1230,15 @@ class ServiceWorkerTests(unittest.TestCase):
         self.assertEqual(out["navigated"], [f"/t/{out['tenant']}/inbox/{out['chat']}"])
         self.assertEqual(out["opened"], [])
 
-    def test_a_visible_window_of_the_same_business_gets_no_visible_notice_but_the_rule_is_met(self):
-        out = self.run_sw("visible")
+    def test_a_notice_is_shown_while_samma_is_open_on_another_page(self):
+        out = self.run_sw("visible")                               # the pages have no pop-ups of their own
+        self.assertEqual(out["shown"], ["real"])
+        self.assertEqual(out["closed"], 0)
+
+    def test_the_chat_that_is_on_screen_gets_no_visible_notice_but_the_rule_is_met(self):
+        out = self.run_sw("chat_open")
         self.assertEqual(out["shown"], ["quiet"])                  # a silent, generic one, closed at once
         self.assertEqual(out["closed"], 1)
-        self.assertEqual(out["messages"], ["samma-push"])
 
     def test_the_test_notification_is_shown_even_while_samma_is_open(self):
         out = self.run_sw("test_visible")                          # the button is on an open Samma page

@@ -1,0 +1,49 @@
+{#- What this chat needs (T1104), inside the Customer info panel: nothing sits on top of the messages. The
+    header says the main reason; "Resume Samma AI" is in the header. Every form carries the masked CSRF token. -#}
+{% from "_macros.html" import csrf_field %}
+{% if attention_items %}
+{% set mode = selected.ai_mode or 'ai_active' %}
+<section class="attn-list" aria-label="Needs your attention" data-attention-cards>
+  <h3>Needs your attention</h3>
+  {% for item in attention_items %}
+  <article class="attn-item" data-attention-kind="{{ item.kind }}" data-attention-key="{{ item.key }}"{% if item.kind == 'plan_limit' %} data-attention-reason="plan_limit"{% endif %}{% if item.kind == 'alert_failed' %} data-handover-alert-failed{% endif %}>
+    <div class="attn-main">
+      <p class="attn-title"><strong class="attn-label">{{ item.label }}</strong>{% if item.at %} <span class="attn-time">{{ fmt_time(item.at) }}</span>{% endif %}</p>
+      <p class="attn-text">{{ item.text }}</p>
+      {% if item.kind == 'alert_failed' %}<p class="attn-detail">{{ item.reason }}. Check the staff contact number.</p>{% endif %}
+      {% if item.kind == 'person' and mode != 'ai_active' %}<p class="attn-detail">Samma AI has stopped replying.</p>{% endif %}
+    </div>
+    <div class="attn-actions">
+      {% for action in item.actions %}
+      {% if action == 'take_over' and mode != 'human' %}
+      <form method="post" action="{{ url_for('tenant_dashboard.inbox_set_mode', tenant_id=g.tenant_id, conversation_id=selected.id) }}" class="inline">
+        {{ csrf_field() }}<input type="hidden" name="mode" value="human">
+        <button type="submit" class="button small">Take over</button>
+      </form>
+      {% elif action == 'view_order' %}
+      {# the quotation the order came from; an order with no quotation (Find my part) opens the Quotations list #}
+      <a class="button small secondary" href="{% if item.quotation_id %}{{ url_for('tenant_dashboard.quotation_detail', tenant_id=g.tenant_id, quotation_id=item.quotation_id) }}{% else %}{{ url_for('tenant_dashboard.quotations', tenant_id=g.tenant_id) }}{% endif %}">View order</a>
+      {% elif action == 'handled' %}
+      <form method="post" action="{{ url_for('tenant_dashboard.inbox_mark_handled', tenant_id=g.tenant_id, conversation_id=selected.id) }}" class="inline">
+        {{ csrf_field() }}<input type="hidden" name="request_id" value="{{ item.request_id }}">
+        <button type="submit" class="button small secondary">Mark handled</button>
+      </form>
+      {% elif action == 'dismiss' %}
+      <form method="post" action="{{ url_for('tenant_dashboard.inbox_hot_dismiss', tenant_id=g.tenant_id, conversation_id=selected.id) }}" class="inline">
+        {{ csrf_field() }}
+        <button type="submit" class="button small secondary">Dismiss</button>
+      </form>
+      {% elif action == 'reply' %}
+      <a class="button small" href="#composer-input" data-focus-composer>Reply</a>
+      {% elif action == 'send_again' %}
+      <form method="post" action="{{ url_for('tenant_dashboard.inbox_alert_again', tenant_id=g.tenant_id, conversation_id=selected.id) }}" class="inline">
+        {{ csrf_field() }}<input type="hidden" name="request_id" value="{{ item.request_id }}">
+        <button type="submit" class="button small">Send again</button>
+      </form>
+      {% endif %}
+      {% endfor %}
+    </div>
+  </article>
+  {% endfor %}
+</section>
+{% endif %}

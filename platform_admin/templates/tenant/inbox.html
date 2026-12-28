@@ -85,6 +85,7 @@
           <span class="avatar big" aria-hidden="true">{{ chat.initials }}</span>
           <strong>{{ chat.name }}</strong>
         </div>
+        <div id="info-items">{{ regions["items"] }}</div>
         <dl class="kv">
           <dt>Phone number</dt><dd>{{ (chat.identifiers.phone if chat.identifiers and chat.identifiers.phone else None) or chat.masked_id or 'Not shared' }}</dd>
           <dt>Service messages</dt><dd>{{ (chat.consent.get('UTILITY') or 'Not recorded')|replace('_', ' ')|capitalize }}</dd>
