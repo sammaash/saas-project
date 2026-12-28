@@ -133,13 +133,41 @@
       if (event.defaultPrevented) { return; }
       button.setAttribute("aria-busy", "true");
       button.disabled = true;
+      if (!/\/(pdf|download|export)\b/.test(form.action || "")) { depart(null); }
       // Downloads (PDFs) do not navigate away: give the button back after a while.
       window.setTimeout(function () { button.disabled = false; button.removeAttribute("aria-busy"); }, 8000);
     }, 0);
   }
   window.addEventListener("pageshow", function () {
+    arrived();
     document.querySelectorAll("button[aria-busy='true']").forEach(function (b) { b.disabled = false; b.removeAttribute("aria-busy"); });
   });
+
+  /* ---- Instant feedback: a loading bar, and the tapped tab lit, until the next page arrives ---- */
+  var leaving = null;
+  function arrived() {
+    window.clearTimeout(leaving);
+    root.classList.remove("is-leaving");
+    document.querySelectorAll(".is-next").forEach(function (el) { el.classList.remove("is-next"); });
+  }
+  function depart(link) {
+    arrived();
+    root.classList.add("is-leaving");
+    if (link) { link.classList.add("is-next"); }
+    leaving = window.setTimeout(arrived, 15000);   // never left on screen if the page does not change
+  }
+  function opensPage(event, link) {
+    if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) { return false; }
+    if ((link.target && link.target !== "_self") || link.hasAttribute("download")) { return false; }
+    if (link.origin !== window.location.origin || /\/(pdf|download|export)\b|[?&]download=/.test(link.href)) { return false; }
+    // The same page with a #part only scrolls.
+    return !(link.hash && link.href.split("#")[0] === window.location.href.split("#")[0]);
+  }
+  function onLink(event) {
+    var link = event.target.closest && event.target.closest("a[href]");
+    if (!link || !opensPage(event, link)) { return; }
+    window.setTimeout(function () { if (!event.defaultPrevented) { depart(link); } }, 0);
+  }
 
   /* ---- Service worker + update prompt --------------------------------------------- */
   function registerServiceWorker() {
@@ -201,6 +229,7 @@
     var onChange = function () { if (DESKTOP.matches && !WORKSPACE) { closeDrawer(false); } };
     if (DESKTOP.addEventListener) { DESKTOP.addEventListener("change", onChange); } else if (DESKTOP.addListener) { DESKTOP.addListener(onChange); }
     document.addEventListener("submit", markBusy);
+    document.addEventListener("click", onLink);
     // Account menu (details in the rail): close on an outside click or Escape.
     document.addEventListener("click", function (event) {
       document.querySelectorAll("details.user-menu[open]").forEach(function (menu) {

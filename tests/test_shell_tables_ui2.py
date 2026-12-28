@@ -22,6 +22,16 @@ class PhoneTableScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
+class TapFeedbackScriptTests(unittest.TestCase):
+    def test_a_tap_shows_at_once_and_never_stays(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        result = subprocess.run([node, str(ROOT / "tests" / "js" / "shell_feedback_harness.js"), str(STATIC / "shell.js")],
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
 class CopyHoursScriptTests(unittest.TestCase):
     def test_monday_is_copied_to_the_other_weekdays_only(self):
         node = shutil.which("node")
