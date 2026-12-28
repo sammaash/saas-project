@@ -193,7 +193,7 @@ Choices belong to that member, that business and that device. Turning a device o
 marks everything already open as seen, so there is no flood of old items.
 
 **Storage (migration 0078, not applied by the change).** `push_devices` (tenant, user, endpoint, keys, choices,
-created, last success, failure count, disabled; endpoint unique per tenant and user; at most **10 devices per
+browser id, created, last success, failure count, disabled; endpoint unique per tenant and user; at most **10 devices per
 member**, the oldest is replaced) and `push_deliveries` (primary key tenant + device + event key: one notice
 goes to one device at most once; rows older than two days are removed by a bounded clean-up). Both have forced
 tenant row level security. `app.push_active_tenants()` returns tenant ids only; `app.push_release_endpoint()`
@@ -230,14 +230,20 @@ presents the subscription's `auth` secret, which only that browser holds, and on
 anything on. The push service is then sent nothing more for the earlier member, who presses **Turn on** again if they
 come back (one person who works in two businesses keeps both on).
 
-*Who gets the text.* When a push arrives the service worker asks `GET /t/<tenant>/push/notice`. The device proves
-itself with its subscription's `auth` secret in the `X-Push-Auth` header (never in the address). A signed-in session is
-**not** needed, because a business sign-in lasts an hour (`PLATFORM_SESSION_MINUTES`) and a notice must also arrive
-after that; opening the chat still needs the sign-in. The answer is an empty 403, and nothing readable is shown, when
-the browser's session belongs to **another member** (also in the moment between their sign-in and their first page),
-the secret or business is wrong, the device was removed or switched off, the member or business is not active, or the
-item was handled meanwhile. A site that does not answer is asked twice more. Signing out also drops the browser's own
-subscription, so a failed request cannot leave notices on.
+*Who gets the text.* When a push arrives the service worker asks `GET /t/<tenant>/push/notice`. Two proofs are needed:
+the subscription's `auth` secret in the `X-Push-Auth` header (never in the address), and the signed, HttpOnly push
+cookie (`samma_push`, path `/t/`) that the server set when notifications were turned on, which must name the same
+member and browser as the device row (`browser_id`). A signed-in session is **not** needed, because a business sign-in
+lasts an hour (`PLATFORM_SESSION_MINUTES`) and a notice must also arrive after that; the cookie opens nothing else, and
+the chat still needs the sign-in. The answer is an empty 403, and nothing readable is shown, when a proof is missing or
+wrong, the browser's session belongs to another member, the device was removed or switched off, the member or business
+is not active, or the item was handled meanwhile. A site that does not answer is asked twice more.
+
+*Signing out, or signing in as someone else,* is enforced by the server in that same response, with or without
+JavaScript: it ends the push cookie (no text from then on, even if the database could not be reached) and deletes the
+earlier member's devices of that browser in every business (nothing is sent). `push.js` also drops the browser's own
+subscription. The sign-in simply running out after an hour is not a sign-out. If the browser loses the cookie, opening
+the card on Settings or Notifications sets a new one for all the member's businesses on that browser.
 
 **Service worker** (`static/sw.js`: `push`, `notificationclick`, `pushsubscriptionchange`; caching rules and the
 "new version" banner are unchanged). *Choice made for "the business is open and visible":* Chrome and Safari

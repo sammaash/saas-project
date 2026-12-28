@@ -297,21 +297,24 @@ def push_payload(*, tenant_id: str, device_id: str, ref: str, count: int = 0) ->
 
 
 def notice(settings: Settings, *, tenant_id: str, device_id: str, auth: str, ref: str, count: Any = 0,
-           session_user_id: str | None = None) -> dict[str, str] | None:
+           member_id: str | None, browser_id: str | None, session_user_id: str | None = None) -> dict[str, str] | None:
     """The text of a notice, for the service worker of the device it was sent to; None = show nothing.
 
-    The device proves itself with its subscription's ``auth`` secret, which only that browser holds. A
-    signed-in session is NOT required (a sign-in lasts an hour, a notice must also arrive after that), but
-    a session of ANOTHER member in this browser, even one that just signed in and has not opened a page
-    yet, always gets nothing. The device must be enabled, its member and business active, and the item
-    still open and wanted."""
+    Two proofs are needed. The subscription's ``auth`` secret, which only that browser holds; and the
+    signed push cookie the server set when notifications were turned on (``member_id``, ``browser_id``),
+    which must match the device. The cookie outlives the sign-in (a sign-in lasts an hour, a notice must
+    also arrive after that), but signing out or signing in as someone else ends it in the same response.
+    A session of ANOTHER member always gets nothing. The device must be enabled, its member and business
+    active, and the item still open and wanted."""
+    if not member_id or not browser_id:
+        return None
     try:
         device = str(uuid.UUID(str(device_id)))
     except ValueError:
         return None
     with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
         cursor.execute(
-            "select d.user_id, d.auth, d.choices, t.name from public.push_devices d "
+            "select d.user_id, d.auth, d.choices, t.name, d.browser_id from public.push_devices d "
             "join public.tenant_users tu on tu.tenant_id = d.tenant_id and tu.user_id = d.user_id "
             "and tu.status = 'active' join public.tenants t on t.id = d.tenant_id and t.status = 'active' "
             "where d.tenant_id = app.current_tenant_id() and d.id = %s and not d.disabled", (device,))
@@ -319,6 +322,8 @@ def notice(settings: Settings, *, tenant_id: str, device_id: str, auth: str, ref
         if row is None or not auth or not hmac.compare_digest(str(auth).encode(), str(row[1]).encode()):
             return None
         user_id, choices, business = str(row[0]), normalise_choices(row[2]), _clean(row[3], 60) or "Samma"
+        if str(member_id) != user_id or row[4] is None or str(row[4]) != str(browser_id):
+            return None                                                # signed out here, or someone else's browser
         if session_user_id and str(session_user_id) != user_id:
             return None
         if ref == "test":
@@ -484,13 +489,14 @@ def _need_ready(settings: Settings, tenant_id: str) -> None:
 
 
 def subscribe(settings: Settings, *, tenant_id: str, user_id: str, subscription: Any,
-              replaces: Any = None) -> dict[str, Any]:
+              replaces: Any = None, browser_id: str | None = None) -> dict[str, Any]:
     """Turn notifications on for this member on this device (the browser asked permission first).
 
     Stores the subscription (tenant, user and endpoint are unique), switches off every other member's
     row for the same browser (in any business), keeps at most ``MAX_DEVICES_PER_MEMBER`` (the oldest are
     replaced) and marks everything open now as seen. ``replaces`` is the old endpoint when the browser
-    renewed its subscription: the row moves, keeping its choices."""
+    renewed its subscription: the row moves, keeping its choices. ``browser_id`` is the id in this browser's
+    server-set cookie: without a matching cookie the device never gets a notice's text."""
     _need_ready(settings, tenant_id)
     endpoint, p256dh, auth = parse_subscription(subscription)
     old = str(replaces) if isinstance(replaces, str) and endpoint_allowed(replaces) and replaces != endpoint \
@@ -506,11 +512,12 @@ def subscribe(settings: Settings, *, tenant_id: str, user_id: str, subscription:
                     "app.current_tenant_id() and x.user_id = %s and x.endpoint = %s)",
                     (endpoint, p256dh, auth, user_id, old, user_id, endpoint))
             cursor.execute(
-                "insert into public.push_devices (tenant_id, user_id, endpoint, p256dh, auth) "
-                "values (app.current_tenant_id(), %s, %s, %s, %s) "
+                "insert into public.push_devices (tenant_id, user_id, endpoint, p256dh, auth, browser_id) "
+                "values (app.current_tenant_id(), %s, %s, %s, %s, %s) "
                 "on conflict (tenant_id, user_id, endpoint) do update set p256dh = excluded.p256dh, "
-                "auth = excluded.auth, disabled = false, disabled_reason = null, failure_count = 0, "
-                "updated_at = now() returning id, choices, disabled", (user_id, endpoint, p256dh, auth))
+                "auth = excluded.auth, browser_id = excluded.browser_id, disabled = false, "
+                "disabled_reason = null, failure_count = 0, updated_at = now() "
+                "returning id, choices, disabled", (user_id, endpoint, p256dh, auth, browser_id))
             device = _device_dict(cursor.fetchone())
             # Another member signed in on this same browser earlier (in this or any other business):
             # their rows for this endpoint are switched off by the narrow definer function, so the push
@@ -608,6 +615,38 @@ def forget_everywhere(settings: Settings, *, user_id: str, endpoint: str) -> int
     except Exception as error:  # noqa: BLE001
         logger.warning("push: sign-out cleanup failed error=%s", type(error).__name__)
     return removed
+
+
+def _in_my_businesses(settings: Settings, user_id: str, statement: str, params: tuple) -> int:
+    """Run one statement on this member's own rows in every business they belong to. Never raises."""
+    from saas import tenant_membership  # noqa: PLC0415
+
+    changed = 0
+    try:
+        for membership in tenant_membership.list_my_active_tenants(user_id, url=settings.app_database_url):
+            if not tables_present(settings, membership["tenant_id"]):
+                break                                                  # migration 0078 absent: nothing to do
+            with tenant_transaction(membership["tenant_id"], settings.app_database_url) as cursor:
+                cursor.execute(statement, params)
+                changed += max(cursor.rowcount, 0)
+    except Exception as error:  # noqa: BLE001
+        logger.warning("push: device clean-up failed error=%s", type(error).__name__)
+    return changed
+
+
+def forget_browser(settings: Settings, *, user_id: str, browser_id: str) -> int:
+    """Signed out (or someone else signed in) on this browser: the server removes the member's devices of
+    that browser in every business, without any help from the browser. Never raises: the sign-out goes on,
+    and the cookie that ends with it already stops every notice's text."""
+    return _in_my_businesses(settings, user_id, "delete from public.push_devices where tenant_id = "
+                             "app.current_tenant_id() and user_id = %s and browser_id = %s", (user_id, browser_id))
+
+
+def bind_browser(settings: Settings, *, user_id: str, endpoint: str, browser_id: str) -> int:
+    """This member's rows for this browser's endpoint, in every business, follow its (new) cookie."""
+    return _in_my_businesses(settings, user_id, "update public.push_devices set browser_id = %s, updated_at = now() "
+                             "where tenant_id = app.current_tenant_id() and user_id = %s and endpoint = %s "
+                             "and browser_id is distinct from %s", (browser_id, user_id, endpoint, browser_id))
 
 
 _TEST_GAP = 10.0

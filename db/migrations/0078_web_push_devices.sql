@@ -81,6 +81,7 @@ create table public.push_devices (
   endpoint         text        not null,
   p256dh           text        not null,
   auth             text        not null,
+  browser_id       uuid,
   choices          jsonb       not null
                    default '{"attention": true, "order": true, "hot_lead": true, "handover": false}'::jsonb,
   created_at       timestamptz not null default now(),
@@ -103,11 +104,13 @@ create table public.push_devices (
   constraint push_devices_reason_check check (disabled_reason is null or length(disabled_reason) <= 40)
 );
 create index push_devices_member_idx on public.push_devices (tenant_id, user_id, created_at);
+create index push_devices_browser_idx on public.push_devices (tenant_id, user_id, browser_id);
 create index push_devices_active_idx on public.push_devices (tenant_id) where not disabled;
 
 comment on table public.push_devices is
   'Web Push subscriptions (0078): one per business member device. endpoint, p256dh and auth are '
-  'sensitive: never logged, audited or shown.';
+  'sensitive: never logged, audited or shown. browser_id: the server-set cookie of the browser it was '
+  'turned on in; signing out ends that cookie and removes the rows.';
 
 create table public.push_deliveries (
   tenant_id        uuid        not null,

@@ -21,6 +21,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
+from platform_admin.routes import push as push_routes
 from platform_admin.services import attention, conversation_control, push_pump, web_push
 from platform_admin.services.validation import ServiceError
 
@@ -74,7 +75,7 @@ class FakeSender:
     like the service worker, asks ``web_push.notice`` for the text with the subscription's secret. Never
     touches the network. ``to`` = what each push would say; ``raw`` = what really went out."""
 
-    settings = None
+    settings = cookie = None
 
     def __init__(self, status: int = 201):
         self.status, self.by_endpoint, self.calls, self.raise_for = status, {}, [], set()
@@ -83,8 +84,10 @@ class FakeSender:
     def __call__(self, subscription, data, signer, contact):
         with self.lock:
             push = json.loads(data)
+            member, browser = self.cookie(push["device"])              # the push cookie of that browser
             text = web_push.notice(self.settings, tenant_id=push["tenant"], device_id=push["device"],
-                                   auth=subscription["keys"]["auth"], ref=push["ref"], count=push["count"]) or {}
+                                   auth=subscription["keys"]["auth"], ref=push["ref"], count=push["count"],
+                                   member_id=member, browser_id=browser) or {}
             self.calls.append((subscription["endpoint"], {**text, "tenant": push["tenant"], "push": push}))
             if subscription["endpoint"] in self.raise_for:
                 raise RuntimeError("fake network failure")
@@ -125,6 +128,12 @@ class PushCase(base.AttentionDatabaseCase):
         web_push.forget_table_probe()
         self.sender = FakeSender()
         self.sender.settings = self.settings
+        self.sender.cookie = self.cookie_of
+        subscribe = web_push.subscribe                                 # direct calls: a browser with a cookie
+        patcher = patch.object(web_push, "subscribe", lambda *a, **kw: subscribe(
+            *a, **{**kw, "browser_id": kw.get("browser_id") or str(uuid.uuid4())}))
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.addCleanup(self.wipe)
 
     def wipe(self):
@@ -140,6 +149,10 @@ class PushCase(base.AttentionDatabaseCase):
             web_push.set_choices(self.settings, tenant_id=tenant, user_id=user,
                                  endpoint=sub["endpoint"], choices=choices)
         return sub["endpoint"]
+
+    def cookie_of(self, device):
+        rows = self.sql("select user_id::text, browser_id::text from public.push_devices where id = %s", (device,))
+        return rows[0] if rows else (None, None)
 
     def run_pump(self, **kw):
         return push_pump.run_once(self.settings, sender=self.sender, **kw)
@@ -563,16 +576,25 @@ class SettingsAndRoutesTests(PushCase):
         sub = fake_subscription()
         self.csrf_post(client, TENANT_ONE_ID, f"/t/{TENANT_ONE_ID}/push/subscribe", {"subscription": sub})
         device = self.sql("select id from public.push_devices where endpoint = %s", (sub["endpoint"],))[0][0]
-        self.assertEqual(self.ask(client, sub, device).status_code, 200)
+        self.assertEqual(self.ask(client, sub, device, cookie="as it is").status_code, 200)
         done = self.csrf_post(client, TENANT_ONE_ID, "/t/push/forget", {"endpoint": sub["endpoint"]})
         self.assertEqual(done.get_json(), {"removed": 1})
         self.assertEqual(self.ask(client, sub, device).status_code, 403)
         self.assertEqual(self.ask(self.app.test_client(), sub, device).status_code, 403)
 
-    def ask(self, client, sub, device, ref="test", tenant=TENANT_ONE_ID, auth=None):
-        """What the service worker does when a push arrives."""
+    def ask(self, client, sub, device, ref="test", tenant=TENANT_ONE_ID, auth=None, cookie="of the device"):
+        """What the service worker does when a push arrives. ``cookie``: by default this browser holds the push
+        cookie the server set for the device; "as it is" leaves the client's own cookies alone."""
+        if cookie == "of the device":
+            member, browser = self.cookie_of(device) if re.fullmatch(r"[0-9a-f-]{36}", str(device)) else (OWNER, OWNER)
+            self.put_cookie(client, member or OWNER, browser or OWNER)
         return client.get(f"/t/{tenant}/push/notice?d={device}&n={ref}&c=0",
                           headers={"X-Push-Auth": sub["keys"]["auth"] if auth is None else auth})
+
+    def put_cookie(self, client, member, browser):
+        with self.app.test_request_context():
+            value = push_routes._signer().dumps([str(member), str(browser)])  # noqa: SLF001
+        client.set_cookie(push_routes.COOKIE, value, path=push_routes.COOKIE_PATH)
 
     def turned_on(self, user=OWNER, tenant=TENANT_ONE_ID):
         sub = fake_subscription()
@@ -599,6 +621,115 @@ class SettingsAndRoutesTests(PushCase):
             self.assertEqual(answer.headers["Cache-Control"], "no-store")
         # it opens nothing else: the chat itself still needs a sign-in
         self.assertIn(no_session.get(f"/t/{TENANT_ONE_ID}/inbox").status_code, (301, 302, 303))
+
+    def turned_on_in_a_browser(self, user=OWNER, tenants=(TENANT_ONE_ID,)):
+        """A real browser: turned on through the page, so it holds the real cookies."""
+        client, sub, devices = self.client(user), fake_subscription(), []
+        for tenant in tenants:
+            done = self.csrf_post(client, tenant, f"/t/{tenant}/push/subscribe", {"subscription": sub})
+            self.assertEqual(done.status_code, 200)
+            devices.append(str(self.sql("select id from public.push_devices where endpoint = %s and user_id = %s "
+                                        "and tenant_id = %s", (sub["endpoint"], user, tenant))[0][0]))
+        return client, sub, devices
+
+    def sign_out(self, client):
+        """The plain form post: no JavaScript, no /push/forget, the browser keeps its subscription."""
+        html = client.get(f"/t/{TENANT_ONE_ID}/notifications").get_data(as_text=True)
+        token = re.search(r'data-csrf="([^"]+)"', html).group(1)
+        answer = client.post("/t/logout", data={"csrf_token": token})
+        self.assertEqual(answer.status_code, 302)
+        return answer
+
+    def test_signing_out_without_javascript_stops_everything_on_the_server(self):
+        client, sub, (device,) = self.turned_on_in_a_browser()
+        other, other_sub, (other_device,) = self.turned_on_in_a_browser()      # the same member's other device
+        self.assertEqual(self.ask(client, sub, device, cookie="as it is").status_code, 200)
+        self.sign_out(client)
+        self.assertEqual(self.sql("select count(*) from public.push_devices where id = %s", (device,)), [(0,)])
+        self.assertIsNone(client.get_cookie(push_routes.COOKIE, path=push_routes.COOKIE_PATH))
+        self.assertEqual(self.ask(client, sub, device, cookie="as it is").status_code, 403)
+        self.person(self.chat())
+        self.run_pump()
+        self.assertEqual(self.sender.to(sub["endpoint"]), [])
+        self.assertEqual(len(self.sender.to(other_sub["endpoint"])), 1)
+        self.assertEqual(self.ask(other, other_sub, other_device, cookie="as it is").status_code, 200)
+
+    def test_signing_out_when_the_device_row_could_not_be_removed_still_gives_no_text(self):
+        client, sub, (device,) = self.turned_on_in_a_browser()
+        ref = self.pushed_ref(sub)
+        with patch.object(web_push, "tenant_transaction", side_effect=RuntimeError("database down")):
+            self.sign_out(client)
+        self.assertFalse(self.device_row(sub["endpoint"])[0])          # the row survived, enabled
+        answer = self.ask(client, sub, device, ref, cookie="as it is")
+        self.assertEqual((answer.status_code, answer.get_json()), (403, {}))
+
+    def test_the_end_of_the_sign_in_is_not_a_sign_out(self):
+        client, sub, (device,) = self.turned_on_in_a_browser()
+        ref = self.pushed_ref(sub)
+        client.delete_cookie("session")                                # an hour later: only the push cookie is left
+        for name in [c.key for c in client._cookies.values()]:         # noqa: SLF001
+            self.assertEqual(name, push_routes.COOKIE)
+        self.assertEqual(self.ask(client, sub, device, ref, cookie="as it is").get_json()["body"],
+                         "Wants a person - Fictional Amina")
+
+    def test_the_cookie_is_signed_private_and_needed(self):
+        client, sub, (device,) = self.turned_on_in_a_browser()
+        cookie = client.get_cookie(push_routes.COOKIE, path=push_routes.COOKIE_PATH)
+        self.assertTrue(cookie.http_only)
+        self.assertEqual((cookie.same_site, cookie.path), ("Strict", "/t/"))
+        self.assertNotIn(sub["keys"]["auth"], cookie.value)
+        bare = self.app.test_client()
+        self.assertEqual(self.ask(bare, sub, device, cookie="as it is").status_code, 403)       # secret alone
+        bare.set_cookie(push_routes.COOKIE, cookie.value[:-2] + "xx", path=push_routes.COOKIE_PATH)
+        self.assertEqual(self.ask(bare, sub, device, cookie="as it is").status_code, 403)       # forged
+        self.put_cookie(bare, OWNER, uuid.uuid4())
+        self.assertEqual(self.ask(bare, sub, device, cookie="as it is").status_code, 403)       # another browser's
+        self.put_cookie(bare, STAFF, self.cookie_of(device)[1])
+        self.assertEqual(self.ask(bare, sub, device, cookie="as it is").status_code, 403)       # another member's
+        self.assertEqual(bare.get(f"/t/{TENANT_ONE_ID}/inbox").status_code, 302)                # it is no sign-in
+
+    def test_a_lost_cookie_is_renewed_by_the_card_for_every_business_of_that_browser(self):
+        self.sql("insert into public.tenant_users (tenant_id, user_id, role, status) "
+                 "values (%s, %s, 'staff', 'active')", (TENANT_TWO_ID, OWNER))
+        self.addCleanup(self.sql, "delete from public.tenant_users where tenant_id = %s and user_id = %s",
+                        (TENANT_TWO_ID, OWNER))
+        client, sub, devices = self.turned_on_in_a_browser(tenants=(TENANT_ONE_ID, TENANT_TWO_ID))
+        tenants = (TENANT_ONE_ID, TENANT_TWO_ID)
+        client.delete_cookie(push_routes.COOKIE, path=push_routes.COOKIE_PATH)
+        for tenant, device in zip(tenants, devices):
+            self.assertEqual(self.ask(client, sub, device, tenant=tenant, cookie="as it is").status_code, 403)
+        self.csrf_post(client, TENANT_ONE_ID, f"/t/{TENANT_ONE_ID}/push/status", {"endpoint": sub["endpoint"]})
+        for tenant, device in zip(tenants, devices):
+            self.assertEqual(self.ask(client, sub, device, tenant=tenant, cookie="as it is").status_code, 200)
+        self.sign_out(client)                                          # and one sign-out ends both
+        self.assertEqual(self.sql("select count(*) from public.push_devices where endpoint = %s",
+                                  (sub["endpoint"],)), [(0,)])
+
+    def sign_in(self, client, user):
+        from types import SimpleNamespace  # noqa: PLC0415
+
+        with client.session_transaction() as session:                  # the hour is over: the sign-in page shows
+            session.pop("t_user_id", None)
+            session["csrf_token"] = "test-csrf-token"
+        context = self.app.extensions["platform"]
+        with patch.object(context.authenticator, "login",
+                          return_value=SimpleNamespace(user_id=user, email="staff@example.test")):
+            answer = client.post("/t/login", data={"email": "staff@example.test", "password": "pw",
+                                                   "csrf_token": "test-csrf-token"})
+        self.assertEqual(answer.status_code, 302)
+
+    def test_signing_in_as_someone_else_ends_the_earlier_member_before_any_page_opens(self):
+        client, sub, (device,) = self.turned_on_in_a_browser()
+        ref = self.pushed_ref(sub)
+        self.sign_in(client, STAFF)
+        self.assertEqual(self.ask(client, sub, device, ref, cookie="as it is").status_code, 403)
+        self.assertEqual(self.sql("select count(*) from public.push_devices where endpoint = %s",
+                                  (sub["endpoint"],)), [(0,)])
+
+    def test_signing_in_again_as_the_same_member_keeps_the_notices(self):
+        client, sub, (device,) = self.turned_on_in_a_browser()
+        self.sign_in(client, OWNER)
+        self.assertEqual(self.ask(client, sub, device, cookie="as it is").status_code, 200)
 
     def test_a_member_who_just_signed_in_and_opened_no_page_yet_gets_none_of_the_earlier_members_text(self):
         sub, device = self.turned_on()

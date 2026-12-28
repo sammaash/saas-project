@@ -37,6 +37,7 @@ from ..authz import (
     tenant_session_required,
     tenant_session_user_id,
 )
+from .push import after_sign_in, after_sign_out
 
 tenant_auth_bp = Blueprint("tenant_auth", __name__)
 logger = logging.getLogger("platform_admin.tenant_auth")
@@ -130,17 +131,19 @@ def login_submit():
     _TENANT_LIMITER.reset(ip, email)
     if len(memberships) == 1:
         session["t_tenant_id"] = memberships[0]["tenant_id"]
-        return redirect(
-            url_for("tenant_dashboard.inbox", tenant_id=memberships[0]["tenant_id"])
-        )
-    return redirect(url_for("tenant_dashboard.home"))
+        target = url_for("tenant_dashboard.inbox", tenant_id=memberships[0]["tenant_id"])
+    else:
+        target = url_for("tenant_dashboard.home")
+    # T1105: someone else's phone notifications in this browser end here, on the server.
+    return after_sign_in(redirect(target), identity.user_id)
 
 
 @tenant_auth_bp.post("/t/logout")
 def logout():
     clear_tenant_session()
     csrf.rotate()
-    return redirect(url_for("tenant_auth.login"))
+    # T1105: this browser's phone notifications end with the sign-out, on the server, with or without JS.
+    return after_sign_out(redirect(url_for("tenant_auth.login")))
 
 
 @tenant_auth_bp.get("/t/select")
