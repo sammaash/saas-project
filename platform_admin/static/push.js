@@ -77,9 +77,13 @@
       var timer = window.setTimeout(done, 2000);   // never keep the member waiting
       currentSubscription().then(function (c) {
         if (!c.sub) { return null; }
-        return post(out.getAttribute("data-forget-url"),
+        // The server forgets the device AND the browser drops the subscription: either one alone stops
+        // the notices, so a failed request cannot leave them on after signing out.
+        var dropped = c.sub.unsubscribe().catch(function () { return false; });
+        var forgotten = post(out.getAttribute("data-forget-url"),
           (form.querySelector('input[name="csrf_token"]') || {}).value || pageToken(),
-          { endpoint: c.sub.endpoint }, true);
+          { endpoint: c.sub.endpoint }, true).catch(function () { return null; });
+        return Promise.all([dropped, forgotten]);
       }).catch(function () { /* sign out anyway */ }).then(function () {
         window.clearTimeout(timer);
         done();

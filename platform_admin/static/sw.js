@@ -75,8 +75,8 @@ self.addEventListener("fetch", (event) => {
 /* ---- Phone notifications (T1105) -------------------------------------------------------------
  * Web Push. Nothing here touches the caching rules above or the "new version" banner.
  *
- * A push carries {v, tenant, device, chat, title, body, tag} encrypted by the Web Push standard. It
- * never carries message text, a full phone number, an address, a price or an amount.
+ * A push carries only opaque ids {v, tenant, device, ref, count}: no business name, customer, reason or
+ * chat. The text is fetched from this site after the push arrived, and only for the right member.
  *
  * Choices made (documented in docs/INBOX.md):
  *  1. Business open and visible: if a VISIBLE window of the SAME business exists, the step 1 pop-up
@@ -84,10 +84,10 @@ self.addEventListener("fetch", (event) => {
  *     to show a notification (Safari revokes the subscription after a few silent pushes), so the worker
  *     still calls showNotification() with a silent, generic one and closes it at once. The window is
  *     asked to check for news (message "samma-push").
- *  2. Signed out, or another member signed in on this browser, or the device was removed: before showing
- *     the content, the worker asks the site (GET .../push/check, with the cookie) whether this device is
- *     still the signed-in member's. If not, only the same silent, generic, immediately closed notice is
- *     shown: no content ever reaches the screen.
+ *  2. The worker asks GET .../push/notice for the text, proving it is this browser with the subscription's
+ *     auth secret (a header). It works after the sign-in ended (a sign-in lasts an hour). If another
+ *     member is signed in on this browser, or the device was removed, or the item was handled meanwhile,
+ *     the site answers 403 with no text and only the same silent, generic, closed notice is shown.
  *  3. Tapping opens a chat path BUILT FROM TWO IDS (never an address from the payload).
  */
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -104,21 +104,45 @@ function readPush(event) {
   let data = null;
   try { data = event.data ? event.data.json() : null; } catch (e) { data = null; }
   if (!data || typeof data !== "object") { return null; }
-  const text = (value, limit) => (typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, limit) : "");
   const tenant = typeof data.tenant === "string" && UUID_RE.test(data.tenant) ? data.tenant : "";
   const device = typeof data.device === "string" && UUID_RE.test(data.device) ? data.device : "";
-  const chat = typeof data.chat === "string" && UUID_RE.test(data.chat) ? data.chat : "";
-  if (!tenant) { return null; }
-  return { tenant, device, chat, title: text(data.title, 80) || "Samma", body: text(data.body, 160),
-           tag: text(data.tag, 80) || "samma" };
+  const ref = typeof data.ref === "string" && /^[a-z0-9]{1,64}$/.test(data.ref) ? data.ref : "";
+  const count = Number.isInteger(data.count) && data.count > 0 && data.count < 1000 ? data.count : 0;
+  if (!tenant || !device || !ref) { return null; }
+  return { tenant, device, ref, count };
 }
 
-function belongsToMember(push) {
-  // Network only, never cached. A redirect (signed out), a 403 or any failure means "not this member".
-  if (!push.device) { return Promise.resolve(false); }
-  const url = "/t/" + push.tenant + "/push/check?d=" + encodeURIComponent(push.device);
-  return fetch(url, { credentials: "same-origin", redirect: "manual", cache: "no-store" })
-    .then((response) => response.ok, () => false);
+function readNotice(data) {
+  if (!data || typeof data !== "object") { return null; }
+  const text = (value, limit) => (typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, limit) : "");
+  const body = text(data.body, 160);
+  if (!body) { return null; }
+  return { title: text(data.title, 80) || "Samma", body, tag: text(data.tag, 80) || "samma",
+           chat: typeof data.chat === "string" && UUID_RE.test(data.chat) ? data.chat : "" };
+}
+
+const NOTICE_WAITS = [1000, 3000]; // a site that did not answer (a restart, a weak signal) is asked again
+
+function fetchNotice(push, auth, attempt) {
+  // Network only, never cached. 200 = the text for this device; 403 = show nothing of it.
+  const url = "/t/" + push.tenant + "/push/notice?d=" + push.device + "&n=" + push.ref + "&c=" + push.count;
+  const again = () => {
+    if (attempt >= NOTICE_WAITS.length) { return null; }
+    return new Promise((resolve) => setTimeout(resolve, NOTICE_WAITS[attempt]))
+      .then(() => fetchNotice(push, auth, attempt + 1));
+  };
+  return fetch(url, { credentials: "same-origin", redirect: "manual", cache: "no-store", headers: { "X-Push-Auth": auth } })
+    .then((response) => {
+      if (response.ok) { return response.json().then(readNotice, () => null); }
+      return response.status >= 500 ? again() : null;
+    }, again);
+}
+
+function noticeFor(push) {
+  return self.registration.pushManager.getSubscription().then((sub) => {
+    const keys = sub ? (sub.toJSON().keys || {}) : {};
+    return keys.auth ? fetchNotice(push, keys.auth, 0) : null;
+  }).catch(() => null);
 }
 
 function visibleWindowOf(push) {
@@ -144,15 +168,15 @@ self.addEventListener("push", (event) => {
   const push = readPush(event);
   if (!push) { event.waitUntil(showAndClose("unknown")); return; }
   event.waitUntil(
-    Promise.all([belongsToMember(push), visibleWindowOf(push)]).then(([mine, visible]) => {
-      if (!mine) { return showAndClose("other"); }
+    Promise.all([noticeFor(push), visibleWindowOf(push)]).then(([notice, visible]) => {
+      if (!notice) { return showAndClose("other"); }
       if (visible.length) {
         visible.forEach((client) => client.postMessage({ type: "samma-push" }));
         return showAndClose("open");
       }
-      return self.registration.showNotification(push.title, {
-        body: push.body, tag: push.tag, renotify: true, icon: "/static/icons/icon-192.png",
-        data: { tenant: push.tenant, chat: push.chat }
+      return self.registration.showNotification(notice.title, {
+        body: notice.body, tag: notice.tag, renotify: true, icon: "/static/icons/icon-192.png",
+        data: { tenant: push.tenant, chat: notice.chat }
       });
     })
   );

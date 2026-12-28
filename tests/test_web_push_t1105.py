@@ -70,7 +70,11 @@ def fake_subscription(tag: str | None = None) -> dict:
 
 
 class FakeSender:
-    """Stands in for the push service: records every send, never touches the network."""
+    """Stands in for the push service AND the browser behind it: records the raw push (opaque ids only) and,
+    like the service worker, asks ``web_push.notice`` for the text with the subscription's secret. Never
+    touches the network. ``to`` = what each push would say; ``raw`` = what really went out."""
+
+    settings = None
 
     def __init__(self, status: int = 201):
         self.status, self.by_endpoint, self.calls, self.raise_for = status, {}, [], set()
@@ -78,13 +82,19 @@ class FakeSender:
 
     def __call__(self, subscription, data, signer, contact):
         with self.lock:
-            self.calls.append((subscription["endpoint"], json.loads(data)))
+            push = json.loads(data)
+            text = web_push.notice(self.settings, tenant_id=push["tenant"], device_id=push["device"],
+                                   auth=subscription["keys"]["auth"], ref=push["ref"], count=push["count"]) or {}
+            self.calls.append((subscription["endpoint"], {**text, "tenant": push["tenant"], "push": push}))
             if subscription["endpoint"] in self.raise_for:
                 raise RuntimeError("fake network failure")
             return self.by_endpoint.get(subscription["endpoint"], self.status)
 
     def to(self, endpoint):
         return [p for e, p in self.calls if e == endpoint]
+
+    def raw(self, endpoint):
+        return [p["push"] for p in self.to(endpoint)]
 
 
 @unittest.skipUnless(configured_test_database_url() and app_backend_test_url(),
@@ -114,6 +124,7 @@ class PushCase(base.AttentionDatabaseCase):
             self.skipTest("migration 0078 is not applied to the test database")
         web_push.forget_table_probe()
         self.sender = FakeSender()
+        self.sender.settings = self.settings
         self.addCleanup(self.wipe)
 
     def wipe(self):
@@ -444,6 +455,25 @@ class DeliveryTests(PushCase):
         long_digits = re.compile(r"\d{7,}")
         self.assertIsNone(long_digits.search(json.dumps([p["body"] for p in self.sender.to(endpoint)])))
 
+    def test_a_push_itself_carries_only_opaque_ids(self):
+        endpoint = self.on()
+        for index in range(5):                                         # three notices and a summary
+            self.person(self.chat(name=f"Fictional Amina {index}"))
+        self.run_pump()
+        pushes = self.sender.raw(endpoint)
+        self.assertEqual(len(pushes), 4)
+        for push in pushes:
+            self.assertEqual(set(push), {"v", "tenant", "device", "ref", "count"})
+            self.assertRegex(push["ref"], r"^([0-9a-f]{32}|summary)$")
+        text = json.dumps(pushes)
+        for banned in ("Fictional", "Amina", "Cindy", "person", "Wants", "2547"):
+            self.assertNotIn(banned, text)
+        chats = [str(r[0]) for r in self.sql("select id from public.conversations where tenant_id = %s",
+                                            (TENANT_ONE_ID,))]
+        self.assertFalse([c for c in chats if c in text])              # not even which chat
+        keys = [k for k, _status, _attempts in self.deliveries(endpoint)]
+        self.assertFalse([k for k in keys if k in text])
+
     def test_a_chat_with_a_new_notice_is_replaced_by_tag(self):
         endpoint = self.on()
         chat = self.chat()
@@ -533,13 +563,95 @@ class SettingsAndRoutesTests(PushCase):
         sub = fake_subscription()
         self.csrf_post(client, TENANT_ONE_ID, f"/t/{TENANT_ONE_ID}/push/subscribe", {"subscription": sub})
         device = self.sql("select id from public.push_devices where endpoint = %s", (sub["endpoint"],))[0][0]
-        self.assertEqual(client.get(f"/t/{TENANT_ONE_ID}/push/check?d={device}").status_code, 200)
+        self.assertEqual(self.ask(client, sub, device).status_code, 200)
         done = self.csrf_post(client, TENANT_ONE_ID, "/t/push/forget", {"endpoint": sub["endpoint"]})
         self.assertEqual(done.get_json(), {"removed": 1})
-        self.assertEqual(client.get(f"/t/{TENANT_ONE_ID}/push/check?d={device}").status_code, 403)
-        # and a browser that is simply signed out is redirected (the worker reads that as "no")
-        self.assertIn(self.app.test_client().get(f"/t/{TENANT_ONE_ID}/push/check?d={device}").status_code,
-                      (301, 302, 303))
+        self.assertEqual(self.ask(client, sub, device).status_code, 403)
+        self.assertEqual(self.ask(self.app.test_client(), sub, device).status_code, 403)
+
+    def ask(self, client, sub, device, ref="test", tenant=TENANT_ONE_ID, auth=None):
+        """What the service worker does when a push arrives."""
+        return client.get(f"/t/{tenant}/push/notice?d={device}&n={ref}&c=0",
+                          headers={"X-Push-Auth": sub["keys"]["auth"] if auth is None else auth})
+
+    def turned_on(self, user=OWNER, tenant=TENANT_ONE_ID):
+        sub = fake_subscription()
+        web_push.subscribe(self.settings, tenant_id=tenant, user_id=user, subscription=sub)
+        return sub, str(self.sql("select id from public.push_devices where endpoint = %s and user_id = %s",
+                                 (sub["endpoint"], user))[0][0])
+
+    def pushed_ref(self, sub):
+        self.person(self.chat(name="Fictional Amina"))
+        self.run_pump()
+        return self.sender.raw(sub["endpoint"])[-1]["ref"]
+
+    def test_a_notice_still_has_its_text_after_the_hour_long_sign_in_ended(self):
+        sub, device = self.turned_on()
+        ref = self.pushed_ref(sub)
+        no_session = self.app.test_client()                            # the cookie is gone
+        ended = self.client(OWNER)
+        with ended.session_transaction() as session:
+            session["t_exp"] = 1                                       # the cookie is there, the sign-in is over
+        for client in (no_session, ended, self.client(OWNER)):
+            answer = self.ask(client, sub, device, ref)
+            self.assertEqual(answer.status_code, 200)
+            self.assertEqual(answer.get_json()["body"], "Wants a person - Fictional Amina")
+            self.assertEqual(answer.headers["Cache-Control"], "no-store")
+        # it opens nothing else: the chat itself still needs a sign-in
+        self.assertIn(no_session.get(f"/t/{TENANT_ONE_ID}/inbox").status_code, (301, 302, 303))
+
+    def test_a_member_who_just_signed_in_and_opened_no_page_yet_gets_none_of_the_earlier_members_text(self):
+        sub, device = self.turned_on()
+        ref = self.pushed_ref(sub)                                     # sent before any release request ran
+        self.assertFalse(self.device_row(sub["endpoint"])[0])          # the earlier member's row is still on
+        for other in (self.client(OWNER_TWO), self.client(STAFF)):     # another business, and the same one
+            answer = self.ask(other, sub, device, ref)
+            self.assertEqual((answer.status_code, answer.get_json()), (403, {}))
+
+    def test_a_notice_needs_the_secret_the_right_business_an_enabled_device_and_an_open_item(self):
+        sub, device = self.turned_on()
+        ref = self.pushed_ref(sub)
+        client = self.app.test_client()
+        other_sub, other_device = self.turned_on(OWNER_TWO, TENANT_TWO_ID)
+        refused = [
+            self.ask(client, sub, device, ref, auth=""),
+            self.ask(client, sub, device, ref, auth=fake_subscription()["keys"]["auth"]),
+            self.ask(client, sub, device, ref, auth="\u00e9".encode().decode("latin-1")),
+            self.ask(client, sub, device, ref, tenant=TENANT_TWO_ID),
+            self.ask(client, other_sub, other_device, ref, tenant=TENANT_TWO_ID),   # another business's item
+            self.ask(client, sub, device, "0" * 32), self.ask(client, sub, device, ""),
+            self.ask(client, sub, "not-an-id", ref), self.ask(client, sub, str(uuid.uuid4()), ref)]
+        self.assertEqual([(r.status_code, r.get_json()) for r in refused], [(403, {})] * len(refused))
+        web_push.set_choices(self.settings, tenant_id=TENANT_ONE_ID, user_id=OWNER, endpoint=sub["endpoint"],
+                             choices={"attention": False})
+        self.assertEqual(self.ask(client, sub, device, ref).status_code, 403)     # no longer wanted
+        web_push.set_choices(self.settings, tenant_id=TENANT_ONE_ID, user_id=OWNER, endpoint=sub["endpoint"],
+                             choices={"attention": True})
+        self.assertEqual(self.ask(client, sub, device, ref).status_code, 200)
+        self.sql("update public.push_devices set disabled = true where id = %s", (device,))
+        self.assertEqual(self.ask(client, sub, device, ref).status_code, 403)
+
+    def test_a_removed_member_or_a_suspended_business_gets_no_text(self):
+        sub, device = self.turned_on(STAFF)
+        client = self.app.test_client()
+        self.assertEqual(self.ask(client, sub, device).status_code, 200)
+        self.addCleanup(self.sql, "update public.tenant_users set status = 'active' where user_id = %s "
+                        "and tenant_id = %s", (STAFF, TENANT_ONE_ID))
+        self.sql("update public.tenant_users set status = 'disabled' where user_id = %s and tenant_id = %s",
+                 (STAFF, TENANT_ONE_ID))
+        self.assertEqual(self.ask(client, sub, device).status_code, 403)
+        self.sql("update public.tenant_users set status = 'active' where user_id = %s and tenant_id = %s",
+                 (STAFF, TENANT_ONE_ID))
+        self.addCleanup(self.sql, "update public.tenants set status = 'active' where id = %s", (TENANT_ONE_ID,))
+        self.sql("update public.tenants set status = 'suspended' where id = %s", (TENANT_ONE_ID,))
+        self.assertEqual(self.ask(client, sub, device).status_code, 403)
+
+    def test_a_database_problem_asks_the_worker_to_try_again(self):
+        sub, device = self.turned_on()
+        with patch.object(web_push, "notice", side_effect=RuntimeError("SECRET")):
+            answer = self.ask(self.app.test_client(), sub, device)
+        self.assertEqual(answer.status_code, 503)
+        self.assertNotIn("SECRET", answer.get_data(as_text=True))
 
     def test_another_member_on_the_same_browser_stops_the_earlier_members_notices(self):
         shared = fake_subscription()
@@ -551,11 +663,11 @@ class SettingsAndRoutesTests(PushCase):
         self.assertEqual(self.device_row(shared["endpoint"], OWNER)[:2], (True, "other_member"))
         self.person(self.chat())
         self.run_pump()
-        recipients = [p["device"] for p in self.sender.to(shared["endpoint"])]
+        recipients = [p["device"] for p in self.sender.raw(shared["endpoint"])]
         self.assertNotIn(str(owner_device), recipients)
         self.assertEqual(len(recipients), 1)
-        # while the earlier member's own session would be told "no" by the worker's check
-        self.assertEqual(self.client(OWNER).get(f"/t/{TENANT_ONE_ID}/push/check?d={owner_device}").status_code, 403)
+        # and the earlier member's device row is off, whoever asks
+        self.assertEqual(self.ask(self.client(OWNER), shared, owner_device).status_code, 403)
 
     def test_a_different_member_on_the_same_browser_in_another_business_stops_the_earlier_one(self):
         shared = fake_subscription()
@@ -983,13 +1095,21 @@ class ServiceWorkerTests(unittest.TestCase):
     def test_a_push_for_another_member_shows_nothing_of_its_content(self):
         out = self.run_sw("other_member")
         self.assertEqual(out["shown"], ["quiet"])
+        self.assertEqual(len(out["checked"]), 1)                   # a clear "no" is not asked again
         self.assertFalse(any("Cindy" in text for text in out["texts"]))
 
     def test_a_normal_push_shows_the_notice_with_its_tag(self):
         out = self.run_sw("show")
         self.assertEqual(out["shown"], ["real"])
         self.assertEqual(out["tag"], "chat-" + out["chat"])
-        self.assertEqual(out["checked"], f"/t/{out['tenant']}/push/check?d={out['device']}")
+        self.assertEqual(out["checked"], [f"/t/{out['tenant']}/push/notice?d={out['device']}&n={out['ref']}&c=0"])
+        self.assertEqual(out["auth"], ["fake-auth"])               # in a header, never in the address
+
+    def test_a_site_that_does_not_answer_is_asked_again_and_then_nothing_is_shown(self):
+        out = self.run_sw("restart")
+        self.assertEqual((len(out["checked"]), out["shown"]), (2, ["real"]))
+        out = self.run_sw("down")
+        self.assertEqual((len(out["checked"]), out["shown"]), (3, ["quiet"]))
 
     def test_the_caching_rules_and_the_update_banner_message_are_unchanged(self):
         source = (REPO / "platform_admin" / "static" / "sw.js").read_text(encoding="utf-8")
@@ -1023,6 +1143,13 @@ class PageScriptTests(unittest.TestCase):
 
     def test_a_failed_release_is_tried_again_on_the_next_page_only(self):
         self.assertEqual([p["url"] for p in self.run_page("retry")["posts"]], ["/release", "/release"])
+
+    def test_signing_out_drops_the_subscription_even_when_the_request_fails(self):
+        for scenario in ("signout", "signout_offline"):
+            with self.subTest(scenario=scenario):
+                out = self.run_page(scenario)
+                self.assertEqual((out["unsubscribed"], out["submitted"]), (1, 1))
+                self.assertEqual([p["url"] for p in out["posts"]], ["/forget"])
 
     def test_a_browser_without_a_subscription_sends_nothing(self):
         self.assertEqual(self.run_page("none")["posts"], [])

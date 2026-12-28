@@ -1,0 +1,46 @@
+{
+ "protocol": "samma-engineer/1",
+ "task_ref": "T1105",
+ "revision": 5,
+ "status": "completed",
+ "summary": "Revision 5 closes the remaining major finding the way the reviewer proposed, and fixes a real fault found while doing it.\n\n1) No customer or business content in a push. A push now carries only opaque ids: business id, device id, a digest of the event key and a count. The service worker fetches the text from GET /t/<tenant>/push/notice after the push arrived, and shows it only on a 200. If the browser's session belongs to another member, the answer is an empty 403, also in the moments between that member's sign-in and their first page, before any release request ran. So no earlier member's customer name, reason, chat or business name reaches a browser now used by someone else.\n\n2) Notices after the sign-in ended. A business sign-in lasts 60 minutes. The worker's earlier check needed a live session, so every notice would have been silent an hour after signing in, which defeats the task. The device now proves itself with its subscription's auth secret (header X-Push-Auth, compared in constant time, never in the address), which only that browser holds. No session is needed for the text; the chat still needs the sign-in. The endpoint is read-only and re-checks on every call: secret, business, device enabled, member active, business active, choice still on, item still open. All refusals look the same.\n\n3) Because a missing session no longer blocks a notice, signing out now also drops the browser's own subscription, besides the server forgetting the device: either one alone stops the notices.\n\n4) A site that does not answer (a restart, a weak signal) is asked twice more before the notice is given up; a 403 is not repeated.\n\nThe release at another member's first page (revision 4) stays: it stops the sends themselves. GET /push/check is replaced by /push/notice. Migration 0078 is unchanged in this revision.",
+ "changes": [
+  "platform_admin/services/web_push.py",
+  "platform_admin/services/push_pump.py",
+  "platform_admin/routes/push.py",
+  "platform_admin/static/sw.js",
+  "platform_admin/static/push.js",
+  "docs/INBOX.md",
+  "tests/test_web_push_t1105.py",
+  "tests/js/push_sw_harness.js",
+  "tests/js/push_page_harness.js"
+ ],
+ "tests": [
+  {
+   "command": "python -m pytest -q tests/test_attention_t1104.py tests/test_business_dashboard_t1061.py tests/test_catalogue_token_t1084.py tests/test_chat_one_connection.py tests/test_chat_workspace.py tests/test_csrf_masking.py tests/test_lead_qualification.py tests/test_migration_numbering.py tests/test_onboarding_members.py tests/test_plan_followups_t1049.py tests/test_plan_limit_pause_t1048.py tests/test_plan_tiers.py tests/test_platform_admin_units.py tests/test_saas_schema_structure.py tests/test_shell_tables_ui2.py tests/test_tenant_inbox.py tests/test_web_push_t1105.py",
+   "passed": true,
+   "summary": "768 passed, 2 skipped on a freshly migrated PostgreSQL 16 (69 for this feature; sw.js and push.js run in node)",
+   "output_tail": "768 passed, 2 skipped, 506 subtests passed in 83.44s"
+  },
+  {
+   "command": "SAAS_REQUIRE_PG16_REGRESSION=1 python -m unittest tests.test_migration_0078_path",
+   "passed": true,
+   "summary": "PostgreSQL 16 path passed; 17 and 18 skipped (not installed here)",
+   "output_tail": "Ran 6 tests in 1.505s\nOK (skipped=2)"
+  }
+ ],
+ "findings_addressed": [
+  {
+   "title": "Earlier member payloads can still be delivered during the sign-in-to-release window",
+   "action": "fixed",
+   "reason": "The push holds opaque ids only and the text is given only after the check. Tests: the raw push contains no name, reason, business, chat id or event key; a member of another business and one of the same business who just signed in, with the earlier row still enabled, both get an empty 403; wrong secret, wrong business, another business's item, removed member, suspended business, switched-off choice or device all refused."
+  },
+  {
+   "title": "Non-owner card is still not on the business Settings page as requested",
+   "action": "rejected",
+   "reason": "Unchanged on purpose. Settings is owner-only and existing tests require 403 for staff; opening it is a permission change outside this task. Every member has the same card on the Notifications page. The owner has been told and has not yet confirmed or asked for a change."
+  }
+ ],
+ "blocked_reason": "",
+ "notes": "GET /t/<tenant>/push/notice is deliberately not behind member_required (see point 2); it is the only push route like that and returns at most one short notice text. An item handled between the send and the fetch shows nothing.\n\nThe complete suite was not run here; CI is the authority. Real browsers and push services were not tested. Migration 0078 is not applied and the VAPID variables are not set. Sign-in does not return to the tapped chat after a session ended (the app has no 'next' support; documented)."
+}

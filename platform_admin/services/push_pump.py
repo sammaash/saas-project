@@ -287,15 +287,14 @@ def process_tenant(settings: Settings, tenant_id: str, *, sender: Sender | None 
     sent = failed = 0
     # --- no database transaction is open from here until each outcome is recorded ---
     for device, entry, attempts in plan["jobs"]:
-        payload = (web_push.notice_payload(
-            tenant_id=tenant_id, device_id=device["id"], business_name=device["business"],
-            kind=entry["kind"], conversation_id=entry["conversation_id"], name=entry["name"]))
+        payload = web_push.push_payload(tenant_id=tenant_id, device_id=device["id"],
+                                        ref=web_push.notice_ref(entry["key"]))
         outcome = web_push.send_payload(settings, device, payload, sender)
         _safe_record(settings, tenant_id, device, [(entry["key"], attempts)], outcome)
         sent, failed = (sent + 1, failed) if outcome == OK else (sent, failed + 1)
     for device, items in plan["summaries"]:
-        payload = web_push.summary_payload(tenant_id=tenant_id, device_id=device["id"],
-                                           business_name=device["business"], count=len(items))
+        payload = web_push.push_payload(tenant_id=tenant_id, device_id=device["id"], ref="summary",
+                                        count=len(items))
         outcome = web_push.send_payload(settings, device, payload, sender)
         _safe_record(settings, tenant_id, device, [(e["key"], n) for e, n in items], outcome)
         sent, failed = (sent + 1, failed) if outcome == OK else (sent, failed + 1)

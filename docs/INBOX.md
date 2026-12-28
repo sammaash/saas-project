@@ -181,6 +181,8 @@ fixed reason of the kind ("Wants a person", "New order", "Hot lead", ...) and th
 masked number, cleaned like the step 1 pop-up. Never message text, a full number, an address, a price or an
 amount (the order total is deliberately not used). One tag per chat, so a newer notice replaces the older one.
 The payload is encrypted by the Web Push standard (VAPID, `aes128gcm`) by the `pywebpush` library.
+**The push itself carries only opaque ids** (business id, device id, a digest of the event key, a count): no business
+name, customer, reason or chat. The service worker fetches the text after the push arrived (see Access).
 
 **Turning it on.** A "Notifications on this device" card: on the Settings page (owners) and on
 **Notifications** (every member, in the menu: the Settings page itself stays owner-only). The browser
@@ -226,10 +228,16 @@ business**, whether or not the new member turns notifications on (`push.js` post
 `/t/<tenant>/push/release`). Turning on does the same. `app.push_release_endpoint()` acts only for a caller that
 presents the subscription's `auth` secret, which only that browser holds, and only sets `disabled`: it never turns
 anything on. The push service is then sent nothing more for the earlier member, who presses **Turn on** again if they
-come back (one person who works in two businesses keeps both on);
-and because the service worker asks `GET /t/<tenant>/push/check?d=<device>` (with the session cookie)
-before showing any content, a browser that is signed out, signed in as someone else, or whose device was
-removed shows no content at all.
+come back (one person who works in two businesses keeps both on).
+
+*Who gets the text.* When a push arrives the service worker asks `GET /t/<tenant>/push/notice`. The device proves
+itself with its subscription's `auth` secret in the `X-Push-Auth` header (never in the address). A signed-in session is
+**not** needed, because a business sign-in lasts an hour (`PLATFORM_SESSION_MINUTES`) and a notice must also arrive
+after that; opening the chat still needs the sign-in. The answer is an empty 403, and nothing readable is shown, when
+the browser's session belongs to **another member** (also in the moment between their sign-in and their first page),
+the secret or business is wrong, the device was removed or switched off, the member or business is not active, or the
+item was handled meanwhile. A site that does not answer is asked twice more. Signing out also drops the browser's own
+subscription, so a failed request cannot leave notices on.
 
 **Service worker** (`static/sw.js`: `push`, `notificationclick`, `pushsubscriptionchange`; caching rules and the
 "new version" banner are unchanged). *Choice made for "the business is open and visible":* Chrome and Safari

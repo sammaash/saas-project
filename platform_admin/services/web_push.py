@@ -22,6 +22,7 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import hmac
 import ipaddress
 import json
 import logging
@@ -273,29 +274,71 @@ def _clean(value: Any, limit: int) -> str:
     return attention.clean(value, limit)
 
 
-def notice_payload(*, tenant_id: str, device_id: str, business_name: str, kind: str,
-                   conversation_id: str, name: str) -> dict[str, Any]:
-    """One notice. Title: the business name. Body: the short reason and the customer's display name
-    (masked number when unnamed), cleaned like the pop-up's. Never message text, a full number, an
-    address, a price or an amount: the reason is the fixed label of the kind, not the item's text."""
+def notice_text(*, business_name: str, kind: str, conversation_id: str, name: str) -> dict[str, str]:
+    """What one notice says. Title: the business name. Body: the short reason and the customer's display
+    name (masked number when unnamed), cleaned like the pop-up's. Never message text, a full number, an
+    address, a price or an amount: the reason is the fixed label of the kind, not the item's text.
+    This text is never in a push: only :func:`notice` hands it out, to a verified device."""
     reason = REASONS.get(kind, REASONS["flag"])
     shown = _clean(name, 60) or "Customer"
-    return {"v": 1, "tenant": str(tenant_id), "device": str(device_id), "chat": str(conversation_id),
-            "title": _clean(business_name, 60) or "Samma", "body": f"{reason} - {shown}",
-            "tag": f"chat-{conversation_id}"}
+    return {"chat": str(conversation_id), "title": _clean(business_name, 60) or "Samma",
+            "body": f"{reason} - {shown}", "tag": f"chat-{conversation_id}"}
 
 
-def summary_payload(*, tenant_id: str, device_id: str, business_name: str, count: int) -> dict[str, Any]:
-    word = "chat needs" if count == 1 else "chats need"
-    return {"v": 1, "tenant": str(tenant_id), "device": str(device_id), "chat": "",
-            "title": _clean(business_name, 60) or "Samma", "body": f"{count} {word} attention",
-            "tag": "chats-summary"}
+def notice_ref(event_key: str) -> str:
+    """An opaque reference to an event (a digest: it says nothing about the kind, chat or customer)."""
+    return hashlib.sha256(str(event_key).encode("utf-8")).hexdigest()[:32]
 
 
-def test_payload(*, tenant_id: str, device_id: str, business_name: str) -> dict[str, Any]:
-    return {"v": 1, "tenant": str(tenant_id), "device": str(device_id), "chat": "",
-            "title": _clean(business_name, 60) or "Samma",
-            "body": "Test notification - this device is set up", "tag": "samma-test"}
+def push_payload(*, tenant_id: str, device_id: str, ref: str, count: int = 0) -> dict[str, Any]:
+    """Everything a push carries: opaque ids (and, for a summary, how many). No business name, customer,
+    reason or chat. The service worker asks :func:`notice` for the text once the push arrived."""
+    return {"v": 2, "tenant": str(tenant_id), "device": str(device_id), "ref": str(ref), "count": int(count)}
+
+
+def notice(settings: Settings, *, tenant_id: str, device_id: str, auth: str, ref: str, count: Any = 0,
+           session_user_id: str | None = None) -> dict[str, str] | None:
+    """The text of a notice, for the service worker of the device it was sent to; None = show nothing.
+
+    The device proves itself with its subscription's ``auth`` secret, which only that browser holds. A
+    signed-in session is NOT required (a sign-in lasts an hour, a notice must also arrive after that), but
+    a session of ANOTHER member in this browser, even one that just signed in and has not opened a page
+    yet, always gets nothing. The device must be enabled, its member and business active, and the item
+    still open and wanted."""
+    try:
+        device = str(uuid.UUID(str(device_id)))
+    except ValueError:
+        return None
+    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
+        cursor.execute(
+            "select d.user_id, d.auth, d.choices, t.name from public.push_devices d "
+            "join public.tenant_users tu on tu.tenant_id = d.tenant_id and tu.user_id = d.user_id "
+            "and tu.status = 'active' join public.tenants t on t.id = d.tenant_id and t.status = 'active' "
+            "where d.tenant_id = app.current_tenant_id() and d.id = %s and not d.disabled", (device,))
+        row = cursor.fetchone()
+        if row is None or not auth or not hmac.compare_digest(str(auth).encode(), str(row[1]).encode()):
+            return None
+        user_id, choices, business = str(row[0]), normalise_choices(row[2]), _clean(row[3], 60) or "Samma"
+        if session_user_id and str(session_user_id) != user_id:
+            return None
+        if ref == "test":
+            return {"chat": "", "title": business, "body": "Test notification - this device is set up",
+                    "tag": "samma-test"}
+        if ref == "summary":
+            number = max(2, min(int(count), 999)) if str(count).isdigit() else 2
+            return {"chat": "", "title": business, "body": f"{number} chats need attention",
+                    "tag": "chats-summary"}
+        entries = attention.push_candidates(cursor, lead_on=_lead_on(settings, tenant_id, cursor)) \
+            + recent_takeovers(cursor)
+        for entry in entries:
+            if hmac.compare_digest(notice_ref(entry["key"]), str(ref)) if str(ref).isascii() else False:
+                if entry["kind"] == "handover":
+                    wanted = choices["handover"] and entry["actor"] != user_id
+                else:
+                    wanted = choices.get(choice_for_kind(entry["kind"]) or "", False)
+                return notice_text(business_name=business, kind=entry["kind"], name=entry["name"],
+                                   conversation_id=entry["conversation_id"]) if wanted else None
+    return None
 
 
 # ---------------------------------------------------------------------------------------- sending
@@ -567,24 +610,11 @@ def forget_everywhere(settings: Settings, *, user_id: str, endpoint: str) -> int
     return removed
 
 
-def device_is_current(settings: Settings, *, tenant_id: str, user_id: str, device_id: str) -> bool:
-    """Used by the service worker before it shows a notice: is this device still the signed-in
-    member's, and enabled? (The caller has already checked the member and the business.)"""
-    try:
-        device = str(uuid.UUID(str(device_id)))
-    except ValueError:
-        return False
-    with tenant_transaction(tenant_id, settings.app_database_url) as cursor:
-        cursor.execute("select 1 from public.push_devices where tenant_id = app.current_tenant_id() "
-                       "and id = %s and user_id = %s and not disabled", (device, user_id))
-        return cursor.fetchone() is not None
-
-
 _TEST_GAP = 10.0
 _test_last: dict[str, float] = {}
 
 
-def send_test(settings: Settings, *, tenant_id: str, user_id: str, endpoint: str, business_name: str,
+def send_test(settings: Settings, *, tenant_id: str, user_id: str, endpoint: str,
               sender: Sender | None = None) -> str:
     """The "Send a test notification" button: the one send that runs inside a page request (a single
     short call, after the database transaction has closed). Returns ``ok`` or raises ServiceError."""
@@ -606,8 +636,8 @@ def send_test(settings: Settings, *, tenant_id: str, user_id: str, endpoint: str
     if len(_test_last) > 2000:
         _test_last.clear()
     _test_last[gate] = now
-    outcome = send_payload(settings, device, test_payload(
-        tenant_id=tenant_id, device_id=device["id"], business_name=business_name), sender)
+    outcome = send_payload(settings, device, push_payload(
+        tenant_id=tenant_id, device_id=device["id"], ref="test"), sender)
     if outcome == GONE:
         remove(settings, tenant_id=tenant_id, user_id=user_id, endpoint=endpoint)
         raise ServiceError("This device is no longer reachable. Turn notifications on again.", 410)

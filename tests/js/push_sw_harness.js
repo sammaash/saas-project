@@ -9,12 +9,13 @@ const scenario = process.argv[2];
 const TENANT = "11111111-1111-4111-8111-111111111111";
 const CHAT = "33333333-3333-4333-8333-333333333333";
 const DEVICE = "44444444-4444-4444-8444-444444444444";
+const REF = "0123456789abcdef0123456789abcdef";
 const ORIGIN = "https://samma.example.test";
 
 const source = fs.readFileSync(path.join(__dirname, "..", "..", "platform_admin", "static", "sw.js"), "utf8")
   .split("__BUILD_ID__").join("test").split("__PRECACHE__").join("[]").split("__OFFLINE_URL__").join("/offline");
 
-const log = { shown: [], texts: [], closed: 0, opened: [], navigated: [], messages: [], focused: false, checked: null, tag: null };
+const log = { shown: [], texts: [], closed: 0, opened: [], navigated: [], messages: [], focused: false, checked: [], auth: [], tag: null };
 const handlers = {};
 const makeClient = (url, visible) => ({
   url, visibilityState: visible ? "visible" : "hidden",
@@ -40,26 +41,33 @@ const scope = {
       return Promise.resolve();
     },
     getNotifications: () => Promise.resolve([{ close() { log.closed += 1; } }]),
-    pushManager: { subscribe: () => Promise.resolve({}) },
+    pushManager: { subscribe: () => Promise.resolve({}),
+      getSubscription: () => Promise.resolve({ toJSON: () => ({ keys: { auth: "fake-auth" } }) }) },
   },
   skipWaiting() {},
 };
 scope.self = scope;
 const context = vm.createContext({
-  self: scope, URL, Promise, setTimeout, console, JSON, encodeURIComponent, Request: function () {},
+  self: scope, URL, Promise, setTimeout: (fn, ms) => setTimeout(fn, Math.min(ms, 5)), console, JSON, encodeURIComponent, Request: function () {},
   caches: { open: () => Promise.resolve({ addAll: () => Promise.resolve() }), keys: () => Promise.resolve([]), match: () => Promise.resolve(null) },
-  fetch: (url) => { log.checked = String(url); return Promise.resolve({ ok: scenario !== "other_member" }); },
+  fetch: (url, options) => {
+    log.checked.push(String(url)); log.auth.push(options.headers["X-Push-Auth"]);
+    if (scenario === "down") { return Promise.reject(new Error("offline")); }
+    if (scenario === "restart" && log.checked.length === 1) { return Promise.resolve({ ok: false, status: 503 }); }
+    if (scenario === "other_member") { return Promise.resolve({ ok: false, status: 403 }); }
+    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ title: "Cindy Bakes",
+      body: "Wants a person - Fictional Amina", tag: "chat-" + CHAT, chat: CHAT }) });
+  },
 });
 vm.runInContext(source, context);
 
 const settle = (event) => Promise.all(event.__waits);
-const payload = (extra) => ({ v: 1, tenant: TENANT, device: DEVICE, chat: CHAT, title: "Cindy Bakes",
-  body: "Wants a person - Fictional Amina", tag: "chat-" + CHAT, ...extra });
+const payload = () => ({ v: 2, tenant: TENANT, device: DEVICE, ref: REF, count: 0 });
 const pushEvent = (data) => ({ __waits: [], data: { json: () => data }, waitUntil(p) { this.__waits.push(p); } });
 const clickEvent = (data) => ({ __waits: [], notification: { data, close() {} }, waitUntil(p) { this.__waits.push(p); } });
 
 (async () => {
-  const out = () => console.log(JSON.stringify({ ...log, tenant: TENANT, chat: CHAT, device: DEVICE }));
+  const out = () => console.log(JSON.stringify({ ...log, tenant: TENANT, chat: CHAT, device: DEVICE, ref: REF }));
   if (scenario === "click") {
     clients = [];
     await settle((() => { const e = clickEvent({ tenant: TENANT, chat: CHAT }); handlers.notificationclick(e); return e; })());
@@ -82,7 +90,7 @@ const clickEvent = (data) => ({ __waits: [], notification: { data, close() {} },
   } else if (scenario === "other_member") {
     clients = [];
     const e = pushEvent(payload()); handlers.push(e); await settle(e);
-  } else if (scenario === "show") {
+  } else if (scenario === "show" || scenario === "restart" || scenario === "down") {
     clients = [makeClient(ORIGIN + "/t/" + TENANT + "/inbox", false)];
     const e = pushEvent(payload()); handlers.push(e); await settle(e);
   }

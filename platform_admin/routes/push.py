@@ -1,6 +1,7 @@
 """Phone push notifications (T1105): the member's own devices and choices, and the service worker's check.
 
-Every route re-checks active membership of the URL's tenant (``member_required``), every POST carries the
+Every route except ``push/notice`` (the device proves itself there) re-checks active membership of the
+URL's tenant (``member_required``), every POST carries the
 app-wide CSRF token (``X-CSRF-Token``, checked before the view runs), and a member can only see and change
 their OWN device rows (every statement filters on the verified user id, on top of the tenant row level
 security). The push endpoint and keys come from the browser: they are validated by ``web_push`` and are
@@ -13,12 +14,10 @@ affected.
 from __future__ import annotations
 
 import logging
-import uuid
 
-from flask import Blueprint, g, jsonify, request
+from flask import Blueprint, g, jsonify, request, session
 
 from ..authz import context, member_required, tenant_session_required
-from ..services import tenants as tenants_service
 from ..services import web_push
 from ..services.validation import ServiceError
 
@@ -67,14 +66,6 @@ def _answer(work):
             response.status_code = 500
     response.headers["Cache-Control"] = "no-store"
     return response
-
-
-def _business_name() -> str:
-    try:
-        return str(((tenants_service.get_profile(context().settings, g.tenant_id) or {})
-                    .get("tenant") or {}).get("name") or "Samma")
-    except Exception:  # noqa: BLE001
-        return "Samma"
 
 
 @push_bp.post("/t/<uuid:tenant_id>/push/status")
@@ -147,7 +138,7 @@ def test(tenant_id):
     def work():
         endpoint = web_push.endpoint_only(_json_body())
         web_push.send_test(context().settings, tenant_id=g.tenant_id, user_id=g.tenant_user_id,
-                           endpoint=endpoint, business_name=_business_name())
+                           endpoint=endpoint)
         return {"sent": True}
     return _answer(work)
 
@@ -165,23 +156,27 @@ def forget():
     return _answer(work)
 
 
-@push_bp.get("/t/<uuid:tenant_id>/push/check")
-@member_required
-def check(tenant_id):
-    """Asked by the service worker before it shows a notice: is this device still the signed-in
-    member's? A signed-out browser is redirected (the worker treats that as "no"), another member
-    signed in on the same browser or a removed device answers 403."""
+@push_bp.get("/t/<uuid:tenant_id>/push/notice")
+def notice(tenant_id):
+    """Asked by the service worker when a push arrives: what should this device show? The push itself holds
+    only opaque ids. The device proves itself with its subscription's ``auth`` secret in a header (never in
+    the address), so this works after the hour-long sign-in ended; a browser whose session belongs to
+    another member always gets 403. Read-only. Every refusal looks the same."""
+    text = None
     try:
-        device = str(uuid.UUID(request.args.get("d", "")))
-        current = web_push.device_is_current(context().settings, tenant_id=g.tenant_id,
-                                             user_id=g.tenant_user_id, device_id=device)
-    except (ValueError, ServiceError):
-        current = False
-    except Exception as error:  # noqa: BLE001
-        logger.warning("push: check failed error=%s", type(error).__name__)
-        current = False
-    response = jsonify({"current": current})
-    response.status_code = 200 if current else 403
+        text = web_push.notice(
+            context().settings, tenant_id=str(tenant_id), device_id=request.args.get("d", ""),
+            auth=request.headers.get("X-Push-Auth", "")[:128], ref=request.args.get("n", "")[:64],
+            count=request.args.get("c", "0")[:4], session_user_id=session.get("t_user_id"))
+    except Exception as error:  # noqa: BLE001 - class name only
+        if not web_push.unavailable(error):
+            logger.warning("push: notice failed error=%s", type(error).__name__)
+            response = jsonify({"error": "Something went wrong."})
+            response.status_code = 503                     # the worker tries again
+            response.headers["Cache-Control"] = "no-store"
+            return response
+    response = jsonify(text or {})
+    response.status_code = 200 if text else 403
     response.headers["Cache-Control"] = "no-store"
     return response
 
